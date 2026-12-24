@@ -13,6 +13,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/markhuangai/dense-mem/internal/crypto"
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
+	topics "github.com/markhuangai/dense-mem/internal/topics/postgres"
 	"github.com/markhuangai/dense-mem/internal/transfer"
 	"gorm.io/gorm"
 )
@@ -584,7 +585,47 @@ func (r *store) publishRowsTx(tx *gorm.DB, identity *transfer.PrivateIdentity, j
 			}
 		}
 	}
-	return nil
+	if err := topics.RestoreTransferredSeeds(tx, job.Review.Inventory.TeamID.String()); err != nil {
+		return err
+	}
+	return restorePlacementQueue(tx, job.Review.Inventory.TeamID)
+}
+
+// Head insertion schedules discovery before outcomes arrive. Reconcile only
+// mapped, current endpoints. Local attempts and retry authority never travel.
+func restorePlacementQueue(tx *gorm.DB, team uuid.UUID) error {
+	return tx.Exec(`WITH latest AS MATERIALIZED (
+      SELECT t.team_id,t.shared_space_id,t.space_generation,t.topic_id,t.material_definition_version,
+        t.parent_topic_id,t.placement,p.definition_version parent_version,p.material_definition_version parent_material,
+        p.retired parent_retired,o.status,o.parent_topic_id accepted_parent,o.parent_topic_version accepted_version,o.created_at
+      FROM topics t
+      JOIN LATERAL (SELECT status,parent_topic_id,parent_topic_version,created_at FROM community_placement_outcomes o
+        WHERE (o.team_id,o.shared_space_id,o.space_generation,o.topic_id)=(t.team_id,t.shared_space_id,t.space_generation,t.topic_id)
+        AND o.topic_version BETWEEN t.material_definition_version AND t.definition_version
+        ORDER BY o.created_at DESC,o.outcome_id LIMIT 1) o ON true
+      LEFT JOIN topics p ON (p.team_id,p.shared_space_id,p.space_generation,p.topic_id)=
+        (t.team_id,t.shared_space_id,t.space_generation,t.parent_topic_id)
+      WHERE t.team_id=? AND NOT t.retired
+    ), restored AS (
+      UPDATE topic_maintenance_community_work w SET parent_topic_id=l.parent_topic_id,parent_topic_version=l.parent_version,
+        ready_at=CASE WHEN l.status=l.placement AND l.parent_topic_id IS NOT DISTINCT FROM l.accepted_parent
+          AND (l.status='standalone' OR (l.status='placed' AND NOT l.parent_retired
+            AND l.accepted_version BETWEEN l.parent_material AND l.parent_version)) THEN NULL ELSE w.ready_at END
+      FROM latest l WHERE (w.team_id,w.shared_space_id,w.space_generation,w.topic_id)=
+        (l.team_id,l.shared_space_id,l.space_generation,l.topic_id)
+      RETURNING l.*
+    )
+    INSERT INTO topic_maintenance_work(team_id,shared_space_id,space_generation,stage,topic_id,topic_version,state,historical,parent_identity,updated_at)
+    SELECT team_id,shared_space_id,space_generation,'community',topic_id,material_definition_version,'failed',true,
+      CASE WHEN parent_topic_id IS NOT NULL THEN concat_ws(':',parent_topic_id,parent_material,parent_retired) END,created_at
+    FROM restored r WHERE status IN ('failed','ambiguous')
+    -- Failures carry no parent fields and the queue is host-local. A later
+    -- material parent revision invalidates the failure, unlike an alias edit.
+    AND (r.parent_topic_id IS NULL OR EXISTS (
+      SELECT FROM topic_record_revisions rev
+      WHERE (rev.team_id,rev.shared_space_id,rev.space_generation,rev.record_id,rev.version)=
+        (r.team_id,r.shared_space_id,r.space_generation,r.parent_topic_id,r.parent_material)
+      AND rev.created_at<=r.created_at))`, team).Error
 }
 
 func (r *store) publishHistoryTx(tx *gorm.DB, identity *transfer.PrivateIdentity, job transfer.Job) error {

@@ -17,6 +17,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	organization "github.com/markhuangai/dense-mem/internal/topics"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
@@ -95,7 +96,116 @@ func upgradeSnapshot(t *testing.T, x legacyMaintenance) map[string]string {
 	return result
 }
 
+func upgradedPlacementFixture(t *testing.T, changeParent bool) *ontologyFixture {
+	t.Helper()
+	ctx := t.Context()
+	f := newOntologyFixtureThrough(t, false, true, 20261221141226)
+	var changes []topic.Change
+	for _, name := range []string{"linked", "unlinked", "resolved", "retired"} {
+		changes = append(changes, topic.Change{Record: testTopic(name)})
+	}
+	// Use the publication revision directly. ListRecords reads placement
+	// holds, which do not exist on the pre-upgrade schema.
+	manager := f.actor(0, "manager")
+	seed, err := f.store.PublishManager(manager, f.team, testPublication(uuid.NewString(), 0, changes...))
+	require.NoError(t, err)
+	require.NoError(t, f.admin.Exec(`UPDATE topics SET retired=true WHERE topic_key='retired';
+ INSERT INTO topic_maintenance_community_work(team_id,shared_space_id,space_generation,topic_id,topic_version,ready_at)
+ SELECT team_id,shared_space_id,space_generation,topic_id,definition_version,now()-interval '1 day' FROM topics
+ ON CONFLICT(team_id,shared_space_id,space_generation,topic_id) DO UPDATE SET ready_at=excluded.ready_at;
+ WITH win AS (INSERT INTO topic_maintenance_windows(window_id,starts_at,ends_at,policy)
+ VALUES(gen_random_uuid(),now()-interval '2 days',now()-interval '1 day','{"max_concurrency":1,"team_max_concurrency":1,"context_window_tokens":8192}') RETURNING window_id),
+ run AS (INSERT INTO topic_maintenance_runs(run_id,window_id,operation_key,request_hash,command,kind,status,max_batches,created_at,updated_at)
+ SELECT gen_random_uuid(),window_id,'placement-history','fixture','{}','run','failed',1,now(),now() FROM win RETURNING run_id,window_id),
+ batch AS (INSERT INTO topic_maintenance_batches(batch_id,run_id,window_id,team_id,shared_space_id,space_generation,lease_token,lease_until,sources,revisions,status,created_at,completed_at,batch_kind,community_topic_id)
+ SELECT gen_random_uuid(),run_id,window_id,team_id,shared_space_id,space_generation,gen_random_uuid(),now(),'[]','{}','completed',now(),now(),'community',topic_id FROM topics CROSS JOIN run WHERE topic_key='linked' RETURNING batch_id,community_topic_id)
+ INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,operation_id,topic_id,topic_version,input_hash,method,status,created_at)
+ SELECT team_id,shared_space_id,space_generation,batch_id,topic_id,definition_version,'historical','fixture','failed',now()-interval '1 hour' FROM topics LEFT JOIN batch ON topic_id=community_topic_id;
+ INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status)
+ SELECT team_id,shared_space_id,space_generation,topic_id,definition_version,'resolved','fixture','standalone' FROM topics WHERE topic_key='resolved'`).Error)
+	if changeParent {
+		parent := changes[2].Record
+		require.NoError(t, f.admin.Exec("UPDATE topics SET parent_topic_id=?,placement='placed',version=version+1 WHERE topic_id IN (?,?)", parent.ID, changes[0].Record.ID, changes[1].Record.ID).Error)
+		require.NoError(t, f.admin.Exec(`UPDATE topic_maintenance_community_work SET parent_topic_id=?,parent_topic_version=1 WHERE topic_id IN (?,?)`, parent.ID, changes[0].Record.ID, changes[1].Record.ID).Error)
+		parent.Definition.Description = "Parent edited after placement failure"
+		_, err = f.store.PublishManager(manager, f.team, testPublication(uuid.NewString(), seed.Revision, topic.Change{ExpectedVersion: 1, Record: parent}))
+		require.NoError(t, err)
+		require.NoError(t, f.admin.Exec(`INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status)
+ SELECT team_id,shared_space_id,space_generation,topic_id,definition_version,'after-parent-edit','fixture','failed' FROM topics WHERE topic_key='unlinked'`).Error)
+	}
+	migrator, err := storage.NewMigrator(f.admin)
+	require.NoError(t, err)
+	require.NoError(t, migrator.RunUpTo(ctx, 20261223120001))
+	return f
+}
+
 func TestOntologyMaintenanceUpgradePreservesHistoryAndAdmission(t *testing.T) {
+	t.Run("historical batch evidence requires one matching source and stage", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		source := maintenanceEvidence(t, f, "Historical comparison")
+		_, claim := maintenanceClaim(t, f, maintenanceWindow(t, f, maintenanceSettings(t, f)))
+		require.NoError(t, f.admin.Exec(`UPDATE topic_maintenance_batches SET status='completed',completed_at=now() WHERE batch_id=?::uuid`, claim.ID).Error)
+		require.NoError(t, f.admin.Exec(`UPDATE topic_maintenance_sources SET equivalence_status='failed',equivalence_last_run_id=?::uuid WHERE team_id=?::uuid AND source_id=?`, claim.RunID, f.team, source.ID).Error)
+		for matches := 0; matches <= 2; matches++ {
+			if matches > 0 {
+				require.NoError(t, f.admin.Exec(`INSERT INTO topic_maintenance_batches(batch_id,run_id,window_id,team_id,shared_space_id,space_generation,lease_token,lease_until,sources,revisions,status,created_at,completed_at,batch_kind,failure_code)
+ SELECT gen_random_uuid(),run_id,window_id,team_id,shared_space_id,space_generation,gen_random_uuid(),lease_until,sources,revisions,status,created_at,completed_at,'equivalence','request_invalid' FROM topic_maintenance_batches WHERE batch_id=?::uuid`, claim.ID).Error)
+			}
+			page, err := f.store.ListTopicWork(t.Context(), "equivalence", claim.RunID, "failed", 0, 10)
+			require.NoError(t, err)
+			require.Len(t, page.Items, 1)
+			item := page.Items[0]
+			require.Equal(t, "unknown", item.Dispatch)
+			require.Equal(t, "history_unavailable", item.Reason)
+			require.Nil(t, item.Attempts)
+			if matches == 1 {
+				require.NotEmpty(t, item.BatchID)
+				require.NotNil(t, item.UpdatedAt)
+				require.Equal(t, "request_invalid", item.BatchFailure)
+			} else {
+				require.Empty(t, item.BatchID)
+				require.Nil(t, item.UpdatedAt)
+				require.Empty(t, item.BatchFailure)
+			}
+		}
+	})
+	t.Run("a material parent edit invalidates an older placement failure", func(t *testing.T) {
+		f := upgradedPlacementFixture(t, true)
+		var ready bool
+		require.NoError(t, f.admin.Raw(`SELECT q.ready_at<=statement_timestamp() AND q.parent_topic_version=1 AND parent.material_definition_version=2
+ AND NOT EXISTS(SELECT FROM topic_maintenance_work w WHERE w.team_id=q.team_id AND w.topic_id=q.topic_id AND w.stage='community')
+ FROM topic_maintenance_community_work q JOIN topics child USING(team_id,shared_space_id,space_generation,topic_id)
+ JOIN topics parent ON parent.team_id=q.team_id AND parent.topic_id=q.parent_topic_id WHERE child.topic_key='linked'`).Row().Scan(&ready))
+		require.True(t, ready)
+		var held bool
+		require.NoError(t, f.admin.Raw(`SELECT w.historical AND w.next_at IS NULL AND w.parent_identity=concat_ws(':',q.parent_topic_id,2,false)
+ FROM topic_maintenance_work w JOIN topic_maintenance_community_work q USING(team_id,shared_space_id,space_generation,topic_id)
+ JOIN topics child USING(team_id,shared_space_id,space_generation,topic_id)
+ WHERE child.topic_key='unlinked' AND w.stage='community'`).Row().Scan(&held))
+		require.True(t, held, "failure after the parent edit must stay held")
+	})
+	t.Run("latest placement outcome controls historical hold", func(t *testing.T) {
+		f := upgradedPlacementFixture(t, false)
+		ctx := t.Context()
+		var keys []string
+		require.NoError(t, f.admin.Raw(`SELECT topic_key FROM topic_maintenance_work JOIN topics USING(team_id,shared_space_id,space_generation,topic_id)
+ WHERE historical AND attempts IS NULL AND next_at IS NULL AND (run_id IS NULL)=(topic_key='unlinked') ORDER BY topic_key`).Scan(&keys).Error)
+		require.Equal(t, []string{"linked", "unlinked"}, keys)
+		service, _ := maintenanceServiceFixture(t, f, maintenanceSettings(t, f), nil)
+		drainMaintenance(t, service)
+		var count int
+		require.NoError(t, f.admin.Raw(`SELECT count(*) FROM community_placement_outcomes JOIN topics USING(team_id,shared_space_id,space_generation,topic_id) WHERE topic_key IN ('linked','unlinked')`).Row().Scan(&count))
+		require.Equal(t, 2, count)
+		page, err := service.Work(ctx, "community", "", "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 2)
+		for _, item := range page.Items {
+			require.Nil(t, item.Attempts)
+			require.Nil(t, item.NextAt)
+			require.NotEmpty(t, item.Remedy)
+		}
+	})
+
 	for _, mode := range []string{"enabled", "paused", "disabled"} {
 		t.Run(mode, func(t *testing.T) {
 			x := legacyMaintenanceFixture(t)
@@ -301,6 +411,33 @@ func TestOntologyMaintenanceUpgradeRejectsRequestActorsAndReceiptSpoofing(t *tes
 }
 
 func TestOntologyMaintenanceUpgradePreservesPrivateAndGenerationFences(t *testing.T) {
+	t.Run("historical holds respect profile scope", func(t *testing.T) {
+		f := upgradedPlacementFixture(t, false)
+		other := maintenanceOtherTeam(t, f)
+		check := func(owner *ontologyFixture, index int, spaces []domain.MemorySpaceAccess, want int) {
+			t.Helper()
+			actor, ok := requestctx.ActorFromContext(owner.actor(index, "member"))
+			require.True(t, ok)
+			actor.AllowedSpaces = spaces
+			ctx := requestctx.WithActor(t.Context(), actor)
+			require.NoError(t, f.rls.WithTeamProfileTx(ctx, f.app, owner.team, owner.owners[index], func(tx *gorm.DB) error {
+				var n int
+				if err := tx.Raw("SELECT count(*) FROM topic_maintenance_work WHERE team_id=?::uuid", f.team).Row().Scan(&n); err != nil {
+					return err
+				}
+				require.Equal(t, want, n)
+				return nil
+			}))
+		}
+		for i, c := range f.credentials {
+			check(f, i, c.MemorySpaces(), 2)
+			check(f, i, []domain.MemorySpaceAccess{{ID: c.MemorySpaceID, Generation: c.MemorySpaceGeneration, Kind: domain.MemorySpacePrivate}}, 0)
+		}
+		check(other, 0, other.credentials[0].MemorySpaces(), 0)
+		require.NoError(t, f.admin.Exec("UPDATE memory_spaces SET generation=generation+1 WHERE id=?::uuid", f.space).Error)
+		check(f, 0, f.credentials[0].MemorySpaces(), 0)
+	})
+
 	x := legacyMaintenanceFixture(t)
 	f, ctx := x.f, context.Background()
 	setHistoricalMaintenanceEnabled(t, f, true)

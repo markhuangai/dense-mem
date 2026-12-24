@@ -7,6 +7,15 @@ import (
 	embeddingcontract "github.com/markhuangai/dense-mem/internal/embedding/contract"
 )
 
+func providerHTTPFailure(err error) bool {
+	var response *embeddingcontract.ProviderHTTPError
+	if errors.As(err, &response) {
+		return true
+	}
+	var rateLimit *embeddingcontract.RateLimitError
+	return errors.As(err, &rateLimit) && rateLimit.RetryAfter > 0
+}
+
 // PlainBatchProvider is the existing ordered-vector provider boundary.
 type PlainBatchProvider interface {
 	EmbedBatch(context.Context, []string) ([][]float32, string, error)

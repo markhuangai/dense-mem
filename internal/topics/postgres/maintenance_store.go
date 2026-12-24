@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"strings"
 	"time"
@@ -264,9 +265,16 @@ type maintenanceTurnPreview struct {
 	candidates                        []scope
 }
 
+// Lost batches still consume a bounded run slot if a provider exchange
+// was admitted. Keep them distinct from successfully finalized batches.
+const dispatchedLoss = `batch.status='lost' AND (batch.vector_calls>0 OR EXISTS(
+ SELECT FROM topic_maintenance_attempts a WHERE NOT a.canceled_before_dispatch AND a.batch_id=batch.batch_id))`
+const chargedLosses = `(SELECT count(*) FROM topic_maintenance_batches batch WHERE batch.run_id=run.run_id AND ` + dispatchedLoss + `)`
+const runCapacity = `(run.max_batches=0 OR run.completed_batches+(SELECT count(*) FROM topic_maintenance_batches batch WHERE batch.run_id=run.run_id AND (batch.status='running' OR (` + dispatchedLoss + `)))<run.max_batches)`
+
 const nextMaintenanceRun = ` FROM topic_maintenance_runs AS run
 	WHERE window_id=?::uuid AND kind IN ('scheduled','run','retry','reassess') AND status IN ('pending','running')
-	AND (max_batches=0 OR completed_batches+(SELECT count(*) FROM topic_maintenance_batches AS batch WHERE batch.run_id=run.run_id AND batch.status='running')<max_batches)
+	AND ` + runCapacity + `
 	ORDER BY (kind='scheduled'),created_at,run_id LIMIT 1`
 
 func (s *Store) seedMissingMaintenanceTeams(ctx context.Context) error {
@@ -276,19 +284,65 @@ func (s *Store) seedMissingMaintenanceTeams(ctx context.Context) error {
 }
 
 func (s *Store) expireOverdueMaintenanceBatches(ctx context.Context, now time.Time) error {
-	return s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
-		var expiredIDs []string
+	logger := topic.RecoveryLogger(ctx)
+	var work, sources []expiredDisposition
+	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+		// Count reserved subjects before releaseUnstarted restores their previous batch.
+		var expired []struct {
+			ID    string
+			Items int64
+		}
 		if err := tx.Raw(`WITH expired AS (
 			SELECT batch_id FROM topic_maintenance_batches
 			WHERE status='running' AND lease_until<=?
 			ORDER BY batch_id FOR UPDATE SKIP LOCKED
 		)
 		UPDATE topic_maintenance_batches AS batch SET status='lost',failure_code='lease_lost'
-		FROM expired WHERE batch.batch_id=expired.batch_id RETURNING batch.batch_id::text`, now).Scan(&expiredIDs).Error; err != nil {
+		FROM expired WHERE batch.batch_id=expired.batch_id RETURNING batch.batch_id::text AS id,
+        jsonb_array_length(batch.sources)+(SELECT count(*) FROM topic_maintenance_work w WHERE w.batch_id=batch.batch_id AND w.state='active') AS items`, now).Scan(&expired).Error; err != nil {
 			return err
+		}
+		expiredIDs, sizes := make([]string, len(expired)), make([]int64, len(expired))
+		for i, b := range expired {
+			expiredIDs[i], sizes[i] = b.ID, b.Items
 		}
 		if len(expiredIDs) == 0 {
 			return nil
+		}
+		// Snapshot the prior hold before releaseUnstarted restores or deletes it.
+		if logger != nil {
+			if err := tx.Raw(`SELECT team_id,shared_space_id AS space_id,space_generation,stage,run_id,batch_id,
+           topic_id AS item_id,topic_version::text AS revision,peer_id,peer_version,contract_id,
+           dispatch<>'none' AS admitted,previous->>'run_id' AS prior_run,previous->>'state' AS prior_state,
+           previous->>'reason' AS prior_reason, (previous->>'next_at')::timestamptz AS next_at,
+           CASE WHEN dispatch<>'none' THEN attempts WHEN previous IS NULL THEN 0 ELSE (previous->>'attempts')::int END AS attempts,
+           CASE WHEN w.stage='topic_embedding' THEN EXISTS(
+             SELECT FROM topic_maintenance_batches b CROSS JOIN LATERAL jsonb_array_elements(b.vector_exchanges) e
+             WHERE b.batch_id=w.batch_id AND e->'participants' @> jsonb_build_array(w.topic_id::text) AND e->>'input' IS NOT NULL)
+           ELSE EXISTS(SELECT FROM topic_maintenance_attempts a WHERE NOT a.canceled_before_dispatch AND a.batch_id=w.batch_id
+             AND (a.participants IS NULL OR concat_ws(':',w.topic_id,w.peer_id)=ANY(a.participants))
+             AND (a.reported_input>0 OR a.reported_output>0 OR a.reported_total>0)) END AS usage_available
+           FROM topic_maintenance_work w WHERE state='active' AND batch_id=ANY(?::uuid[]) FOR UPDATE`, pq.Array(expiredIDs)).Scan(&work).Error; err != nil {
+				return err
+			}
+		}
+		if err := expireWork(tx, expiredIDs); err != nil {
+			return err
+		}
+		if logger != nil {
+			if err := tx.Raw(`SELECT b.team_id,b.shared_space_id AS space_id,b.space_generation,b.batch_kind AS stage,b.run_id,b.batch_id,
+           item->>'id' AS item_id,b.revisions->>('evidence:'||(item->>'id')) AS revision,
+           EXISTS(SELECT FROM topic_maintenance_attempts a WHERE NOT a.canceled_before_dispatch AND a.batch_id=b.batch_id AND (a.participants IS NULL OR item->>'id'=ANY(a.participants))) AS admitted,
+           EXISTS(SELECT FROM topic_maintenance_attempts a WHERE NOT a.canceled_before_dispatch AND a.batch_id=b.batch_id AND (a.participants IS NULL OR item->>'id'=ANY(a.participants))
+             AND (a.reported_input>0 OR a.reported_output>0 OR a.reported_total>0)) AS usage_available,
+           CASE WHEN b.batch_kind='assignment' AND s.last_run_id=b.run_id THEN s.status
+             WHEN b.batch_kind='equivalence' AND s.equivalence_batch_id=b.batch_id THEN s.equivalence_status END AS outcome
+           FROM topic_maintenance_batches b CROSS JOIN LATERAL jsonb_array_elements(b.sources) item
+           LEFT JOIN topic_maintenance_sources s ON (s.team_id,s.shared_space_id,s.space_generation,s.source_kind,s.source_id)=
+           (b.team_id,b.shared_space_id,b.space_generation,'evidence',item->>'id')
+           WHERE b.batch_id=ANY(?::uuid[]) AND b.batch_kind IN ('assignment','equivalence')`, pq.Array(expiredIDs)).Scan(&sources).Error; err != nil {
+				return err
+			}
 		}
 		// Only community and consolidation batches lease these rows, and their
 		// revisions are keyed by Topic ID; other batches use evidence:<id> keys.
@@ -301,14 +355,69 @@ func (s *Store) expireOverdueMaintenanceBatches(ctx context.Context, now time.Ti
 			AND work.topic_id=leased.topic_id::uuid AND work.lease_batch_id=leased.batch_id`, pq.Array(expiredIDs)).Error; err != nil {
 			return err
 		}
-		return tx.Exec(`WITH leased AS MATERIALIZED (
+		if err := tx.Exec(`WITH leased AS MATERIALIZED (
 				SELECT batch.batch_id,batch.team_id,batch.shared_space_id,batch.space_generation,revision.topic_id
 				FROM topic_maintenance_batches AS batch CROSS JOIN LATERAL jsonb_object_keys(batch.revisions) AS revision(topic_id)
 				WHERE batch.batch_id=ANY(?::uuid[]) AND batch.batch_kind='consolidation')
 			UPDATE topic_embeddings AS embedding SET consolidation_batch_id=NULL,consolidation_lease_until=NULL FROM leased
 			WHERE embedding.team_id=leased.team_id AND embedding.shared_space_id=leased.shared_space_id AND embedding.space_generation=leased.space_generation
-			AND embedding.topic_id=leased.topic_id::uuid AND embedding.consolidation_batch_id=leased.batch_id`, pq.Array(expiredIDs)).Error
+			AND embedding.topic_id=leased.topic_id::uuid AND embedding.consolidation_batch_id=leased.batch_id`, pq.Array(expiredIDs)).Error; err != nil {
+			return err
+		}
+		if err := recordBatchCounts(tx, expiredIDs, sizes); err != nil {
+			return err
+		}
+		return closeExhaustedRuns(tx, expiredIDs)
 	})
+	if err == nil && logger != nil {
+		for _, d := range append(work, sources...) {
+			d.log(context.WithoutCancel(ctx), logger)
+		}
+	}
+	return err
+}
+
+type expiredDisposition struct {
+	TeamID, SpaceID, Stage, RunID, BatchID, ItemID, Revision, PeerID, ContractID string
+	SpaceGeneration, PeerVersion                                                 int64
+	PriorRun, PriorState, PriorReason                                            string
+	NextAt                                                                       *time.Time
+	Attempts                                                                     *int
+	Outcome                                                                      string
+	Admitted, UsageAvailable                                                     bool
+}
+
+func (d expiredDisposition) log(ctx context.Context, logger *slog.Logger) {
+	state, action, dispatch, reason := "pending", "resume_selection", "none", "lease_lost"
+	var nextAt, attempts any
+	if d.Attempts != nil {
+		attempts = *d.Attempts
+	}
+	level := slog.LevelWarn
+	if d.Outcome == "completed" || d.Outcome == "organized" || d.Outcome == "uncategorized" || d.Outcome == "ambiguous" {
+		state, action, reason, level = d.Outcome, "retain_publication", "published", slog.LevelInfo
+		if d.Admitted {
+			dispatch = "attempted"
+		}
+	} else if d.Admitted {
+		dispatch = "uncertain"
+		if (d.Stage == "assignment" || d.Stage == "equivalence") && d.Outcome != "failed" {
+			state, action = "unchanged", "recheck_dependencies"
+		} else {
+			state, action, level = "failed", "inspect_failed_run", slog.LevelError
+		}
+	} else if d.PriorState != "" {
+		state, action, reason = d.PriorState, "restore_hold", d.PriorReason
+		if d.NextAt != nil {
+			nextAt = *d.NextAt
+		}
+	} else if d.Stage == "assignment" || d.Stage == "equivalence" {
+		state = "unchanged"
+	}
+	logger.Log(ctx, level, "topic_maintenance.item_disposition", "team_id", d.TeamID, "space_id", d.SpaceID, "space_generation", d.SpaceGeneration,
+		"stage", d.Stage, "run_id", d.RunID, "batch_id", d.BatchID, "item_id", d.ItemID, "input_revision", d.Revision, "peer_id", d.PeerID, "peer_version", d.PeerVersion, "contract_id", d.ContractID,
+		"previous_state", "active", "prior_run_id", d.PriorRun, "resulting_state", state, "reason", reason, "dispatch", dispatch, "charged", d.Admitted,
+		"logical_attempt", attempts, "next_at", nextAt, "next_action", action, "batch_outcome", "lease_lost", "usage_available", d.UsageAvailable)
 }
 
 func (s *Store) previewMaintenanceTurn(ctx context.Context, windowID string, now time.Time) (*maintenanceTurnPreview, error) {
@@ -376,24 +485,21 @@ func (s *Store) previewMaintenanceTurn(ctx context.Context, windowID string, now
 		 WHERE chosen.team_id=state.team_id AND chosen.shared_space_id=state.shared_space_id AND chosen.space_generation=state.space_generation
 		 AND chosen.source_kind='evidence' AND chosen.source_id=ANY(?::text[]) AND chosen.eligible AND chosen.status='pending')))
 		 AND (?='' OR EXISTS(SELECT 1 FROM topic_maintenance_sources AS retry_source
-		 WHERE retry_source.team_id=state.team_id AND retry_source.shared_space_id=state.shared_space_id AND retry_source.space_generation=state.space_generation AND retry_source.eligible AND
-		 ((retry_source.last_run_id=NULLIF(?,'')::uuid AND retry_source.status='failed') OR
-		  (? AND retry_source.equivalence_last_run_id=NULLIF(?,'')::uuid AND retry_source.equivalence_status='failed'))))
+		 WHERE retry_source.team_id=state.team_id AND retry_source.shared_space_id=state.shared_space_id AND retry_source.space_generation=state.space_generation AND retry_source.eligible AND NOT `+strings.ReplaceAll(sourceBusy, "source.", "retry_source.")+` AND
+		 ((retry_source.last_run_id=NULLIF(?,'')::uuid AND retry_source.status='failed' AND `+strings.ReplaceAll(failedAssignmentCurrent, "topic_maintenance_sources.", "retry_source.")+`) OR
+		  (? AND retry_source.equivalence_last_run_id=NULLIF(?,'')::uuid AND retry_source.equivalence_status='failed'))) OR EXISTS(SELECT 1`+currentWork+`
+ AND (w.team_id,w.shared_space_id,w.space_generation)=(state.team_id,state.shared_space_id,state.space_generation)
+ AND w.state='failed' AND w.run_id=NULLIF(?,'')::uuid AND (w.stage='community' OR (w.stage='topic_embedding' AND ?) OR (w.stage='consolidation' AND ?))))
 		 AND (?<>'' OR state.discovery_kind<1 OR state.next_discovery_at<=clock_timestamp() OR EXISTS(
 		 SELECT 1 FROM topic_maintenance_markers AS marker WHERE marker.team_id=state.team_id AND marker.shared_space_id=state.shared_space_id AND marker.space_generation=state.space_generation)
-		 OR EXISTS(SELECT 1 FROM topic_maintenance_sources AS source WHERE source.team_id=state.team_id AND source.shared_space_id=state.shared_space_id AND source.space_generation=state.space_generation AND source.eligible AND
+		 OR EXISTS(SELECT 1 FROM topic_maintenance_sources AS source WHERE source.team_id=state.team_id AND source.shared_space_id=state.shared_space_id AND source.space_generation=state.space_generation AND source.eligible AND NOT `+sourceBusy+` AND
 		 (source.status='pending' OR (? AND source.equivalence_status='pending')))
-		 OR (? AND EXISTS(SELECT 1 FROM topics AS pending_topic JOIN embedding_contracts AS active_contract
-		 ON active_contract.lifecycle_state='active' AND active_contract.distance_metric='cosine'
-		 JOIN search_index_generations AS active_generation ON active_generation.embedding_contract_id=active_contract.embedding_contract_id
-		 AND active_generation.activation_state='active'
-		 WHERE pending_topic.team_id=state.team_id AND pending_topic.shared_space_id=state.shared_space_id
-		 AND pending_topic.space_generation=state.space_generation AND NOT pending_topic.retired AND NOT EXISTS(
-		 SELECT 1 FROM topic_embeddings AS embedding WHERE
-		 (embedding.team_id,embedding.shared_space_id,embedding.space_generation,embedding.topic_id)=
-		 (pending_topic.team_id,pending_topic.shared_space_id,pending_topic.space_generation,pending_topic.topic_id)
-		 AND embedding.embedding_contract_id=active_contract.embedding_contract_id AND embedding.topic_version=pending_topic.definition_version)))
-		 OR (? AND EXISTS(SELECT 1 FROM topic_embeddings AS embedding JOIN topics AS current
+		 OR (? AND EXISTS(SELECT 1`+topicVectorRows+`
+		 WHERE (t.team_id,t.shared_space_id,t.space_generation)=(state.team_id,state.shared_space_id,state.space_generation)
+		 AND NOT t.retired AND e.topic_id IS NULL AND `+vectorReady+`))
+		 OR (? AND EXISTS(SELECT 1`+currentWork+` AND w.stage='consolidation'
+ AND (w.team_id,w.shared_space_id,w.space_generation)=(state.team_id,state.shared_space_id,state.space_generation) AND (`+workDue+` OR `+repairReady+`)))
+ OR (? AND EXISTS(SELECT 1 FROM topic_embeddings AS embedding JOIN topics AS current
 		 USING(team_id,shared_space_id,space_generation,topic_id) JOIN embedding_contracts AS contract
 		 ON contract.embedding_contract_id=embedding.embedding_contract_id AND contract.lifecycle_state='active'
 		 WHERE embedding.team_id=state.team_id AND embedding.shared_space_id=state.shared_space_id AND embedding.space_generation=state.space_generation
@@ -405,9 +511,9 @@ func (s *Store) previewMaintenanceTurn(ctx context.Context, windowID string, now
 		 AND NOT current.retired AND `+communityEligible+` AND `+communityWorkReady+`))
 		 ORDER BY state.last_turn,state.team_id LIMIT 16`, now, now, limits, window.Policy.TeamConcurrency(""),
 			next.reassessTeamID, next.reassessTeamID, pq.Array(next.reassessEvidenceIDs),
-			next.retryRunID, next.retryRunID, topic.EquivalenceStageEnabled(ctx), next.retryRunID, next.retryRunID,
+			next.retryRunID, next.retryRunID, topic.EquivalenceStageEnabled(ctx), next.retryRunID, next.retryRunID, topic.TopicEmbeddingStageEnabled(ctx), topic.ConsolidationStageEnabled(ctx), next.retryRunID,
 			topic.EquivalenceStageEnabled(ctx),
-			topic.TopicEmbeddingStageEnabled(ctx), topic.ConsolidationStageEnabled(ctx)).Rows()
+			topic.TopicEmbeddingStageEnabled(ctx), topic.ConsolidationStageEnabled(ctx), topic.ConsolidationStageEnabled(ctx)).Rows()
 		if err != nil {
 			return err
 		}
@@ -670,7 +776,31 @@ func expireMaintenanceBatches(tx *gorm.DB, now time.Time) (int64, error) {
 	return count, err
 }
 
+// Lock runs last and count in a fresh statement after concurrent finalizers.
+func closeExhaustedRuns(tx *gorm.DB, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	var runs []string
+	if err := tx.Raw(`SELECT run_id::text FROM topic_maintenance_runs WHERE max_batches>0 AND status IN ('pending','running')
+ AND run_id IN (SELECT batch.run_id FROM topic_maintenance_batches batch WHERE batch.batch_id=ANY(?::uuid[]) AND `+dispatchedLoss+`)
+ ORDER BY run_id FOR NO KEY UPDATE`, pq.Array(ids)).Scan(&runs).Error; err != nil {
+		return err
+	}
+	if len(runs) == 0 {
+		return nil
+	}
+	return tx.Exec(`UPDATE topic_maintenance_runs run SET status='incomplete',failure_code='lease_lost',updated_at=clock_timestamp()
+ WHERE run.run_id=ANY(?::uuid[]) AND run.completed_batches+`+chargedLosses+`>=run.max_batches`, pq.Array(runs)).Error
+}
+
 func expireMaintenanceBatchRecords(tx *gorm.DB, now time.Time) (int64, error) {
-	result := tx.Exec(`UPDATE topic_maintenance_batches SET status='lost',failure_code='lease_lost' WHERE status='running' AND lease_until<=?`, now)
-	return result.RowsAffected, result.Error
+	var ids []string
+	if err := tx.Raw(`UPDATE topic_maintenance_batches SET status='lost',failure_code='lease_lost' WHERE status='running' AND lease_until<=? RETURNING batch_id::text`, now).Scan(&ids).Error; err != nil {
+		return 0, err
+	}
+	if err := expireWork(tx, ids); err != nil {
+		return 0, err
+	}
+	return int64(len(ids)), closeExhaustedRuns(tx, ids)
 }

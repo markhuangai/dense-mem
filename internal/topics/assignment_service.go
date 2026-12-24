@@ -124,11 +124,21 @@ func (s *AssignmentService) prepare(ctx context.Context, scope assignment.Scope,
 				positions = append(positions, item)
 				continue
 			}
+			if window != nil && catalog.Current && !catalog.NeedsRepair && slice.PriorInputHash != "" {
+				item = &workItem{evidenceID: slice.EvidenceID, outcome: assignment.Outcome{Unchanged: true, Text: slice.Text, InputHash: slice.PriorInputHash}}
+				byText[cacheKey] = item
+				positions = append(positions, item)
+				if s.logger != nil {
+					claim, _ := contract.MaintenanceClaimFromContext(ctx)
+					s.logger.Log(ctx, observability.LevelTrace, "topic_assignment.current", "run_id", claim.RunID, "batch_id", claim.ID, "space_id", scope.SpaceID, "space_generation", scope.Generation, "revision", claim.Revisions["evidence:"+slice.EvidenceID], "dependency_hash", slice.PriorInputHash, "dispatch", "none", "team_id", scope.TeamID, "operation_id", scope.OperationID, "evidence_id", slice.EvidenceID, "fingerprint", slice.SourceFingerprint)
+				}
+				continue
+			}
 			candidates := catalog.Topics
 			if len(candidates) > assignment.MaxTopics {
 				return nil, errors.New("assignment candidate bound exceeded")
 			}
-			request := assignmentRequest{RequestID: uuid.NewString(), Text: slice.Text, Topics: candidates}
+			request := assignmentRequest{Subject: slice.EvidenceID, RequestID: uuid.NewString(), Text: slice.Text, Topics: candidates}
 			if request.Topics == nil {
 				request.Topics = []assignment.Topic{}
 			}
@@ -179,6 +189,14 @@ func (s *AssignmentService) prepare(ctx context.Context, scope assignment.Scope,
 		}
 		positions = append(positions, item)
 	}
+	outcomes := func() []assignment.Outcome {
+		out := make([]assignment.Outcome, len(slices))
+		for i, item := range positions {
+			out[i] = item.outcome
+			out[i].Index = slices[i].Index
+		}
+		return out
+	}
 	var decisions []assignmentDecisionOutcome
 	if len(pending) > 0 && s.decisions != nil && decisionSettings.Effective.TopicAssignment {
 		decisions = make([]assignmentDecisionOutcome, 0, len(pending))
@@ -190,7 +208,15 @@ func (s *AssignmentService) prepare(ctx context.Context, scope assignment.Scope,
 			}
 			batch, err := s.assessDecisionBatch(ctx, scope, inputs, *decisionSettings, accounting)
 			if err != nil {
-				return nil, err
+				if window == nil || ctx.Err() != nil {
+					return nil, err
+				}
+				// Reject the entire Decision task. Current local outcomes did not
+				// participate and are fenced again by CommitMaintenanceItemAssignment.
+				for _, item := range pending {
+					item.outcome.Failure = err
+				}
+				return outcomes(), nil
 			}
 			decisions = append(decisions, batch...)
 		}
@@ -202,7 +228,7 @@ func (s *AssignmentService) prepare(ctx context.Context, scope assignment.Scope,
 	assess := func(index int, item *workItem) {
 		exchange := observability.ExchangeScopeFromContext(ctx)
 		exchange.TeamID, exchange.OperationID, exchange.AssessmentID = scope.TeamID, scope.OperationID, item.request.RequestID
-		assessmentCtx := observability.WithExchangeScope(ctx, exchange)
+		assessmentCtx := assessment.WithParticipants(observability.WithExchangeScope(ctx, exchange), "generation", item.evidenceID)
 		var outcome assignment.Outcome
 		var err error
 		var preserved []string
@@ -251,15 +277,11 @@ func (s *AssignmentService) prepare(ctx context.Context, scope assignment.Scope,
 			}
 		}
 	}
-	out := make([]assignment.Outcome, len(slices))
-	for i, item := range positions {
-		out[i] = item.outcome
-		out[i].Index = slices[i].Index
-	}
-	return out, nil
+	return outcomes(), nil
 }
 
 type assignmentRequest struct {
+	Subject   string             `json:"-"`
 	RequestID string             `json:"request_id"`
 	Text      string             `json:"evidence"`
 	Topics    []assignment.Topic `json:"topics"`

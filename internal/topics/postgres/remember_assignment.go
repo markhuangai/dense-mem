@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -15,6 +16,13 @@ import (
 
 func (s *Store) ReadAssignmentCandidates(ctx context.Context, input assignment.Scope, slice assignment.Slice) (assignment.Candidates, error) {
 	var candidates assignment.Candidates
+	if slice.PriorInputHash != "" {
+		var err error
+		ctx, err = assignmentReadScope(ctx, input.SpaceID, input.Generation)
+		if err != nil {
+			return candidates, assignment.ErrStale
+		}
+	}
 	err := s.withScope(ctx, input.TeamID, true, func(tx *gorm.DB, fence scope) error {
 		if fence.SpaceID != input.SpaceID || fence.Generation != input.Generation {
 			return assignment.ErrStale
@@ -25,8 +33,20 @@ func (s *Store) ReadAssignmentCandidates(ctx context.Context, input assignment.S
 			if err != nil {
 				return err
 			}
+			if slice.PriorInputHash != "" && slice.SourceFingerprint != "" && len(changed) == 0 && len(retired) == 0 {
+				candidates.Current, err = s.currentAssignment(tx, fence, slice, false)
+				if err != nil || candidates.Current {
+					return err
+				}
+				// A legacy empty outcome can still be proved by recomputing the original request hash.
+				legacy, err := s.currentAssignment(tx, fence, slice, true)
+				if err != nil {
+					return err
+				}
+				candidates.NeedsRepair = !legacy
+			}
 			forced = changed
-			candidates.NeedsRepair = len(changed) > 0 || len(retired) > 0
+			candidates.NeedsRepair = candidates.NeedsRepair || len(changed) > 0 || len(retired) > 0
 		}
 		views, stats, err := s.assignmentCandidates(tx, fence, slice, forced)
 		if err != nil {
@@ -45,6 +65,87 @@ func (s *Store) ReadAssignmentCandidates(ctx context.Context, input assignment.S
 		return nil
 	})
 	return candidates, err
+}
+
+// Accepted memberships and their dependencies establish freshness independently
+// of shortlist order. A legacy empty outcome has no membership proving its source.
+func (s *Store) currentAssignment(tx *gorm.DB, fence scope, slice assignment.Slice, matchingHash bool) (bool, error) {
+	var ids pq.StringArray
+	var fingerprint, status, hash string
+	row := tx.Raw(`SELECT topic_ids,COALESCE(source_fingerprint,''),status,input_hash FROM topic_assignment_outcomes
+        WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND evidence_id=?::uuid
+        ORDER BY created_at DESC,outcome_id LIMIT 1`, fence.TeamID, fence.SpaceID, fence.Generation, slice.EvidenceID).Row()
+	if err := row.Scan(&ids, &fingerprint, &status, &hash); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if hash != slice.PriorInputHash || fingerprint != "" && fingerprint != slice.SourceFingerprint {
+		return false, nil
+	}
+	memberships, err := assignmentMemberships(tx, fence, slice.EvidenceID)
+	if err != nil {
+		return false, err
+	}
+	active := make([]organization.Record, 0, len(ids))
+	for _, record := range memberships {
+		if !record.Retired {
+			active = append(active, record)
+		}
+	}
+	// Resolve only membership retirements published by an automatic merge.
+	// Both the original outcome and these publications survive team transfer.
+	resolved := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		for hops := 0; memberships[id].Retired; hops++ {
+			old := memberships[id]
+			if hops >= len(memberships) || len(old.Sources) != 1 || old.Sources[0].Fingerprint != slice.SourceFingerprint {
+				return false, nil
+			}
+			// mergeTopicPair publishes the survivor and loser first, in that
+			// order, with every retired membership in the same transaction.
+			var survivor string
+			err := tx.Raw(`SELECT p.result->'records'->0->>'id'
+                FROM topic_record_revisions r JOIN topic_publications p USING(team_id,shared_space_id,space_generation,publication_id)
+                WHERE (r.team_id,r.shared_space_id,r.space_generation,r.record_id,r.version)=(?::uuid,?::uuid,?,?::uuid,?)
+                AND p.origin='automatic' AND p.reason='Consolidate equivalent Topics'
+                AND p.result->'records'->1->>'id'=?`, fence.TeamID, fence.SpaceID, fence.Generation, old.ID, old.Version, id).Row().Scan(&survivor)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			id = survivor
+		}
+		resolved[id] = true
+	}
+	if len(active) != len(resolved) {
+		return false, nil
+	}
+	if len(ids) == 0 {
+		return (fingerprint != "" || matchingHash) && (status == "uncategorized" || status == "ambiguous"), nil
+	}
+	if status != "assigned" {
+		return false, nil
+	}
+	for id := range resolved {
+		record, ok := memberships[id]
+		if !ok || record.Retired || len(record.Sources) != 1 || record.Sources[0].Fingerprint != slice.SourceFingerprint {
+			return false, nil
+		}
+	}
+	views, err := s.organizationViews(tx, fence, active)
+	if err != nil {
+		return false, err
+	}
+	for _, view := range views {
+		if !view.Current {
+			return false, nil
+		}
+	}
+	return len(views) == len(resolved), nil
 }
 
 // A linked definition can fall out of lexical search after a rename. Include its current
@@ -211,6 +312,15 @@ func (s *Store) publishAssignment(tx *gorm.DB, fence scope, operationID string, 
 		id := previous.ID
 		if !found {
 			id = organization.OrganizationRecordID(fence.TeamID, organization.AssignmentKind, organization.SourceKey(handle)+":"+target.ID)
+			// A missing relational membership can still have an accepted
+			// revision. Repair it at the next version, never by replaying v1.
+			if item.ExpectedFingerprint != "" {
+				heads, err := loadHeads(tx, fence, []string{id}, nil)
+				if err != nil {
+					return err
+				}
+				previous = heads[id]
+			}
 		}
 		record := organization.Record{Kind: organization.AssignmentKind, ID: id, Assignment: &organization.Assignment{Source: handle, DefinitionID: target.ID}, Sources: []organization.SourceDependency{dep}, Dependencies: []organization.RevisionRef{target}}
 		changes = append(changes, organization.Change{ExpectedVersion: previous.Version, Record: record})
@@ -278,8 +388,8 @@ func (s *Store) publishAssignment(tx *gorm.DB, fence scope, operationID string, 
 	if len(ids) > 0 {
 		status = "assigned"
 	}
-	return tx.Exec(`INSERT INTO topic_assignment_outcomes(team_id,shared_space_id,space_generation,evidence_id,input_hash,method,status,topic_ids,operation_id)
-		VALUES (?::uuid,?::uuid,?,?::uuid,?,?,?,?::uuid[],?::uuid)`, fence.TeamID, fence.SpaceID, fence.Generation, item.EvidenceID, item.Outcome.InputHash, item.Outcome.Method, status, pq.Array(ids), operationID).Error
+	return tx.Exec(`INSERT INTO topic_assignment_outcomes(team_id,shared_space_id,space_generation,evidence_id,input_hash,method,status,topic_ids,operation_id,source_fingerprint)
+		VALUES (?::uuid,?::uuid,?,?::uuid,?,?,?,?::uuid[],?::uuid,?)`, fence.TeamID, fence.SpaceID, fence.Generation, item.EvidenceID, item.Outcome.InputHash, item.Outcome.Method, status, pq.Array(ids), operationID, fingerprint).Error
 }
 
 func assignmentMemberships(tx *gorm.DB, fence scope, id string) (map[string]organization.Record, error) {

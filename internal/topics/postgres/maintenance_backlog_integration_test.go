@@ -47,6 +47,9 @@ func TestOntologyMaintenanceLargeBacklogAndFairTurns(t *testing.T) {
 	_, err = f.store.ClaimMaintenanceTurn(ctx, window.ID, time.Now().UTC(), time.Minute)
 	require.NoError(t, err)
 	require.NoError(t, f.store.discoverMaintenanceError(ctx, *first, topic.MaintenancePageSize))
+	var checked int
+	require.NoError(t, f.admin.Raw("SELECT count(*) FROM topic_maintenance_sources WHERE team_id=?::uuid", first.TeamID).Row().Scan(&checked))
+	require.LessOrEqual(t, checked, topic.MaintenancePageSize)
 	require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *first))
 	second, err := f.store.ClaimMaintenanceTurn(ctx, window.ID, time.Now().UTC(), time.Hour)
 	require.NoError(t, err)
@@ -165,6 +168,16 @@ func TestOntologyMaintenanceOversizedGroupClosure(t *testing.T) {
 				require.ElementsMatch(t, sources, neighborhoods[0].Sources)
 			} else {
 				require.Empty(t, neighborhoods, "an oversized group cannot be sent to the provider in pieces")
+				seedOrganizationVectors(t, f, sources)
+				sparse := *claim
+				sparse.Kind = "equivalence"
+				sparse.Sources = sources[:1]
+				sparse.Fingerprints = map[string]string{topic.SourceKey(sources[0]): f.source(t, sources[0]).Fingerprint}
+				blocked, err := f.store.ReadEquivalenceNeighborhoods(ctx, sparse)
+				require.NoError(t, err)
+				require.Len(t, blocked, 1)
+				require.ErrorIs(t, blocked[0].Failure, topic.ErrContextBound)
+				require.Empty(t, blocked[0].Sources)
 			}
 			view, err := f.store.GetRecord(ctx, f.team, group.ID, 0)
 			require.NoError(t, err)

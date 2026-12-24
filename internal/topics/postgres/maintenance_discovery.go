@@ -20,6 +20,10 @@ func (s *Store) DiscoverMaintenance(ctx context.Context, turn topic.MaintenanceT
 	if limit < 1 || limit > topic.MaintenancePageSize {
 		return result, topic.ErrInvalid
 	}
+	ctx, err = assignmentReadScope(ctx, turn.SpaceID, turn.Generation)
+	if err != nil {
+		return result, err
+	}
 	stats := newMaintenanceDiscoveryStats()
 	ctx = context.WithValue(ctx, maintenanceDiscoveryStatsKey{}, stats)
 	err = s.withScope(ctx, turn.TeamID, false, func(tx *gorm.DB, fence scope) error {
@@ -101,6 +105,24 @@ func maintenanceSourcePage(tx *gorm.DB, fence scope, kind topic.SourceKind, curs
 	return result, rows.Err()
 }
 
+// RestoreTransferredSeeds records only successful seed fingerprints, never
+// neighbor completion or host scheduling. Empty source fingerprints force
+// ordinary paged discovery to verify the live mapped Evidence before reuse.
+func RestoreTransferredSeeds(tx *gorm.DB, team string) error {
+	return tx.Exec(`INSERT INTO topic_maintenance_sources(team_id,shared_space_id,space_generation,source_kind,source_id,source_version,equivalence_status,equivalence_fingerprint)
+ SELECT DISTINCT ON (o.shared_space_id,o.space_generation,d.item->>'id')
+ o.team_id,o.shared_space_id,o.space_generation,'evidence',d.item->>'id',1,'uninitialized',d.item->>'fingerprint'
+ FROM evidence_equivalence_outcomes o
+ CROSS JOIN LATERAL jsonb_array_elements(o.body->'sources') d(item)
+ WHERE o.team_id=?::uuid AND o.body->'result'->>'current'='true'
+ AND COALESCE(o.body->'result'->>'failure_code','')=''
+ AND o.operation_key ~ '^equivalence:[0-9a-f-]{36}:[0-9a-f-]{36}$'
+ AND split_part(o.operation_key,':',3)=d.item->>'id'
+ AND d.item->>'kind'='evidence' AND d.item->>'version'='1' AND d.item->>'fingerprint'<>''
+ ORDER BY o.shared_space_id,o.space_generation,d.item->>'id',o.created_at DESC,o.operation_key
+ ON CONFLICT DO NOTHING`, team).Error
+}
+
 func knownMaintenanceSources(tx *gorm.DB, fence scope, handles []topic.SourceHandle) (map[string]int64, error) {
 	known := make(map[string]int64, len(handles))
 	if len(handles) == 0 {
@@ -110,17 +132,51 @@ func knownMaintenanceSources(tx *gorm.DB, fence scope, handles []topic.SourceHan
 	for _, handle := range handles {
 		ids = append(ids, handle.ID)
 	}
-	if err := tx.Exec(`UPDATE topic_maintenance_sources SET last_assignment_input_hash='',status='pending',reason='',
+	// A merge can move a membership after the losing Topic's last marker.
+	// A stale failed-run identity belongs to ordinary discovery again.
+	if err := tx.Exec(`UPDATE topic_maintenance_sources SET status='pending',reason='',pending_at=clock_timestamp(),
+        force_reassessment=force_reassessment OR `+assignmentSupportChanged+`,revision=revision+1,updated_at=clock_timestamp()
+        WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind='evidence'
+        AND source_id=ANY(?::text[]) AND eligible AND status='failed' AND NOT `+failedAssignmentCurrent,
+		fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(ids)).Error; err != nil {
+		return nil, err
+	}
+	if err := tx.Exec(`UPDATE topic_maintenance_sources AS src SET last_assignment_input_hash='',status='pending',reason='',
 		pending_at=CASE WHEN status='pending' THEN pending_at ELSE clock_timestamp() END,
 		revision=revision+1,updated_at=clock_timestamp()
 		WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind='evidence'
-		  AND source_id=ANY(?::text[]) AND eligible AND last_assignment_input_hash IS NULL
-		  AND status IN ('organized','pending')`,
+		  AND source_id=ANY(?::text[]) AND eligible
+          AND (status='organized' OR (status='pending' AND last_assignment_input_hash IS NULL))
+          AND (status='pending' OR force_reassessment OR EXISTS (
+ SELECT 1 FROM (SELECT o.topic_ids FROM topic_assignment_outcomes o
+ WHERE (o.team_id,o.shared_space_id,o.space_generation,o.evidence_id)=(src.team_id,src.shared_space_id,src.space_generation,src.source_id::uuid)
+ ORDER BY o.created_at DESC,o.outcome_id LIMIT 1) accepted
+ WHERE (src.last_assignment_input_hash IS NULL OR EXISTS (
+   SELECT FROM unnest(accepted.topic_ids) expected(id)
+   WHERE NOT EXISTS (SELECT FROM topic_memberships m
+    WHERE (m.team_id,m.shared_space_id,m.space_generation,m.evidence_id,m.topic_id)=
+      (src.team_id,src.shared_space_id,src.space_generation,src.source_id::uuid,expected.id) AND NOT m.retired)
+   AND NOT EXISTS (SELECT FROM topics t WHERE (t.team_id,t.shared_space_id,t.space_generation,t.topic_id)=
+      (src.team_id,src.shared_space_id,src.space_generation,expected.id) AND t.retired))
+   OR EXISTS (SELECT FROM topic_record_heads h WHERE
+      (h.team_id,h.shared_space_id,h.space_generation,h.evidence_id)=(src.team_id,src.shared_space_id,src.space_generation,src.source_id::uuid)
+      AND h.kind='assignment' AND NOT h.retired AND NOT EXISTS (SELECT FROM topic_memberships m
+        WHERE (m.team_id,m.shared_space_id,m.space_generation,m.record_id)=(h.team_id,h.shared_space_id,h.space_generation,h.record_id) AND NOT m.retired)))
+ AND ARRAY(SELECT unnest(accepted.topic_ids) ORDER BY 1)<>ARRAY(
+ SELECT m.topic_id FROM topic_memberships m WHERE (m.team_id,m.shared_space_id,m.space_generation,m.evidence_id)=
+ (src.team_id,src.shared_space_id,src.space_generation,src.source_id::uuid) AND NOT m.retired ORDER BY m.topic_id))
+ OR NOT EXISTS (
+           SELECT 1 FROM topic_memberships m WHERE (m.team_id,m.shared_space_id,m.space_generation,m.evidence_id)=
+           (src.team_id,src.shared_space_id,src.space_generation,src.source_id::uuid) AND NOT m.retired)
+           OR EXISTS (SELECT 1 FROM topic_memberships m JOIN topics t USING(team_id,shared_space_id,space_generation,topic_id)
+           WHERE (m.team_id,m.shared_space_id,m.space_generation,m.evidence_id)=
+           (src.team_id,src.shared_space_id,src.space_generation,src.source_id::uuid) AND NOT m.retired AND
+           (m.source_fingerprint<>src.fingerprint OR t.retired OR m.topic_version<t.material_definition_version)))`,
 		fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(ids)).Error; err != nil {
 		return nil, err
 	}
 	rows, err := tx.Raw(`SELECT source_id,source_version FROM topic_maintenance_sources
-		WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind='evidence' AND source_id=ANY(?::text[])`,
+		WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind='evidence' AND fingerprint<>'' AND source_id=ANY(?::text[])`,
 		fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(ids)).Rows()
 	if err != nil {
 		return nil, err
@@ -144,7 +200,38 @@ func refreshDiscoveredSource(tx *gorm.DB, fence scope, handle topic.SourceHandle
 	return refreshMaintenanceSource(tx, fence, handle, false)
 }
 
+const assignmentSupport = `topic_assignment_support(topic_maintenance_sources.team_id,topic_maintenance_sources.shared_space_id,topic_maintenance_sources.space_generation,topic_maintenance_sources.source_id::uuid)`
+
+// Legacy rows have only the support recorded on the linked definitions.
+// Keep the need for a fresh assessment even when a failed attempt snapshots
+// the latest support for change detection.
+const assignmentSupportChanged = `COALESCE(topic_maintenance_sources.assignment_support,
+ topic_assignment_support(topic_maintenance_sources.team_id,topic_maintenance_sources.shared_space_id,topic_maintenance_sources.space_generation,topic_maintenance_sources.source_id::uuid,false))<>` + assignmentSupport
+
+// A marker is a hint. Compare the linked inputs before reopening a failure.
+const assignmentDependencies = `(SELECT COALESCE(jsonb_object_agg(m.topic_id::text,jsonb_build_array(t.material_definition_version,t.retired,m.source_fingerprint,m.topic_version)),'{}'::jsonb)
+ FROM topic_memberships m JOIN topics t USING(team_id,shared_space_id,space_generation,topic_id)
+ WHERE NOT m.retired AND (m.team_id,m.shared_space_id,m.space_generation,m.evidence_id)=
+ (topic_maintenance_sources.team_id,topic_maintenance_sources.shared_space_id,topic_maintenance_sources.space_generation,topic_maintenance_sources.source_id::uuid))`
+
+// A delayed failure belongs only to the linked definitions and support
+// visible at claim time. Later edits may still be waiting for discovery.
+const assignmentInputs = `jsonb_build_array(` + assignmentDependencies + `,` + assignmentSupport + `)`
+
+// Discovery can still be paging through a definition marker. A changed
+// member belongs to ordinary repair, even while its queue row says failed.
+const failedAssignmentCurrent = `(topic_maintenance_sources.failure_dependencies IS NULL OR
+ jsonb_build_array(topic_maintenance_sources.failure_dependencies,topic_maintenance_sources.assignment_support)=` + assignmentInputs + `)`
+
+var currentSourceFailure = strings.ReplaceAll(failedAssignmentCurrent, "topic_maintenance_sources.", "source.")
+
 func refreshMaintenanceSource(tx *gorm.DB, fence scope, handle topic.SourceHandle, force bool) error {
+	return refreshSourceSnapshot(tx, fence, handle, force, false)
+}
+
+// A delayed definition marker is only a hint. Unlike explicit revalidation,
+// it cannot supersede a live assignment that already saw the same inputs.
+func refreshSourceSnapshot(tx *gorm.DB, fence scope, handle topic.SourceHandle, force, definitionMarker bool) error {
 	snapshot, err := readSource(tx, fence, handle)
 	if err != nil && !errors.Is(err, topic.ErrSourceStale) {
 		return err
@@ -179,23 +266,34 @@ func refreshMaintenanceSource(tx *gorm.DB, fence scope, handle topic.SourceHandl
 	if len(text) > 8192 {
 		text = text[:8192]
 	}
+	// A first fingerprint establishes a baseline, not a change to a historical
+	// failure. Only an uninitialized import may carry a completed seed hint.
 	// A pending revision may already be inside a live provider call with an older Topic shortlist.
 	write := tx.Exec(`INSERT INTO topic_maintenance_sources(team_id,shared_space_id,space_generation,source_kind,source_id,source_version,fingerprint,meaning_key,search_tsv,vocabulary_words,eligible,status,reason,equivalence_status,equivalence_fingerprint)
 	 VALUES(?::uuid,?::uuid,?,?,?,?,?,?,to_tsvector('simple',?),?::text[],?,?,?,?,?)
 	 ON CONFLICT(team_id,shared_space_id,space_generation,source_kind,source_id) DO UPDATE SET
 	 source_version=EXCLUDED.source_version,fingerprint=EXCLUDED.fingerprint,meaning_key=EXCLUDED.meaning_key,search_tsv=EXCLUDED.search_tsv,vocabulary_words=EXCLUDED.vocabulary_words,eligible=EXCLUDED.eligible,
-	 equivalence_status=CASE WHEN topic_maintenance_sources.fingerprint<>EXCLUDED.fingerprint THEN EXCLUDED.equivalence_status ELSE topic_maintenance_sources.equivalence_status END,
+     equivalence_status=CASE WHEN topic_maintenance_sources.fingerprint='' AND EXCLUDED.eligible AND topic_maintenance_sources.equivalence_status='failed' THEN 'failed'
+      WHEN topic_maintenance_sources.fingerprint='' AND EXCLUDED.eligible AND NOT topic_maintenance_sources.eligible AND topic_maintenance_sources.equivalence_status='uninitialized'
+      AND topic_maintenance_sources.equivalence_fingerprint=EXCLUDED.fingerprint THEN 'completed'
+      WHEN topic_maintenance_sources.fingerprint<>EXCLUDED.fingerprint THEN EXCLUDED.equivalence_status ELSE topic_maintenance_sources.equivalence_status END,
 	 equivalence_fingerprint=CASE WHEN topic_maintenance_sources.fingerprint<>EXCLUDED.fingerprint THEN EXCLUDED.equivalence_fingerprint ELSE topic_maintenance_sources.equivalence_fingerprint END,
-	 equivalence_last_run_id=CASE WHEN topic_maintenance_sources.fingerprint<>EXCLUDED.fingerprint THEN NULL ELSE topic_maintenance_sources.equivalence_last_run_id END,
-	 revision=topic_maintenance_sources.revision+1,status=EXCLUDED.status,reason=EXCLUDED.reason,
+	 equivalence_last_run_id=CASE WHEN topic_maintenance_sources.fingerprint='' AND EXCLUDED.eligible AND topic_maintenance_sources.equivalence_status='failed' THEN topic_maintenance_sources.equivalence_last_run_id
+      WHEN topic_maintenance_sources.fingerprint<>EXCLUDED.fingerprint THEN NULL ELSE topic_maintenance_sources.equivalence_last_run_id END,
+	 force_reassessment=topic_maintenance_sources.force_reassessment OR `+assignmentSupportChanged+`,
+ revision=topic_maintenance_sources.revision+1,
+     status=CASE WHEN topic_maintenance_sources.fingerprint='' AND EXCLUDED.eligible AND topic_maintenance_sources.status='failed' THEN 'failed' ELSE EXCLUDED.status END,
+     reason=CASE WHEN topic_maintenance_sources.fingerprint='' AND EXCLUDED.eligible AND topic_maintenance_sources.status='failed' THEN topic_maintenance_sources.reason ELSE EXCLUDED.reason END,
 	 pending_at=CASE WHEN topic_maintenance_sources.status='pending' THEN topic_maintenance_sources.pending_at ELSE clock_timestamp() END,
-	 updated_at=clock_timestamp() WHERE topic_maintenance_sources.fingerprint<>EXCLUDED.fingerprint OR (? AND (
+	 updated_at=clock_timestamp() WHERE topic_maintenance_sources.fingerprint<>EXCLUDED.fingerprint OR (? AND
+     (topic_maintenance_sources.status<>'failed' OR topic_maintenance_sources.failure_dependencies<>`+assignmentDependencies+` OR topic_maintenance_sources.assignment_support<>`+assignmentSupport+`) AND (
 	 topic_maintenance_sources.status<>'pending' OR EXISTS (
 	   SELECT 1 FROM topic_maintenance_batches AS batch
 	   WHERE (batch.team_id,batch.shared_space_id,batch.space_generation)=(EXCLUDED.team_id,EXCLUDED.shared_space_id,EXCLUDED.space_generation)
 	     AND batch.status='running' AND batch.lease_until>clock_timestamp()
 	     AND batch.revisions->>(EXCLUDED.source_kind || ':' || EXCLUDED.source_id)=topic_maintenance_sources.revision::text
-	 )))`, fence.TeamID, fence.SpaceID, fence.Generation, handle.Kind, handle.ID, handle.Version, fingerprint, snapshot.MeaningKey, string(text), pq.Array(vocabularyWords), snapshot.Eligible, status, reason, equivalenceStatus, fingerprint, force)
+         AND (NOT ? OR (batch.batch_kind='assignment' AND batch.assignment_inputs->topic_maintenance_sources.source_id IS DISTINCT FROM `+assignmentInputs+`))
+	 )))`, fence.TeamID, fence.SpaceID, fence.Generation, handle.Kind, handle.ID, handle.Version, fingerprint, snapshot.MeaningKey, string(text), pq.Array(vocabularyWords), snapshot.Eligible, status, reason, equivalenceStatus, fingerprint, force, definitionMarker)
 	if write.Error == nil && write.RowsAffected > 0 && status == "pending" {
 		observeMaintenanceSource(tx.Statement.Context, fence, handle, "source_requeued", nil)
 	}
@@ -210,7 +308,7 @@ func latestMaintenanceHandle(tx *gorm.DB, fence scope, handle topic.SourceHandle
 }
 
 func refreshMaintenanceInvalidation(tx *gorm.DB, fence scope, handle topic.SourceHandle, definition bool) error {
-	if err := refreshMaintenanceSource(tx, fence, handle, definition); err != nil {
+	if err := refreshSourceSnapshot(tx, fence, handle, definition, definition); err != nil {
 		return err
 	}
 	if !definition {

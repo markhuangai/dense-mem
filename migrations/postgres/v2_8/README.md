@@ -11,3 +11,14 @@ Earlier binaries lack the dependent erasure and transfer inventories. After
 population use a forward repair or the verified backup and recovery procedure.
 Respect holds and erase all supporting copies. Restoring the database cannot
 reverse provider disclosures or charges.
+
+## Incremental Topic work
+
+Keep writers offline through the schema change and the placement hold
+backfill. Check the verified backup before starting. Interrupted pages
+resume from committed work. The migration retains unresolved placement
+failures for the current material definition and associates a run only
+when the scoped batch matches. Unknown counts and missing run links stay
+unknown. A vector gap alone cannot identify a historical provider failure.
+No provider is needed for the upgrade. Restore the backup before reopening
+writes or repair forward afterwards.

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -422,5 +423,70 @@ func TestTopicMaintenanceEventsReachConsoleAndSink(t *testing.T) {
 	for _, line := range bytes.Split(bytes.TrimSpace(console.Bytes()), []byte("\n")) {
 		var fields map[string]any
 		require.NoError(t, json.Unmarshal(line, &fields), "console output must be JSON")
+	}
+}
+
+func TestMaintenanceStorageTimeoutDoesNotReplayProviderWork(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	timeout := context.DeadlineExceeded
+	// A provider timeout permits a retry. The same cause after dispatch
+	// cannot establish whether accounting or publication committed.
+	due := workFailure(timeout).Next("topic_embedding", 1, now)
+	require.NotNil(t, due)
+	require.Equal(t, now.Add(time.Minute), *due)
+	for _, tc := range []struct {
+		stage        error
+		reason, hint string
+	}{
+		{contract.ErrAccounting, "accounting_unavailable", "recorded usage"},
+		{errPublicationUnconfirmed, "publication_unconfirmed", "current output"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			err := maintenanceStorageError(tc.stage, timeout)
+			require.ErrorIs(t, err, timeout)
+			require.ErrorIs(t, err, tc.stage)
+			failure := workFailure(err)
+			require.Equal(t, tc.reason, failure.Reason)
+			require.Contains(t, workRemedy(failure.Reason), tc.hint)
+			for _, stage := range []string{"topic_embedding", "consolidation", "community"} {
+				require.Nil(t, failure.Next(stage, 1, now), stage)
+			}
+		})
+	}
+}
+
+func TestMaintenancePermanentExchangeBlocksTaskRetry(t *testing.T) {
+	transient := &modelprovider.ProviderError{StatusCode: http.StatusServiceUnavailable}
+	denied := &modelprovider.ProviderError{StatusCode: http.StatusUnauthorized, FailureClass: modelprovider.ProviderFailureClassHTTPClient}
+	require.True(t, workFailure(transient).Transient)
+	for _, failures := range [][]error{{transient, denied}, {denied, transient}} {
+		task := &modelprovider.DecisionExchangeFailures{Primary: failures[0], Failures: failures}
+		failure := workFailure(task)
+		require.Equal(t, "provider_authentication_failed", failure.Reason)
+		require.Nil(t, failure.Next("consolidation", 1, time.Now()))
+		require.Contains(t, workRemedy(failure.Reason), "credentials")
+	}
+}
+
+func TestMaintenanceWorkRemediesDistinguishRecoveryPaths(t *testing.T) {
+	for _, tc := range []struct{ reason, guidance string }{
+		{"ambiguous_assignment", "not a failed run"},
+		{"pending_assignment", "maintenance slot"},
+		{"pending_equivalence", "current Evidence vector"},
+		{"evidence_embedding_unavailable", "indexing"},
+		{"missing_vector", "provider contact is unknown"},
+		{"embedding_input_rejected", "batch size limits"},
+		{"embedding_batch_blocked", "embedding succeeded"},
+		{"embedding_connection_failed", "TLS certificate"},
+		{"pending_seed", "Completed pairs are reused"},
+		{"membership_repair", "repair its failed run first"},
+		{"pending_publication", "without another model call"},
+		{"pending_placement", "hierarchy checks"},
+		{"community_hierarchy_conflict", "cycles and hierarchy depth"},
+		{"in_progress", "Wait for the current batch"},
+		{"stale_input", "newer published result"},
+		{"history_unavailable", "protected logs"},
+	} {
+		require.Contains(t, workRemedy(tc.reason), tc.guidance, tc.reason)
 	}
 }

@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
+
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,14 +27,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type dispositionLogSink struct {
+	mu      sync.Mutex
+	records []observability.LogRecord
+}
+
+func (s *dispositionLogSink) WriteLog(_ context.Context, r observability.LogRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records = append(s.records, r)
+	return nil
+}
 func TestOntologyMaintenanceAttemptDiagnosticsOperatorLogIsBounded(t *testing.T) {
 	for _, invalid := range []bool{false, true} {
 		t.Run(fmt.Sprint(invalid), func(t *testing.T) {
 			f := newOrganizationFixture(t)
-			f.organizationEvidence(t, 0, "Atlas uses PostgreSQL. raw-source-canary", nil)
+			source := f.organizationEvidence(t, 0, "Atlas uses PostgreSQL. raw-source-canary", nil)
 			settings := maintenanceSettings(t, f)
 			var output bytes.Buffer
-			logger := slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: observability.LevelTrace}))
+			root := observability.NewConsoleWithProtector(observability.LevelTrace, observability.NewCredentialProtector("synthetic-provider-key"), &output)
+			sink := &dispositionLogSink{}
+			require.NoError(t, root.AttachSink(sink))
+			logger := root.Slog()
 			transport, _ := assignmentTestTransport(t, func(_ assignmentTestRequest, response *assignmentTestAnswer) {
 				if invalid {
 					response.Matches = []map[string]string{{"id": "synthetic-provider-key", "quote": "raw-source-canary"}}
@@ -62,18 +76,24 @@ func TestOntologyMaintenanceAttemptDiagnosticsOperatorLogIsBounded(t *testing.T)
 			require.NotEmpty(t, output.String())
 			require.NotContains(t, output.String(), "raw-source-canary")
 			require.NotContains(t, output.String(), "synthetic-provider-key")
-			var attempts, validations []map[string]any
-			var finalized, diagnosis map[string]any
+			var admissions, attempts, validations []map[string]any
+			var finalized, diagnosis, disposition map[string]any
 			for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
 				var fields map[string]any
 				require.NoError(t, json.Unmarshal(line, &fields))
 				switch fields["msg"] {
+				case "topic maintenance assessment attempt":
+					if fields["outcome"] == "admitted" {
+						admissions = append(admissions, fields)
+					}
 				case "structured_ai.attempt.completed":
 					attempts = append(attempts, fields)
 				case "structured_ai.repair.requested", "structured_ai.validation.exhausted":
 					validations = append(validations, fields)
 				case "topic_maintenance.batch_finalized":
 					finalized = fields
+				case "topic_maintenance.item_disposition":
+					disposition = fields
 				case "topic_assignment.generation_failed":
 					diagnosis = fields
 				}
@@ -83,6 +103,17 @@ func TestOntologyMaintenanceAttemptDiagnosticsOperatorLogIsBounded(t *testing.T)
 				attemptCount = 3
 			}
 			require.NotEmpty(t, finalized)
+			require.Len(t, admissions, attemptCount)
+			for i, row := range admissions {
+				require.Equal(t, "assignment", row["stage"])
+				require.Equal(t, finalized["batch_id"], row["batch_id"])
+				require.Equal(t, finalized["run_id"], row["run_id"])
+				require.Equal(t, f.space, row["space_id"])
+				require.Contains(t, row["participants"], source.ID)
+				require.NotEmpty(t, row["call_kind"])
+				require.Equal(t, attempts[i]["assessment_id"], row["assessment_id"])
+				require.EqualValues(t, i+1, row["attempt"])
+			}
 			require.Len(t, attempts, attemptCount)
 			for _, fields := range attempts {
 				require.Equal(t, false, fields["usage_available"])
@@ -99,6 +130,26 @@ func TestOntologyMaintenanceAttemptDiagnosticsOperatorLogIsBounded(t *testing.T)
 			require.EqualValues(t, attemptCount, status.Usage.Attempts)
 			require.Zero(t, status.Usage.UnreconciledAttempts)
 			if invalid {
+				require.Equal(t, source.ID, disposition["item_id"])
+				require.Equal(t, finalized["batch_id"], disposition["batch_id"])
+				require.Equal(t, "pending", disposition["previous_state"])
+				require.Equal(t, "failed", disposition["resulting_state"])
+				require.Equal(t, "attempted", disposition["dispatch"])
+				require.Equal(t, "inspect_failed_run", disposition["next_action"])
+				require.EqualValues(t, 3, disposition["internal_calls"])
+				require.Equal(t, false, disposition["usage_available"])
+				require.NotEmpty(t, disposition["reason"])
+				require.Contains(t, disposition, "duration_ms")
+				sink.mu.Lock()
+				records := append([]observability.LogRecord(nil), sink.records...)
+				sink.mu.Unlock()
+				data, err := json.Marshal(records)
+				require.NoError(t, err)
+				require.NotContains(t, string(data), "synthetic-provider-key")
+				require.NotContains(t, string(data), "raw-source-canary")
+				require.Contains(t, string(data), "topic_maintenance.item_disposition")
+				require.Contains(t, string(data), "inspect_failed_run")
+				require.Contains(t, string(data), source.ID)
 				require.Len(t, validations, 3)
 				for _, fields := range validations {
 					require.Equal(t, "topic_assignment", fields["validation_stage"])

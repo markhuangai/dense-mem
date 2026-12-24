@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -46,9 +47,10 @@ func (s *Store) AdmitMaintenanceAttempt(ctx context.Context, claim topic.Mainten
 			return err
 		}
 		var reservedInput, reservedOutput int
-		err = tx.Raw(`SELECT estimated_input_tokens,max_output_tokens FROM topic_maintenance_attempts WHERE batch_id=?::uuid AND assessment_id=?::uuid AND attempt=?`, claim.ID, assessmentID, number).Row().Scan(&reservedInput, &reservedOutput)
+		var canceled bool
+		err = tx.Raw(`SELECT estimated_input_tokens,max_output_tokens,canceled_before_dispatch FROM topic_maintenance_attempts WHERE batch_id=?::uuid AND assessment_id=?::uuid AND attempt=?`, claim.ID, assessmentID, number).Row().Scan(&reservedInput, &reservedOutput, &canceled)
 		if err == nil {
-			if reservedInput != input || reservedOutput != output {
+			if canceled || reservedInput != input || reservedOutput != output {
 				return topic.ErrConflict
 			}
 			return nil
@@ -60,13 +62,32 @@ func (s *Store) AdmitMaintenanceAttempt(ctx context.Context, claim topic.Mainten
 			claim.DecisionMaxInputTokens == 0 && int64(input)+int64(output) > window.Policy.ContextWindowTokens {
 			return topic.ErrConfiguration
 		}
+		if claim.Kind == "assignment" && claim.RetryRunID != "" {
+			for _, source := range claim.Sources {
+				if len(claim.Participants) > 0 && !slices.Contains(claim.Participants, source.ID) {
+					continue
+				}
+				if err := checkAssignmentRetry(tx, claim, source); err != nil {
+					return err
+				}
+			}
+		}
+		// The window records the frozen maintenance policy and settings.
+		var identity any
+		if claim.RequestIdentity != nil {
+			encoded, err := json.Marshal(claim.RequestIdentity)
+			if err != nil {
+				return err
+			}
+			identity = string(encoded)
+		}
 		renewedUntil := now.Add(claim.AttemptLease)
 		if err := tx.Exec(`WITH recorded AS (
-			INSERT INTO topic_maintenance_attempts(batch_id,assessment_id,attempt,window_id,reserved_input,reserved_output,estimated_input_tokens,max_output_tokens,admitted_at)
-			VALUES(?::uuid,?::uuid,?,?::uuid,0,0,?,?,?) RETURNING batch_id
+			INSERT INTO topic_maintenance_attempts(batch_id,assessment_id,attempt,window_id,reserved_input,reserved_output,estimated_input_tokens,max_output_tokens,admitted_at,participants,call_kind,request_identity)
+			VALUES(?::uuid,?::uuid,?,?::uuid,0,0,?,?,?,?::text[],?,?::jsonb) RETURNING batch_id
 		)
 		UPDATE topic_maintenance_batches SET lease_until=? WHERE ? AND lease_until<? AND batch_id IN(SELECT batch_id FROM recorded)`,
-			claim.ID, assessmentID, number, claim.WindowID, input, output, now, renewedUntil, claim.AttemptLease > 0, renewedUntil).Error; err != nil {
+			claim.ID, assessmentID, number, claim.WindowID, input, output, now, pq.Array(claim.Participants), claim.CallKind, identity, renewedUntil, claim.AttemptLease > 0, renewedUntil).Error; err != nil {
 			return err
 		}
 		// Leased rows are addressed by primary key through the claim's Topic
@@ -87,16 +108,49 @@ func (s *Store) AdmitMaintenanceAttempt(ctx context.Context, claim topic.Mainten
 				AND embedding.consolidation_lease_until IS DISTINCT FROM batch.lease_until`,
 				claim.ID, pq.Array(claimTopicIDs(claim))).Error
 		}
+		if renewalErr == nil && len(claim.Subjects) > 0 {
+			renewalErr = tx.Exec(`UPDATE topic_maintenance_work SET dispatch='attempted',attempts=attempts+1 WHERE batch_id=?::uuid AND state='active' AND dispatch='none'
+ AND concat_ws(':',topic_id,peer_id)=ANY(?::text[])`, claim.ID, pq.Array(claim.Participants)).Error
+		}
 		insertReadyToCommit = renewalErr == nil
 		return renewalErr
 	})
 	if err == nil || !insertReadyToCommit {
 		return err
 	}
-	if recoveryErr := s.closeUnacknowledgedMaintenanceAdmission(ctx, claim, assessmentID, number, now); recoveryErr != nil {
+	recoverAdmission := s.closeUnacknowledgedMaintenanceAdmission
+	if len(claim.Subjects) > 0 || len(claim.Participants) > 0 {
+		recoverAdmission = s.CancelMaintenanceAdmission
+	}
+	if recoveryErr := recoverAdmission(ctx, claim, assessmentID, number, now); recoveryErr != nil {
 		return errors.Join(err, fmt.Errorf("%w: close unacknowledged admission: %w", topic.ErrAccounting, recoveryErr))
 	}
 	return err
+}
+
+// CancelMaintenanceAdmission releases only a reservation that the caller
+// knows did not reach HTTP. An expired batch keeps its conservative charge.
+func (s *Store) CancelMaintenanceAdmission(ctx context.Context, claim topic.MaintenanceClaim, assessmentID string, number int, admittedAt time.Time) error {
+	recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	return s.withMaintenanceSystem(recoveryCtx, func(tx *gorm.DB) error {
+		var status string
+		if err := tx.Raw(`SELECT status FROM topic_maintenance_batches WHERE batch_id=?::uuid AND window_id=?::uuid FOR UPDATE`, claim.ID, claim.WindowID).Row().Scan(&status); err != nil {
+			return err
+		}
+		if status != "running" {
+			return topic.ErrLeaseLost
+		}
+		closed := tx.Exec(`UPDATE topic_maintenance_attempts SET reconciled_at=clock_timestamp(),canceled_before_dispatch=true WHERE batch_id=?::uuid AND window_id=?::uuid AND assessment_id=?::uuid
+        AND attempt=? AND admitted_at=? AND reconciled_at IS NULL`, claim.ID, claim.WindowID, assessmentID, number, admittedAt)
+		if closed.Error != nil || closed.RowsAffected == 0 || len(claim.Subjects) == 0 {
+			return closed.Error
+		}
+		return tx.Exec(`UPDATE topic_maintenance_work w SET dispatch='none',attempts=attempts-1
+        WHERE batch_id=?::uuid AND state='active' AND dispatch='attempted' AND concat_ws(':',topic_id,peer_id)=ANY(?::text[])
+        AND NOT EXISTS(SELECT FROM topic_maintenance_attempts a WHERE NOT a.canceled_before_dispatch AND a.batch_id=w.batch_id
+          AND (a.participants IS NULL OR concat_ws(':',w.topic_id,w.peer_id)=ANY(a.participants)))`, claim.ID, pq.Array(claim.Participants)).Error
+	})
 }
 
 func (s *Store) closeUnacknowledgedMaintenanceAdmission(ctx context.Context, claim topic.MaintenanceClaim, assessmentID string, number int, admittedAt time.Time) error {
@@ -107,7 +161,7 @@ func (s *Store) closeUnacknowledgedMaintenanceAdmission(ctx context.Context, cla
 		if err := tx.Exec(`SELECT 1 FROM topic_maintenance_batches WHERE batch_id=?::uuid AND window_id=?::uuid FOR UPDATE`, claim.ID, claim.WindowID).Error; err != nil {
 			return err
 		}
-		return tx.Exec(`UPDATE topic_maintenance_attempts SET reconciled_at=clock_timestamp()
+		return tx.Exec(`UPDATE topic_maintenance_attempts SET reconciled_at=clock_timestamp(),canceled_before_dispatch=true
 			WHERE batch_id=?::uuid AND window_id=?::uuid AND assessment_id=?::uuid AND attempt=? AND admitted_at=? AND reconciled_at IS NULL`,
 			claim.ID, claim.WindowID, assessmentID, number, admittedAt).Error
 	})

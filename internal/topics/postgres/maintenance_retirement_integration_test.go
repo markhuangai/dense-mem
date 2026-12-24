@@ -33,6 +33,25 @@ type legacyMaintenance struct {
 	endsAt, pendingAt                     time.Time
 }
 
+// Compare every historical field and require the new columns to have
+// their migration defaults on imported maintenance history.
+func historicalMaintenanceRow(prefix, name string) string {
+	if prefix != "ontology_maintenance_" {
+		return "to_jsonb(row_value)"
+	}
+	switch name {
+	case "attempts":
+		return `(to_jsonb(row_value) || '{"participants":null,"call_kind":null,"request_identity":null,"canceled_before_dispatch":false}'::jsonb)`
+	case "state":
+		return `(to_jsonb(row_value) || '{"placement_checkpoint":null}'::jsonb)`
+	case "batches":
+		return `(to_jsonb(row_value) || '{"limit_failure":null,"equivalence_fingerprints":null,"assignment_inputs":null,
+ "vector_exchanges":[],"logical_count":null,"skipped_count":null,"held_count":null,"failed_count":null,
+ "vector_calls":0,"vector_reports":0,"vector_input":0}'::jsonb)`
+	}
+	return "to_jsonb(row_value)"
+}
+
 func TestOntologyEvidenceOnlyResetRebuildsExistingEvidence(t *testing.T) {
 	f := newHistoricalOntologyFixture(t)
 	other := maintenanceOtherTeam(t, f)
@@ -112,14 +131,14 @@ func TestOntologyEvidenceOnlyResetRebuildsExistingEvidence(t *testing.T) {
 		result := map[string]string{}
 		for _, name := range []string{"state", "windows", "runs", "attempts"} {
 			var body string
-			require.NoError(t, f.admin.Raw(`SELECT COALESCE(jsonb_agg(to_jsonb(row_value) ORDER BY to_jsonb(row_value)::text)::text,'[]') FROM `+prefix+name+` row_value`).Row().Scan(&body))
+			require.NoError(t, f.admin.Raw(`SELECT COALESCE(jsonb_agg(item ORDER BY item::text)::text,'[]') FROM (SELECT `+historicalMaintenanceRow(prefix, name)+` AS item FROM `+prefix+name+` row_value) snapshot`).Row().Scan(&body))
 			result[name] = body
 		}
 		var settings string
 		require.NoError(t, f.admin.Raw(`SELECT COALESCE(jsonb_object_agg(replace(key,'TOPIC_MAINTENANCE_','ONTOLOGY_MAINTENANCE_'),value)::text,'{}') FROM app_config WHERE key LIKE 'ONTOLOGY_MAINTENANCE_%' OR key LIKE 'TOPIC_MAINTENANCE_%'`).Row().Scan(&settings))
 		result["settings"] = settings
 		var batches string
-		require.NoError(t, f.admin.Raw(`SELECT jsonb_agg(to_jsonb(row_value)-ARRAY['sources','revisions','status','failure_code','completed_at','community_topic_id','batch_kind'] ORDER BY batch_id)::text FROM `+prefix+`batches row_value`).Row().Scan(&batches))
+		require.NoError(t, f.admin.Raw(`SELECT jsonb_agg(`+historicalMaintenanceRow(prefix, "batches")+`-ARRAY['sources','revisions','status','failure_code','completed_at','community_topic_id','batch_kind'] ORDER BY batch_id)::text FROM `+prefix+`batches row_value`).Row().Scan(&batches))
 		result["batch_identity"] = batches
 		return result
 	}
@@ -262,7 +281,7 @@ func maintenanceHistoryWithPrefix(t *testing.T, x legacyMaintenance, prefix stri
 	result := map[string]string{}
 	for name, query := range map[string]string{
 		"window":  `SELECT to_jsonb(row)::text FROM ` + prefix + `windows AS row WHERE window_id=?::uuid`,
-		"attempt": `SELECT jsonb_agg(to_jsonb(row)-'estimated_input_tokens'-'max_output_tokens' ORDER BY attempt)::text FROM ` + prefix + `attempts AS row WHERE batch_id=?::uuid`,
+		"attempt": `SELECT jsonb_agg(` + historicalMaintenanceRow(prefix, "attempts") + `-'estimated_input_tokens'-'max_output_tokens' ORDER BY attempt)::text FROM ` + prefix + `attempts AS row_value WHERE batch_id=?::uuid`,
 		"grant":   `SELECT to_jsonb(row)::text FROM ` + prefix + `runs AS row WHERE run_id=?::uuid`,
 	} {
 		id := x.window

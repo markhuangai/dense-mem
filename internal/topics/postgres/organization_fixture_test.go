@@ -65,6 +65,11 @@ func (f *ontologyFixture) organizationEvidence(t *testing.T, owner int, text str
 
 func seedOrganizationVectors(t *testing.T, f *ontologyFixture, handles []topic.SourceHandle) {
 	t.Helper()
+	seedOrganizationVectorsWithOverrides(t, f, handles, nil)
+}
+
+func seedOrganizationVectorsWithOverrides(t *testing.T, f *ontologyFixture, handles []topic.SourceHandle, vectors map[string][]float32) {
+	t.Helper()
 	ctx := context.Background()
 	_, err := searchpostgres.NewStore(f.admin, f.rls).EnsureActiveSearchContract(ctx, searchmaintenance.EnsureActiveSearchContractInput{Model: "fixture-embedding", Dimensions: 3})
 	require.NoError(t, err)
@@ -80,12 +85,16 @@ func seedOrganizationVectors(t *testing.T, f *ontologyFixture, handles []topic.S
 		require.NoError(t, err)
 		require.Len(t, loaded, 1)
 		item := loaded[0]
+		vector := vectors[source.ID]
+		if vector == nil {
+			vector = []float32{1, 0, 0}
+		}
 		err = f.knowledge.CompleteSearchDocumentsWithEmbeddings(ctx, knowledge.CompleteSearchDocumentsWithEmbeddingsInput{TeamID: f.team,
 			OwnerProfileID: source.OwnerID, Documents: []knowledge.SearchDocumentEmbedding{{SearchDocumentID: item.SearchDocumentID,
 				DocumentHash: item.DocumentHash, SourceVersion: item.SourceVersion, DocumentVersion: item.DocumentVersion,
 				ProjectionFormat: item.ProjectionFormat, ProjectionGenerationID: item.ProjectionGenerationID,
 				EmbeddingContractID: item.EmbeddingContractID, EmbeddingDimensions: item.EmbeddingDimensions,
-				Embedding: []float32{1, 0, 0}, SpaceID: item.SpaceID, SpaceGeneration: item.SpaceGeneration}}})
+				Embedding: vector, SpaceID: item.SpaceID, SpaceGeneration: item.SpaceGeneration}}})
 		require.NoError(t, err)
 	}
 }

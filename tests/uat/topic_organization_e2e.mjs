@@ -79,12 +79,17 @@ try {
   assert.equal(status.usage.unreconciled_attempts, 0);
   assert.equal(status.active_work, 0);
   assert.equal(status.coverage_complete, true, `Topic assignment, Community placement, and equivalence must converge: ${JSON.stringify({ counts: status.counts, communities: status.communities, equivalence: status.equivalence })}`);
+  const idle = (await control("/topic-maintenance/runs", {operation_key:randomUUID(),max_batches:1})).data;
+  await pollFinalization(async () => (await control("/topic-maintenance/runs?limit=10")).data.runs.some(run => run.id === idle.id && run.status === "completed"), "empty maintenance run");
+  const settled = (await control("/topic-maintenance/status")).data;
+  assert.equal(settled.usage.attempts, status.usage.attempts, "settled work must not dispatch");
+  assert.deepEqual((await control("/topic-maintenance/work?state=failed")).data.items, []);
   const currentReceipts = JSON.parse(postgresQuery(`SELECT COALESCE(jsonb_agg(row_to_json(retained)),'[]') FROM (
-    SELECT DISTINCT ON(evidence_id) evidence_id, status, method, input_hash FROM topic_assignment_outcomes
+    SELECT DISTINCT ON(evidence_id) evidence_id, status, method, input_hash, source_fingerprint FROM topic_assignment_outcomes
     WHERE team_id=${sqlLiteral(teamID)}::uuid AND evidence_id=ANY(ARRAY[${sourceIDs.map(sqlLiteral).join(",")}]::uuid[])
     ORDER BY evidence_id,created_at DESC,outcome_id DESC) AS retained`));
   assert.equal(currentReceipts.length, sourceIDs.length);
-  assert(currentReceipts.every((row) => row.status === "assigned" && row.input_hash && row.method));
+  assert(currentReceipts.every((row) => row.status === "assigned" && row.input_hash && row.method && row.source_fingerprint));
   await pollFinalization(() => Number(postgresQuery(`SELECT count(DISTINCT placed.topic_id) FROM community_placement_outcomes AS placed JOIN topic_record_heads AS head
     ON head.team_id=placed.team_id AND head.shared_space_id=placed.shared_space_id AND head.space_generation=placed.space_generation
       AND head.record_id=placed.topic_id AND head.version=placed.topic_version
@@ -310,8 +315,17 @@ function verifyTopicProcessLogs(records, stale, recovery) {
 
   const degraded = records.find((row) => row.msg === "topic_assignment.candidates_retrieved" && row.unembedded_topic_count > 0 && row.fts_count > 0);
   assert(degraded?.level === "WARN" && degraded.operation_id && degraded.merged_count > 0, "stdout must explain indexed-text fallback for an unembedded Topic");
-  const failedItems = records.filter((row) => row.run_id === recovery.failedRun && row.batch_id === recovery.failedBatch);
-  const commitRejection = failedItems.find((row) => row.msg === "topic_maintenance.item_commit_rejected" && row.evidence_id === recovery.evidenceID);
+  // Derive the item, batch, provider contact and remedy from protected
+  // process events before comparing with the independent recovery receipt.
+  const commitRejection = records.find((row) => row.msg === "topic_maintenance.item_commit_rejected"
+    && String(row.error).includes("fixture finalization rejection"));
+  assert(commitRejection?.batch_id && commitRejection.run_id && commitRejection.evidence_id);
+  const failedItems = records.filter((row) => row.run_id === commitRejection.run_id && row.batch_id === commitRejection.batch_id);
+  const disposition = failedItems.find((row) => row.msg === "topic_maintenance.item_disposition" && row.item_id === commitRejection.evidence_id);
+  assert(disposition?.resulting_state === "failed" && disposition.dispatch === "attempted" && disposition.next_action === "inspect_failed_run");
+  assert.equal(commitRejection.evidence_id, recovery.evidenceID);
+  assert.equal(commitRejection.run_id, recovery.failedRun);
+  assert.equal(commitRejection.batch_id, recovery.failedBatch);
   const failedBatch = failedItems.find((row) => row.msg === "topic_maintenance.batch_finalized");
   assert(commitRejection?.reason && String(commitRejection.error).includes("fixture finalization rejection"), "stdout must identify the rejected Evidence and cause");
   assert(failedBatch?.committed_count > 0 && failedBatch.failed_count > 0 && failedBatch.run_retryable === true, "stdout must explain partial progress and retryability");
@@ -498,12 +512,16 @@ async function finalizationRecovery(key) {
     // The batch metric is recorded after the finalization log line, so poll for it.
     await pollFinalization(async () => await topicBatchMetric("assignment", "failed") >= failedBefore + 1, "failed assignment batch metric");
     assert.equal(assigned(), 0, "failed finalization must roll back its assignment outcome");
+    const unresolved = (await control(`/topic-maintenance/work?stage=assignment&run=${failedEvent.run_id}`)).data;
+    assert.ok(unresolved.items.some((item) => item.id === id && item.remedy && !item.next_at));
     assert.equal(memberships(), 0, "failed finalization must roll back direct membership");
     postgresQuery("DROP TRIGGER topic_e2e_finalization_failure ON topic_maintenance_sources");
     const okBefore = await topicBatchMetric("assignment", "ok");
     const retry = (await control(`/topic-maintenance/runs/${failedEvent.run_id}/retry`, { operation_key: randomUUID(), max_batches: 100 })).data;
     await pollFinalization(() => logs().some((row) => row.msg === "topic_maintenance.batch_finalized" && row.run_id === retry.id && row.committed_count > 0 && row.failed_count === 0), "successful retry diagnostics");
     await pollFinalization(() => assigned() > 0, "retried assignment publication");
+    const afterRetry = (await control(`/topic-maintenance/work?stage=assignment&run=${failedEvent.run_id}`)).data;
+    assert.ok(!afterRetry.items.some((item) => item.id === id));
     await pollFinalization(async () => await topicBatchMetric("assignment", "ok") >= okBefore + 1, "successful assignment batch metric");
     assert.equal(assigned(), 1, "one successful publication must survive retry");
     assert.equal(memberships(), 1);

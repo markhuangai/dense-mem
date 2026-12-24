@@ -51,8 +51,9 @@ func maintenanceCommandTx(ctx context.Context, tx *gorm.DB, input domain.TopicMa
 			if err != nil {
 				return err
 			}
-			retryable, err := maintenanceRetryableRuns(tx, []string{result.ID})
-			result.Retryable = retryable[result.ID]
+			retryable, err := maintenanceRetryScopes(tx, []string{result.ID})
+			result.RetryScope = retryable[result.ID]
+			result.Retryable = len(result.RetryScope) > 0
 			if err != nil {
 				return err
 			}
@@ -94,11 +95,11 @@ func maintenanceCommandTx(ctx context.Context, tx *gorm.DB, input domain.TopicMa
 				if !exists {
 					return topic.ErrNotFound
 				}
-				retryable, err := maintenanceRetryableRuns(tx, []string{input.RetryRunID})
+				retryable, err := maintenanceRetryScopes(tx, []string{input.RetryRunID})
 				if err != nil {
 					return err
 				}
-				if !retryable[input.RetryRunID] {
+				if len(retryable[input.RetryRunID]) == 0 {
 					return topic.ErrInvalid
 				}
 			}
@@ -167,7 +168,7 @@ func queueUncategorizedReassessment(ctx context.Context, tx *gorm.DB, input doma
 		}
 		updated := tx.Exec(`UPDATE topic_maintenance_sources SET status='pending',reason='operator_reassessment',
 			force_reassessment=true,revision=revision+1,pending_at=clock_timestamp(),last_run_id=?::uuid,updated_at=clock_timestamp()
-			WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind='evidence' AND source_id=? AND eligible`,
+			WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind='evidence' AND source_id=? AND eligible AND status<>'failed'`,
 			runID, fence.TeamID, fence.SpaceID, fence.Generation, id)
 		if updated.Error != nil {
 			return updated.Error
@@ -214,6 +215,9 @@ func maintenanceRunHasUnresolvedSources(tx *gorm.DB, runID, retryRunID string, a
 	 ((source.equivalence_status='failed' OR (NOT ? AND source.equivalence_status='pending'))
 	  AND (? OR source.equivalence_last_run_id IN (?::uuid,NULLIF(?,'')::uuid)))))`,
 		allSources, allSources, runID, retryRunID, allSources, allSources, runID, retryRunID).Row().Scan(&unresolved)
+	if err == nil && !unresolved {
+		err = tx.Raw(`SELECT EXISTS(SELECT 1`+currentWork+` AND w.state IN ('failed','waiting') AND (? OR w.run_id IN (?::uuid,NULLIF(?,'')::uuid)))`, allSources, runID, retryRunID).Row().Scan(&unresolved)
+	}
 	return unresolved, err
 }
 
@@ -229,21 +233,29 @@ func writeMaintenanceRunOutcome(tx *gorm.DB, runID string, unresolved bool, requ
 	return tx.Exec(`UPDATE topic_maintenance_runs SET status=?,failure_code=?,updated_at=clock_timestamp() WHERE run_id=?::uuid`, status, reason, runID).Error
 }
 
-func maintenanceRetryableRuns(tx *gorm.DB, runIDs []string) (map[string]bool, error) {
-	result := make(map[string]bool)
+func maintenanceRetryScopes(tx *gorm.DB, runIDs []string) (map[string]map[string]int, error) {
+	result := make(map[string]map[string]int)
 	if len(runIDs) == 0 {
 		return result, nil
 	}
-	var matches []string
-	if err := tx.Raw(`SELECT DISTINCT run_id FROM (
-	 SELECT source.last_run_id::text AS run_id`+maintenanceActiveSourceJoin+` WHERE source.eligible AND source.status='failed' AND source.last_run_id=ANY(?::uuid[])
+	var matches []struct {
+		RunID string
+		Stage string
+		Total int
+	}
+	if err := tx.Raw(`SELECT run_id,stage,count(*) AS total FROM (
+	 SELECT source.last_run_id::text AS run_id,'assignment' AS stage`+maintenanceActiveSourceJoin+` WHERE source.eligible AND source.status='failed' AND NOT `+sourceBusy+` AND source.last_run_id=ANY(?::uuid[]) AND `+currentSourceFailure+`
 	 UNION ALL
-	 SELECT source.equivalence_last_run_id::text AS run_id`+maintenanceActiveSourceJoin+` WHERE source.eligible AND source.equivalence_status='failed' AND source.equivalence_last_run_id=ANY(?::uuid[])
-	) AS retryable`, pq.Array(runIDs), pq.Array(runIDs)).Scan(&matches).Error; err != nil {
+	 SELECT source.equivalence_last_run_id::text AS run_id,'equivalence'`+maintenanceActiveSourceJoin+` WHERE source.eligible AND source.equivalence_status='failed' AND NOT `+sourceBusy+` AND source.equivalence_last_run_id=ANY(?::uuid[])
+	UNION ALL SELECT w.run_id::text AS run_id,w.stage`+currentWork+` AND w.state='failed' AND w.run_id=ANY(?::uuid[])
+ ) AS retryable GROUP BY run_id,stage`, pq.Array(runIDs), pq.Array(runIDs), pq.Array(runIDs)).Scan(&matches).Error; err != nil {
 		return nil, err
 	}
-	for _, id := range matches {
-		result[id] = true
+	for _, m := range matches {
+		if result[m.RunID] == nil {
+			result[m.RunID] = make(map[string]int)
+		}
+		result[m.RunID][m.Stage] = m.Total
 	}
 	return result, nil
 }
@@ -251,9 +263,9 @@ func maintenanceRetryableRuns(tx *gorm.DB, runIDs []string) (map[string]bool, er
 func (s *Store) MaintenanceRunRetryable(ctx context.Context, runID string) (bool, error) {
 	var retryable bool
 	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
-		values, err := maintenanceRetryableRuns(tx, []string{runID})
+		values, err := maintenanceRetryScopes(tx, []string{runID})
 		if err == nil {
-			retryable = values[runID]
+			retryable = len(values[runID]) > 0
 		}
 		return err
 	})
@@ -270,7 +282,7 @@ func (s *Store) RecordMaintenanceFailure(ctx context.Context, runID, code string
 }
 
 func recordMaintenanceFailureTx(tx *gorm.DB, runID, code string, now time.Time) error {
-	return tx.Exec(`UPDATE topic_maintenance_runs SET status='incomplete',failure_code=?,updated_at=? WHERE run_id=?::uuid`, code, now, runID).Error
+	return tx.Exec(`UPDATE topic_maintenance_runs SET status='incomplete',failure_code=?,updated_at=? WHERE run_id=?::uuid AND status IN ('running','pending','incomplete')`, code, now, runID).Error
 }
 
 func (s *Store) MaintenanceStatus(ctx context.Context, now time.Time) (topic.MaintenanceStatus, error) {
@@ -304,24 +316,27 @@ func (s *Store) MaintenanceStatus(ctx context.Context, now time.Time) (topic.Mai
 		}
 		if err := tx.Raw(`WITH active_topics AS (
 			SELECT current.team_id,current.shared_space_id,current.space_generation,current.topic_id,
-				current.definition_version,current.placement,current.manager_authored
+				current.definition_version,current.material_definition_version,current.placement,current.manager_authored
 			FROM topics AS current JOIN teams AS team ON team.id=current.team_id AND team.status='active' AND team.deleted_at IS NULL
 			JOIN memory_spaces AS space ON space.team_id=current.team_id AND space.id=current.shared_space_id
 				AND space.generation=current.space_generation AND space.lifecycle_state='active' AND space.kind='team_shared'
 			WHERE NOT current.retired
 		), evaluated AS (
 			SELECT current.placement,latest.status AS latest_status,
-				CASE WHEN current.placement='declared' OR latest.status='failed' THEN `+communityEligible+` ELSE false END AS eligible
+				CASE WHEN latest.status IS NOT NULL THEN `+communityEligible+` ELSE false END AS eligible
 			FROM active_topics AS current `+latestCommunityOutcome+`
 		)
 		SELECT count(*) FILTER (WHERE placement='placed'),
 			count(*) FILTER (WHERE placement='standalone'),
-			count(*) FILTER (WHERE placement='declared' AND latest_status IS DISTINCT FROM 'failed' AND eligible),
+			count(*) FILTER (WHERE latest_status='pending' AND eligible),
 			count(*) FILTER (WHERE latest_status='failed' AND eligible)
 		FROM evaluated`).Row().Scan(&result.Communities.Placed, &result.Communities.Standalone, &result.Communities.Pending, &result.Communities.Failed); err != nil {
 			return err
 		}
-		result.CoverageComplete = result.DiscoveryComplete && result.Counts.Pending == 0 && result.Counts.Failed == 0 && result.Counts.Ambiguous == 0 && result.Communities.Pending == 0 && result.Communities.Failed == 0 && result.Equivalence.Pending == 0 && result.Equivalence.Failed == 0
+		if err := readWorkCounts(tx, "", &result.Work); err != nil {
+			return err
+		}
+		result.CoverageComplete = result.Work.Complete() && result.DiscoveryComplete && result.Counts.Pending == 0 && result.Counts.Failed == 0 && result.Counts.Ambiguous == 0 && result.Communities.Pending == 0 && result.Communities.Failed == 0 && result.Equivalence.Pending == 0 && result.Equivalence.Failed == 0
 		result.Window, err = currentMaintenanceWindow(tx, now)
 		if err != nil {
 			return err
@@ -340,6 +355,11 @@ func (s *Store) MaintenanceStatus(ctx context.Context, now time.Time) (topic.Mai
 		}
 		if result.Window != nil {
 			result.Window.Usage = windowUsage
+			stages, err := stageUsage(tx, []string{windowID}, true)
+			if err != nil {
+				return err
+			}
+			result.Window.Stages = stages[windowID]
 		}
 		result.CoverageComplete = result.CoverageComplete && result.ActiveWork == 0 && result.Usage.UnreconciledAttempts == 0
 
@@ -348,15 +368,23 @@ func (s *Store) MaintenanceStatus(ctx context.Context, now time.Time) (topic.Mai
 			return err
 		}
 		if err == nil {
-			retryable, err := maintenanceRetryableRuns(tx, []string{run.ID})
+			retryable, err := maintenanceRetryScopes(tx, []string{run.ID})
 			if err != nil {
 				return err
 			}
-			run.Retryable = retryable[run.ID]
+			run.RetryScope = retryable[run.ID]
+			run.Retryable = len(run.RetryScope) > 0
 			result.LatestRun = &run
 		}
 		return nil
 	})
+	if err == nil && result.Enabled && !result.Paused && result.Window != nil && now.Before(result.Window.EndsAt) {
+		preview, previewErr := s.previewMaintenanceTurn(ctx, result.Window.ID, now)
+		if previewErr != nil && !errors.Is(previewErr, topic.ErrMaintenancePaused) && !errors.Is(previewErr, topic.ErrMaintenanceDisabled) && !errors.Is(previewErr, topic.ErrWindowClosed) {
+			return result, previewErr
+		}
+		result.Runnable = preview != nil && len(preview.candidates) > 0
+	}
 	return result, err
 }
 
@@ -388,7 +416,7 @@ func maintenanceUsageSummary(tx *gorm.DB, windowID string, overall, historical *
 		COALESCE(sum(reported_input) FILTER(WHERE `+winPred+`),0),
 		COALESCE(sum(reported_output) FILTER(WHERE `+winPred+`),0),
 		COALESCE(sum(reported_total) FILTER(WHERE `+winPred+`),0)
-		FROM topic_maintenance_attempts`,
+		FROM topic_maintenance_attempts WHERE NOT canceled_before_dispatch`,
 		windowID, windowID, windowID, windowID, windowID, windowID, windowID, windowID,
 		windowID, windowID, windowID, windowID, windowID, windowID).Row().Scan(
 		&overall.Attempts, &overall.UnreconciledAttempts, &overall.UnavailableUsageAttempts, &overall.PartialUsageAttempts,
@@ -398,7 +426,37 @@ func maintenanceUsageSummary(tx *gorm.DB, windowID string, overall, historical *
 		&windowUsage.Attempts, &windowUsage.UnreconciledAttempts, &windowUsage.UnavailableUsageAttempts, &windowUsage.PartialUsageAttempts,
 		&windowUsage.ReportedInputTokens, &windowUsage.ReportedOutputTokens, &windowUsage.ReportedTotalTokens,
 	)
-	return windowUsage, err
+	if err != nil {
+		return windowUsage, err
+	}
+	// Vector calls are recorded once on the batch, independently of its item count.
+	rows, err := tx.Raw(`SELECT COALESCE(window_id=NULLIF(?,'')::uuid,false),sum(vector_calls),sum(vector_input),
+ sum(vector_calls-vector_reports) FILTER(WHERE status='running'),sum(vector_calls-vector_reports) FILTER(WHERE status<>'running')
+ FROM topic_maintenance_batches WHERE vector_calls>0 GROUP BY 1`, windowID).Rows()
+	if err != nil {
+		return windowUsage, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var current bool
+		var calls, input int64
+		var active, missing sql.NullInt64
+		if err := rows.Scan(&current, &calls, &input, &active, &missing); err != nil {
+			return windowUsage, err
+		}
+		add := func(u *topic.MaintenanceUsage) {
+			u.Attempts += calls
+			u.ReportedInputTokens += input
+			u.ReportedTotalTokens += input
+			u.UnreconciledAttempts += active.Int64
+			u.UnavailableUsageAttempts += missing.Int64
+		}
+		add(overall)
+		if current {
+			add(&windowUsage)
+		}
+	}
+	return windowUsage, rows.Err()
 }
 
 func (s *Store) ListMaintenanceRuns(ctx context.Context, cursor string, limit int) (topic.MaintenanceRunPage, error) {
@@ -445,12 +503,18 @@ func (s *Store) ListMaintenanceRuns(ctx context.Context, cursor string, limit in
 		for i, run := range page.Runs {
 			ids[i] = run.ID
 		}
-		retryable, err := maintenanceRetryableRuns(tx, ids)
+		retryable, err := maintenanceRetryScopes(tx, ids)
+		if err != nil {
+			return err
+		}
+		usage, err := stageUsage(tx, ids, false)
 		if err != nil {
 			return err
 		}
 		for i := range page.Runs {
-			page.Runs[i].Retryable = retryable[page.Runs[i].ID]
+			page.Runs[i].Stages = usage[page.Runs[i].ID]
+			page.Runs[i].RetryScope = retryable[page.Runs[i].ID]
+			page.Runs[i].Retryable = len(page.Runs[i].RetryScope) > 0
 		}
 		return nil
 	})

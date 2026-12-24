@@ -714,6 +714,13 @@ const { unreconciled_attempts, unavailable_usage_attempts } = data.usage;
 if (unreconciled_attempts !== 0 || unavailable_usage_attempts !== 3) {
   throw new Error('Topic usage did not retain the three interrupted attempts as unavailable');
 }
+const failures = await fetch('http://server:8090/control/api/topic-maintenance/work?stage=assignment&state=failed', {
+  headers: { Authorization: `Bearer ${process.env.DENSE_MEM_CI_CONTROL_TOKEN}` }, signal: AbortSignal.timeout(5000),
+});
+const {data: page} = await failures.json();
+if (!failures.ok || page.items.length !== 1 || !page.items[0].run_id || page.items[0].next_at || page.items[0].attempts !== undefined || !page.items[0].remedy) {
+  throw new Error('Expected one linked historical assignment failure without automatic retries');
+}
 process.stdout.write(JSON.stringify({ scenario: 'ontology_upgrade', unreconciled_attempts, unavailable_usage_attempts }) + '\n');
 NODE
 
@@ -762,5 +769,10 @@ SQL
     EXISTS(SELECT 1 FROM data_migration_runs WHERE migration_version=20261125010001 AND phase='complete'),'|',
     NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname IN ('offline_upgrade_fence','feature_storage_write_gate')))")"
   [[ "$state" == "210|true|true" || "$state" == "210|t|t" ]] || fail "relational cutover receipt is incomplete"
+  reset_identity_cleanup_database
+  seed_ontology_upgrade_database "$source_dir" "$project" holds || fail "interrupted placement fixture failed"
+  start_ontology_upgrade_helpers "$source_dir" "$project"
+  ci_compose --profile verifier up -d --wait --wait-timeout 300 >/dev/null || fail "placement recovery failed"
+  verify_postgres_runtime_migration_state
   printf '%s\n' '{"scenario":"ontology_upgrade","v2_8_1":true,"v2_9_0_dirty":true,"pre_cutover_restore_read":true,"relational_copy_resumed":true,"history_preserved":true}' >&2
 }

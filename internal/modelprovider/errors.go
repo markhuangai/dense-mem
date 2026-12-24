@@ -26,6 +26,10 @@ func TransientNetworkFailure(err error) string {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return ""
 	}
+	var provider *ProviderError
+	if errors.As(err, &provider) && IsTransientNetworkFailure(provider.NetworkFailure) {
+		return provider.NetworkFailure
+	}
 	var dns *net.DNSError
 	var timeout net.Error
 	switch {
@@ -78,7 +82,7 @@ func CreditBalanceExhausted(status int, body []byte) bool {
 			Code string `json:"code"`
 		} `json:"error"`
 	}
-	return json.Unmarshal(body, &response) == nil && response.Error.Code == "credit_balance_exhausted"
+	return json.Unmarshal(body, &response) == nil && (response.Error.Code == "credit_balance_exhausted" || response.Error.Code == "insufficient_quota")
 }
 
 // ErrVerifierTimeout is returned when a verifier request times out.
@@ -112,11 +116,14 @@ func (e *TimeoutError) Is(target error) bool {
 
 // ProviderError wraps ErrVerifierProvider with additional context.
 type ProviderError struct {
-	Provider     string
-	Message      string
-	Cause        error
-	FailureClass string
-	StatusCode   int
+	ContextRejected bool
+	Provider        string
+	Message         string
+	Cause           error
+	FailureClass    string
+	StatusCode      int
+	NetworkFailure  string
+	RetryAfter      time.Duration
 }
 
 // Error implements the error interface.
@@ -249,7 +256,18 @@ func ProviderFailureDetails(err error) ProviderFailureMetadata {
 		return ProviderFailureMetadata{
 			Class:      class,
 			StatusCode: provider.StatusCode,
+			RetryAfter: min(max(provider.RetryAfter, 0), providerFailureMaxRetryAfter),
 		}
 	}
 	return ProviderFailureMetadata{Class: ProviderFailureClassProviderUnavailable}
+}
+
+// DecisionInputLimit identifies the rejected exchange in an atomic task.
+type DecisionInputLimit struct {
+	References                           []string
+	Exchange, Estimated, Reported, Limit int
+}
+
+func (e *DecisionInputLimit) Error() string {
+	return fmt.Sprintf("reported_context_limit: exchange %d HTTP 200, estimated %d, reported %d, limit %d. Complete task rejected, sibling exchanges may be within limit", e.Exchange, e.Estimated, e.Reported, e.Limit)
 }

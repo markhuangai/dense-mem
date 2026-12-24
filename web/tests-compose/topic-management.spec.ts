@@ -91,6 +91,12 @@ test("manager saves, replays and clears a Topic parent", async ({ page, request 
   const manager = await createCredential(request, team, "manager");
   const definition = (key: string): TopicDefinition => ({ key, label: key, description: "Organizational topic" });
   await saveEdits(request, manager, "Define parent Topics", ["parent", "alternate"].map((key) => definitionEdit(definition(key))));
+  const coverage = await request.get(topicsURL + "/status", { headers: authorization(manager) });
+  expect(coverage.status()).toBe(200);
+  const summary = (await coverage.json()).data;
+  expect(summary.work).toBeDefined();
+  expect(summary.work).not.toHaveProperty("delayed");
+  expect(summary.work).not.toHaveProperty("run_id");
   const records = await readTopics(request, manager);
   const parent = records.find((record) => record.definition?.key === "parent")!;
   const alternate = records.find((record) => record.definition?.key === "alternate")!;

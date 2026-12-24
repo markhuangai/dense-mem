@@ -31,6 +31,11 @@ func (s *Store) CommitMaintenanceAssignments(ctx context.Context, claim topic.Ma
 			return err
 		}
 		input := assignment.Scope{TeamID: fence.TeamID, SpaceID: fence.SpaceID, Generation: fence.Generation, OperationID: claim.ID}
+		for _, source := range claim.Sources {
+			if err := checkAssignmentRetry(tx, claim, source); err != nil {
+				return err
+			}
+		}
 		changed := make([]assignment.Publication, 0, len(publications))
 		byEvidence := make(map[string]assignment.Outcome, len(publications))
 		for _, publication := range publications {
@@ -58,7 +63,7 @@ func (s *Store) CommitMaintenanceAssignments(ctx context.Context, claim topic.Ma
 			} else if status != "assigned" {
 				return errors.New("topic assignment did not reach a valid outcome")
 			}
-			update := tx.Exec(`UPDATE topic_maintenance_sources SET last_assignment_input_hash=? WHERE team_id=?::uuid AND shared_space_id=?::uuid
+			update := tx.Exec(`UPDATE topic_maintenance_sources SET assignment_support=`+assignmentSupport+`,last_assignment_input_hash=? WHERE team_id=?::uuid AND shared_space_id=?::uuid
 				AND space_generation=? AND source_kind=? AND source_id=? AND revision=?`, inputHash, fence.TeamID, fence.SpaceID,
 				fence.Generation, source.Kind, source.ID, claim.Revisions[topic.SourceKey(source)])
 			if update.Error != nil {
@@ -74,6 +79,35 @@ func (s *Store) CommitMaintenanceAssignments(ctx context.Context, claim topic.Ma
 		return completeMaintenanceBatch(tx, claim, result, "", time.Now(), &phase)
 	})
 	return outcomes, err
+}
+
+func checkAssignmentRetry(tx *gorm.DB, claim topic.MaintenanceClaim, source topic.SourceHandle) error {
+	// Discovery can refresh a supporting source before its dependent marker
+	// reaches this item. Never record that new support for an older assessment.
+	var live string
+	if claim.RetryRunID != "" {
+		snapshot, err := readSource(tx, scope{TeamID: claim.TeamID, SpaceID: claim.SpaceID, Generation: claim.Generation}, source)
+		if err != nil {
+			return err
+		}
+		live, err = topic.SourceFingerprint(snapshot)
+		if err != nil {
+			return err
+		}
+	}
+	var current bool
+	err := tx.Raw(`SELECT EXISTS(SELECT FROM topic_maintenance_sources JOIN topic_maintenance_batches b ON b.batch_id=?::uuid
+ WHERE topic_maintenance_sources.team_id=?::uuid AND topic_maintenance_sources.shared_space_id=?::uuid AND topic_maintenance_sources.space_generation=?
+ AND source_kind='evidence' AND source_id=? AND eligible AND revision=? AND b.assignment_inputs->source_id=`+assignmentInputs+`
+ AND (?='' OR (topic_maintenance_sources.status='failed' AND `+failedAssignmentCurrent+` AND last_run_id=NULLIF(?,'')::uuid AND fingerprint=?)))`,
+		claim.ID, claim.TeamID, claim.SpaceID, claim.Generation, source.ID, claim.Revisions[topic.SourceKey(source)], claim.RetryRunID, claim.RetryRunID, live).Row().Scan(&current)
+	if err != nil {
+		return err
+	}
+	if !current {
+		return topic.ErrSourceStale
+	}
+	return nil
 }
 
 func (s *Store) CommitMaintenanceItemAssignment(ctx context.Context, claim topic.MaintenanceClaim, publication assignment.Publication) (topic.OrganizationOutcome, error) {
@@ -93,6 +127,9 @@ func (s *Store) CommitMaintenanceItemAssignment(ctx context.Context, claim topic
 		if err := lockMaintenanceProgressTeam(tx, fence); err != nil {
 			return err
 		}
+		if err := checkAssignmentRetry(tx, claim, source); err != nil {
+			return err
+		}
 		snapshot, err := readSource(tx, fence, source)
 		if err != nil {
 			return err
@@ -104,7 +141,22 @@ func (s *Store) CommitMaintenanceItemAssignment(ctx context.Context, claim topic
 		if fingerprint != publication.ExpectedFingerprint {
 			return topic.ErrSourceStale
 		}
-		if !publication.Outcome.Unchanged {
+		if publication.Outcome.Unchanged {
+			current, err := s.currentAssignment(tx, fence, assignment.Slice{EvidenceID: source.ID, SourceFingerprint: fingerprint, PriorInputHash: publication.Outcome.InputHash}, true)
+			if err != nil {
+				return err
+			}
+			if !current {
+				return topic.ErrSourceStale
+			}
+			changed, retired, err := touchedAssignmentTopics(tx, fence, source.ID, fingerprint)
+			if err != nil {
+				return err
+			}
+			if len(changed)+len(retired) > 0 {
+				return topic.ErrSourceStale
+			}
+		} else {
 			input := assignment.Scope{TeamID: fence.TeamID, SpaceID: fence.SpaceID, Generation: fence.Generation, OperationID: claim.ID}
 			if err := s.PublishAssignmentsTx(ctx, tx, input, []assignment.Publication{publication}); err != nil {
 				return err
@@ -122,7 +174,7 @@ func (s *Store) CommitMaintenanceItemAssignment(ctx context.Context, claim topic
 		} else if status != "assigned" {
 			return errors.New("topic assignment did not reach a valid outcome")
 		}
-		updated := tx.Exec(`UPDATE topic_maintenance_sources SET status=?,reason=?,last_assignment_input_hash=?,last_run_id=?::uuid,force_reassessment=false,updated_at=clock_timestamp()
+		updated := tx.Exec(`UPDATE topic_maintenance_sources SET assignment_support=`+assignmentSupport+`,status=?,reason=?,last_assignment_input_hash=?,last_run_id=?::uuid,force_reassessment=false,updated_at=clock_timestamp()
 			WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind=? AND source_id=?
 			AND revision=? AND status IN ('pending','failed')`, outcome.Status, outcome.Reason, inputHash, claim.RunID,
 			fence.TeamID, fence.SpaceID, fence.Generation, source.Kind, source.ID, claim.Revisions[topic.SourceKey(source)])

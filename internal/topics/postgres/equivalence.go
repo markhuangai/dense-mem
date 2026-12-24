@@ -36,7 +36,7 @@ func (s *Store) ClaimMaintenanceEquivalence(ctx context.Context, turn topic.Main
 		for key := range busy {
 			keys = append(keys, key)
 		}
-		rows, err := tx.Raw(`SELECT source_kind,source_id,source_version,fingerprint FROM topic_maintenance_sources AS source
+		rows, err := tx.Raw(`SELECT source_kind,source_id,source_version,fingerprint,revision FROM topic_maintenance_sources AS source
 			WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND eligible
 			AND NOT (source_kind || ':' || source_id=ANY(?::text[])) AND
 			((?<>'' AND equivalence_status='failed' AND equivalence_last_run_id=NULLIF(?,'')::uuid) OR
@@ -49,11 +49,13 @@ func (s *Store) ClaimMaintenanceEquivalence(ctx context.Context, turn topic.Main
 		for rows.Next() {
 			var source topic.SourceHandle
 			var fingerprint string
-			if err := rows.Scan(&source.Kind, &source.ID, &source.Version, &fingerprint); err != nil {
+			var revision int64
+			if err := rows.Scan(&source.Kind, &source.ID, &source.Version, &fingerprint, &revision); err != nil {
 				return err
 			}
 			claim.Sources = append(claim.Sources, source)
 			claim.Fingerprints[topic.SourceKey(source)] = fingerprint
+			claim.Revisions[topic.SourceKey(source)] = revision
 		}
 		return rows.Err()
 	})

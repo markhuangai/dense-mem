@@ -7,6 +7,7 @@ import (
 
 	audit "github.com/markhuangai/dense-mem/internal/audit/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	semantic "github.com/markhuangai/dense-mem/internal/semanticwrite/contract"
 )
 
@@ -26,6 +27,7 @@ var (
 )
 
 type MaintenanceWindow struct {
+	Stages   []StageUsage                  `json:"stages,omitempty"`
 	ID       string                        `json:"id"`
 	StartsAt time.Time                     `json:"starts_at"`
 	EndsAt   time.Time                     `json:"ends_at"`
@@ -43,41 +45,66 @@ type MaintenanceUsage struct {
 	ReportedTotalTokens      int64 `json:"reported_total_tokens"`
 }
 
+type StageUsage struct {
+	Logical     *int64 `json:"logical"`
+	Skipped     *int64 `json:"skipped"`
+	Held        *int64 `json:"held"`
+	Failed      *int64 `json:"failed"`
+	VectorCalls int64  `json:"vector_calls"`
+	Stage       string `json:"stage"`
+	Calls       int64  `json:"calls"`
+	Input       int64  `json:"input"`
+	Output      int64  `json:"output"`
+	Missing     int64  `json:"missing"`
+}
 type MaintenanceRun struct {
-	ID               string    `json:"id"`
-	WindowID         string    `json:"window_id"`
-	Kind             string    `json:"kind"`
-	Status           string    `json:"status"`
-	Retryable        bool      `json:"retryable"`
-	OperationKey     string    `json:"operation_key,omitempty"`
-	MaxBatches       int       `json:"max_batches"`
-	CompletedBatches int       `json:"completed_batches"`
-	FailureCode      string    `json:"failure_code,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
-	InputTokens      int64     `json:"input_tokens,omitempty"`
-	OutputTokens     int64     `json:"output_tokens,omitempty"`
+	Stages           []StageUsage   `json:"stages,omitempty"`
+	ID               string         `json:"id"`
+	WindowID         string         `json:"window_id"`
+	Kind             string         `json:"kind"`
+	Status           string         `json:"status"`
+	RetryScope       map[string]int `json:"retry_scope,omitempty"`
+	Retryable        bool           `json:"retryable"`
+	OperationKey     string         `json:"operation_key,omitempty"`
+	MaxBatches       int            `json:"max_batches"`
+	CompletedBatches int            `json:"completed_batches"`
+	FailureCode      string         `json:"failure_code,omitempty"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
+	InputTokens      int64          `json:"input_tokens,omitempty"`
+	OutputTokens     int64          `json:"output_tokens,omitempty"`
 }
 
 // MaintenanceAudit prepares an entry without storage or provider I/O.
 type MaintenanceAudit func(MaintenanceRun) (audit.Entry, error)
 
 type MaintenanceClaim struct {
-	ID                     string
-	Kind                   string
-	RunID                  string
-	WindowID               string
-	TeamID                 string
-	SpaceID                string
-	Generation             int64
-	LeaseToken             string
-	LeaseUntil             time.Time
-	AttemptLease           time.Duration
-	DecisionMaxInputTokens int64
-	Sources                []SourceHandle
-	Revisions              map[string]int64
-	Fingerprints           map[string]string
-	PriorAssignmentHashes  map[string]string
+	ReleaseUnstarted         bool
+	SettleConsolidationSeeds bool
+	VectorGenerationID       string
+	RetryRunID               string
+	Dispositions             *[]WorkDisposition
+	Participants             []string
+	CallKind                 string
+	RequestIdentity          *modelprovider.RequestIdentity
+	LimitFailures            []DecisionLimit
+	Subjects                 []MaintenanceSubject
+	Failures                 map[string]WorkFailure
+	ID                       string
+	Kind                     string
+	RunID                    string
+	WindowID                 string
+	TeamID                   string
+	SpaceID                  string
+	Generation               int64
+	LeaseToken               string
+	LeaseUntil               time.Time
+	AttemptLease             time.Duration
+	DecisionMaxInputTokens   int64
+	Sources                  []SourceHandle
+	Revisions                map[string]int64
+	Fingerprints             map[string]string
+	PriorAssignmentHashes    map[string]string
 }
 
 type MaintenanceTurn struct {
@@ -100,12 +127,17 @@ type TopicEmbeddingCandidate struct {
 }
 
 type TopicEmbeddingBatch struct {
+	Claim  *MaintenanceClaim
 	Fence  semantic.Fence
 	Topics []TopicEmbeddingCandidate
 }
 
 type TopicEmbeddingRepository interface {
 	ReadTopicEmbeddingBatch(context.Context, MaintenanceTurn) (*TopicEmbeddingBatch, error)
+	// Successful admission sets the batch claim and releases the selection turn.
+	ClaimTopicEmbeddings(context.Context, MaintenanceTurn, string, time.Time, *TopicEmbeddingBatch) (bool, error)
+	AdmitVectorExchange(context.Context, MaintenanceClaim) error
+	RecordVectorUsage(context.Context, MaintenanceClaim, int64) error
 	CompleteTopicEmbeddingBatch(context.Context, MaintenanceTurn, TopicEmbeddingBatch, semantic.Result) (int, error)
 }
 
@@ -114,12 +146,14 @@ type EquivalenceMaintenanceRepository interface {
 }
 
 type TopicConsolidationPair struct {
+	Resume              bool
 	Left, Right         CommunityCandidate
 	EmbeddingContractID string
 	Similarity          float64
 }
 
 type TopicConsolidationResult struct {
+	Dependencies                                             []string
 	SurvivorID, RetiredID                                    string
 	MovedMemberships, RetiredMemberships, ReparentedChildren int
 	ReassessmentRequired                                     bool
@@ -128,7 +162,6 @@ type TopicConsolidationResult struct {
 type TopicConsolidationRepository interface {
 	ClaimTopicConsolidation(context.Context, MaintenanceTurn, string, time.Time) ([]TopicConsolidationPair, *MaintenanceClaim, error)
 	CompleteTopicConsolidationPair(context.Context, MaintenanceClaim, TopicConsolidationPair, bool) (TopicConsolidationResult, error)
-	FinishTopicConsolidation(context.Context, MaintenanceClaim, bool) error
 }
 
 type maintenanceStagesKey struct{}
@@ -241,6 +274,8 @@ type EquivalenceCounts struct {
 }
 
 type MaintenanceStatus struct {
+	Runnable               bool                          `json:"runnable"`
+	Work                   WorkCounts                    `json:"work"`
 	ObservedAt             time.Time                     `json:"observed_at"`
 	Paused                 bool                          `json:"paused"`
 	Enabled                bool                          `json:"enabled"`
@@ -292,11 +327,13 @@ type MaintenanceRepository interface {
 	ReleaseMaintenanceTurn(context.Context, MaintenanceTurn) error
 	RecordMaintenanceFailure(context.Context, string, string, time.Time) error
 	AdmitMaintenanceAttempt(context.Context, MaintenanceClaim, string, int, int, int, time.Time) error
+	CancelMaintenanceAdmission(context.Context, MaintenanceClaim, string, int, time.Time) error
 	ReconcileMaintenanceAttempt(context.Context, MaintenanceClaim, string, AssessmentAttempt) error
 	CompleteMaintenanceBatch(context.Context, MaintenanceClaim, OrganizationResult, string, time.Time) error
 	MaintenanceCommand(context.Context, domain.TopicMaintenanceCommand, time.Time, MaintenanceAudit) (MaintenanceRun, error)
 	MaintenanceStatus(context.Context, time.Time) (MaintenanceStatus, error)
 	ListMaintenanceRuns(context.Context, string, int) (MaintenanceRunPage, error)
+	ListTopicWork(context.Context, string, string, string, int, int) (WorkPage, error)
 }
 
 type maintenanceClaimKey struct{}

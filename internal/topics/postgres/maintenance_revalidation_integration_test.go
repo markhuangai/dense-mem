@@ -120,6 +120,12 @@ func TestOntologyMaintenanceRevalidationChurn(t *testing.T) {
 		service, calls := maintenanceServiceFixture(t, f, config, nil)
 		drainMaintenance(t, service)
 		originalCalls := calls()
+		restarted, restartedCalls := maintenanceServiceFixture(t, f, config, nil)
+		for _, source := range sources {
+			revalidationRefresh(t, f, source)
+		}
+		drainMaintenance(t, restarted)
+		require.Zero(t, restartedCalls(), "repeated markers after worker restart reuse accepted memberships")
 		original := map[string]string{}
 		for _, source := range sources {
 			state := revalidationQueue(t, f, source)

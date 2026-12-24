@@ -31,6 +31,14 @@ Changing organization to disabled takes effect at the next settings read.
 
 ## Operator diagnosis and upgrade
 
+In Memory housekeeping, open the relevant failure count to inspect the
+current work and its last verified run. Correct the cause before retrying
+that run. A retry defaults to one batch and can incur provider charges.
+Uncategorized Evidence remains searchable. Use explicit reassessment for
+up to 20 eligible shared items from one team. Current window usage covers
+the active schedule. Recorded model usage is cumulative and vector calls
+appear under each run.
+
 At TRACE, protected stdout records manager outcomes and diagnostic payload
 chunks. Join the correlation, operation, team and profile IDs, check the chunk
 count, and verify the digest before reading the captured values. A stale Save

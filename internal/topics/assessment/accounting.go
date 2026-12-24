@@ -72,7 +72,11 @@ func (d decisionAccounting) BeforeDecisionExchange(ctx context.Context, r modelp
 	if err != nil {
 		return ctx, err
 	}
-	return d.accounting.BeforeAttempt(ctx, id, r.Attempt, r.EstimatedInputTokens, 1)
+	kind, _ := Participants(ctx)
+	if kind == "" {
+		kind = "decision"
+	}
+	return d.accounting.BeforeAttempt(WithParticipants(ctx, kind, r.References...), id, r.Attempt, r.EstimatedInputTokens, 1)
 }
 
 func (d decisionAccounting) AfterDecisionExchange(ctx context.Context, r modelprovider.DecisionReceipt, success bool) error {
@@ -94,4 +98,18 @@ func NewProviderWithAccounting(transport modelprovider.StructuredTransport, mode
 	provider := NewProvider(transport, model, limits, contextWindowTokens)
 	provider.accounting = accounting
 	return provider
+}
+
+type participantsKey struct{}
+type participants struct {
+	kind string
+	refs []string
+}
+
+func WithParticipants(ctx context.Context, kind string, refs ...string) context.Context {
+	return context.WithValue(ctx, participantsKey{}, participants{kind, refs})
+}
+func Participants(ctx context.Context) (string, []string) {
+	p, _ := ctx.Value(participantsKey{}).(participants)
+	return p.kind, p.refs
 }

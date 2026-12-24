@@ -197,6 +197,7 @@ func TestCommunityPlacementDecisionUsesAuthoritativeThreshold(t *testing.T) {
 
 type communityItemCall struct {
 	TopicID, ParentID, Status, Failure string
+	Conflict                           *contract.CommunityConflict
 }
 
 // scriptedCommunityBatchRepo implements the batch interface, so stage 3 uses placeCommunityBatch.
@@ -210,8 +211,8 @@ func (r *scriptedCommunityBatchRepo) ClaimCommunities(context.Context, contract.
 	return nil, nil, nil
 }
 
-func (r *scriptedCommunityBatchRepo) CompleteCommunityItem(_ context.Context, _ contract.MaintenanceClaim, input contract.CommunityInput, outcome contract.CommunityOutcome, failure string, _ time.Time) error {
-	call := communityItemCall{TopicID: input.Topic.ID, ParentID: outcome.ParentID, Status: outcome.Status, Failure: failure}
+func (r *scriptedCommunityBatchRepo) CompleteCommunityItem(_ context.Context, claim contract.MaintenanceClaim, input contract.CommunityInput, outcome contract.CommunityOutcome, failure string, _ time.Time) error {
+	call := communityItemCall{TopicID: input.Topic.ID, ParentID: outcome.ParentID, Status: outcome.Status, Failure: failure, Conflict: claim.Failures[input.Topic.ID].Conflict}
 	r.calls = append(r.calls, call)
 	return r.respond(call)
 }
@@ -224,6 +225,7 @@ func TestCommunityBatchHierarchyConflictIsItemOutcome(t *testing.T) {
 		{Topic: contract.CommunityCandidate{ID: sibling, Version: 1, Name: "Log retention"}, Candidates: []contract.CommunityCandidate{{ID: siblingParent, Version: 1, Name: "Archiving"}}},
 	}
 	parents := []string{conflictedParent, siblingParent}
+	rejected := &contract.CommunityConflict{ParentID: conflictedParent, MaterialVersion: 2, Path: []string{uuid.NewString(), conflicted}}
 	placement := CommunityAssessor{Settings: communityDecisionFixture{}, Decisions: testDecisions(func(_ context.Context, request modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
 		confidence := .9
 		answers := make(map[string]modelprovider.DecisionAnswer, len(parents))
@@ -238,7 +240,7 @@ func TestCommunityBatchHierarchyConflictIsItemOutcome(t *testing.T) {
 		repository := &scriptedCommunityBatchRepo{respond: func(call communityItemCall) error {
 			switch {
 			case call.TopicID == conflicted && call.ParentID != "":
-				return contract.ErrConflict
+				return fmt.Errorf("placement: %w", rejected)
 			case call.TopicID == conflicted:
 				return repersistErr
 			default:
@@ -249,7 +251,7 @@ func TestCommunityBatchHierarchyConflictIsItemOutcome(t *testing.T) {
 			maintenanceWork{claim: contract.MaintenanceClaim{Kind: "community"}, communities: inputs})
 		require.Equal(t, []communityItemCall{
 			{TopicID: conflicted, ParentID: conflictedParent, Status: "placed"},
-			{TopicID: conflicted, Status: "failed", Failure: "community_hierarchy_conflict"},
+			{TopicID: conflicted, Status: "failed", Failure: "community_hierarchy_conflict", Conflict: rejected},
 			{TopicID: sibling, ParentID: siblingParent, Status: "placed"},
 		}, repository.calls)
 		return h, repository

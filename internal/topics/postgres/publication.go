@@ -147,20 +147,10 @@ func (s *Store) writePublication(tx *gorm.DB, fence scope, input topic.Publicati
 		return topic.PublicationResult{}, topic.ErrInvalid
 	}
 	result := topic.PublicationResult{ID: uuid.NewString(), Records: []topic.RevisionRef{}}
-	if err := tx.Raw(`SELECT nextval('topic_publication_revision')`).Row().Scan(&result.Revision); err != nil {
-		return topic.PublicationResult{}, err
-	}
 	for _, record := range prepared {
 		result.Records = append(result.Records, topic.RevisionRef{ID: record.ID, Version: record.Version})
 	}
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return topic.PublicationResult{}, err
-	}
-	if err := tx.Exec(`INSERT INTO topic_publications(team_id,shared_space_id,space_generation,
-		publication_id,revision,operation_key,request_hash,origin,actor_id,reason,rollback_of,result)
-		VALUES (?::uuid,?::uuid,?,?::uuid,?,?,?,?,NULLIF(?,'')::uuid,?,NULLIF(?,'')::uuid,?::jsonb)`,
-		fence.TeamID, fence.SpaceID, fence.Generation, result.ID, result.Revision, input.OperationKey, hash, origin, actor, input.Reason, input.RollbackOf, string(encoded)).Error; err != nil {
+	if err := insertPublication(tx, fence, input, origin, actor, hash, &result); err != nil {
 		return topic.PublicationResult{}, err
 	}
 	for _, record := range prepared {
@@ -216,6 +206,36 @@ func (s *Store) writePublication(tx *gorm.DB, fence scope, input topic.Publicati
 		}
 	}
 	return result, nil
+}
+
+// Transfer preserves historical revisions but does not advance the host sequence.
+// Disjoint foreground publications can race on the same imported maximum. Retry
+// only a revision collision, keeping the operation key and publication ID fixed.
+func insertPublication(tx *gorm.DB, fence scope, input topic.Publication, origin, actor, hash string, result *topic.PublicationResult) error {
+	const maxRevisionAttempts = 8
+	for range maxRevisionAttempts {
+		if err := tx.Raw(`SELECT greatest(nextval('topic_publication_revision'), COALESCE(max(revision),0)+1)
+ FROM topic_publications WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=?`,
+			fence.TeamID, fence.SpaceID, fence.Generation).Row().Scan(&result.Revision); err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(result)
+		if err != nil {
+			return err
+		}
+		inserted := tx.Exec(`INSERT INTO topic_publications(team_id,shared_space_id,space_generation,
+		publication_id,revision,operation_key,request_hash,origin,actor_id,reason,rollback_of,result)
+		VALUES (?::uuid,?::uuid,?,?::uuid,?,?,?,?,NULLIF(?,'')::uuid,?,NULLIF(?,'')::uuid,?::jsonb)
+ ON CONFLICT (team_id,shared_space_id,space_generation,revision) DO NOTHING`,
+			fence.TeamID, fence.SpaceID, fence.Generation, result.ID, result.Revision, input.OperationKey, hash, origin, actor, input.Reason, input.RollbackOf, string(encoded))
+		if inserted.Error != nil {
+			return inserted.Error
+		}
+		if inserted.RowsAffected == 1 {
+			return nil
+		}
+	}
+	return fmt.Errorf("topics: publication revision contention: %w", topic.ErrConflict)
 }
 
 func replayPublication(tx *gorm.DB, fence scope, key, hash string) (topic.PublicationResult, bool, error) {

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,6 +31,7 @@ import (
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	topics "github.com/markhuangai/dense-mem/internal/topics/postgres"
 	"github.com/markhuangai/dense-mem/internal/transfer"
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 	pgdriver "gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -366,10 +369,14 @@ func assertTransferRollbackRefused(t *testing.T, a *transferDatabaseFixture, job
 	// Only the migration owner can remove the empty heading schema above transfer.
 	owner, err := storage.NewMigrator(a.Admin)
 	require.NoError(t, err)
-	require.NoError(t, owner.RunDown(t.Context()))
-	migrator, err := storage.NewMigrator(a.App)
+	require.ErrorContains(t, owner.RunDown(t.Context()), "Restore the offline backup or repair forward")
+	// Exercise the transfer guard directly without reversing later migrations.
+	db, err := a.App.DB()
 	require.NoError(t, err)
-	require.ErrorContains(t, migrator.RunDown(t.Context()), "team transfer requires forward recovery for state and copy lineage")
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS(filepath.Join(storage.MigrationsDir(), "v2_8")), goose.WithDisableGlobalRegistry(true))
+	require.NoError(t, err)
+	_, err = provider.ApplyVersion(t.Context(), 20261213030000, false)
+	require.ErrorContains(t, err, "team transfer requires forward recovery for state and copy lineage")
 	require.Equal(t, before, copies())
 	preserved, err := a.Store.GetJob(t.Context(), job.ID)
 	require.NoError(t, err)

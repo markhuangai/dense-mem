@@ -82,6 +82,7 @@ type ManagementRecordPage struct {
 }
 
 type TeamTopicStatus struct {
+	Work              WorkCounts               `json:"work"`
 	ObservedAt        time.Time                `json:"observed_at"`
 	Revision          int64                    `json:"revision"`
 	DiscoveryComplete bool                     `json:"discovery_complete"`
