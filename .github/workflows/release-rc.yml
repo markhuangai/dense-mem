@@ -296,7 +296,10 @@ jobs:
               const history = require('./.ci-workflow/.github/scripts/prerelease-history.cjs');
               const plan = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/rc-plan/plan.json`, 'utf8'));
               if (plan.source !== context.payload.workflow_run.head_sha || plan.source !== process.env.REHEARSAL_SOURCE) throw new Error('candidate or rehearsal source changed');
-              await history.verifyPublicationFence({ github, context, core, sourceProof: plan.sourceProof, source: plan.source, tag: plan.tag,
+              execFileSync('git', ['fetch', '--tags', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
+              const existing = execFileSync('git', ['tag', '--list', plan.tag], { encoding: 'utf8' }).trim();
+              if (existing && execFileSync('git', ['rev-parse', `${plan.tag}^{commit}`], { encoding: 'utf8' }).trim() !== plan.source) throw new Error('candidate tag identifies another source');
+              await history.verifyPublicationFence({ github, context, core, sourceProof: plan.sourceProof, reserved: existing === plan.tag, source: plan.source, tag: plan.tag,
                 upstream: context.payload.workflow_run, production: process.env.PRODUCTION, demo: process.env.DEMO,
                 verifiedProduction: process.env.VERIFIED_PRODUCTION, verifiedDemo: process.env.VERIFIED_DEMO,
                 registry: JSON.parse(fs.readFileSync('scripts/e2e-scenarios.json', 'utf8')),
@@ -308,9 +311,6 @@ jobs:
                 const receipt = await history.authorizeCandidate({ github, context, raw, variant });
                 if (receipt.tag !== plan.tag) throw new Error('candidate tag changed');
               }
-              execFileSync('git', ['fetch', '--tags', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
-              const existing = execFileSync('git', ['tag', '--list', plan.tag], { encoding: 'utf8' }).trim();
-              if (existing && execFileSync('git', ['rev-parse', `${plan.tag}^{commit}`], { encoding: 'utf8' }).trim() !== plan.source) throw new Error('candidate tag identifies another source');
               const { data: main } = await github.rest.repos.getBranch({ ...context.repo, branch: 'main' });
               if (!existing && main.commit.sha !== plan.source) {
                 core.info(JSON.stringify({ event: 'release_superseded', source: plan.source, main: main.commit.sha }));

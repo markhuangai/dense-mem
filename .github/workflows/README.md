@@ -14,7 +14,12 @@
 
 Interrupted automatic prerelease publications must retry only failed jobs in the original
 run, preserving its successful candidate producers and test receipts. OCI
-candidates are retained for one day. A full rerun encountering an incomplete
+candidates are retained for one day. If the reservation job fails after pushing
+the tag and the same CI Push run is rerun, retrying that job requires the tag
+to match the exact source and both the original and latest CI attempts to
+pass verification against the same PostgreSQL plan. New reservations require
+the latest attempt. Retrying only failed publishers reuses the successful
+reservation without rerunning its CI checks. A full rerun encountering an incomplete
 reserved tag fails before rebuilding, including after main advances. Expired
 proof or conflicting published bytes requires visible operator reconciliation;
 neither permits replacement under the reserved tag.

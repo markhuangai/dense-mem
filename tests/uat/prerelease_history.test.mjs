@@ -451,7 +451,7 @@ sys.stdout.buffer.write(b.getvalue())`,file],{input:JSON.stringify(value)});
   jobs.push(successful('CI / Aggregate repository CI'));
   const value={source,run:10,attempt:1,merged:digest(seals),ref:JSON.stringify({hash,id,count:plan.workers.length})};
   const main=upload('pg-main-1','source.json',value);
-  return {archives,artifacts,jobs:jobs.map((j,i)=>({...j,id:i+1000,run_id:10})),proof:{...value,artifact:main.id,digest:main.digest}};
+  return {upload,archives,artifacts,jobs:jobs.map((j,i)=>({...j,id:i+1000,run_id:10})),proof:{...value,artifact:main.id,digest:main.digest}};
 }
 
 function releaseFixture(sourceSHA = source) {
@@ -721,4 +721,50 @@ test("main CI evidence rejects an expired plan, foreign receipt and superseded u
   evidence.artifacts[1].workflow_run.id=10;
   parameters.sourceProof={...parameters.sourceProof,run:11};
   await assert.rejects(history.verifyPublicationFence(parameters),/proof changed/);
+});
+
+test("only a reserved release retry can revalidate the original and a newer CI Push attempt", async () => {
+  const { parameters, github, ci, evidence, logs } = releaseFixture();
+  const latest = { ...ci, run_attempt: 2 };
+  const actions = github.rest.actions;
+  actions.getWorkflowRun = async args => ({ data: args.run_id === ci.id ? latest : { ...run, run_attempt: parameters.context.runAttempt } });
+  actions.getWorkflowRunAttempt = async args => ({ data: args.run_id === ci.id ? (args.attempt_number === 2 ? latest : ci) : run });
+  const paginate = github.paginate;
+  github.paginate = async (endpoint, args) => {
+    if (endpoint === 'jobs' && args.attempt_number === 2) {
+      if (args.run_id === ci.id) return [{ ...successful('CI / Aggregate repository CI'), id: 2000, run_id: ci.id, run_attempt: 2 }];
+      if (args.run_id === parameters.context.runId) return [];
+    }
+    return paginate(endpoint, args);
+  };
+  const { ref, merged } = evidence.proof;
+  const retry = { source, run: ci.id, attempt: 2, ref, merged };
+  const aggregate = evidence.upload('pg-main-2', 'source.json', retry);
+  await assert.rejects(history.verifyMainCI({ github, repository, upstream: ci, source }), /superseded/);
+  await assert.rejects(history.verifyPublicationFence({ ...parameters, reserved: true }), /superseded/);
+  parameters.context.runAttempt = 2;
+  await assert.rejects(history.verifyPublicationFence(parameters), /superseded/);
+  parameters.reserved = true;
+  await history.verifyPublicationFence(parameters);
+  assert.ok(logs.some(entry => entry.event === 'reserved_main_ci_reverified' && entry.original === 1 && entry.latest === 2));
+  await assert.rejects(history.verifyPublicationFence({ ...parameters, sourceProof: { ...evidence.proof, artifact: 1 } }), /proof changed/);
+  latest.conclusion = 'failure';
+  await assert.rejects(history.verifyPublicationFence(parameters), /no exact successful execution/);
+  latest.conclusion = 'success';
+  const original = evidence.artifacts.find(a => a.id === evidence.proof.artifact);
+  original.expired = true;
+  await assert.rejects(history.verifyPublicationFence(parameters), /invalid source.json/);
+  original.expired = false;
+  evidence.artifacts.splice(evidence.artifacts.indexOf(aggregate), 1);
+  await assert.rejects(history.verifyPublicationFence(parameters), /missing or ambiguous main/);
+  const plan = JSON.parse(ref);
+  const copy = evidence.upload('another-plan', 'plan.json', {});
+  evidence.archives.set(copy.id, evidence.archives.get(plan.id));
+  Object.assign(copy, { digest: evidence.artifacts[0].digest, size_in_bytes: evidence.artifacts[0].size_in_bytes });
+  evidence.upload('pg-main-2', 'source.json', { ...retry, ref: JSON.stringify({ ...plan, id: copy.id }) });
+  await assert.rejects(history.verifyPublicationFence(parameters), /reserved main PostgreSQL plan changed/);
+
+  const workflow = await readWorkflow('release-rc.yml');
+  const script = workflow.jobs['prepare-prerelease'].steps.find(step => step.id === 'fence').with.script;
+  assert.match(script, /candidate tag identifies another source[\s\S]*verifyPublicationFence\(\{[^}]*reserved: existing === plan.tag/);
 });

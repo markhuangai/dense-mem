@@ -199,18 +199,32 @@ function requireMainPush({ repository, upstream, source }) {
       upstream.head_repository?.full_name !== `${repository.owner}/${repository.repo}`) throw new Error("untrusted main CI trigger");
 }
 
-async function verifyMainCI({ github, repository, upstream, source, log = () => {} }) {
+async function verifyMainCI({ github, repository, upstream, source, log = () => {}, recovering = false }) {
   requireMainPush({ repository, upstream, source });
   const { data: workflow } = await github.rest.actions.getWorkflow({ ...repository, workflow_id: "ci-push.yml" });
   const { data: latest } = await github.rest.actions.getWorkflowRun({ ...repository, run_id: upstream.id });
-  const { data: run } = await github.rest.actions.getWorkflowRunAttempt({ ...repository, run_id: upstream.id, attempt_number: latest.run_attempt });
+  const original = upstream.run_attempt;
+  if (latest.run_attempt !== original && !(recovering && Number.isSafeInteger(original) && original > 0 && latest.run_attempt > original))
+    throw Error("superseded main CI attempt");
+  const inputs = { github, repository, workflow, runId: upstream.id, source, log };
+  const current = await verifyMainAttempt(inputs, latest.run_attempt);
+  if (latest.run_attempt === original) return current;
+
+  // The reserved candidate still belongs to the triggering attempt. Revalidate both proofs.
+  const frozen = await verifyMainAttempt(inputs, original);
+  if (current.ref !== frozen.ref) throw Error("reserved main PostgreSQL plan changed");
+  log({ event: "reserved_main_ci_reverified", run: upstream.id, original, latest: latest.run_attempt, source });
+  return frozen;
+}
+
+async function verifyMainAttempt({ github, repository, workflow, runId, source, log }, attempt) {
+  const { data: run } = await github.rest.actions.getWorkflowRunAttempt({ ...repository, run_id: runId, attempt_number: attempt });
+  if (run.id !== runId || run.run_attempt !== attempt) throw Error("unexpected main CI attempt");
   if (run.workflow_id !== workflow.id || run.status !== "completed" || run.conclusion !== "success" || run.head_sha !== source) {
     throw new Error("main CI has no exact successful execution");
   }
   const jobs = await jobsThroughAttempt(github, repository, run.id, run.run_attempt);
   if (!oneSuccess(jobs, "CI / Aggregate repository CI")) throw new Error("main CI aggregate is missing or failed");
-  if (run.id !== upstream.id || run.run_attempt !== latest.run_attempt || latest.run_attempt !== upstream.run_attempt)
-    throw Error("superseded main CI attempt");
   const aggregate = jobs.find(job => job.name === "CI / Aggregate repository CI");
   const context = { repo: repository, runId: run.id, runAttempt: run.run_attempt };
   const matrix = require("./postgres-matrix.cjs");
@@ -289,10 +303,11 @@ async function verifyProductionJobs({ github, context, matrix, postgresCount, mi
 }
 
 async function verifyPublicationFence({ github, context, core, source, tag, upstream, production, demo,
-  verifiedProduction, verifiedDemo, python, registry, sourceProof }) {
+  verifiedProduction, verifiedDemo, python, registry, sourceProof, reserved = false }) {
   const { loggedGate } = require("./workflow-events.cjs");
   return loggedGate({ context, core, name: "prerelease_publication_fence", fields: { source, tag }, operation: async log => {
-    const current = await verifyMainCI({ github, repository: context.repo, upstream, source, log });
+    const current = await verifyMainCI({ github, repository: context.repo, upstream, source, log,
+      recovering: reserved && Number(context.runAttempt) > 1 });
     if (!isDeepStrictEqual(current, sourceProof)) throw Error("main PostgreSQL proof changed");
     await verifyMainCodeQL({ github, repository: context.repo, source, log });
     const jobs = await jobsThroughAttempt(github, context.repo, context.runId, Number(context.runAttempt));
