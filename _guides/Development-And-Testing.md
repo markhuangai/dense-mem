@@ -44,7 +44,7 @@ The repository script `./scripts/ci-check.sh` lists the expanded Python, browser
 | Retrieval quality, placement, ranking, assessment, embeddings, search documents, or performance | Functional regression tests. Support quality claims with [explicitly requested live measurements]({{ '/Evaluation/#change-gate-and-artifacts' | relative_url }}). |
 | Documentation-only changes | Source/example/link/diagram validation; no new runtime E2E scenario solely for prose. |
 
-Tagged `*_integration_test.go` files have registrations under `scripts/e2e-db-cases/`. Native capability adapters own their fixtures. Use the registered scenario or corresponding remote PostgreSQL shard; mocked method calls do not prove database guarantees.
+Tagged `*_integration_test.go` files have registrations under `scripts/e2e-db-cases/`. Native capability adapters own their fixtures. Use the registered scenario or corresponding remote PostgreSQL tests; mocked method calls do not prove database guarantees.
 
 ```bash
 scripts/e2e.sh synchronous_write_primitives
@@ -52,7 +52,7 @@ scripts/e2e.sh session_ingest
 scripts/e2e.sh ontology_management
 ```
 
-The [scenario registry](https://github.com/markhuangai/dense-mem/blob/main/scripts/e2e-scenarios.json) owns selections. Remote proof must name source SHA, image digest, selected scenarios/shards, and run URL. A passing run proves its exact source, not later worktree edits.
+The [scenario registry](https://github.com/markhuangai/dense-mem/blob/main/scripts/e2e-scenarios.json) owns selections. Remote proof must name source SHA, image digest, selected tests and scenarios, and run URL. A passing run proves its exact source, not later worktree edits.
 
 ### Guided Onboarding Proof
 
@@ -201,8 +201,11 @@ before a pull request exists.
 
 Enter registered scenario names in `scenarios`, separated by commas, or `all`
 for the entire scenario registry. Leave it blank for PostgreSQL-only testing.
-For `postgres_shards`, enter `0` through `6`, a comma-separated subset, or `all`;
-leave it blank for E2E-only testing. Select at least one group. The scenario
+Development is optional. For `postgres_shards`, enter `all`, a capability such
+as `topics`, or an exact precheck ID such as `transfer/TestTeamTransferImportedAccessDenials`.
+Choose names from the [case registry](https://github.com/markhuangai/dense-mem/tree/main/scripts/e2e-db-cases).
+Combine disjoint selections with commas. Numbered selections are retired.
+Leave PostgreSQL blank for E2E-only testing. Select at least one group. The scenario
 named `full` runs Evidence lifecycle, telemetry, and portal coverage; `all` runs
 every registered scenario. Available names live in
 [scenario registry](https://github.com/markhuangai/dense-mem/blob/main/scripts/e2e-scenarios.json).
@@ -216,13 +219,11 @@ gh workflow run development-e2e.yml --ref main \
 
 The workflow resolves one commit, builds one native production image in the
 dedicated `dense-mem-e2e` GHCR package, and gives every selected job the same
-image digest and source SHA. E2E and PostgreSQL groups run independently, with
-bounded scenario parallelism and selected PostgreSQL shards. The backlog
-regression has a dedicated shard; shard selections cover every registered case
-exactly once. Execution jobs are capped at 30 minutes, with bounded test time
-before cleanup. Production validation starts scenarios after the rootless
-controller check while PostgreSQL shards continue independently, and its final
-gate requires every group to pass. The Actions
+image digest and source SHA. CI chooses the job count and targets 22 minutes including setup.
+Execution stops after 27 minutes to leave cleanup time within each 30-minute
+job. Inspect the failed Go event and `database_batch_progress` for the exact
+case ID. For example, use `-f postgres_shards=transfer/TestTeamTransferImportedAccessDenials`
+on a fresh dispatch to rerun just that case. The Actions
 summary records the exact SHA, digest, selections, and results. Inspect the
 matching **Clean development E2E images** run as well: it removes eligible owned
 images after completion, including failures and cancellations. GitHub prevents
@@ -242,18 +243,20 @@ New manual workflows become dispatchable after their workflow files reach the
 default branch. Live rollout must verify E2E-only, PostgreSQL-only, combined,
 failed, and cancelled runs together with GHCR cleanup.
 
-Shared CI runs repository/browser checks, Go tests and analysis, and core and
-PostgreSQL coverage producers independently. Its required merge gate verifies
-that all seven raw Go profiles belong to the same source commit and workflow
-attempt, then applies the unchanged deduplicated coverage threshold above 90%.
-PR validation and post-merge CI use the same shared workflow. Full coverage is a remote CI requirement during delivery; do not duplicate it locally.
+For a review-gated owner PR, `deploy-test-image` starts one full PostgreSQL
+plan alongside the preview build. Eligible tests produce both a precheck
+result and atomic coverage. The gate verifies seven logical profile groups,
+the latest producing attempts and deduplicated coverage strictly above 90%.
+The image gate also requires the preview scenarios and cleanup. After merge,
+a fresh main CI result must pass before automatic prerelease builds. Each
+candidate still runs its image checks. See [PostgreSQL scheduling](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#postgresql-scheduling).
 
 Repository admins can benchmark changes to CI/E2E workflows before merge using
 `production-image-e2e.yml` on their own current PR branch with `pr_number`.
 The initiator and current trigger must both have repository-admin permission.
 Manual prechecks, database jobs and scenarios recheck the accounts on reruns.
 The manual trial requires the trusted preview receipt and runs candidate shared
-CI alongside every database shard and registered scenario. It does not replace
+CI with the full PostgreSQL plan alongside all registered scenarios. It does not replace
 the normal required PR checks. Record the exact source SHA, image digest,
 workflow attempt, preview-build duration, queue and execution times, and cleanup
 results; accept the latency change only when all execution jobs finish below
