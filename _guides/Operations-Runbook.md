@@ -212,7 +212,9 @@ The private control endpoint `GET /control/api/topic-maintenance/work` accepts o
 
 These waits start after the provider finishes its internal attempts. A provider delay or a closed window can extend them. Three assessments include the initial assessment. Unknown and permanent failures stop immediately. For a blocked merge, resolve its failed assignment first. Uncategorized Evidence remains searchable and requires a separate reassessment only if you want a new classification.
 
-Known failures from before upgrade stay stopped. Check protected diagnostics and correct the cause before selecting **Retry failed Topic work**. Start with one batch. A retry can incur provider charges and covers eligible failures from the selected run across stages. A missing run link prevents retry. For a reported Decision input overrun, compare the estimate, reported usage and effective limit in **Model decisions**. HTTP 200 can still fail complete-task validation. A sibling exchange may have stayed within the limit.
+Known failures from before upgrade stay stopped. Check protected diagnostics and correct the cause before selecting **Retry failed Topic work**. Start with one batch. A retry can incur provider charges and covers eligible failures from the selected run across stages. A missing run link prevents retry. After an upgrade or Team Transfer, an older failure may lack the rejected parent’s ID. Repairing that parent alone may leave the child on hold.
+
+For a reported Decision input overrun, compare the estimate, reported usage and effective limit in **Model decisions**. HTTP 200 can still fail complete-task validation. A sibling exchange may have stayed within the limit.
 
 **Recorded model usage** is cumulative. Compare two **Current window** snapshots in the same window and correlate stage, run, batch and source versions with provider admissions. A scan alone cannot establish repeated model use. Missing usage cannot establish zero cost.
 
