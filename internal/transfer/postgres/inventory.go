@@ -138,6 +138,7 @@ var exclusions = map[string]string{
 	"topic_maintenance_state":                    "Host maintenance scheduling and leases stay local.",
 	"topic_maintenance_teams":                    "Host maintenance team scheduling stays local.",
 	"topic_maintenance_windows":                  "Host maintenance windows stay local.",
+	"topic_maintenance_work":                     "Local retry and repair state belongs to the host.",
 }
 
 func classifyLocal(name string) bool {

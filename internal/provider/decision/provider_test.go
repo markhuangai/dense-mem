@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -590,6 +591,21 @@ func TestDecisionFailureAndCancellationPrecedence(t *testing.T) {
 }
 
 func TestDecisionRuntimeBudgetAppliesToReportedUsage(t *testing.T) {
+	t.Run("redacted transport retains typed transient class", func(t *testing.T) {
+		var logs bytes.Buffer
+		p := fixtureProvider(t, "openai", "https://fixture.invalid", &logs)
+		p.client.Transport = decisionRoundTripper(func(*http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("%s: %w", p.config.APIKey, syscall.ECONNRESET)
+		})
+		_, err := p.Decide(t.Context(), fixtureRequest())
+		var provider *modelprovider.ProviderError
+		require.ErrorAs(t, err, &provider)
+		require.Nil(t, provider.Cause)
+		require.Equal(t, modelprovider.NetworkConnectionReset, modelprovider.TransientNetworkFailure(err))
+		require.NotContains(t, err.Error(), p.config.APIKey)
+		require.NotContains(t, logs.String(), p.config.APIKey)
+	})
+
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -612,6 +628,18 @@ func TestDecisionRuntimeBudgetAppliesToReportedUsage(t *testing.T) {
 	if !strings.Contains(logs.String(), "decision.configuration.invalid") || !strings.Contains(logs.String(), "question_exceeds_request") {
 		t.Fatal("invalid effective limits missing from logs")
 	}
+	request.MaxQuestionInputTokens, request.MaxInputTokens = 49999, 49999
+	_, err := p.Decide(t.Context(), request)
+	var limit *modelprovider.DecisionInputLimit
+	require.ErrorAs(t, err, &limit)
+	require.Equal(t, 50000, limit.Reported)
+	require.Equal(t, 49999, limit.Limit)
+	require.Positive(t, limit.Estimated)
+	require.Equal(t, "request_invalid", modelprovider.ProviderFailureDetails(err).Class)
+	request.MaxInputTokens = 50000
+	_, err = p.Decide(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, int32(3), calls.Load())
 }
 
 func TestLargeDecisionExchangeReportsCaptureOmission(t *testing.T) {

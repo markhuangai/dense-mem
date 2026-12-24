@@ -78,15 +78,8 @@ func (c *admissionCommitGate) SetDeadline(deadline time.Time) error {
 	return err
 }
 
-func TestOntologyMaintenanceAttemptCommitCancellation(t *testing.T) {
-	f := newOrganizationFixture(t)
-	f.organizationEvidence(t, 0, "PostgreSQL confirms the attempt.", nil)
-	window := maintenanceWindow(t, f, maintenanceSettings(t, f))
-	_, claim := maintenanceClaim(t, f, window)
-	assessmentID := uuid.NewString()
-	ctx := t.Context()
-	require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, assessmentID, 1, 50, 20, time.Now()))
-
+func interruptAdmissionCommit(t *testing.T, f *ontologyFixture, admit func(*Store, context.Context) error, observe func(*assert.CollectT)) {
+	t.Helper()
 	driverConfig, err := pgx.ParseConfig(f.app.Dialector.(*gormpostgres.Dialector).Config.DSN)
 	require.NoError(t, err)
 	commit, err := (&pgproto3.Query{String: "commit"}).Encode(nil)
@@ -108,11 +101,11 @@ func TestOntologyMaintenanceAttemptCommitCancellation(t *testing.T) {
 	db, err := gorm.Open(gormpostgres.New(gormpostgres.Config{Conn: pool}), &gorm.Config{})
 	require.NoError(t, err)
 	store := NewStore(db, f.rls)
-	dispatchCtx, cancel := context.WithCancel(ctx)
+	dispatchCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- store.AdmitMaintenanceAttempt(dispatchCtx, *claim, assessmentID, 2, 50, 20, time.Now())
+		done <- admit(store, dispatchCtx)
 	}()
 	select {
 	case <-commitSent:
@@ -120,12 +113,7 @@ func TestOntologyMaintenanceAttemptCommitCancellation(t *testing.T) {
 		t.Fatal("PostgreSQL did not receive the admission commit")
 	}
 	// Observe the commit from another connection before withholding its acknowledgement.
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		var count int
-		assert.NoError(c, f.admin.Raw(`SELECT count(*) FROM topic_maintenance_attempts
-			WHERE batch_id=?::uuid AND assessment_id=?::uuid AND attempt=2 AND reconciled_at IS NULL`, claim.ID, assessmentID).Row().Scan(&count))
-		assert.Equal(c, 1, count)
-	}, 5*time.Second, 10*time.Millisecond)
+	require.EventuallyWithT(t, observe, 5*time.Second, 10*time.Millisecond)
 	cancel()
 	select {
 	case <-interrupted:
@@ -139,6 +127,50 @@ func TestOntologyMaintenanceAttemptCommitCancellation(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("attempt admission did not finish after cancellation")
 	}
+
+}
+
+func TestOntologyMaintenanceAttemptCommitCancellation(t *testing.T) {
+	t.Run("first exchange with participants", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		source := f.organizationEvidence(t, 0, "First assignment was never sent.", nil)
+		window := maintenanceWindow(t, f, maintenanceSettings(t, f))
+		_, claim := maintenanceClaim(t, f, window)
+		claim.Participants = []string{source.ID}
+		id := uuid.NewString()
+		count := func() (int, error) {
+			var n int
+			err := f.admin.Raw("SELECT count(*) FROM topic_maintenance_attempts WHERE batch_id=?::uuid AND NOT canceled_before_dispatch", claim.ID).Row().Scan(&n)
+			return n, err
+		}
+		interruptAdmissionCommit(t, f, func(store *Store, ctx context.Context) error {
+			return store.AdmitMaintenanceAttempt(ctx, *claim, id, 1, 50, 20, time.Now())
+		}, func(c *assert.CollectT) { n, err := count(); assert.NoError(c, err); assert.Equal(c, 1, n) })
+		n, err := count()
+		require.NoError(t, err)
+		require.Zero(t, n)
+		var retained bool
+		require.NoError(t, f.admin.Raw("SELECT canceled_before_dispatch AND reconciled_at IS NOT NULL FROM topic_maintenance_attempts WHERE batch_id=?::uuid AND assessment_id=?::uuid", claim.ID, id).Row().Scan(&retained))
+		require.True(t, retained)
+		require.NoError(t, f.store.CompleteMaintenanceBatch(t.Context(), *claim, topic.OrganizationResult{}, "request_cancelled", time.Now()))
+		require.Equal(t, "pending", revalidationQueue(t, f, source).Status)
+	})
+
+	f := newOrganizationFixture(t)
+	f.organizationEvidence(t, 0, "PostgreSQL confirms the attempt.", nil)
+	window := maintenanceWindow(t, f, maintenanceSettings(t, f))
+	_, claim := maintenanceClaim(t, f, window)
+	assessmentID := uuid.NewString()
+	ctx := t.Context()
+	require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, assessmentID, 1, 50, 20, time.Now()))
+
+	interruptAdmissionCommit(t, f, func(store *Store, ctx context.Context) error {
+		return store.AdmitMaintenanceAttempt(ctx, *claim, assessmentID, 2, 50, 20, time.Now())
+	}, func(c *assert.CollectT) {
+		var count int
+		assert.NoError(c, f.admin.Raw(`SELECT count(*) FROM topic_maintenance_attempts WHERE batch_id=?::uuid AND assessment_id=?::uuid AND attempt=2 AND reconciled_at IS NULL`, claim.ID, assessmentID).Row().Scan(&count))
+		assert.Equal(c, 1, count)
+	})
 	type attemptState struct {
 		Attempt       int
 		Reconciled    bool
@@ -467,6 +499,52 @@ func TestOntologyMaintenancePauseCommandsAndWindows(t *testing.T) {
 }
 
 func TestOntologyMaintenanceExpiredLeaseAndNewInvalidation(t *testing.T) {
+	t.Run("delayed definition marker preserves admitted failure", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		ctx := t.Context()
+		source := maintenanceEvidence(t, f, "Atlas stores records.")
+		config := concurrencyConfig(t, f, 2, 2)
+		turn, claim := maintenanceClaim(t, f, maintenanceWindow(t, f, config))
+		claim.Participants = []string{source.ID}
+		id := uuid.NewString()
+		require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, id, 1, 100, 100, time.Now()))
+		require.NoError(t, f.store.withScope(ctx, f.team, false, func(tx *gorm.DB, fence scope) error {
+			return refreshMaintenanceInvalidation(tx, fence, source, true)
+		}))
+		require.Equal(t, claim.Revisions[topic.SourceKey(source)], revalidationQueue(t, f, source).Revision)
+		require.NoError(t, f.store.ReconcileMaintenanceAttempt(ctx, *claim, id, topic.AssessmentAttempt{Number: 1, FailureCode: "request_invalid"}))
+		result := topic.OrganizationResult{IsolatedOutcomes: true, Outcomes: []topic.OrganizationOutcome{{Source: source, Status: "failed", Reason: "request_invalid"}}}
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, result, "request_invalid", time.Now()))
+		require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+		service, calls := maintenanceServiceFixture(t, f, config, nil)
+		drainMaintenance(t, service)
+		require.Zero(t, calls())
+		page, err := f.store.ListTopicWork(ctx, "assignment", claim.RunID, "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		require.Equal(t, source.ID, page.Items[0].ID)
+	})
+	t.Run("only admitted sources become uncertain", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		ctx := t.Context()
+		maintenanceEvidence(t, f, "First admitted source")
+		maintenanceEvidence(t, f, "Second unsent source")
+		window := maintenanceWindow(t, f, maintenanceSettings(t, f))
+		_, claim := maintenanceClaim(t, f, window)
+		require.Len(t, claim.Sources, 2)
+		claim.Participants = []string{claim.Sources[0].ID}
+		require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, uuid.NewString(), 1, 100, 100, time.Now()))
+		require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_batches SET lease_until=clock_timestamp()-interval '1 second' WHERE batch_id=?::uuid", claim.ID).Error)
+		require.NoError(t, f.store.expireOverdueMaintenanceBatches(ctx, time.Now()))
+		page, err := f.store.ListTopicWork(ctx, "assignment", claim.RunID, "failed", 0, 25)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		require.Equal(t, claim.Sources[0].ID, page.Items[0].ID)
+		require.Equal(t, "uncertain", page.Items[0].Dispatch)
+		revalidationRefresh(t, f, claim.Sources[0])
+		require.Equal(t, "failed", revalidationQueue(t, f, claim.Sources[0]).Status)
+		require.Equal(t, "pending", revalidationQueue(t, f, claim.Sources[1]).Status)
+	})
 	f := newOrganizationFixture(t)
 	source := maintenanceEvidence(t, f, "Atlas")
 	config := maintenanceSettings(t, f)

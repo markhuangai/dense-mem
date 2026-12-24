@@ -11,6 +11,9 @@ import (
 
 func buildPublication(teamID string, context contract.OrganizationContext, request assessment.Request, response assessment.Response, binding requestBinding, receipt *contract.OrganizationReceipt) (contract.Publication, error) {
 	publication := contract.Publication{OperationKey: receipt.OperationKey, ExpectedRevision: context.Revision, Reason: "validated existing-memory organization"}
+	if request.Proposal {
+		return publication, contract.ErrInvalid
+	}
 	if request.EquivalenceOnly {
 		publication.Reason = "validated Evidence equivalence"
 		if len(response.Items) != 0 || len(response.Definitions) != 0 {
@@ -134,6 +137,7 @@ func buildPublication(teamID string, context contract.OrganizationContext, reque
 		}
 	}
 	usedGroups := map[string]bool{}
+	absorbed := map[string]bool{}
 	for _, component := range components {
 		if len(component) < 2 {
 			continue
@@ -162,6 +166,7 @@ func buildPublication(teamID string, context contract.OrganizationContext, reque
 								}
 							}
 						}
+						absorbed[view.ID] = true
 						previousIDs = append(previousIDs, view.ID)
 						break
 					}
@@ -208,10 +213,12 @@ func buildPublication(teamID string, context contract.OrganizationContext, reque
 			continue
 		}
 		complete := true
+		touchesSeed := request.SeedRef == ""
 		for _, member := range view.Group.Members {
+			touchesSeed = touchesSeed || binding.sources[request.SeedRef].SourceHandle == member
 			complete = complete && admitted[contract.SourceKey(member)]
 		}
-		if complete {
+		if complete && (touchesSeed || absorbed[view.ID]) {
 			retired := view.Record
 			retired.Retired = true
 			changes[view.ID] = retired

@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,6 +27,8 @@ import (
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/operations"
+	decisionprovider "github.com/markhuangai/dense-mem/internal/provider/decision"
+	"github.com/markhuangai/dense-mem/internal/provider/structured"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	"github.com/markhuangai/dense-mem/internal/topics/contract"
@@ -31,6 +37,294 @@ import (
 )
 
 func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		stall  bool
+	}{{200, false}, {401, false}, {403, false}, {429, false}, {501, false}, {503, false}, {401, true}} {
+		status, stall := tc.status, tc.stall
+		name := fmt.Sprintf("interrupted HTTP %d", status)
+		if stall {
+			name = "401 headers followed by a stalled body"
+		}
+		t.Run(name, func(t *testing.T) {
+			const key = "synthetic-provider-key"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if stall {
+					_, _ = io.Copy(io.Discard, r.Body)
+					w.WriteHeader(status)
+					w.(http.Flusher).Flush()
+					select {
+					case <-r.Context().Done():
+					case <-time.After(5 * time.Second):
+					}
+					return
+				}
+				w.Header().Set("Content-Length", "100")
+				w.Header().Set("Retry-After", "180")
+				w.WriteHeader(status)
+				if status == 429 {
+					_, _ = io.WriteString(w, `{"error":{"code":"insufficient_quota"}}`)
+				} else {
+					_, _ = io.WriteString(w, "{")
+				}
+			}))
+			defer server.Close()
+			check := func(client string, err error) {
+				t.Helper()
+				failure := workFailure(err)
+				require.Equal(t, status == 200 || status == 503, failure.Transient, "%s: %+v", client, failure)
+				if status == 503 {
+					require.Equal(t, 3*time.Minute, failure.RetryAfter, client)
+				}
+			}
+			protector := observability.NewCredentialProtector("decision-test-key")
+			logger := observability.NewConsoleWithProtector(observability.LevelTrace, protector, io.Discard)
+			provider, err := decisionprovider.New(config.DecisionProviderConfig{Provider: "openai", APIURL: server.URL, APIKey: "decision-test-key", Model: "fixture", MaxInputTokens: 1024, MaxQuestionInputTokens: 1024, TimeoutSeconds: 1, MaxConcurrency: 1}, "cl100k_base", server.Client(), logger, protector, nil)
+			require.NoError(t, err)
+			_, err = provider.Decide(t.Context(), modelprovider.DecisionRequest{Workload: "fixture", OperationID: uuid.NewString(), SettingsVersion: "revision", Groups: []modelprovider.DecisionGroup{{ID: "first", Reference: "first", Input: "stone", Questions: []modelprovider.DecisionQuestion{{Name: "first", Type: modelprovider.DecisionPredicate, Instructions: "Are these facts equivalent?"}}}}})
+			require.Error(t, err)
+			check("decision", err)
+			cfg := &config.Config{AIVerifierAPIURL: server.URL, AIVerifierAPIKey: key, AIVerifierModel: "structured-fixture"}
+			structuredClient := structured.NewOpenAI(cfg, server.Client())
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			_, err = structuredClient.Complete(ctx, modelprovider.StructuredRequest{Model: cfg.AIVerifierModel, SchemaName: "fixture", Schema: map[string]any{"type": "object"}, Messages: []modelprovider.Message{{Role: "user", Content: "fixture"}}})
+			require.Error(t, err)
+			check("structured", err)
+			vectorClient := embedding.NewOpenAIEmbeddingProvider(&config.Config{AIAPIURL: server.URL, AIAPIKey: key, AIEmbeddingModel: "fixture", AIEmbeddingDimensions: 3, AIEmbeddingTimeoutSeconds: 5}, server.Client())
+			if stall {
+				executor := semanticwrite.NewProviderExecutor(embedding.NewRetryEmbeddingProviderWithKey(vectorClient, logger, key))
+				_, err = executor.Execute(t.Context(), semanticwrite.Plan{Fence: semanticwrite.Fence{Model: "fixture", Dimensions: 3, EmbeddingContractID: uuid.NewString(), SearchGenerationID: uuid.NewString(), SearchGenerationVersion: 1}, Timeout: 500 * time.Millisecond, Documents: []semanticwrite.Document{{Hash: "stone", Text: "stone"}}})
+				require.Error(t, err)
+				check("embedding", err)
+				return
+			}
+			_, _, err = vectorClient.EmbedBatch(t.Context(), []string{"stone"})
+			require.Error(t, err)
+			check("embedding", &semanticwrite.ExecutionError{Kind: semanticwrite.ErrProviderUnavailable, Cause: err})
+		})
+	}
+
+	for _, mode := range []string{"disconnect", "truncated", "malformed", "delayed", "quota"} {
+		t.Run("structured "+mode, func(t *testing.T) {
+			const key = "synthetic-private-provider-key"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch mode {
+				case "disconnect":
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					_ = conn.Close()
+				case "truncated":
+					w.Header().Set("Content-Length", "100")
+					_, _ = io.WriteString(w, "{")
+				case "malformed":
+					_, _ = io.WriteString(w, "{")
+				case "quota":
+					w.WriteHeader(429)
+					io.WriteString(w, `{"error":{"code":"insufficient_quota"}}`)
+				case "delayed":
+					w.Header().Set("Retry-After", "180")
+					http.Error(w, "busy", http.StatusServiceUnavailable)
+				}
+			}))
+			defer server.Close()
+			cfg := &config.Config{AIVerifierAPIURL: server.URL, AIVerifierAPIKey: key, AIVerifierModel: "structured-fixture"}
+			provider := structured.NewOpenAI(cfg, server.Client())
+			_, err := provider.Complete(t.Context(), modelprovider.StructuredRequest{Model: cfg.AIVerifierModel, SchemaName: "fixture", Schema: map[string]any{"type": "object"}, Messages: []modelprovider.Message{{Role: "user", Content: "fixture"}}})
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), key)
+			f := workFailure(err)
+			now := time.Now()
+			if mode == "quota" {
+				require.Equal(t, "provider_quota_exhausted", f.Reason)
+				require.Contains(t, workRemedy(f.Reason), "credit")
+			}
+			if mode == "malformed" || mode == "quota" {
+				require.False(t, f.Transient)
+				require.Nil(t, f.Next("community", 1, now))
+				require.Nil(t, f.Next("consolidation", 1, now))
+				return
+			}
+			require.True(t, f.Transient)
+			delay := time.Minute
+			if mode == "delayed" {
+				delay = 3 * time.Minute
+			}
+			require.Equal(t, now.Add(delay), *f.Next("consolidation", 1, now))
+			require.Equal(t, now.Add(24*time.Hour), *f.Next("community", 1, now))
+		})
+	}
+
+	for _, tc := range []struct {
+		status       int
+		reason, hint string
+	}{
+		{400, "http_4xx", "rejected request"},
+		{401, "provider_authentication_failed", "credentials"},
+		{403, "provider_permission_denied", "model access"},
+		{408, "provider_timeout", "next eligible time"},
+		{413, "provider_context_rejected", "input limits"},
+		{422, "provider_context_rejected", "input limits"},
+		{429, "provider_quota_exhausted", "credit"},
+	} {
+		t.Run(fmt.Sprintf("Decision HTTP %d remedy", tc.status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Retry-After", "120")
+				w.WriteHeader(tc.status)
+				if tc.status == 429 {
+					io.WriteString(w, `{"error":{"code":"insufficient_quota"}}`)
+				}
+			}))
+			defer server.Close()
+			protector := observability.NewCredentialProtector("decision-test-key")
+			logger := observability.NewConsoleWithProtector(observability.LevelTrace, protector, io.Discard)
+			provider, err := decisionprovider.New(config.DecisionProviderConfig{Provider: "openai", APIURL: server.URL, APIKey: "decision-test-key", Model: "fixture", MaxInputTokens: 1024, MaxQuestionInputTokens: 1024, TimeoutSeconds: 5, MaxConcurrency: 1}, "cl100k_base", server.Client(), logger, protector, nil)
+			require.NoError(t, err)
+			result, err := provider.Decide(t.Context(), modelprovider.DecisionRequest{Workload: "fixture", OperationID: uuid.NewString(), SettingsVersion: "revision", Groups: []modelprovider.DecisionGroup{{ID: "first", Reference: "first", Input: "stone", Questions: []modelprovider.DecisionQuestion{{Name: "first", Type: modelprovider.DecisionPredicate, Instructions: "Are these facts equivalent?"}}}}})
+			require.Error(t, err)
+			require.Empty(t, result.Answers)
+			require.Equal(t, modelprovider.ProviderFailureClassHTTPClient, modelprovider.ProviderFailureDetails(err).Class)
+			f := workFailure(err)
+			require.Equal(t, tc.reason, f.Reason)
+			require.Contains(t, workRemedy(f.Reason), tc.hint)
+			require.Equal(t, tc.status == 408, f.Transient)
+			if f.Transient {
+				require.Equal(t, 2*time.Minute, f.RetryAfter)
+			}
+		})
+	}
+	for _, mode := range []string{"temporary", "mixed", "two overruns"} {
+		t.Run("concurrent Decision exchanges "+mode, func(t *testing.T) {
+			names := []string{"first", "second"}
+			if mode == "two overruns" {
+				names = append(names, "third")
+			}
+			const budget = 1024
+			var calls atomic.Int32
+			both := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var wire struct {
+					Questions []modelprovider.DecisionQuestion `json:"questions"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&wire); err != nil || len(wire.Questions) != 1 {
+					t.Error("expected one packed question")
+					w.WriteHeader(400)
+					return
+				}
+				if int(calls.Add(1)) == len(names) {
+					close(both)
+				}
+				select {
+				case <-both:
+				case <-r.Context().Done():
+					return
+				}
+				name := wire.Questions[0].Name
+				if mode == "two overruns" {
+					tokens := map[string]int{"first": 1025, "second": 1300, "third": 1000}[name]
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"model":"fixture","answers":[{"name":"%s","type":"predicate","probability":0.99}],"usage":{"input_tokens":%d,"output_tokens":2,"total_tokens":%d}}`, name, tokens, tokens+2)
+					return
+				}
+				if name == "second" && mode == "mixed" {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, `{"model":"fixture","answers":[{"name":"second","type":"predicate","probability":0.99}],"usage":{"input_tokens":1025,"output_tokens":2,"total_tokens":1027}}`)
+					return
+				}
+				delay := "60"
+				if name == "second" {
+					delay = "180"
+				}
+				w.Header().Set("Retry-After", delay)
+				http.Error(w, "busy", 503)
+			}))
+			defer server.Close()
+			protector := observability.NewCredentialProtector("decision-test-key")
+			logger := observability.NewConsoleWithProtector(observability.LevelTrace, protector, io.Discard)
+			provider, err := decisionprovider.New(config.DecisionProviderConfig{Provider: "openai", APIURL: server.URL, APIKey: "decision-test-key", Model: "fixture", MaxInputTokens: budget, MaxQuestionInputTokens: budget, TimeoutSeconds: 5, MaxConcurrency: len(names)}, "cl100k_base", server.Client(), logger, protector, nil)
+			require.NoError(t, err)
+			req := modelprovider.DecisionRequest{Workload: "fixture", OperationID: uuid.NewString(), SettingsVersion: "revision"}
+			for _, name := range names {
+				req.Groups = append(req.Groups, modelprovider.DecisionGroup{ID: name, Reference: name, Input: strings.Repeat(" stone", 650), Questions: []modelprovider.DecisionQuestion{{Name: name, Type: modelprovider.DecisionPredicate, Instructions: "Are these facts equivalent?"}}})
+			}
+			result, err := provider.Decide(t.Context(), req)
+			require.Error(t, err)
+			require.Len(t, result.Receipts, len(names))
+			require.Empty(t, result.Answers)
+			require.EqualValues(t, len(names), calls.Load())
+			f := workFailure(err)
+			if mode == "two overruns" {
+				var claim contract.MaintenanceClaim
+				captureDecisionLimit(&claim, errors.Join(err, err))
+				require.Len(t, claim.LimitFailures, 2)
+				require.False(t, f.Transient)
+				for i, id := range names {
+					limits := itemLimits(claim.LimitFailures, id)
+					require.Equal(t, 1025, limits[0].Reported)
+					require.Equal(t, 1300, limits[1].Reported)
+					for n, limit := range limits {
+						require.Nil(t, limit.References)
+						require.Equal(t, n == i, limit.Affected)
+					}
+				}
+				return
+			}
+			if mode == "mixed" {
+				require.False(t, f.Transient)
+				require.Equal(t, "reported_context_limit", f.Reason)
+				require.Equal(t, "request_invalid", maintenanceDiagnosticError(err))
+				var claim contract.MaintenanceClaim
+				captureDecisionLimit(&claim, err)
+				require.Len(t, claim.LimitFailures, 1)
+				require.Equal(t, 2, claim.LimitFailures[0].Exchange)
+				require.Equal(t, []string{"second"}, claim.LimitFailures[0].References)
+				require.Nil(t, f.Next("community", 1, time.Now()))
+			} else {
+				require.True(t, f.Transient)
+				require.Equal(t, 3*time.Minute, f.RetryAfter)
+				now := time.Now()
+				require.Equal(t, now.Add(3*time.Minute), *f.Next("consolidation", 1, now))
+			}
+		})
+	}
+	t.Run("typed causes only", func(t *testing.T) {
+		mismatch := workFailure(&semanticwrite.ExecutionError{Kind: semanticwrite.ErrProviderResponseInvalid, Reason: semanticwrite.ReasonContractMismatch})
+		require.Equal(t, "provider_contract_mismatch", mismatch.Reason)
+		require.Contains(t, workRemedy(mismatch.Reason), "No request was sent")
+		for _, test := range []struct {
+			cause error
+			retry bool
+		}{
+			{x509.UnknownAuthorityError{Cert: &x509.Certificate{}}, false},
+			{&net.DNSError{IsTemporary: true}, true},
+			{syscall.ECONNRESET, true},
+		} {
+			err := &semanticwrite.ExecutionError{Reason: semanticwrite.ReasonProviderCall, Kind: semanticwrite.ErrProviderUnavailable, Cause: &url.Error{Op: "Post", URL: "https://fixture.invalid", Err: test.cause}}
+			failure := workFailure(err)
+			require.Equal(t, test.retry, failure.Transient)
+			require.Equal(t, test.retry, failure.Next("topic_embedding", 1, time.Now()) != nil)
+		}
+		for _, tc := range []struct {
+			err   error
+			retry bool
+		}{
+			{&modelprovider.ProviderError{StatusCode: 429, FailureClass: modelprovider.ProviderFailureClassHTTPClient}, false},
+			{&modelprovider.RateLimitError{RetryAfter: 120}, true},
+			{&modelprovider.ProviderError{StatusCode: 529}, true},
+			{&modelprovider.ProviderError{StatusCode: 503}, true},
+			{&modelprovider.ProviderError{StatusCode: 403}, false},
+			{&modelprovider.DecisionInputLimit{Reported: 100, Limit: 99}, false},
+			{errors.New("provider unavailable"), false},
+			{context.Canceled, false},
+		} {
+			f := workFailure(fmt.Errorf("wrapped: %w", tc.err))
+			require.Equal(t, tc.retry, f.Transient)
+			require.Nil(t, f.Next("equivalence", 1, time.Now()))
+		}
+	})
 	const configured = "fixture-embedding-configured-credential"
 	const scoped = "fixture-embedding-request-credential"
 	const model = "fixture-embedding-model"
@@ -195,6 +489,8 @@ func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
 				event = events["topic_embedding.backfill_failed"]
 				require.Equal(t, "WARN", event["level"])
 				require.Equal(t, "provider_unavailable", event["reason_code"])
+				require.Equal(t, "provider_server_error", event["provider_reason"])
+				require.Equal(t, true, event["transient"])
 				require.EqualValues(t, 0, event["committed_count"])
 				require.EqualValues(t, 2, event["stale_count"])
 				require.Equal(t, failure.BatchID, event["batch_id"])

@@ -13,11 +13,29 @@ import (
 	"gorm.io/gorm"
 )
 
-const communityWorkReady = `work.ready_at<=statement_timestamp() AND (work.lease_until IS NULL OR work.lease_until<=statement_timestamp()) AND NOT EXISTS(
+const placementAvailable = `work.ready_at IS NOT NULL AND (work.lease_until IS NULL OR work.lease_until<=statement_timestamp()) AND NOT EXISTS(
 	SELECT 1 FROM topic_maintenance_batches AS batch WHERE batch.team_id=work.team_id
 	AND batch.shared_space_id=work.shared_space_id AND batch.space_generation=work.space_generation
 	AND batch.community_topic_id=work.topic_id AND batch.status='running' AND batch.lease_until>statement_timestamp()
 )`
+
+// Only a current hold delays retries. A changed rejected parent must not
+// inherit a second, independent delay from the discovery queue.
+const communityWorkReady = placementAvailable + ` AND work.ready_at<=statement_timestamp() AND NOT EXISTS(SELECT 1` + placementWork + ` AND NOT COALESCE(` + workDue + `,false))`
+
+func communitySelection(run string) string {
+	if run == "" {
+		return communityWorkReady
+	}
+	return placementAvailable + ` AND EXISTS(SELECT 1` + placementWork + ` AND w.state='failed' AND w.run_id=?::uuid)`
+}
+func communityArgs(f scope, run string) []any {
+	args := []any{f.TeamID, f.SpaceID, f.Generation}
+	if run != "" {
+		args = append(args, run)
+	}
+	return args
+}
 
 const communityEligible = `(current.manager_authored OR (SELECT count(*) FROM (
 	SELECT 1 FROM topic_memberships AS member
@@ -32,10 +50,15 @@ const communityEligible = `(current.manager_authored OR (SELECT count(*) FROM (
 	(current.team_id,current.shared_space_id,current.space_generation,current.topic_id)
 	AND NOT member.retired AND ` + eligibleEvidenceSQL + ` LIMIT 2) AS active_members)>=2)`
 
-const latestCommunityOutcome = `LEFT JOIN LATERAL (SELECT status FROM community_placement_outcomes AS result
-    WHERE (result.team_id,result.shared_space_id,result.space_generation,result.topic_id,result.topic_version)=
-        (current.team_id,current.shared_space_id,current.space_generation,current.topic_id,current.definition_version)
-    ORDER BY created_at DESC,outcome_id LIMIT 1) AS latest ON true`
+// Current queue identity is authoritative. A prior failure on a replaced
+// parent cannot override the new placement request.
+const latestCommunityOutcome = `LEFT JOIN LATERAL (
+ SELECT CASE WHEN EXISTS(SELECT 1` + placementWork + ` AND w.state='failed') THEN 'failed' ELSE 'pending' END AS status
+ FROM topic_maintenance_community_work work
+ WHERE (work.team_id,work.shared_space_id,work.space_generation,work.topic_id,work.topic_version)=
+ (current.team_id,current.shared_space_id,current.space_generation,current.topic_id,current.definition_version)
+ AND work.ready_at IS NOT NULL
+ ) AS latest ON true`
 
 func (s *Store) ClaimCommunities(ctx context.Context, turn topic.MaintenanceTurn, windowID string, now time.Time) ([]topic.CommunityInput, *topic.MaintenanceClaim, error) {
 	if err := requireAutomatic(ctx); err != nil {
@@ -60,8 +83,8 @@ func (s *Store) ClaimCommunities(ctx context.Context, turn topic.MaintenanceTurn
 			(revision.team_id,revision.shared_space_id,revision.space_generation,revision.record_id,revision.version)=
 			(current.team_id,current.shared_space_id,current.space_generation,current.topic_id,current.definition_version)
 			WHERE work.team_id=?::uuid AND work.shared_space_id=?::uuid AND work.space_generation=?
-			AND work.topic_version=current.definition_version AND NOT current.retired AND `+communityEligible+` AND `+communityWorkReady+`
-			ORDER BY work.ready_at,work.topic_id LIMIT 20`, fence.TeamID, fence.SpaceID, fence.Generation).Rows()
+			AND work.topic_version=current.definition_version AND NOT current.retired AND `+communityEligible+` AND `+communitySelection(turn.RetryRunID)+`
+			ORDER BY work.ready_at,work.topic_id LIMIT 20`, communityArgs(fence, turn.RetryRunID)...).Rows()
 		if err != nil {
 			return err
 		}
@@ -135,7 +158,7 @@ func (s *Store) ClaimCommunities(ctx context.Context, turn topic.MaintenanceTurn
 			SELECT work.work_id FROM topic_maintenance_community_work AS work JOIN topics AS current
 			USING(team_id,shared_space_id,space_generation,topic_id)
 			WHERE work.team_id=?::uuid AND work.shared_space_id=?::uuid AND work.space_generation=? AND work.work_id=ANY(?::uuid[])
-			AND work.topic_version=current.definition_version AND NOT current.retired AND `+communityWorkReady+`
+			AND work.topic_version=current.definition_version AND NOT current.retired AND `+communityEligible+` AND `+placementAvailable+`
 			ORDER BY work.topic_id FOR NO KEY UPDATE OF work SKIP LOCKED
 		)
 		UPDATE topic_maintenance_community_work AS work SET lease_batch_id=?::uuid,lease_until=?
@@ -170,7 +193,7 @@ func (s *Store) ClaimCommunity(ctx context.Context, turn topic.MaintenanceTurn, 
 			SELECT work.* FROM topic_maintenance_community_work AS work JOIN topics AS current
 			USING(team_id,shared_space_id,space_generation,topic_id)
 			WHERE work.team_id=?::uuid AND work.shared_space_id=?::uuid AND work.space_generation=?
-			AND NOT current.retired AND `+communityEligible+` AND `+communityWorkReady+` ORDER BY work.ready_at,work.topic_id LIMIT 1
+			AND NOT current.retired AND `+communityEligible+` AND `+communitySelection(turn.RetryRunID)+` ORDER BY work.ready_at,work.topic_id LIMIT 1
 		)
 		SELECT revision.body,candidate.work_id::text,COALESCE(current.parent_topic_id::text,'')
 		FROM candidate
@@ -185,7 +208,7 @@ func (s *Store) ClaimCommunity(ctx context.Context, turn topic.MaintenanceTurn, 
 		LEFT JOIN topic_revision_records AS revision
 			ON (revision.team_id,revision.shared_space_id,revision.space_generation,revision.record_id,revision.version)=
 			   (head.team_id,head.shared_space_id,head.space_generation,head.record_id,head.version)`,
-			fence.TeamID, fence.SpaceID, fence.Generation).Row().Scan(&body, &workID, &priorParent)
+			communityArgs(fence, turn.RetryRunID)...).Row().Scan(&body, &workID, &priorParent)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -306,13 +329,16 @@ func (s *Store) completeCommunity(ctx context.Context, claim topic.MaintenanceCl
 			}
 		}
 		settled := outcome.Status == "placed" || outcome.Status == "standalone"
-		updated := tx.Exec(`UPDATE topic_maintenance_community_work SET
-			ready_at=CASE WHEN ? THEN NULL ELSE statement_timestamp()+interval '1 day' END,
+		updated := tx.Exec(`UPDATE topic_maintenance_community_work AS work SET
+			ready_at=CASE WHEN ? THEN NULL ELSE statement_timestamp() END,
 			parent_topic_id=CASE WHEN ? THEN NULLIF(?,'')::uuid ELSE parent_topic_id END,
 			parent_topic_version=CASE WHEN ? THEN ?::bigint ELSE parent_topic_version END,lease_batch_id=NULL,lease_until=NULL
 			WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=?
 			AND topic_id=?::uuid AND topic_version=? AND work_id=?::uuid
-			AND (? OR (lease_batch_id=?::uuid AND lease_until>clock_timestamp()))`, settled, settled, outcome.ParentID,
+			AND EXISTS(SELECT 1 FROM topics current WHERE
+ (current.team_id,current.shared_space_id,current.space_generation,current.topic_id)=(work.team_id,work.shared_space_id,work.space_generation,work.topic_id)
+ AND NOT current.retired AND `+communityEligible+`)
+ AND (? OR (lease_batch_id=?::uuid AND lease_until>clock_timestamp()))`, settled, settled, outcome.ParentID,
 			settled, parentVersion, fence.TeamID, fence.SpaceID, fence.Generation, input.Topic.ID, input.Topic.Version, input.WorkID, finalize, claim.ID)
 		if updated.Error != nil {
 			return updated.Error
@@ -326,11 +352,35 @@ func (s *Store) completeCommunity(ctx context.Context, claim topic.MaintenanceCl
 			return err
 		}
 		if settled {
+			if err := tx.Exec(`DELETE FROM topic_maintenance_work WHERE batch_id=?::uuid AND topic_id=?::uuid AND state='active'`, claim.ID, input.Topic.ID).Error; err != nil {
+				return err
+			}
 			if err := tx.Exec(`UPDATE topics SET parent_topic_id=NULLIF(?,'')::uuid,placement=?,version=version+1
                 WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND topic_id=?::uuid
                 AND version=? AND (parent_topic_id,placement) IS DISTINCT FROM (NULLIF(?,'')::uuid,?::text)`,
 				outcome.ParentID, outcome.Status, fence.TeamID, fence.SpaceID, fence.Generation, input.Topic.ID,
 				input.EndpointVersions[input.Topic.ID], outcome.ParentID, outcome.Status).Error; err != nil {
+				return err
+			}
+		}
+		if !settled {
+			single := claim
+			// Release undispatched siblings only when the entire batch finalizes.
+			single.ReleaseUnstarted = false
+			single.Subjects = nil
+			for i, subject := range claim.Subjects {
+				if subject.ID == input.Topic.ID {
+					single.Subjects = claim.Subjects[i : i+1]
+					break
+				}
+			}
+			if len(single.Subjects) == 0 {
+				return topic.ErrSourceStale
+			}
+			if failure == "" {
+				failure = outcome.Status
+			}
+			if err := finishWork(tx, single, failure, now); err != nil {
 				return err
 			}
 		}

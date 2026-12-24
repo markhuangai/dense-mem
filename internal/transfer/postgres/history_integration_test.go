@@ -219,7 +219,13 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	_, err = topicOwner.PublishManager(transferHistoryContext(ctx, first), team.String(), topic.Publication{OperationKey: "history-topic-rollback", ExpectedRevision: 3, RollbackOf: updated.ID, Reason: "Restore the original definition", Changes: []topic.Change{{ExpectedVersion: 2, Record: changed}}})
 	require.NoError(t, err)
 	require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
-		if err := tx.Exec("INSERT INTO topic_assignment_outcomes(team_id,shared_space_id,space_generation,evidence_id,input_hash,method,status,topic_ids) VALUES(?,?,?,?,?,'history-test','assigned',?::uuid[])", team, first.TeamSharedSpaceID, first.TeamSharedSpaceGeneration, duplicate, "history-assignment", pq.Array([]string{topicID})).Error; err != nil {
+		if err := tx.Exec("INSERT INTO topic_assignment_outcomes(team_id,shared_space_id,space_generation,evidence_id,input_hash,method,status,topic_ids,source_fingerprint) VALUES(?,?,?,?,?,'history-test','assigned',?::uuid[],?)", team, first.TeamSharedSpaceID, first.TeamSharedSpaceGeneration, duplicate, "history-assignment", pq.Array([]string{topicID}), fingerprint).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("INSERT INTO topic_maintenance_work(team_id,shared_space_id,space_generation,stage,topic_id,topic_version,state,reason) VALUES(?,?,?,'community',?,3,'failed','local_only')", team, first.TeamSharedSpaceID, first.TeamSharedSpaceGeneration, topicID).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("UPDATE topics SET placement='standalone',version=version+1 WHERE team_id=? AND topic_id=?", team, topicID).Error; err != nil {
 			return err
 		}
 		return tx.Exec("INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status) VALUES(?,?,?,?,3,'history-placement','history-test','standalone')", team, first.TeamSharedSpaceID, first.TeamSharedSpaceGeneration, topicID).Error
@@ -247,9 +253,18 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	view.Record.Retired = true
 	_, err = topicOwner.PublishAutomatic(ctx, team.String(), topic.Publication{OperationKey: "history-retire-topic", ExpectedRevision: 5, Reason: "Retain outcomes after retirement", Changes: []topic.Change{{ExpectedVersion: 1, Record: view.Record}}})
 	require.NoError(t, err)
+	child := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "transfer-apple", Label: "Transfer apple"}}
+	_, err = topicOwner.PublishManager(transferHistoryContext(ctx, first), team.String(), topic.Publication{OperationKey: "history-child", ExpectedRevision: 6, Reason: "Preserve current placement", Changes: []topic.Change{{Record: child}}})
+	require.NoError(t, err)
 	configuration, err := a.Config(ctx)
 	require.NoError(t, err)
 	require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+		if err := tx.Exec("UPDATE topics SET placement='placed',parent_topic_id=?,version=version+1 WHERE team_id=? AND topic_id=?", topicID, team, child.ID).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status,parent_topic_id,parent_topic_version) VALUES(?,?,?,?,1,'history-child','history-test','placed',?,3)", team, first.TeamSharedSpaceID, first.TeamSharedSpaceGeneration, child.ID, topicID).Error; err != nil {
+			return err
+		}
 		documents, err := topicOwner.TransferSearchPlanTx(ctx, tx, team.String(), configuration.ActiveContract)
 		if err != nil {
 			return err
@@ -283,6 +298,20 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 		require.JSONEq(t, snapshots[name], transferRelationSnapshot(t, b, team, name), name)
 	}
 	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+		var holds int
+		if err := tx.Raw("SELECT count(*) FROM topic_maintenance_work WHERE team_id=?", team).Row().Scan(&holds); err != nil {
+			return err
+		}
+		require.Zero(t, holds)
+		var settled bool
+		if err := tx.Raw("SELECT ready_at IS NULL FROM topic_maintenance_community_work WHERE team_id=? AND topic_id=?", team, topicID).Row().Scan(&settled); err != nil {
+			return err
+		}
+		require.True(t, settled, "a transferred standalone placement must not be scheduled again")
+		if err := tx.Raw("SELECT ready_at IS NULL AND parent_topic_id=? AND parent_topic_version=3 FROM topic_maintenance_community_work WHERE team_id=? AND topic_id=?", topicID, team, child.ID).Row().Scan(&settled); err != nil {
+			return err
+		}
+		require.True(t, settled, "a transferred placement must retain the current parent")
 		var duplicates, denied int
 		if err := tx.Raw("SELECT count(DISTINCT owner_profile_id) FROM evidence_occurrences WHERE team_id=? AND canonical_fragment_id IN (?::uuid,?::uuid)", team, shared, duplicate).Row().Scan(&duplicates); err != nil {
 			return err
@@ -314,6 +343,18 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	require.ErrorContains(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
 		return tx.Exec("INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status) VALUES(?,?,?,?,1,'ordinary-retired-write','history-test','standalone')", team, first.TeamSharedSpaceID, first.TeamSharedSpaceGeneration, obsolete.ID).Error
 	}), "outcome requires distinct Topics in its active scope")
+	destination := topics.NewStore(b.App, b.RLS)
+	changed.Definition.Description = "Changed parent after transfer"
+	_, err = destination.PublishManager(transferHistoryContext(ctx, first), team.String(), topic.Publication{OperationKey: "history-edit-parent", ExpectedRevision: 7, Reason: "Invalidate the imported parent", Changes: []topic.Change{{ExpectedVersion: 3, Record: changed}}})
+	require.NoError(t, err)
+	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
+		var due bool
+		if err := tx.Raw("SELECT ready_at<=statement_timestamp() FROM topic_maintenance_community_work WHERE team_id=? AND topic_id=?", team, child.ID).Row().Scan(&due); err != nil {
+			return err
+		}
+		require.True(t, due)
+		return nil
+	}))
 }
 
 func TestTeamTransferCancelBeforePauseAllowsNewMove(t *testing.T) {

@@ -25,6 +25,8 @@ type preparedDecisionQuestion struct {
 }
 
 type preparedDecisionGroup struct {
+	reference       string
+	participants    []string
 	id              string
 	wire            []byte
 	prefixTokens    int

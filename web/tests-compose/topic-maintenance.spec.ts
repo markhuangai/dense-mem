@@ -209,6 +209,12 @@ retryTest("loaded older retry actions follow successful work and server eligibil
     const row = page.locator("tr").filter({ has: page.locator(`td[title="${failed.id}"]`) });
     await expect(page.getByRole("button", { name: "Load older runs" })).toBeVisible();
     await expect(row).toHaveCount(0);
+    const failures = page.getByRole("button", { name: /Inspect .* unresolved assignment items/ });
+    await failures.click();
+    const unresolved = page.getByRole("region", { name: "Unresolved Topic work" });
+    await expect(unresolved).toContainText(failed.id);
+    await expect(unresolved.getByRole("button", { name: `Retry failed Topic work for run ${failed.id}` })).toBeDisabled();
+    await failures.click();
     for (let index = 0; index < 4 && await row.count() === 0; index += 1) {
       await page.getByRole("button", { name: "Load older runs" }).click();
       await expect(page.getByRole("button", { name: "Refresh topic coverage" })).toBeEnabled();

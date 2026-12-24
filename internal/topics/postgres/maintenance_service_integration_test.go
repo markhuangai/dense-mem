@@ -24,7 +24,10 @@ import (
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	densehttp "github.com/markhuangai/dense-mem/internal/http"
+	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	"github.com/markhuangai/dense-mem/internal/observability"
+	decisionprovider "github.com/markhuangai/dense-mem/internal/provider/decision"
 	"github.com/markhuangai/dense-mem/internal/provider/structured"
 	"github.com/markhuangai/dense-mem/internal/settings"
 	organization "github.com/markhuangai/dense-mem/internal/topics"
@@ -93,6 +96,10 @@ func assignmentTestTransport(t *testing.T, edit func(assignmentTestRequest, *ass
 
 func maintenanceServiceFixture(t *testing.T, f *ontologyFixture, config *settings.AppConfigServiceImpl, edit func(assignmentTestRequest, *assignmentTestAnswer), audits ...organization.MaintenanceAuditPreparer) (*organization.MaintenanceService, func() int32) {
 	t.Helper()
+	return loggedMaintenanceFixture(t, f, config, edit, nil, audits...)
+}
+func loggedMaintenanceFixture(t *testing.T, f *ontologyFixture, config *settings.AppConfigServiceImpl, edit func(assignmentTestRequest, *assignmentTestAnswer), logger *slog.Logger, audits ...organization.MaintenanceAuditPreparer) (*organization.MaintenanceService, func() int32) {
+	t.Helper()
 	var audit organization.MaintenanceAuditPreparer
 	if len(audits) > 0 {
 		audit = audits[0]
@@ -103,7 +110,7 @@ func maintenanceServiceFixture(t *testing.T, f *ontologyFixture, config *setting
 	assigner := organization.NewAssignmentService(f.store, config, transport, nil, limits, fixtureModel, nil)
 	communityTransport, _ := cohortTopicTransport(t, fixtureModel)
 	service := organization.NewMaintenanceService(organization.MaintenanceDependencies{
-		Repository: f.store, Config: config, Audit: audit, DefaultModel: fixtureModel, ProviderTimeout: time.Minute,
+		Logger: logger, Repository: f.store, Config: config, Audit: audit, DefaultModel: fixtureModel, ProviderTimeout: time.Minute,
 		Organizer: func(model string, contextWindowTokens int64, _ assessment.AttemptAccounting) *organization.Service {
 			return organization.NewService(f.store, assessment.NewProvider(nil, model, limits, int(contextWindowTokens)))
 		},
@@ -477,7 +484,630 @@ func TestOntologyMaintenanceDirectOrganizationRejectsMissingContext(t *testing.T
 	})
 }
 
+type equivalenceBudget int
+
+func (b equivalenceBudget) DecisionRuntimeConfig(context.Context) (domain.DecisionRuntimeConfig, error) {
+	return domain.DecisionRuntimeConfig{Revision: "equivalence-budget", Provider: domain.DecisionProviderStatus{Provider: "openai", Model: "fixture", MaxInputTokens: int(b), MaxQuestionInputTokens: int(b)}, Effective: domain.DecisionTasks{TopicAssignment: true}}, nil
+}
+
+type equivalencePackingBudget struct{ request, question int }
+
+func (b equivalencePackingBudget) DecisionRuntimeConfig(ctx context.Context) (domain.DecisionRuntimeConfig, error) {
+	cfg, err := equivalenceBudget(b.request).DecisionRuntimeConfig(ctx)
+	cfg.Provider.MaxQuestionInputTokens = b.question
+	return cfg, err
+}
+
+func testEquivalenceReportedLimit(t *testing.T, scope string) {
+	ctx := t.Context()
+	f := newOrganizationFixture(t)
+	var sources []topic.SourceHandle
+	for i := range 3 {
+		sources = append(sources, f.organizationEvidence(t, i%2, fmt.Sprintf("Record %d%s.", i, strings.Repeat(" stone", 600)), nil))
+	}
+	seedOrganizationVectors(t, f, sources)
+	settings := maintenanceSettings(t, f)
+	window := maintenanceWindow(t, f, settings)
+	turn, claim := maintenanceClaim(t, f, window)
+	assigned := topic.OrganizationResult{Current: true, IsolatedOutcomes: true}
+	for _, source := range claim.Sources {
+		assigned.Outcomes = append(assigned.Outcomes, topic.OrganizationOutcome{Source: source, Status: "uncategorized"})
+	}
+	require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, assigned, "", time.Now()))
+	require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+	budget := 3000
+	if scope == "request" {
+		budget = 512
+	}
+	questionBudget := budget
+	if scope == "shared state plus question" {
+		questionBudget = 512
+	}
+	var calls, questions atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Questions []modelprovider.DecisionQuestion `json:"questions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		answers := []map[string]any{}
+		for _, question := range request.Questions {
+			answers = append(answers, map[string]any{"name": question.Name, "type": "predicate", "probability": 0.99})
+		}
+		questions.Add(int32(len(answers)))
+		tokens := budget
+		if calls.Add(1) == 2 {
+			tokens++
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{"model": "fixture", "answers": answers, "usage": map[string]int{"input_tokens": tokens, "output_tokens": 2, "total_tokens": tokens + 2}}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	var trace bytes.Buffer
+	protector := observability.NewCredentialProtector("budget-fixture-token")
+	logger := observability.NewConsoleWithProtector(observability.LevelTrace, protector, &trace)
+	sink := &dispositionLogSink{}
+	require.NoError(t, logger.AttachSink(sink))
+	limits := maintenanceFixtureLimits()
+	provider, err := decisionprovider.New(config.DecisionProviderConfig{Provider: "openai", APIURL: server.URL, APIKey: "budget-fixture-token", Model: "fixture", MaxInputTokens: budget, MaxQuestionInputTokens: questionBudget, TimeoutSeconds: 10, MaxConcurrency: 1}, limits.Tokenizer, server.Client(), logger, protector, nil)
+	require.NoError(t, err)
+	var elapsed time.Duration
+	now := func() time.Time { return time.Now().UTC().Add(elapsed) }
+	service := organization.NewMaintenanceService(organization.MaintenanceDependencies{Now: now, Repository: f.store, Equivalence: f.store, Config: settings, Decisions: provider, DecisionSettings: equivalencePackingBudget{budget, questionBudget}, Audit: auditapp.New(auditpostgres.NewStore(f.app, f.rls)), Logger: logger.Slog(), ProviderTimeout: time.Minute, DecisionTimeout: time.Minute,
+		Organizer: func(model string, capacity int64, accounting assessment.AttemptAccounting) *organization.Service {
+			organizer, _ := organizationFixtureServiceWithAccounting(t, f, nil, nil, model, limits, accounting, int(capacity))
+			return organizer
+		}})
+	for range 8 {
+		_, err = service.RunTurn(ctx)
+		if err != nil {
+			break
+		}
+	}
+	if scope != "" {
+		require.ErrorIs(t, err, modelprovider.ErrDecisionInputBudgetExceeded)
+		require.Zero(t, calls.Load())
+		page, err := service.Work(ctx, "equivalence", "", "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 3)
+		for _, item := range page.Items {
+			require.Equal(t, "configured_context_limit", item.Reason)
+			require.Equal(t, "none", item.Dispatch)
+			require.Nil(t, item.NextAt)
+			require.Len(t, item.LimitFailures, 1)
+			require.Equal(t, scope, item.LimitFailures[0].Scope)
+			require.Equal(t, 512, item.LimitFailures[0].Limit)
+			require.Greater(t, item.LimitFailures[0].Estimated, 512)
+			require.Zero(t, item.LimitFailures[0].Reported)
+			require.NotNil(t, item.UpdatedAt)
+			require.Contains(t, item.Remedy, "input limits")
+		}
+		// Assignment writes the shared queue timestamp independently of equivalence.
+		require.NoError(t, f.admin.Exec(`UPDATE topic_maintenance_sources SET updated_at=clock_timestamp() WHERE team_id=?::uuid AND equivalence_status='failed'`, f.team).Error)
+		after, err := service.Work(ctx, "equivalence", "", "failed", 0, 10)
+		require.NoError(t, err)
+		require.Equal(t, page.Items, after.Items)
+		drainMaintenance(t, service)
+		require.Zero(t, calls.Load())
+		return
+	}
+	var over *modelprovider.DecisionInputLimit
+	require.ErrorAs(t, err, &over)
+	require.EqualValues(t, 2, calls.Load())
+	require.EqualValues(t, 3, questions.Load())
+	require.Contains(t, trace.String(), "reported_context_limit")
+	// Reconstruct the complete rejection independently in each protected sink.
+	var console, operations []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(trace.Bytes()), []byte("\n")) {
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(line, &fields))
+		if fields["msg"] == "topic_maintenance.item_disposition" {
+			console = append(console, fields)
+		}
+	}
+	sink.mu.Lock()
+	for _, record := range sink.records {
+		if record.Message == "topic_maintenance.item_disposition" {
+			operations = append(operations, record.Attrs)
+		}
+	}
+	sink.mu.Unlock()
+	for _, events := range [][]map[string]any{console, operations} {
+		seen := map[string]bool{}
+		affected := 0
+		for _, event := range events {
+			if event["reason"] != "reported_context_limit" {
+				continue
+			}
+			require.NotEmpty(t, event["batch_id"])
+			require.NotEmpty(t, event["run_id"])
+			require.EqualValues(t, 200, event["status"])
+			data, err := json.Marshal(event["limit_failures"])
+			require.NoError(t, err)
+			var limits []topic.DecisionLimit
+			require.NoError(t, json.Unmarshal(data, &limits))
+			require.Len(t, limits, 1)
+			require.Equal(t, budget+1, limits[0].Reported)
+			require.Equal(t, budget, limits[0].Limit)
+			require.Positive(t, limits[0].Exchange)
+			if limits[0].Affected {
+				affected++
+			}
+			seen[fmt.Sprint(event["item_id"])] = true
+		}
+		require.Len(t, seen, 3)
+		require.Positive(t, affected)
+		require.Less(t, affected, 3)
+	}
+	require.NotContains(t, trace.String(), "budget-fixture-token")
+	page, err := service.Work(ctx, "equivalence", "", "failed", 0, 10)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 3)
+	affected := 0
+	for _, item := range page.Items {
+		require.Equal(t, "reported_context_limit", item.Reason)
+		require.Equal(t, "openai", item.Provider)
+		require.Equal(t, "fixture", item.Model)
+		var identified bool
+		require.NoError(t, f.admin.Raw(`SELECT bool_and(COALESCE(request_identity->>'settings_version'='equivalence-budget'
+ AND request_identity->>'policy'='evidence_equivalence' AND length(request_identity->>'request_hash')=64,false))
+ FROM topic_maintenance_attempts WHERE batch_id=?::uuid AND NOT canceled_before_dispatch`, item.BatchID).Row().Scan(&identified))
+		require.True(t, identified)
+		require.Equal(t, "attempted", item.Dispatch)
+		require.Nil(t, item.NextAt)
+		require.Len(t, item.LimitFailures, 1)
+		require.Equal(t, budget+1, item.LimitFailures[0].Reported)
+		require.Equal(t, budget, item.LimitFailures[0].Limit)
+		if item.LimitFailures[0].Affected {
+			affected++
+		}
+	}
+	require.Positive(t, affected)
+	require.Less(t, affected, 3)
+	status, err := service.Status(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2*budget+1, status.Usage.ReportedInputTokens)
+	require.Zero(t, status.Usage.UnreconciledAttempts)
+	drainMaintenance(t, service)
+	elapsed = 72 * time.Hour
+	require.NoError(t, f.admin.Exec(`UPDATE topic_maintenance_teams SET next_discovery_at=clock_timestamp() WHERE team_id=?::uuid`, f.team).Error)
+	policy, err := settings.TopicMaintenanceRuntimeConfig(ctx)
+	require.NoError(t, err)
+	nextWindow, err := f.store.EnsureMaintenanceWindow(ctx, policy, now())
+	require.NoError(t, err)
+	require.NotNil(t, nextWindow)
+	require.NotEqual(t, window.ID, nextWindow.ID)
+	drainMaintenance(t, service)
+	require.EqualValues(t, 2, calls.Load())
+	cmd := domain.TopicMaintenanceCommand{Action: "retry", OperationKey: uuid.NewString(), RetryRunID: page.Items[0].RunID, MaxBatches: 1}
+	retry, err := service.Command(ctx, cmd, "", "")
+	require.NoError(t, err)
+	replay, err := service.Command(ctx, cmd, "", "")
+	require.NoError(t, err)
+	require.Equal(t, retry.ID, replay.ID)
+	drainMaintenance(t, service)
+	require.EqualValues(t, 4, calls.Load())
+	groups, err := f.store.ListRecords(ctx, f.team, topic.EvidenceGroup, "", 20)
+	require.NoError(t, err)
+	require.Len(t, groups.Records, 1)
+	require.True(t, groups.Records[0].Current)
+	require.ElementsMatch(t, sources, groups.Records[0].Group.Members)
+	page, err = service.Work(ctx, "equivalence", "", "failed", 0, 10)
+	require.NoError(t, err)
+	require.Empty(t, page.Items)
+}
+
+func testSparseDecision(t *testing.T, mode string) {
+	count := 3
+	if mode == "distinct" {
+		count = 20
+	}
+	testSparseDecisionSize(t, mode, count)
+}
+
+func testSparseDecisionSize(t *testing.T, mode string, count int) {
+	ctx := t.Context()
+	f := newOrganizationFixture(t)
+	var sources []topic.SourceHandle
+	for i := range count {
+		sources = append(sources, f.organizationEvidence(t, i%2, fmt.Sprintf("Atlas stores observation %d.", i), nil))
+	}
+	split := strings.HasPrefix(mode, "split")
+	if split {
+		for i := range 18 {
+			sources = append(sources, f.organizationEvidence(t, i%2, fmt.Sprintf("Unrelated peer %d.", i), nil))
+		}
+	}
+	seedOrganizationVectors(t, f, sources)
+	if split {
+		// The two seeds have opposite vectors. Each sees the same nineteen
+		// peers, including one common positive, but not the other seed.
+		require.NoError(t, f.admin.Exec(`UPDATE search_documents SET embedding=CASE WHEN source_id=?::uuid THEN '[0,1,0]'::vector ELSE '[0,-1,0]'::vector END WHERE source_id IN (?::uuid,?::uuid)`, sources[0].ID, sources[0].ID, sources[2].ID).Error)
+	}
+	other := maintenanceOtherTeam(t, f)
+	foreign := other.organizationEvidence(t, 0, "Foreign peer canary.", nil)
+	seedOrganizationVectors(t, other, []topic.SourceHandle{foreign})
+	settings := maintenanceSettings(t, f)
+	assignments, _ := maintenanceServiceFixture(t, f, settings, nil)
+	drainMaintenance(t, assignments)
+	require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_sources SET equivalence_status='completed' WHERE source_id<>?", sources[0].ID).Error)
+	if split {
+		require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_sources SET equivalence_status='pending' WHERE source_id=?", sources[2].ID).Error)
+	}
+	equivalent := func(a, b assessment.Item) bool {
+		return strings.Contains(a.Text, "Atlas stores") && strings.Contains(b.Text, "Atlas stores")
+	}
+	var screen, verify atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil || bytes.Contains(data, []byte("Foreign peer canary")) {
+			t.Error("invalid scoped request")
+			w.WriteHeader(400)
+			return
+		}
+		var request struct {
+			Input     string                           `json:"input"`
+			Questions []modelprovider.DecisionQuestion `json:"questions"`
+		}
+		if err := json.Unmarshal(data, &request); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		if mode == "distinct" {
+			var groups map[string]assessment.Request
+			if err := json.Unmarshal([]byte(request.Input), &groups); err != nil {
+				t.Error(err)
+				w.WriteHeader(400)
+				return
+			}
+			pairs := 0
+			for _, group := range groups {
+				refs := map[string]int{}
+				for _, pair := range group.Pairs {
+					refs[pair.LeftRef]++
+					refs[pair.RightRef]++
+					pairs++
+				}
+				incident := false
+				for _, n := range refs {
+					if n == len(group.Pairs) {
+						incident = true
+					}
+				}
+				if !incident {
+					t.Error("serialized unrelated pair")
+				}
+			}
+			if pairs != len(request.Questions) {
+				t.Error("unexpected pair metadata")
+			}
+		}
+		verification := len(request.Questions) == 1
+		if verification {
+			verify.Add(1)
+		} else {
+			screen.Add(int32(len(request.Questions)))
+		}
+		probability := 0.99
+		if mode == "distinct" || verification && mode == "contradiction" {
+			probability = 0.01
+		}
+		values := map[string]float64{}
+		if split {
+			var groups map[string]assessment.Request
+			if err := json.Unmarshal([]byte(request.Input), &groups); err != nil {
+				t.Error(err)
+				w.WriteHeader(400)
+				return
+			}
+			for group, req := range groups {
+				byRef := map[string]assessment.Item{}
+				for _, item := range req.Items {
+					byRef[item.Ref] = item
+				}
+				for _, pair := range req.Pairs {
+					value := 0.01
+					if equivalent(byRef[pair.LeftRef], byRef[pair.RightRef]) {
+						value = 0.99
+					}
+					values["e"+strings.TrimPrefix(group, "evidence_")+"_"+pair.Ref] = value
+				}
+			}
+		}
+		answers := []map[string]any{}
+		for _, q := range request.Questions {
+			if split {
+				probability = values[q.Name]
+			}
+			answers = append(answers, map[string]any{"name": q.Name, "type": "predicate", "probability": probability})
+		}
+		if verification {
+			switch mode {
+			case "missing":
+				answers = answers[:0]
+			case "duplicate":
+				answers = append(answers, answers[0])
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{"model": "fixture", "answers": answers, "usage": map[string]int{"input_tokens": 200, "output_tokens": 4, "total_tokens": 204}}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	limits := maintenanceFixtureLimits()
+	const budget = 30000
+	protector := observability.NewCredentialProtector("sparse-decision-key")
+	logger := observability.NewConsoleWithProtector(observability.LevelTrace, protector, io.Discard)
+	provider, err := decisionprovider.New(config.DecisionProviderConfig{Provider: "openai", APIURL: server.URL, APIKey: "sparse-decision-key", Model: "fixture", MaxInputTokens: budget, MaxQuestionInputTokens: budget, TimeoutSeconds: 10, MaxConcurrency: 1}, limits.Tokenizer, server.Client(), logger, protector, nil)
+	require.NoError(t, err)
+	deps := organization.MaintenanceDependencies{Repository: f.store, Config: settings, Equivalence: f.store, Decisions: provider, DecisionSettings: equivalenceBudget(budget), ProviderTimeout: time.Minute, DecisionTimeout: time.Minute,
+		Organizer: func(model string, capacity int64, accounting assessment.AttemptAccounting) *organization.Service {
+			organizer, _ := organizationFixtureServiceWithAccounting(t, f, nil, nil, model, limits, accounting, int(capacity))
+			return organizer
+		}}
+	if mode == "split generative" {
+		deps.Decisions = nil
+		deps.DecisionSettings = nil
+		deps.Organizer = func(model string, capacity int64, accounting assessment.AttemptAccounting) *organization.Service {
+			organizer, _ := organizationFixtureServiceWithAccounting(t, f, equivalent, func(req assessment.Request, _ *assessment.Response) {
+				if len(req.Pairs) == 1 {
+					verify.Add(1)
+				} else {
+					screen.Add(int32(len(req.Pairs)))
+				}
+			}, model, limits, accounting, int(capacity))
+			return organizer
+		}
+	}
+	lastProgress := func() time.Time {
+		t.Helper()
+		var stamp time.Time
+		require.NoError(t, f.admin.Raw("SELECT COALESCE(max(last_successful_progress),'epoch'::timestamptz) FROM topic_maintenance_teams WHERE team_id=?::uuid", f.team).Row().Scan(&stamp))
+		return stamp
+	}
+	before := lastProgress()
+	service := organization.NewMaintenanceService(deps)
+	for range 8 {
+		progress, err := service.RunTurn(ctx)
+		if err != nil || !progress {
+			break
+		}
+	}
+	if split {
+		require.EqualValues(t, 38, screen.Load())
+		require.EqualValues(t, 1, verify.Load())
+		groups, err := f.store.ListRecords(ctx, f.team, topic.EvidenceGroup, "", 20)
+		require.NoError(t, err)
+		require.Len(t, groups.Records, 1)
+		require.ElementsMatch(t, sources[:3], groups.Records[0].Group.Members)
+		drainMaintenance(t, service)
+		require.EqualValues(t, 38, screen.Load())
+		require.EqualValues(t, 1, verify.Load())
+		return
+	}
+	require.EqualValues(t, count-1, screen.Load())
+	groups, err := f.store.ListRecords(ctx, f.team, topic.EvidenceGroup, "", 20)
+	require.NoError(t, err)
+	switch mode {
+	case "distinct":
+		after := lastProgress()
+		require.True(t, after.After(before))
+		drainMaintenance(t, service)
+		require.Equal(t, after, lastProgress())
+		require.Empty(t, groups.Records)
+		require.Zero(t, verify.Load())
+		require.Equal(t, "completed", equivalenceQueueState(t, f, sources[0].ID))
+	case "verified":
+		require.EqualValues(t, 1, verify.Load())
+		require.Len(t, groups.Records, 1)
+		require.ElementsMatch(t, sources, groups.Records[0].Group.Members)
+		// Existing members are deterministic on a subsequent seed check.
+		require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_sources SET equivalence_status='pending' WHERE source_id=?", sources[0].ID).Error)
+		drainMaintenance(t, service)
+		require.Equal(t, "completed", equivalenceQueueState(t, f, sources[0].ID))
+		require.EqualValues(t, 2, screen.Load())
+		require.EqualValues(t, 1, verify.Load())
+	default:
+		require.Positive(t, verify.Load())
+		if mode == "contradiction" {
+			page, err := service.Work(ctx, "equivalence", "", "failed", 0, 10)
+			require.NoError(t, err)
+			require.Len(t, page.Items, 1)
+			require.Equal(t, "equivalence_transitivity", page.Items[0].Reason)
+			require.Contains(t, page.Items[0].Remedy, "contradictory")
+		}
+		require.Empty(t, groups.Records)
+		require.Equal(t, "failed", equivalenceQueueState(t, f, sources[0].ID))
+	}
+}
+
+func equivalenceQueueState(t *testing.T, f *ontologyFixture, id string) string {
+	t.Helper()
+	var status string
+	require.NoError(t, f.admin.Raw("SELECT equivalence_status FROM topic_maintenance_sources WHERE team_id=?::uuid AND source_id=?", f.team, id).Row().Scan(&status))
+	return status
+}
+
+func testPositiveSeedOverlap(t *testing.T) {
+	for _, mode := range []string{"contradiction", "missing", "duplicate", "verified"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newOrganizationFixture(t)
+			ctx := t.Context()
+			a := f.organizationEvidence(t, 0, "PostgreSQL stores Atlas data.", nil)
+			b := f.organizationEvidence(t, 1, "Atlas data is stored by PostgreSQL.", nil)
+			c := f.organizationEvidence(t, 0, "Atlas data resides in PostgreSQL.", nil)
+			seedOrganizationVectors(t, f, []topic.SourceHandle{a, b, c})
+			config := maintenanceSettings(t, f)
+			assignments, _ := maintenanceServiceFixture(t, f, config, nil)
+			drainMaintenance(t, assignments)
+			require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_sources SET equivalence_status='completed' WHERE source_id<>?", a.ID).Error)
+			limits := maintenanceFixtureLimits()
+			var screen, verify atomic.Int32
+			service := organization.NewMaintenanceService(organization.MaintenanceDependencies{Repository: f.store, Config: config, Equivalence: f.store, ProviderTimeout: time.Minute,
+				Organizer: func(model string, capacity int64, accounting assessment.AttemptAccounting) *organization.Service {
+					organizer, _ := organizationFixtureServiceWithAccounting(t, f, func(assessment.Item, assessment.Item) bool { return true }, func(req assessment.Request, resp *assessment.Response) {
+						if len(req.Pairs) == 2 {
+							screen.Add(1)
+							return
+						}
+						if len(req.Pairs) != 1 || len(resp.Equivalence) != 1 {
+							t.Error("unexpected verification request")
+							return
+						}
+						verify.Add(1)
+						switch mode {
+						case "contradiction":
+							resp.Equivalence[0].Relation = "distinct"
+						case "missing":
+							resp.Equivalence = nil
+						case "duplicate":
+							resp.Equivalence = append(resp.Equivalence, resp.Equivalence[0])
+						}
+					}, model, limits, accounting, int(capacity))
+					return organizer
+				}})
+			for range 8 {
+				progress, err := service.RunTurn(ctx)
+				if err != nil || !progress {
+					break
+				}
+			}
+			require.EqualValues(t, 1, screen.Load())
+			require.Positive(t, verify.Load())
+			groups, err := f.store.ListRecords(ctx, f.team, topic.EvidenceGroup, "", 20)
+			require.NoError(t, err)
+			if mode == "verified" {
+				require.EqualValues(t, 1, verify.Load())
+				require.Len(t, groups.Records, 1)
+				require.ElementsMatch(t, []topic.SourceHandle{a, b, c}, groups.Records[0].Group.Members)
+			} else {
+				require.Empty(t, groups.Records)
+				failed, err := service.Work(ctx, "equivalence", "", "failed", 0, 10)
+				require.NoError(t, err)
+				require.Len(t, failed.Items, 1)
+				require.Equal(t, a.ID, failed.Items[0].ID)
+			}
+		})
+	}
+
+	f := newOrganizationFixture(t)
+	ctx := t.Context()
+	a := f.organizationEvidence(t, 0, "Atlas stores all data in PostgreSQL.", nil)
+	b := f.organizationEvidence(t, 1, "PostgreSQL holds all Atlas data.", nil)
+	seedOrganizationVectors(t, f, []topic.SourceHandle{a, b})
+	config := maintenanceSettings(t, f)
+	assignments, _ := maintenanceServiceFixture(t, f, config, nil)
+	drainMaintenance(t, assignments)
+	limits := maintenanceFixtureLimits()
+	var compared atomic.Int32
+	service := organization.NewMaintenanceService(organization.MaintenanceDependencies{Repository: f.store, Config: config, Equivalence: f.store, ProviderTimeout: time.Minute,
+		Organizer: func(model string, capacity int64, accounting assessment.AttemptAccounting) *organization.Service {
+			organizer, _ := organizationFixtureServiceWithAccounting(t, f, func(left, right assessment.Item) bool {
+				compared.Add(1)
+				return left.Text != "An unrelated record." && right.Text != "An unrelated record."
+			}, nil, model, limits, accounting, int(capacity))
+			return organizer
+		}})
+	drainMaintenance(t, service)
+	drainMaintenance(t, service)
+	require.EqualValues(t, 1, compared.Load())
+	groups, err := f.store.ListRecords(ctx, f.team, topic.EvidenceGroup, "", 20)
+	require.NoError(t, err)
+	require.Len(t, groups.Records, 1)
+	require.True(t, groups.Records[0].Current)
+	require.ElementsMatch(t, []topic.SourceHandle{a, b}, groups.Records[0].Group.Members)
+	status, err := service.Status(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, status.Equivalence.Completed)
+	require.Zero(t, status.Equivalence.Failed)
+	distinct := f.organizationEvidence(t, 0, "An unrelated record.", nil)
+	seedOrganizationVectors(t, f, []topic.SourceHandle{distinct})
+	drainMaintenance(t, assignments)
+	drainMaintenance(t, service)
+	require.EqualValues(t, 3, compared.Load(), "only the two new incident edges need assessment")
+	retained, err := f.store.GetRecord(ctx, f.team, groups.Records[0].ID, 0)
+	require.NoError(t, err)
+	require.True(t, retained.Current)
+	require.Equal(t, groups.Records[0].Record, retained.Record)
+	require.NoError(t, f.rls.WithTeamTx(ctx, f.app, f.team, func(tx *gorm.DB) error {
+		recall, err := f.store.ReadRecall(ctx, tx, f.team, topic.RecallReadInput{SpaceID: f.space, EvidenceIDs: []string{a.ID, b.ID}, Limit: 20})
+		if err != nil {
+			return err
+		}
+		require.Len(t, recall.Groups, 1)
+		require.ElementsMatch(t, []string{a.ID, b.ID}, recall.Groups[0].Members)
+		return nil
+	}))
+	_, err = f.knowledge.RetractEvidence(f.actor(1, "member"), knowledge.RetractEvidenceInput{TeamID: f.team, OwnerProfileID: f.owners[1], EvidenceIDs: []string{b.ID}, Reason: "withdraw grouped peer", IdempotencyKey: uuid.NewString(), RequestHash: testHash("withdraw-peer")})
+	require.NoError(t, err)
+	neighbor := f.organizationEvidence(t, 0, "PostgreSQL contains all data for Atlas.", nil)
+	seedOrganizationVectors(t, f, []topic.SourceHandle{neighbor})
+	drainMaintenance(t, assignments)
+	drainMaintenance(t, service)
+	settled := compared.Load()
+	require.Greater(t, settled, int32(3))
+	drainMaintenance(t, service)
+	require.Equal(t, settled, compared.Load())
+	status, err = service.Status(ctx)
+	require.NoError(t, err)
+	require.Zero(t, status.Equivalence.Pending)
+	require.Zero(t, status.Equivalence.Failed)
+}
+
 func TestOntologyMaintenanceRegenerationFailureRetry(t *testing.T) {
+	// Measure each neighborhood before cross-seed deduplication. The overlap
+	// fixture below separately checks shared seeds and component verification.
+	for _, size := range []int{10, 15, 17, 16, 12, 15} {
+		t.Run(fmt.Sprintf("serialized seed with %d members", size), func(t *testing.T) { testSparseDecisionSize(t, "distinct", size) })
+	}
+	for _, mode := range []string{"contradiction", "missing", "duplicate", "verified", "distinct", "split Decision", "split generative"} {
+		t.Run("sparse "+mode, func(t *testing.T) { testSparseDecision(t, mode) })
+	}
+	t.Run("generative overlap publishes once for both owners", testPositiveSeedOverlap)
+	t.Run("transfer restores individual seeds across growing neighborhoods", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		config := maintenanceSettings(t, f)
+		assignments, _ := maintenanceServiceFixture(t, f, config, nil)
+		var compared atomic.Int32
+		service := organization.NewMaintenanceService(organization.MaintenanceDependencies{Repository: f.store, Config: config, Equivalence: f.store, ProviderTimeout: time.Minute,
+			Organizer: func(model string, capacity int64, accounting assessment.AttemptAccounting) *organization.Service {
+				organizer, _ := organizationFixtureServiceWithAccounting(t, f, func(left, right assessment.Item) bool { compared.Add(1); return false }, nil, model, maintenanceFixtureLimits(), accounting, int(capacity))
+				return organizer
+			}})
+		add := func(text string) {
+			source := f.organizationEvidence(t, 0, text, nil)
+			seedOrganizationVectors(t, f, []topic.SourceHandle{source})
+			drainMaintenance(t, assignments)
+			drainMaintenance(t, service)
+		}
+		add("Atlas stores records in PostgreSQL.")
+		add("Atlas stores backups on tape.")
+		require.EqualValues(t, 1, compared.Load())
+		// A destination has the canonical receipts but no source host queue.
+		require.NoError(t, f.admin.Exec("DELETE FROM topic_maintenance_sources WHERE team_id=?::uuid", f.team).Error)
+		require.NoError(t, RestoreTransferredSeeds(f.admin, f.team))
+		require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_teams SET next_discovery_at=now() WHERE team_id=?::uuid", f.team).Error)
+		drainMaintenance(t, assignments)
+		drainMaintenance(t, service)
+		status, err := service.Status(t.Context())
+		require.NoError(t, err)
+		require.EqualValues(t, 2, status.Equivalence.Completed)
+		require.EqualValues(t, 1, compared.Load())
+		add("Atlas stores logs on disk.")
+		require.EqualValues(t, 3, compared.Load())
+	})
+	t.Run("paid overrun rejects both exchanges until explicit retry", func(t *testing.T) { testEquivalenceReportedLimit(t, "") })
+	t.Run("oversize estimate stops before dispatch", func(t *testing.T) {
+		testEquivalenceReportedLimit(t, "request")
+		testEquivalenceReportedLimit(t, "shared state plus question")
+	})
 	f := newOrganizationFixture(t)
 	f.organizationEvidence(t, 0, "Atlas uses PostgreSQL.", nil)
 	config := maintenanceSettings(t, f)
@@ -514,6 +1144,27 @@ func TestOntologyMaintenanceRegenerationFailureRetry(t *testing.T) {
 	broken = false
 	var previousRun string
 	require.NoError(t, f.admin.Raw(`SELECT last_run_id::text FROM topic_maintenance_sources WHERE team_id=?::uuid AND status='failed'`, f.team).Row().Scan(&previousRun))
+	page, err := service.Work(ctx, "assignment", previousRun, "", 0, 1)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.NotEmpty(t, page.Items[0].Remedy)
+	require.Nil(t, page.Items[0].NextAt)
+	require.Equal(t, 3, *page.Items[0].BatchAttempts)
+	for _, interruption := range []string{"maintenance_paused", "window_closed", "lease_lost"} {
+		interrupted, err := f.store.MaintenanceCommand(ctx, domain.TopicMaintenanceCommand{Action: "retry", OperationKey: uuid.NewString(), RetryRunID: previousRun, MaxBatches: 1}, time.Now(), nil)
+		require.NoError(t, err)
+		turn, err := f.store.ClaimMaintenanceTurn(ctx, interrupted.WindowID, time.Now(), time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, turn)
+		require.Equal(t, interrupted.ID, turn.RunID)
+		claim, err := f.store.ClaimMaintenanceBatch(ctx, *turn, interrupted.WindowID, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, claim)
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, topic.OrganizationResult{}, interruption, time.Now()))
+		stillHeld, err := service.Work(ctx, "assignment", previousRun, "failed", 0, 1)
+		require.NoError(t, err)
+		require.Equal(t, page.Items, stillHeld.Items)
+	}
 	command := domain.TopicMaintenanceCommand{Action: "retry", OperationKey: "retry-failed", RetryRunID: previousRun, MaxBatches: 1}
 	run, err := f.store.MaintenanceCommand(ctx, command, time.Now().UTC(), nil)
 	require.NoError(t, err)
@@ -527,6 +1178,9 @@ func TestOntologyMaintenanceRegenerationFailureRetry(t *testing.T) {
 	require.Zero(t, status.Counts.Failed)
 	require.Equal(t, run.WindowID, status.Window.ID)
 	require.EqualValues(t, 4, status.Usage.UnavailableUsageAttempts)
+	page, err = service.Work(ctx, "assignment", previousRun, "", 0, 1)
+	require.NoError(t, err)
+	require.Empty(t, page.Items)
 }
 
 func TestOntologyMaintenanceProviderPauseDrain(t *testing.T) {
@@ -820,7 +1474,91 @@ func (p *partialAssignmentDecisions) Decide(_ context.Context, request modelprov
 	return modelprovider.DecisionResult{Answers: answers}, nil
 }
 
+func maintenanceDecisionOutage(t *testing.T) *decisionprovider.Provider {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "180")
+		http.Error(w, "temporary outage", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	protector := observability.NewCredentialProtector("outage-fixture")
+	logger := observability.NewConsoleWithProtector(observability.LevelTrace, protector, io.Discard)
+	provider, err := decisionprovider.New(config.DecisionProviderConfig{Provider: "openai", APIURL: server.URL, APIKey: "outage-fixture", Model: "fixture", MaxInputTokens: 64000, MaxQuestionInputTokens: 64000, TimeoutSeconds: 5, MaxConcurrency: 1}, maintenanceFixtureLimits().Tokenizer, server.Client(), logger, protector, nil)
+	require.NoError(t, err)
+	return provider
+}
+
 func TestTopicMaintenancePartialAssignmentCommitAndRetry(t *testing.T) {
+	t.Run("work list matches every rejected exchange by participant", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		ctx := t.Context()
+		settings := maintenanceSettings(t, f)
+		for i := range 3 {
+			f.organizationEvidence(t, i%2, fmt.Sprintf("Storage assignment %d.", i), nil)
+		}
+		_, claim := maintenanceClaim(t, f, maintenanceWindow(t, f, settings))
+		require.Len(t, claim.Sources, 3)
+		result := topic.OrganizationResult{IsolatedOutcomes: true}
+		for i, source := range claim.Sources {
+			claim.Participants = []string{source.ID}
+			id := uuid.NewString()
+			require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, id, 1, 500, 10, time.Now()))
+			reported := []int{1001, 1300, 990}[i]
+			require.NoError(t, f.store.ReconcileMaintenanceAttempt(ctx, *claim, id, topic.AssessmentAttempt{Number: 1, ReportedInputTokens: reported, ReportedTotalTokens: reported}))
+			if i < 2 {
+				claim.LimitFailures = append(claim.LimitFailures, topic.DecisionLimit{Exchange: i + 1, Estimated: 500, Reported: reported, Limit: 1000, References: []string{source.ID}})
+			}
+			result.Outcomes = append(result.Outcomes, topic.OrganizationOutcome{Source: source, Status: "failed", Reason: "reported_context_limit"})
+		}
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, result, "request_invalid", time.Now()))
+		service, _ := maintenanceServiceFixture(t, f, settings, nil)
+		page, err := service.Work(ctx, "assignment", claim.RunID, "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 3)
+		for _, item := range page.Items {
+			require.Len(t, item.LimitFailures, 2)
+			for i, over := range item.LimitFailures {
+				require.Nil(t, over.References)
+				require.Equal(t, i+1, over.Exchange)
+				require.Equal(t, claim.Sources[i].ID == item.ID, over.Affected)
+				require.Equal(t, claim.LimitFailures[i].Reported, over.Reported)
+			}
+		}
+	})
+
+	t.Run("Decision outage only fails pending assignments", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		ctx := t.Context()
+		current := f.organizationEvidence(t, 0, "Current storage observation.", nil)
+		pending := f.organizationEvidence(t, 1, "New storage observation.", nil)
+		definition := testTopic("storage")
+		revalidationPublish(t, f, topic.Change{Record: definition})
+		scope := assignment.Scope{TeamID: f.team, SpaceID: f.space, Generation: f.generation, OperationID: uuid.NewString()}
+		require.NoError(t, f.rls.WithSystemTx(ctx, f.app, func(tx *gorm.DB) error {
+			return f.store.PublishAssignmentsTx(ctx, tx, scope, []assignment.Publication{{EvidenceID: current.ID, Outcome: assignment.Outcome{Text: "Current storage observation.", Method: "decision", InputHash: testHash("current storage"), Matches: []assignment.Match{{ID: definition.ID, Version: 1}}}}})
+		}))
+		settings := maintenanceSettings(t, f)
+		window := maintenanceWindow(t, f, settings)
+		limits := maintenanceFixtureLimits()
+		service, _ := maintenanceServiceFixture(t, f, settings, nil)
+		provider := maintenanceDecisionOutage(t)
+		transport, _ := cohortTopicTransport(t, window.Policy.Model)
+		assigner := organization.NewAssignmentService(f.store, settings, transport, provider, limits, window.Policy.Model, nil)
+		service.WithTopicProcessing(assigner, f.store, nil, organization.CommunityAssessor{Transport: transport, Limits: limits}, equivalenceBudget(64000))
+		_, err := service.RunTurn(ctx)
+		require.Error(t, err)
+		require.Equal(t, "organized", revalidationQueue(t, f, current).Status)
+		page, err := f.store.ListTopicWork(ctx, "assignment", "", "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		item := page.Items[0]
+		require.Equal(t, pending.ID, item.ID)
+		require.Equal(t, 1, item.RetryScope["assignment"])
+		var onlyPending bool
+		require.NoError(t, f.admin.Raw(`SELECT bool_and(participants=ARRAY[?]::text[]) FROM topic_maintenance_attempts WHERE batch_id=?::uuid`, pending.ID, item.BatchID).Row().Scan(&onlyPending))
+		require.True(t, onlyPending)
+	})
+
 	f := newOrganizationFixture(t)
 	ctx := context.Background()
 	goodText := "Good PostgreSQL storage observation."
@@ -879,6 +1617,15 @@ func TestTopicMaintenancePartialAssignmentCommitAndRetry(t *testing.T) {
 	require.Contains(t, logs.String(), `"failed_count":1`)
 	require.Contains(t, logs.String(), `"run_retryable":true`)
 	require.Contains(t, logs.String(), `"preserved_decision_match_ids":["`+definition.ID+`"]`)
+	// Older failures may have a run and reason but no source fingerprint.
+	// Ordinary discovery must establish a baseline without reopening them.
+	require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_sources SET fingerprint='',assignment_batch_id=NULL WHERE team_id=?::uuid AND source_id=?", f.team, failed.ID).Error)
+	require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_teams SET next_discovery_at=now() WHERE team_id=?::uuid", f.team).Error)
+	revalidationDiscover(t, f, window)
+	baseline := revalidationQueue(t, f, failed)
+	require.Equal(t, "failed", baseline.Status)
+	require.NotEmpty(t, baseline.Fingerprint)
+	require.Equal(t, []int{3}, decisions.sizes)
 	transport.fail.Store(false)
 	retry, err := f.store.MaintenanceCommand(ctx, domain.TopicMaintenanceCommand{Action: "retry", OperationKey: uuid.NewString(), RetryRunID: run.ID, MaxBatches: 1}, time.Now(), nil)
 	require.NoError(t, err)

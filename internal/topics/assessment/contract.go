@@ -44,6 +44,9 @@ type Pair struct {
 }
 
 type Request struct {
+	// Proposal is internal. A complete screening answer never authorizes publication.
+	Proposal          bool         `json:"-"`
+	SeedRef           string       `json:"-"`
 	EquivalenceOnly   bool         `json:"equivalence_only,omitempty"`
 	RequestID         string       `json:"request_id"`
 	Items             []Item       `json:"items"`
@@ -396,7 +399,7 @@ func validateDecisions(request, questions Request, response Response) error {
 			field := strings.ReplaceAll(strings.ReplaceAll(issue.Field, "evidence_equivalence_results", "equivalence"), ".evidence_id", ".ref")
 			errs = append(errs, validationIssue(field, "equivalence_coverage", "%s", issue.Message))
 		}
-	} else {
+	} else if !request.Proposal {
 	transitivity:
 		for _, a := range request.Items {
 			for _, b := range request.Items {

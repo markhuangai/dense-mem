@@ -10,6 +10,7 @@ import (
 
 	audit "github.com/markhuangai/dense-mem/internal/audit/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	embedding "github.com/markhuangai/dense-mem/internal/embedding/contract"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
@@ -92,13 +93,14 @@ func (s *MaintenanceService) Status(ctx context.Context) (contract.MaintenanceSt
 	if err != nil {
 		return contract.MaintenanceStatus{}, err
 	}
-	status, err := s.deps.Repository.MaintenanceStatus(ctx, s.deps.Now())
+	status, err := s.deps.Repository.MaintenanceStatus(s.stageContext(ctx), s.deps.Now())
 	status.PendingPolicy = policy
 	active := policy
 	if status.Window != nil && status.ObservedAt.Before(status.Window.EndsAt) {
 		active = status.Window.Policy
 	}
 	if s.validatePolicy(active) != nil {
+		status.Runnable = false
 		status.ConfigurationError = "configuration_invalid"
 		status.CoverageComplete = false
 	}
@@ -197,6 +199,20 @@ func (s *MaintenanceService) RunTurn(ctx context.Context) (bool, error) {
 	return true, s.executeBatch(ctx, *work)
 }
 
+func (s *MaintenanceService) stageContext(ctx context.Context) context.Context {
+	claimCtx := ctx
+	if s.deps.TopicEmbeddings != nil && s.deps.EmbeddingExecutor != nil {
+		claimCtx = contract.WithTopicEmbeddingStage(claimCtx)
+	}
+	if s.deps.Equivalence != nil {
+		claimCtx = contract.WithEquivalenceStage(claimCtx)
+	}
+	if s.deps.Consolidation != nil {
+		claimCtx = contract.WithConsolidationStage(claimCtx)
+	}
+	return claimCtx
+}
+
 func (s *MaintenanceService) prepareTurn(ctx context.Context) (work *maintenanceWork, progress bool, runErr error) {
 	started := time.Now()
 	policy, err := s.policy(ctx)
@@ -220,16 +236,7 @@ func (s *MaintenanceService) prepareTurn(ctx context.Context) (work *maintenance
 	if s.deps.TopicEmbeddings != nil && s.deps.EmbeddingExecutor != nil {
 		lease = max(lease, s.deps.EmbeddingTimeout+15*time.Second)
 	}
-	claimCtx := ctx
-	if s.deps.TopicEmbeddings != nil && s.deps.EmbeddingExecutor != nil {
-		claimCtx = contract.WithTopicEmbeddingStage(claimCtx)
-	}
-	if s.deps.Equivalence != nil {
-		claimCtx = contract.WithEquivalenceStage(claimCtx)
-	}
-	if s.deps.Consolidation != nil {
-		claimCtx = contract.WithConsolidationStage(claimCtx)
-	}
+	claimCtx := contract.WithRecoveryLogger(s.stageContext(ctx), s.deps.Logger)
 	turn, claimErr := s.deps.Repository.ClaimMaintenanceTurn(claimCtx, window.ID, s.deps.Now(), lease)
 	if turn == nil {
 		return nil, false, claimErr
@@ -276,7 +283,7 @@ func (s *MaintenanceService) prepareTurn(ctx context.Context) (work *maintenance
 	}
 	for offset := 0; offset < 5; offset++ {
 		stage := (turn.Stage + offset) % 5
-		if turn.ReassessTeamID != "" && stage != 0 || turn.RetryRunID != "" && stage != 0 && stage != 4 {
+		if turn.ReassessTeamID != "" && stage != 0 {
 			continue
 		}
 		stageName = maintenanceStageNames[stage]
@@ -298,6 +305,15 @@ func (s *MaintenanceService) prepareTurn(ctx context.Context) (work *maintenance
 				return nil, true, err
 			}
 			if batch != nil {
+				if repo, ok := s.deps.TopicEmbeddings.(interface {
+					ClaimTopicEmbeddings(context.Context, contract.MaintenanceTurn, string, time.Time, *contract.TopicEmbeddingBatch) (bool, error)
+				}); ok {
+					admitted, err := repo.ClaimTopicEmbeddings(turnCtx, *turn, window.ID, s.deps.Now(), batch)
+					if err != nil || !admitted {
+						return nil, true, err
+					}
+					return &maintenanceWork{turn: turn, claim: *batch.Claim, embedding: batch, policy: window.Policy}, true, nil
+				}
 				return &maintenanceWork{turn: turn, embedding: batch, policy: window.Policy}, true, nil
 			}
 		case 2:
@@ -421,10 +437,75 @@ func (s *MaintenanceService) WithMetrics(metrics observability.DiscoverabilityMe
 	return s
 }
 
+type maintenanceModelKey struct{}
+type maintenanceModel struct{ model, revision string }
+
+// Each stage selects its runtime settings once, before starting provider
+// work. Keep that selection for the final log even if settings later change.
+func recordDecisionModel(ctx context.Context, settings domain.DecisionRuntimeConfig) {
+	if selected, ok := ctx.Value(maintenanceModelKey{}).(*maintenanceModel); ok {
+		selected.model, selected.revision = settings.Provider.Model, settings.Revision
+	}
+}
+
 func (s *MaintenanceService) executeBatch(ctx context.Context, work maintenanceWork) (runErr error) {
+	startedAt := time.Now()
+	selected := maintenanceModel{model: work.policy.Model}
+	ctx = context.WithValue(ctx, maintenanceModelKey{}, &selected)
+	var dispositions []contract.WorkDisposition
+	if s.deps.Logger != nil {
+		work.claim.Dispositions = &dispositions
+		if work.embedding != nil && work.embedding.Claim != nil {
+			work.embedding.Claim.Dispositions = &dispositions
+		}
+	}
 	// Registered first so it runs last and sees the error every branch returns.
 	defer func() {
 		observability.RecordTopicMaintenanceBatch(s.deps.Metrics, maintenanceWorkStage(work), maintenanceBatchOutcome(runErr))
+		if s.deps.Logger != nil {
+			for _, d := range dispositions {
+				action := "inspect_failed_run"
+				var delay time.Duration
+				if d.NextAt != nil {
+					action = "wait_for_maintenance"
+					delay = max(0, d.NextAt.Sub(s.deps.Now()))
+				}
+				c := work.claim
+				model := selected.model
+				status := modelprovider.ProviderFailureDetails(runErr).StatusCode
+				if work.embedding != nil {
+					model = work.embedding.Fence.Model
+					status = embedding.ClassifyFailure(runErr).StatusCode
+				}
+				var httpStatus any
+				if status > 0 {
+					httpStatus = status
+				}
+				if d.Reason == "reported_context_limit" {
+					httpStatus = 200
+				}
+				var finalization *contract.MaintenanceFinalizationError
+				state := d.State
+				if errors.As(runErr, &finalization) {
+					state = "unconfirmed"
+					action = "inspect_failed_run"
+				}
+				level := slog.LevelWarn
+				if state == "unconfirmed" || state == "failed" && d.NextAt == nil {
+					level = slog.LevelError
+				}
+				s.deps.Logger.Log(context.WithoutCancel(ctx), level, "topic_maintenance.item_disposition",
+					"team_id", c.TeamID, "space_id", c.SpaceID, "space_generation", c.Generation,
+					"stage", c.Kind, "run_id", c.RunID, "batch_id", c.ID, "item_id", d.ID,
+					"model", model, "settings_version", work.policy.SettingsVersion, "decision_revision", selected.revision,
+					"context_window_tokens", work.policy.ContextWindowTokens, "retry_run_id", c.RetryRunID,
+					"input_revision", d.Revision, "previous_state", d.Previous, "resulting_state", state,
+					"status", httpStatus, "duration_ms", time.Since(startedAt).Milliseconds(),
+					"usage_available", d.UsageAvailable, "internal_calls", d.Calls, "batch_status_scope", true,
+					"limit_failures", itemLimits(d.Limits, d.ID), "logical_attempt", d.Attempts, "dispatch", d.Dispatch, "reason", d.Reason,
+					"next_at", d.NextAt, "delay_ms", delay.Milliseconds(), "next_action", action, "batch_outcome", maintenanceBatchOutcome(runErr))
+			}
+		}
 	}()
 	if work.embedding != nil {
 		return s.backfillTopicEmbeddings(ctx, *work.turn, *work.embedding)
@@ -459,10 +540,14 @@ func (s *MaintenanceService) executeBatch(ctx context.Context, work maintenanceW
 			failure = result.FailureCode
 		}
 		if runErr != nil && failure == "" {
-			failure = "organization_failed"
+			failure = maintenanceDiagnosticError(runErr)
+			if failure == "" || failure == "maintenance_failure" {
+				failure = "organization_failed"
+			}
 		}
 		finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer finishCancel()
+		captureDecisionLimit(&claim, runErr)
 		finalizationErr := s.deps.Repository.CompleteMaintenanceBatch(finishCtx, claim, result, failure, s.deps.Now())
 		runErr = errors.Join(runErr, finalizationErr)
 		if runErr != nil {
@@ -597,15 +682,16 @@ type maintenanceAttemptKey struct {
 }
 
 type maintenanceAttemptAccounting struct {
-	repository    contract.MaintenanceRepository
-	claim         contract.MaintenanceClaim
-	logger        *slog.Logger
-	now           func() time.Time
-	attemptLease  time.Duration
-	decisionLease time.Duration
-	extend        func(time.Time)
-	mu            sync.Mutex
-	admitted      map[maintenanceAttemptKey]bool
+	repository           contract.MaintenanceRepository
+	claim                contract.MaintenanceClaim
+	logger               *slog.Logger
+	now                  func() time.Time
+	attemptLease         time.Duration
+	decisionLease        time.Duration
+	extend               func(time.Time)
+	mu                   sync.Mutex
+	admitted             map[maintenanceAttemptKey]bool
+	admittedParticipants map[string]bool
 }
 
 func (s *MaintenanceService) maintenanceAdmission(ctx context.Context, claim contract.MaintenanceClaim, renewable bool) (context.Context, context.CancelFunc, *maintenanceAttemptAccounting) {
@@ -637,6 +723,12 @@ func (s *MaintenanceService) maintenanceAdmission(ctx context.Context, claim con
 
 func (a *maintenanceAttemptAccounting) BeforeAttempt(ctx context.Context, id string, number, input, output int) (context.Context, error) {
 	claim := a.claim
+	claim.CallKind, claim.Participants = assessment.Participants(ctx)
+	if decision := modelprovider.DecisionAccountingFromContext(ctx); decision != nil && number > 1 {
+		claim.CallKind += ":retry"
+	} else if number > 1 {
+		claim.CallKind += ":regeneration"
+	}
 	decisionAccounting := modelprovider.DecisionAccountingFromContext(ctx)
 	if decision, ok := decisionAccounting.(interface{ DecisionInputLimit() int }); ok {
 		claim.DecisionMaxInputTokens = int64(decision.DecisionInputLimit())
@@ -648,26 +740,52 @@ func (a *maintenanceAttemptAccounting) BeforeAttempt(ctx context.Context, id str
 		}
 	}
 	return modelprovider.WithAdmissionCallback(ctx, func(dispatchCtx context.Context) error {
+		claim := claim
+		claim.RequestIdentity = modelprovider.AdmissionIdentity(dispatchCtx)
 		now := a.now()
-		err := a.repository.AdmitMaintenanceAttempt(dispatchCtx, claim, id, number, input, output, now)
-		if decisionAccounting != nil && a.logger != nil {
+		err := maintenanceStorageError(contract.ErrAccounting, a.repository.AdmitMaintenanceAttempt(dispatchCtx, claim, id, number, input, output, now))
+		if a.logger != nil {
 			level, outcome := slog.LevelInfo, "admitted"
 			if err != nil {
 				level, outcome = slog.LevelError, "admission_failed"
 			}
-			a.logger.Log(dispatchCtx, level, "topic maintenance assessment attempt", "team_id", claim.TeamID, "run_id", claim.RunID, "batch_id", claim.ID, "assessment_id", id, "attempt", number, "estimated_input_tokens", input, "effective_max_input_tokens", claim.DecisionMaxInputTokens, "outcome", outcome, "failure_code", maintenanceDiagnosticError(err), "error", err)
+			a.logger.Log(dispatchCtx, level, "topic maintenance assessment attempt", "stage", claim.Kind, "call_kind", claim.CallKind, "participants", claim.Participants, "space_id", claim.SpaceID, "space_generation", claim.Generation, "team_id", claim.TeamID, "run_id", claim.RunID, "batch_id", claim.ID, "assessment_id", id, "attempt", number, "estimated_input_tokens", input, "effective_max_input_tokens", claim.DecisionMaxInputTokens, "outcome", outcome, "failure_code", maintenanceDiagnosticError(err), "error", err)
 		}
 		if err != nil {
 			return err
 		}
+		if canceled := dispatchCtx.Err(); canceled != nil {
+			// The callback has not handed this exchange to the transport.
+			refund := a.repository.CancelMaintenanceAdmission(dispatchCtx, claim, id, number, now)
+			if refund == nil {
+				return canceled
+			}
+			return errors.Join(canceled, contract.ErrAccounting, refund)
+		}
 		a.mu.Lock()
 		a.admitted[maintenanceAttemptKey{id, number}] = true
+		if claim.Kind == "community" || claim.Kind == "consolidation" {
+			if a.admittedParticipants == nil {
+				a.admittedParticipants = make(map[string]bool)
+			}
+			for _, ref := range claim.Participants {
+				a.admittedParticipants[ref] = true
+			}
+		}
 		if a.extend != nil {
 			a.extend(now.Add(claim.AttemptLease))
 		}
 		a.mu.Unlock()
 		return nil
 	}), nil
+}
+
+// After all provider workers join, a timeout or an earlier failed exchange
+// may have left some participants queued without an admission.
+func (a *maintenanceAttemptAccounting) unstarted(ref string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.admittedParticipants[ref]
 }
 
 func (a *maintenanceAttemptAccounting) AfterAttempt(ctx context.Context, id string, attempt contract.AssessmentAttempt, success bool) error {
@@ -680,7 +798,7 @@ func (a *maintenanceAttemptAccounting) AfterAttempt(ctx context.Context, id stri
 		}
 		return nil
 	}
-	err := a.repository.ReconcileMaintenanceAttempt(ctx, a.claim, id, attempt)
+	err := maintenanceStorageError(contract.ErrAccounting, a.repository.ReconcileMaintenanceAttempt(ctx, a.claim, id, attempt))
 	if modelprovider.DecisionAccountingFromContext(ctx) != nil && a.logger != nil {
 		level, outcome := slog.LevelInfo, "reconciled"
 		if err != nil {

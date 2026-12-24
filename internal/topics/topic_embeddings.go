@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
+
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	contract "github.com/markhuangai/dense-mem/internal/topics/contract"
@@ -26,13 +28,31 @@ func (s *MaintenanceService) WithTopicEmbeddings(repository contract.TopicEmbedd
 func (s *MaintenanceService) backfillTopicEmbeddings(ctx context.Context, turn contract.MaintenanceTurn, batch contract.TopicEmbeddingBatch) (runErr error) {
 	started := time.Now()
 	batchID := uuid.NewString()
+	if batch.Claim != nil {
+		batchID = batch.Claim.ID
+	}
 	opCtx, cancel := context.WithDeadline(ctx, turn.LeaseUntil.Add(-5*time.Second))
 	defer cancel()
 	opCtx = observability.WithExchangeScope(opCtx, observability.ExchangeScope{TeamID: turn.TeamID, RunID: turn.RunID, BatchID: batchID, OperationID: batchID})
 	opCtx, recorder := s.attachDiagnosticRecorder(opCtx)
+	// The embedding provider submits chunks in order and stops at the
+	// first failure. Earlier chunks share the retry policy but not the cause.
+	lastStart := 0
+	exchangeFailed := false
+	var accountingErr error
 	defer func() {
 		finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer finishCancel()
+		if batch.Claim != nil {
+			f := workFailure(runErr)
+			batch.Claim.Failures = map[string]contract.WorkFailure{"": f}
+			if exchangeFailed {
+				for _, item := range batch.Topics[:lastStart] {
+					batch.Claim.Failures[item.ID] = contract.WorkFailure{Reason: "embedding_batch_blocked", Transient: f.Transient, RetryAfter: f.RetryAfter}
+				}
+			}
+			runErr = errors.Join(runErr, s.deps.Repository.CompleteMaintenanceBatch(finishCtx, *batch.Claim, contract.OrganizationResult{}, f.Reason, s.deps.Now()))
+		}
 		if runErr != nil {
 			runErr = errors.Join(runErr, s.deps.Repository.RecordMaintenanceFailure(finishCtx, turn.RunID, "topic_embedding_failed", s.deps.Now()))
 		}
@@ -50,10 +70,39 @@ func (s *MaintenanceService) backfillTopicEmbeddings(ctx context.Context, turn c
 		ids = append(ids, item.ID)
 		plan.Documents = append(plan.Documents, semanticwrite.Document{Hash: fmt.Sprintf("%s@%d", item.ID, item.Version), Text: item.Text})
 	}
+	if batch.Claim != nil {
+		recorder, ok := s.deps.TopicEmbeddings.(contract.VectorAccounting)
+		if !ok {
+			return contract.ErrAccounting
+		}
+		opCtx = modelprovider.WithAdmissionCallback(opCtx, func(call context.Context) error {
+			c := *batch.Claim
+			start, end := modelprovider.EmbeddingRange(call, len(ids))
+			if start < 0 || end > len(ids) || end <= start {
+				return contract.ErrAccounting
+			}
+			c.Participants = ids[start:end]
+			c.RequestIdentity = modelprovider.AdmissionIdentity(call)
+			if err := recorder.AdmitVectorExchange(call, c); err != nil {
+				accountingErr = maintenanceStorageError(contract.ErrAccounting, err)
+				return accountingErr
+			}
+			lastStart = start
+			return nil
+		})
+		opCtx = modelprovider.WithEmbeddingUsage(opCtx, func(call context.Context, tokens int64) error {
+			accountingErr = maintenanceStorageError(contract.ErrAccounting, recorder.RecordVectorUsage(call, *batch.Claim, tokens))
+			return accountingErr
+		})
+	}
 	result, err := s.deps.EmbeddingExecutor.Execute(opCtx, plan)
+	exchangeFailed = err != nil && accountingErr == nil
 	committed := 0
-	if err == nil {
+	if accountingErr != nil {
+		err = accountingErr
+	} else if err == nil {
 		committed, err = s.deps.TopicEmbeddings.CompleteTopicEmbeddingBatch(opCtx, turn, batch, result)
+		err = maintenanceStorageError(errPublicationUnconfirmed, err)
 	}
 	if s.deps.Logger != nil {
 		level, event, reason := slog.LevelInfo, "topic_embedding.backfill_completed", ""
@@ -69,7 +118,7 @@ func (s *MaintenanceService) backfillTopicEmbeddings(ctx context.Context, turn c
 			"space_generation", turn.Generation, "run_id", turn.RunID, "batch_id", batchID,
 			"stage", "topic_embedding_backfill", "topic_ids", ids, "embedding_contract_id", batch.Fence.EmbeddingContractID,
 			"expected_dimensions", batch.Fence.Dimensions, "committed_count", committed, "stale_count", len(batch.Topics)-committed,
-			"reason_code", reason, "duration_ms", time.Since(started).Milliseconds(), "error", err)
+			"reason_code", reason, "provider_reason", workFailure(err).Reason, "retry_after_ms", workFailure(err).RetryAfter.Milliseconds(), "transient", workFailure(err).Transient, "duration_ms", time.Since(started).Milliseconds(), "error", err)
 	}
 	return err
 }

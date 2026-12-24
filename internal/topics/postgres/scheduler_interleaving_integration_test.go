@@ -4,7 +4,14 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	appconfig "github.com/markhuangai/dense-mem/internal/config"
+	"github.com/markhuangai/dense-mem/internal/embedding"
+	decisionprovider "github.com/markhuangai/dense-mem/internal/provider/decision"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,19 +32,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type interleavingEmbeddings struct{}
-
-func (interleavingEmbeddings) EmbedBatch(_ context.Context, input []string) ([][]float32, string, error) {
-	vectors := make([][]float32, len(input))
-	for i := range vectors {
-		vectors[i] = []float32{1, 0, 0}
-	}
-	return vectors, "fixture-embedding", nil
-}
-func (interleavingEmbeddings) ModelName() string { return "fixture-embedding" }
-func (interleavingEmbeddings) Dimensions() int   { return 3 }
-func (interleavingEmbeddings) IsAvailable() bool { return true }
-
 type interleavingDecisions struct{}
 
 func (interleavingDecisions) DecisionRuntimeConfig(context.Context) (domain.DecisionRuntimeConfig, error) {
@@ -45,28 +39,71 @@ func (interleavingDecisions) DecisionRuntimeConfig(context.Context) (domain.Deci
 		Effective: domain.DecisionTasks{TopicAssignment: true, CommunityPlacement: true}}, nil
 }
 
-func (interleavingDecisions) Decide(_ context.Context, request modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
-	answers := make(map[string]modelprovider.DecisionAnswer)
-	for _, group := range request.Groups {
-		for _, question := range group.Questions {
-			if question.Type == modelprovider.DecisionChoice {
-				probabilities := make(map[string]float64, len(question.Choices))
-				for _, choice := range question.Choices {
-					probabilities[choice.Value] = 0
-				}
-				probabilities["standalone"] = 1
-				confidence := 1.0
-				answers[question.Name] = modelprovider.DecisionAnswer{Type: modelprovider.DecisionChoice, Choice: "standalone", Confidence: &confidence, Probabilities: probabilities}
-				continue
-			}
-			probability := 0.1
-			if request.Workload == "topic_assignment" && strings.Contains(question.Name, "match_") {
-				probability = 0.9
-			}
-			answers[question.Name] = modelprovider.DecisionAnswer{Type: modelprovider.DecisionPredicate, Probability: &probability}
+type maintenanceHTTPCounts struct{ requests, questions, vectors atomic.Int32 }
+
+func maintenanceHTTPProviders(t *testing.T, merge bool, during func()) (*decisionprovider.Provider, *embedding.OpenAIEmbeddingProvider, *maintenanceHTTPCounts) {
+	t.Helper()
+	counts := &maintenanceHTTPCounts{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Questions []modelprovider.DecisionQuestion `json:"questions"`
+			Input     json.RawMessage                  `json:"input"`
 		}
-	}
-	return modelprovider.DecisionResult{Answers: answers}, nil
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/embeddings") {
+			counts.vectors.Add(1)
+			var texts []string
+			if err := json.Unmarshal(request.Input, &texts); err != nil {
+				t.Error(err)
+				w.WriteHeader(400)
+				return
+			}
+			var data []map[string]any
+			for i := range texts {
+				data = append(data, map[string]any{"index": i, "embedding": []int{1, 0, 0}})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "model": "fixture-embedding", "usage": map[string]int{"prompt_tokens": 10, "total_tokens": 10}})
+			return
+		}
+		if counts.requests.Add(1) == 1 && during != nil {
+			during()
+		}
+		counts.questions.Add(int32(len(request.Questions)))
+		var answers []map[string]any
+		for _, q := range request.Questions {
+			answer := map[string]any{"name": q.Name, "type": q.Type}
+			if q.Type == modelprovider.DecisionChoice {
+				var dist []map[string]any
+				for _, option := range q.Choices {
+					score := 0
+					if option.Value == "standalone" {
+						score = 1
+					}
+					dist = append(dist, map[string]any{"value": option.Value, "probability": score})
+				}
+				answer["choice"], answer["confidence"], answer["probabilities"] = "standalone", 1, dist
+			} else {
+				answer["probability"] = 0.01
+				if merge || strings.Contains(q.Name, "match_") {
+					answer["probability"] = 0.99
+				}
+			}
+			answers = append(answers, answer)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"model": "fixture", "answers": answers, "usage": map[string]int{"input_tokens": 100, "output_tokens": 2, "total_tokens": 102}})
+	}))
+	t.Cleanup(server.Close)
+	protector := observability.NewCredentialProtector("fixture-http-token")
+	logger := observability.NewConsoleWithProtector(observability.LevelTrace, protector, io.Discard)
+	decisions, err := decisionprovider.New(appconfig.DecisionProviderConfig{Provider: "openai", APIURL: server.URL, APIKey: "fixture-http-token", Model: "fixture", MaxInputTokens: 128000, MaxQuestionInputTokens: 128000, TimeoutSeconds: 20, MaxConcurrency: 1}, maintenanceFixtureLimits().Tokenizer, server.Client(), logger, protector, nil)
+	require.NoError(t, err)
+	vectors := embedding.NewOpenAIEmbeddingProvider(&appconfig.Config{AIAPIURL: server.URL, AIAPIKey: "fixture-http-token", AIEmbeddingModel: "fixture-embedding", AIEmbeddingDimensions: 3, AIEmbeddingTimeoutSeconds: 5}, server.Client())
+	return decisions, vectors, counts
 }
 
 func TestTopicMaintenanceFiveStageInterleaving(t *testing.T) {
@@ -99,18 +136,24 @@ func TestTopicMaintenanceFiveStageInterleaving(t *testing.T) {
 	config := maintenanceSettings(t, f)
 	window := maintenanceWindow(t, f, config)
 	limits := maintenanceFixtureLimits()
-	transport, _ := cohortTopicTransport(t, window.Policy.Model)
-	decisions := interleavingDecisions{}
-	service := organization.NewMaintenanceService(organization.MaintenanceDependencies{
-		Repository: f.store, Config: config, DefaultModel: window.Policy.Model, ProviderTimeout: time.Minute,
-		Organizer: func(model string, contextWindow int64, accounting assessment.AttemptAccounting) *organization.Service {
-			organizer, _ := organizationFixtureServiceWithAccounting(t, f, nil, nil, model, limits, accounting, int(contextWindow))
-			return organizer
-		},
-	})
-	assigner := organization.NewAssignmentService(f.store, config, transport, decisions, limits, window.Policy.Model, nil)
-	service.WithTopicProcessing(assigner, f.store, f.store, organization.CommunityAssessor{Transport: transport, Limits: limits, Decisions: decisions, Settings: decisions}, decisions)
-	service.WithTopicEmbeddings(f.store, interleavingEmbeddings{}, time.Minute)
+	transport, structuredCalls := cohortTopicTransport(t, window.Policy.Model)
+	decisions, vectors, counts := maintenanceHTTPProviders(t, false, nil)
+	settings := interleavingDecisions{}
+	var elapsed time.Duration
+	restart := func() *organization.MaintenanceService {
+		service := organization.NewMaintenanceService(organization.MaintenanceDependencies{
+			Now: func() time.Time { return time.Now().UTC().Add(elapsed) }, Repository: f.store, Config: config, DefaultModel: window.Policy.Model, ProviderTimeout: time.Minute,
+			Organizer: func(model string, contextWindow int64, accounting assessment.AttemptAccounting) *organization.Service {
+				organizer, _ := organizationFixtureServiceWithAccounting(t, f, nil, nil, model, limits, accounting, int(contextWindow))
+				return organizer
+			},
+		})
+		assigner := organization.NewAssignmentService(f.store, config, transport, decisions, limits, window.Policy.Model, nil)
+		service.WithTopicProcessing(assigner, f.store, f.store, organization.CommunityAssessor{Transport: transport, Limits: limits, Decisions: decisions, Settings: settings}, settings)
+		service.WithTopicEmbeddings(f.store, vectors, time.Minute)
+		return service
+	}
+	service := restart()
 	for turn := range 5 {
 		progress, err := service.RunTurn(ctx)
 		require.NoError(t, err, "stage turn %d", turn)
@@ -128,11 +171,58 @@ func TestTopicMaintenanceFiveStageInterleaving(t *testing.T) {
 	}
 	var kinds []string
 	require.NoError(t, f.admin.Raw(`SELECT batch_kind FROM topic_maintenance_batches WHERE team_id=?::uuid ORDER BY created_at,batch_id`, f.team).Scan(&kinds).Error)
-	require.Equal(t, []string{"assignment", "consolidation", "community", "equivalence"}, kinds)
+	require.Equal(t, []string{"assignment", "topic_embedding", "consolidation", "community", "equivalence"}, kinds)
 	status, err := service.Status(ctx)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, status.Counts.Pending)
 	require.EqualValues(t, 20, status.Equivalence.Completed)
+	for range 30 {
+		progress, err := service.RunTurn(ctx)
+		require.NoError(t, err)
+		if !progress {
+			break
+		}
+	}
+	before, err := service.Status(ctx)
+	require.NoError(t, err)
+	require.True(t, before.CoverageComplete)
+	snapshot := func() [4]int32 {
+		return [4]int32{counts.requests.Load(), counts.questions.Load(), counts.vectors.Load(), structuredCalls.Load()}
+	}
+	baseline := snapshot()
+	require.Positive(t, baseline[0])
+	require.Positive(t, baseline[1])
+	require.Positive(t, baseline[2])
+	var batches int
+	require.NoError(t, f.admin.Raw("SELECT count(*) FROM topic_maintenance_batches").Row().Scan(&batches))
+	for _, cadence := range []int{12, 24, 12} {
+		_, err = config.UpdateTopicMaintenanceSettings(ctx, map[string]string{domain.AppConfigTopicMaintenanceCadenceHours: fmt.Sprint(cadence)}, "control", "", "")
+		require.NoError(t, err)
+		// Advance beyond both cadence choices without rewriting historical windows.
+		elapsed += 72 * time.Hour
+		ctx = modelprovider.WithPromptCache(ctx, modelprovider.PromptCache{Enabled: cadence == 12, Verified: true, Revision: fmt.Sprint(cadence)})
+		service = restart()
+		require.NoError(t, f.admin.Exec(`UPDATE topic_maintenance_teams SET next_discovery_at=clock_timestamp() WHERE team_id=?::uuid`, f.team).Error)
+		for range 5 {
+			progress, err := service.RunTurn(ctx)
+			require.NoError(t, err)
+			if !progress {
+				break
+			}
+		}
+		after, err := service.Status(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, after.Window)
+		require.Equal(t, cadence, after.Window.Policy.CadenceHours)
+		require.Zero(t, after.Window.Usage)
+		require.Empty(t, after.Window.Stages)
+		require.Equal(t, before.Usage, after.Usage)
+		require.Equal(t, baseline, snapshot(), "settled work must not reach any HTTP transport")
+		var actual int
+		require.NoError(t, f.admin.Raw("SELECT count(*) FROM topic_maintenance_batches").Row().Scan(&actual))
+		require.Equal(t, batches, actual, "database reconciliation should not create empty assessment batches")
+		require.True(t, after.CoverageComplete)
+	}
 }
 
 func TestOntologyMaintenanceParallelSchedulerFillsAvailableSlots(t *testing.T) {

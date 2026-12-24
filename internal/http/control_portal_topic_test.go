@@ -24,6 +24,12 @@ func TestControlTopicMaintenanceValidationUsesTopicNames(t *testing.T) {
 		appConfig:        settings.NewAppConfigService(nil, nil),
 		topicMaintenance: topics.NewMaintenanceService(topics.MaintenanceDependencies{}),
 	})
+	for _, query := range []string{"limit=51", "offset=-1", "stage=other", "state=completed", "state=failed&state=pending", "stage=community&stage=assignment", "run=bad", "item=bad"} {
+		req := httptest.NewRequest(http.MethodGet, "/control/api/topic-maintenance/work?"+query, nil)
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		require.Equal(t, http.StatusUnprocessableEntity, res.Code, query)
+	}
 	for _, tc := range []struct{ method, path, body string }{
 		{http.MethodPatch, "/config/topic-maintenance", `{"items":[{}]}`},
 		{http.MethodPost, "/topic-maintenance/runs", `{}`},

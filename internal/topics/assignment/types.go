@@ -29,6 +29,7 @@ type Slice struct {
 }
 
 type Candidates struct {
+	Current              bool
 	Topics               []Topic
 	NeedsRepair          bool
 	VectorCount          int

@@ -66,6 +66,9 @@ func (s *MaintenanceService) WithTopicProcessing(assigner *AssignmentService, st
 				return result, err
 			}
 			settings = &value
+			if value.Effective.TopicAssignment {
+				recordDecisionModel(ctx, value)
+			}
 		}
 		input := assignment.Scope{TeamID: claim.TeamID, SpaceID: claim.SpaceID, Generation: claim.Generation, OperationID: claim.ID}
 		outcomes, err := assigner.PrepareMaintenance(ctx, input, slices, settings, policy, accounting)
@@ -87,8 +90,8 @@ func (s *MaintenanceService) WithTopicProcessing(assigner *AssignmentService, st
 				committed, itemErr = store.CommitMaintenanceItemAssignment(ctx, claim, assignment.Publication{EvidenceID: snapshot.ID, Outcome: outcome, ExpectedFingerprint: slices[outcome.Index].SourceFingerprint})
 			}
 			if itemErr != nil {
-				reason := contract.MaintenanceFailureCode(itemErr)
-				if reason == "" {
+				reason := workFailure(itemErr).Reason
+				if reason == "" || reason == "maintenance_failure" {
 					reason = "organization_failed"
 				}
 				status := "failed"

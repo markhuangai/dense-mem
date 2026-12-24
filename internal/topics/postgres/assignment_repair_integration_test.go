@@ -15,6 +15,59 @@ import (
 )
 
 func testMaintenanceAssignmentRepair(t *testing.T) {
+	for _, mode := range []string{"saved hash", "legacy null hash"} {
+		t.Run("first discovery and "+mode, func(t *testing.T) {
+			f := newOrganizationFixture(t)
+			ctx := t.Context()
+			settings := maintenanceSettings(t, f)
+			const text = "Atlas uses PostgreSQL."
+			assigned := f.organizationEvidence(t, 0, text, nil)
+			empty := f.organizationEvidence(t, 1, "Uncategorized.", nil)
+			scope := assignment.Scope{TeamID: f.team, SpaceID: f.space, Generation: f.generation, OperationID: uuid.NewString()}
+			items := []assignment.Publication{
+				{EvidenceID: assigned.ID, Outcome: assignment.Outcome{Text: text, Method: "generation", InputHash: testHash(text), Proposals: []assignment.Proposal{{Label: "PostgreSQL", Description: "PostgreSQL storage", Quote: "PostgreSQL"}, {Label: "Atlas", Description: "Atlas deployments", Quote: "Atlas"}}}},
+				{EvidenceID: empty.ID, Outcome: assignment.Outcome{Text: "Uncategorized.", Method: "generation", InputHash: testHash("uncategorized")}},
+			}
+			require.NoError(t, f.rls.WithSystemTx(ctx, f.app, func(tx *gorm.DB) error { return f.store.PublishAssignmentsTx(ctx, tx, scope, items) }))
+			service, calls := maintenanceServiceFixture(t, f, settings, func(request assignmentTestRequest, answer *assignmentTestAnswer) {
+				answer.Matches = nil
+				for _, candidate := range request.Topics {
+					answer.Matches = append(answer.Matches, map[string]string{"id": candidate.ID, "quote": request.Evidence})
+				}
+			})
+			drainMaintenance(t, service)
+			require.Zero(t, calls())
+			require.Equal(t, "uncategorized", revalidationQueue(t, f, empty).Status)
+			require.Equal(t, "organized", revalidationQueue(t, f, assigned).Status)
+			check := func() {
+				if mode == "legacy null hash" {
+					require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_sources SET last_assignment_input_hash=NULL WHERE source_id=?", assigned.ID).Error)
+				} else {
+					require.NotEmpty(t, assignmentInputHash(t, f, assigned))
+				}
+				require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_teams SET next_discovery_at=now() WHERE team_id=?::uuid", f.team).Error)
+				drainMaintenance(t, service)
+			}
+			check()
+			require.Zero(t, calls())
+			require.Equal(t, "organized", revalidationQueue(t, f, assigned).Status)
+			deleted := f.admin.Exec("DELETE FROM topic_memberships WHERE evidence_id=?::uuid AND topic_id=(SELECT topic_id FROM topic_memberships WHERE evidence_id=?::uuid ORDER BY topic_id LIMIT 1)", assigned.ID, assigned.ID)
+			require.NoError(t, deleted.Error)
+			require.EqualValues(t, 1, deleted.RowsAffected)
+			var remaining int
+			require.NoError(t, f.admin.Raw("SELECT count(*) FROM topic_memberships WHERE evidence_id=?::uuid AND NOT retired", assigned.ID).Row().Scan(&remaining))
+			require.Equal(t, 1, remaining)
+			check()
+			require.EqualValues(t, 1, calls())
+			require.Equal(t, "organized", revalidationQueue(t, f, assigned).Status)
+			require.NoError(t, f.admin.Raw("SELECT count(*) FROM topic_memberships WHERE evidence_id=?::uuid AND NOT retired", assigned.ID).Row().Scan(&remaining))
+			require.Equal(t, 2, remaining)
+			require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_teams SET next_discovery_at=now() WHERE team_id=?::uuid", f.team).Error)
+			drainMaintenance(t, service)
+			require.EqualValues(t, 1, calls())
+		})
+	}
+
 	f := newOrganizationFixture(t)
 	ctx := context.Background()
 	const text = "The log buffers requests."
@@ -35,6 +88,15 @@ func testMaintenanceAssignmentRepair(t *testing.T) {
 	}))
 	_, claim := maintenanceClaim(t, f, maintenanceWindow(t, f, maintenanceSettings(t, f)))
 	require.Equal(t, foregroundHash, claim.PriorAssignmentHashes[topiccontract.SourceKey(source)])
+	fresh, err := f.store.ReadAssignmentCandidates(ctx, input, assignment.Slice{EvidenceID: source.ID, SourceFingerprint: dep.Fingerprint, Text: text, PriorInputHash: foregroundHash})
+	require.NoError(t, err)
+	require.True(t, fresh.Current)
+	require.Empty(t, fresh.Topics, "a settled assignment needs no shortlist")
+	require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, topiccontract.OrganizationResult{Current: true, Outcomes: []topiccontract.OrganizationOutcome{{Source: source, Status: "organized"}}}, "", time.Now()))
+	restarted, calls := maintenanceServiceFixture(t, f, maintenanceSettings(t, f), nil)
+	revalidationRefresh(t, f, source)
+	drainMaintenance(t, restarted)
+	require.Zero(t, calls(), "foreground publication must settle without another assignment")
 	modified.Definition.Key, modified.Definition.Label = "peppercorn", "Peppercorn"
 	retired.Retired = true
 	_, err = f.store.PublishAutomatic(ctx, f.team, testPublication("changed-topics", first.Revision+1, topiccontract.Change{Record: modified, ExpectedVersion: 1}, topiccontract.Change{Record: retired, ExpectedVersion: 1}))

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -79,6 +80,13 @@ func TestCommunityPlacementChecksRevisionsAndAccountsForProviderWork(t *testing.
 	_, err = f.store.PublishManager(f.actor(0, "manager"), f.team, testPublication("change-parent", 1,
 		contract.Change{Record: view.Record, ExpectedVersion: 1}))
 	require.NoError(t, err)
+	coverage, err := f.store.MaintenanceStatus(ctx, time.Now())
+	require.NoError(t, err)
+	require.EqualValues(t, 2, coverage.Communities.Pending)
+	require.False(t, coverage.CoverageComplete)
+	team, err := f.store.TeamTopicStatus(f.actor(0, "manager"), f.team)
+	require.NoError(t, err)
+	require.Equal(t, coverage.Communities.Pending, team.Communities.Pending)
 	input, batch = claim()
 	require.Equal(t, child.ID, input.Topic.ID)
 	require.Len(t, input.Candidates, 1)
@@ -109,13 +117,104 @@ func TestCommunityPlacementChecksRevisionsAndAccountsForProviderWork(t *testing.
 	t.Run("manager publication rolls back when a later edge closes a mixed cycle", testCommunityMixedHierarchyPublicationRollback)
 	t.Run("parent metadata revision preserves effective edges", testCommunityParentRevision)
 	t.Run("placement revalidates after a concurrent assignment refresh", testCommunityAssignmentRefresh)
+	for _, stop := range []string{"pause", "timeout"} {
+		t.Run(stop+" before dispatch leaves placement due", func(t *testing.T) { testPlacementBeforeDispatch(t, stop) })
+	}
 	t.Run("rejected hierarchy placement is deferred", testCommunityHierarchyRejectionDeferred)
-	t.Run("stale batch placement is retried", testCommunityStaleBatchPlacementRetried)
+	t.Run("stale batch placement is retried", func(t *testing.T) { testCommunityStaleBatchPlacementRetried(t, false) })
+	t.Run("stale placement does not mask a sibling write failure", func(t *testing.T) { testCommunityStaleBatchPlacementRetried(t, true) })
 	t.Run("stale single placement is retried", testCommunityStaleSinglePlacementRetried)
 	t.Run("admitted decision outlives the preparation lease", testCommunityDecisionRenewsLease)
 }
 
 func TestCommunityBatchEligibilityAndPerItemFences(t *testing.T) {
+	t.Run("alias change during a historical retry", func(t *testing.T) {
+		ctx := t.Context()
+		rejection := runCommunityHierarchyRejection(t, "", nil)
+		require.NoError(t, rejection.err)
+		f := rejection.f
+		require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_work SET historical=true,attempts=NULL WHERE team_id=?::uuid AND stage='community'", f.team).Error)
+		page, err := f.store.ListTopicWork(ctx, "community", "", "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		retry, err := f.store.MaintenanceCommand(ctx, domain.TopicMaintenanceCommand{Action: "retry", OperationKey: uuid.NewString(), RetryRunID: page.Items[0].RunID, MaxBatches: 1}, time.Now(), nil)
+		require.NoError(t, err)
+		var calls atomic.Int32
+		transport := communityPlacementTransport(func(call context.Context, _ modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+			if err := modelprovider.NotifyAdmission(call); err != nil {
+				return modelprovider.StructuredResult{}, err
+			}
+			calls.Add(1)
+			err := f.admin.Exec("UPDATE topic_maintenance_community_work SET work_id=gen_random_uuid(),lease_batch_id=NULL,lease_until=NULL WHERE team_id=?::uuid AND topic_id=?::uuid", f.team, rejection.parentID).Error
+			return modelprovider.StructuredResult{Content: `{"parent_id":""}`}, err
+		})
+		limits := maintenanceFixtureLimits()
+		service := topics.NewMaintenanceService(topics.MaintenanceDependencies{Repository: f.store, Config: maintenanceSettings(t, f), Communities: f.store,
+			Placement: topics.CommunityAssessor{Transport: transport, Limits: limits},
+			Organizer: func(model string, capacity int64, _ assessment.AttemptAccounting) *topics.Service {
+				return topics.NewService(nil, assessment.NewProvider(nil, model, limits, int(capacity)))
+			}})
+		_, err = service.RunTurn(ctx)
+		require.ErrorIs(t, err, contract.ErrSourceStale)
+		page, err = f.store.ListTopicWork(ctx, "community", retry.ID, "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		require.Nil(t, page.Items[0].NextAt)
+		require.Equal(t, "publication_unconfirmed", page.Items[0].Reason)
+		drainMaintenance(t, service)
+		require.EqualValues(t, 1, calls.Load())
+	})
+	t.Run("moving an intermediate ancestor clears the rejected cycle", func(t *testing.T) {
+		ctx := t.Context()
+		rejection := runCommunityHierarchyRejection(t, "indirect", nil)
+		require.NoError(t, rejection.err)
+		f := rejection.f
+		page, err := f.store.ListTopicWork(ctx, "community", "", "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		require.Equal(t, rejection.parentID, page.Items[0].ID)
+		run := page.Items[0].RunID
+		manager := f.actor(0, "manager")
+		middle, err := f.store.GetRecord(manager, f.team, intermediateParentID, 0)
+		require.NoError(t, err)
+		middle.Definition.ParentID = ""
+		_, err = managementService(f).SaveEdits(manager, contract.SaveEditsInput{OperationKey: uuid.NewString(), Reason: "Remove the intermediate parent edge", Edits: []contract.ManagementEdit{{Action: "define", Kind: contract.Topic, RecordID: middle.ID, ExpectedVersion: middle.EditVersion, Definition: middle.Definition}}})
+		require.NoError(t, err)
+		retryable, err := f.store.MaintenanceRunRetryable(ctx, run)
+		require.NoError(t, err)
+		require.False(t, retryable)
+		var ready bool
+		require.NoError(t, f.admin.Raw(`SELECT EXISTS(SELECT FROM topic_maintenance_community_work work JOIN topics AS current USING(team_id,shared_space_id,space_generation,topic_id)
+ WHERE work.team_id=?::uuid AND work.topic_id=?::uuid AND `+communityEligible+` AND `+communitySelection("")+`)`, f.team, rejection.parentID).Row().Scan(&ready))
+		require.True(t, ready)
+	})
+	t.Run("rejected parent changes before retry", func(t *testing.T) {
+		ctx := t.Context()
+		rejection := runCommunityHierarchyRejection(t, "", nil)
+		require.NoError(t, rejection.err)
+		f := rejection.f
+		page, err := f.store.ListTopicWork(ctx, "community", "", "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		run := page.Items[0].RunID
+		require.NotEmpty(t, run)
+		manager := f.actor(0, "manager")
+		candidate, err := f.store.GetRecord(manager, f.team, rejection.childID, 0)
+		require.NoError(t, err)
+		candidate.Definition.Description = "Revised scope of the rejected parent"
+		_, err = managementService(f).SaveEdits(manager, contract.SaveEditsInput{OperationKey: "revise-rejected-parent", Reason: "Change rejected endpoint", Edits: []contract.ManagementEdit{{Action: "define", RecordID: rejection.childID, Kind: contract.Topic, ExpectedVersion: candidate.EditVersion, Definition: candidate.Definition}}})
+		require.NoError(t, err)
+		retryable, err := f.store.MaintenanceRunRetryable(ctx, run)
+		require.NoError(t, err)
+		require.False(t, retryable)
+		var ready bool
+		require.NoError(t, f.admin.Raw(`SELECT EXISTS(SELECT FROM topic_maintenance_community_work work
+            JOIN topics AS current USING(team_id,shared_space_id,space_generation,topic_id)
+            WHERE work.team_id=?::uuid AND work.topic_id=?::uuid AND work.topic_version=current.definition_version
+            AND NOT current.retired AND `+communityEligible+` AND `+communitySelection("")+`)`, f.team, rejection.parentID).Row().Scan(&ready))
+		require.True(t, ready, "changed rejected parent must allow fresh placement immediately")
+	})
+
 	ctx := t.Context()
 	f := newOrganizationFixture(t)
 	manager := f.actor(0, "manager")
@@ -191,10 +290,127 @@ func TestCommunityBatchEligibilityAndPerItemFences(t *testing.T) {
 	require.NoError(t, f.admin.Raw(`SELECT count(*) FROM topic_maintenance_community_work WHERE lease_batch_id=?::uuid`, expired.ID).Row().Scan(&leased))
 	require.Zero(t, leased, "expired community leases must be released")
 
-	t.Run("retracted Evidence does not qualify an automatic Topic", testCommunityEligibilityAfterRetraction)
+	t.Run("daily placement outage stops after three assessments", func(t *testing.T) { testPlacementOutage(t, false) })
+	t.Run("split placement outage leaves undispatched siblings due", func(t *testing.T) { testPlacementOutage(t, true) })
+	t.Run("retracted Evidence does not qualify an automatic Topic", func(t *testing.T) { testCommunityEligibilityAfterRetraction(t, false) })
+	t.Run("withdrawal during failed-run retry prevents placement", func(t *testing.T) { testCommunityEligibilityAfterRetraction(t, true) })
 }
 
-func testCommunityEligibilityAfterRetraction(t *testing.T) {
+func testPlacementOutage(t *testing.T, split bool) {
+	ctx := t.Context()
+	f := newOntologyFixture(t)
+	first, second := testTopic("outage-sql"), testTopic("outage-storage")
+	budget := 64000
+	if split {
+		budget = 1750
+		first.Definition.Description = strings.TrimSpace(strings.Repeat(" database", 8) + " " + strings.Repeat(" x", 450))
+		second.Definition.Description = first.Definition.Description
+	}
+	_, err := f.store.PublishManager(f.actor(0, "manager"), f.team, testPublication("placement-outage", 0, contract.Change{Record: first}, contract.Change{Record: second}))
+	require.NoError(t, err)
+	var calls atomic.Int32
+	var invalidate atomic.Bool
+	edited := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if invalidate.CompareAndSwap(true, false) {
+			// Reproduce the queue change from alias enrichment without changing the material version.
+			edited <- f.admin.Exec(`UPDATE topic_maintenance_community_work SET work_id=gen_random_uuid(),lease_batch_id=NULL,lease_until=NULL WHERE team_id=?::uuid AND topic_id=?::uuid`, f.team, first.ID).Error
+		}
+		http.Error(w, "temporary outage", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	limits := maintenanceFixtureLimits()
+	protector := observability.NewCredentialProtector("placement-outage-fixture")
+	var trace bytes.Buffer
+	logger := observability.NewConsoleWithProtector(observability.LevelTrace, protector, &trace)
+	provider, err := decisionprovider.New(config.DecisionProviderConfig{Provider: "openai", APIURL: server.URL, APIKey: "placement-outage-fixture", Model: "fixture", MaxInputTokens: budget, MaxQuestionInputTokens: budget, TimeoutSeconds: 5, MaxConcurrency: 1}, limits.Tokenizer, server.Client(), logger, protector, nil)
+	require.NoError(t, err)
+	settings := maintenanceSettings(t, f)
+	service := topics.NewMaintenanceService(topics.MaintenanceDependencies{
+		Repository: f.store, Config: settings, Communities: f.store, Logger: logger.Slog(), ProviderTimeout: time.Second, DecisionTimeout: 5 * time.Second,
+		Placement: topics.CommunityAssessor{Decisions: provider, Settings: communityDecisionSettings{}, Limits: limits},
+		Organizer: func(model string, capacity int64, _ assessment.AttemptAccounting) *topics.Service {
+			return topics.NewService(nil, assessment.NewProvider(nil, model, limits, int(capacity)))
+		},
+	})
+	for attempt := 1; attempt <= 3; attempt++ {
+		invalidate.Store(attempt == 3)
+		before := calls.Load()
+		progress, err := service.RunTurn(ctx)
+		require.True(t, progress)
+		require.Error(t, err)
+		require.Greater(t, calls.Load(), before)
+		page, err := f.store.ListTopicWork(ctx, "community", "", "failed", 0, 10)
+		require.NoError(t, err)
+		if split {
+			require.Len(t, page.Items, 1)
+			require.NotNil(t, page.Items[0].NextAt)
+			var due, outcomes int
+			require.NoError(t, f.admin.Raw(`SELECT (SELECT count(*) FROM topic_maintenance_community_work work JOIN topics AS current USING(team_id,shared_space_id,space_generation,topic_id) WHERE work.team_id=?::uuid AND `+communityWorkReady+` AND lease_batch_id IS NULL),(SELECT count(*) FROM community_placement_outcomes WHERE team_id=?::uuid)`, f.team, f.team).Row().Scan(&due, &outcomes))
+			require.Equal(t, 1, due)
+			require.Equal(t, 1, outcomes)
+			progress, err = service.RunTurn(ctx)
+			require.True(t, progress)
+			require.Error(t, err)
+			page, err = f.store.ListTopicWork(ctx, "community", "", "failed", 0, 10)
+			require.NoError(t, err)
+			require.Len(t, page.Items, 2)
+			for _, item := range page.Items {
+				require.Equal(t, 1, *item.Attempts)
+			}
+			return
+		}
+		if attempt == 3 {
+			require.False(t, invalidate.Load())
+			require.NoError(t, <-edited)
+		}
+		require.Len(t, page.Items, 2)
+		for _, item := range page.Items {
+			require.NotEmpty(t, item.RunID)
+			require.Equal(t, "attempted", item.Dispatch)
+			require.NotNil(t, item.Attempts)
+			require.Equal(t, attempt, *item.Attempts)
+			if attempt < 3 {
+				require.NotNil(t, item.NextAt)
+				require.Equal(t, 24*time.Hour, item.NextAt.Sub(*item.UpdatedAt))
+			} else {
+				require.Nil(t, item.NextAt)
+			}
+		}
+		held := calls.Load()
+		for range 3 {
+			_, err = service.RunTurn(ctx)
+			require.NoError(t, err)
+		}
+		require.Equal(t, held, calls.Load())
+		// Advance the retry deadline without sleeping for a day.
+		require.NoError(t, f.admin.Exec(`UPDATE topic_maintenance_work SET next_at=next_at-interval '25 hours' WHERE stage='community'`).Error)
+	}
+	held := calls.Load()
+	_, err = service.RunTurn(ctx)
+	require.NoError(t, err)
+	require.Equal(t, held, calls.Load())
+	var previous []string
+	for _, line := range bytes.Split(bytes.TrimSpace(trace.Bytes()), []byte("\n")) {
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(line, &fields))
+		if fields["msg"] != "topic_maintenance.item_disposition" || fields["item_id"] != first.ID {
+			continue
+		}
+		require.Positive(t, fields["input_revision"])
+		previous = append(previous, fields["previous_state"].(string))
+	}
+	require.Equal(t, []string{"pending", "failed", "failed"}, previous)
+	require.Contains(t, trace.String(), "wait_for_maintenance")
+	require.Contains(t, trace.String(), "inspect_failed_run")
+	require.Contains(t, trace.String(), first.ID)
+	require.Contains(t, trace.String(), second.ID)
+	require.NotContains(t, trace.String(), "placement-outage-fixture")
+	require.Contains(t, trace.String(), "503")
+}
+
+func testCommunityEligibilityAfterRetraction(t *testing.T, retry bool) {
 	ctx := t.Context()
 	f := newOrganizationFixture(t)
 	window := maintenanceWindow(t, f, maintenanceSettings(t, f))
@@ -214,8 +430,52 @@ func testCommunityEligibilityAfterRetraction(t *testing.T) {
 	status, err := f.store.MaintenanceStatus(ctx, time.Now())
 	require.NoError(t, err)
 	require.EqualValues(t, 2, status.Communities.Pending)
+	var retryInput contract.CommunityInput
+	var retryClaim *contract.MaintenanceClaim
+	if retry {
+		turn, err := f.store.ClaimMaintenanceTurn(ctx, window.ID, time.Now(), time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, turn)
+		inputs, batch, err := f.store.ClaimCommunities(ctx, *turn, window.ID, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, batch)
+		require.Len(t, inputs, 2)
+		for _, item := range inputs {
+			outcome := contract.CommunityOutcome{InputHash: testHash(item.Topic.ID), Method: "generation", Status: "standalone"}
+			reason := ""
+			if item.Topic.ID == automatic.ID {
+				outcome.Status = "failed"
+				reason = "provider_unavailable"
+			}
+			require.NoError(t, f.store.CompleteCommunityItem(ctx, *batch, item, outcome, reason, time.Now()))
+		}
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *batch, contract.OrganizationResult{}, "provider_unavailable", time.Now()))
+		_, err = f.store.MaintenanceCommand(ctx, domain.TopicMaintenanceCommand{Action: "retry", OperationKey: uuid.NewString(), RetryRunID: batch.RunID, MaxBatches: 1}, time.Now(), nil)
+		require.NoError(t, err)
+		turn, err = f.store.ClaimMaintenanceTurn(ctx, window.ID, time.Now(), time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, turn)
+		require.Equal(t, batch.RunID, turn.RetryRunID)
+		inputs, retryClaim, err = f.store.ClaimCommunities(ctx, *turn, window.ID, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, retryClaim)
+		require.Len(t, inputs, 1)
+		retryInput = inputs[0]
+		require.Equal(t, automatic.ID, retryInput.Topic.ID)
+		retryClaim.Participants = []string{automatic.ID}
+		require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *retryClaim, uuid.NewString(), 1, 100, 100, time.Now()))
+	}
 	_, err = f.knowledge.RetractEvidence(f.actor(0, "member"), knowledge.RetractEvidenceInput{TeamID: f.team, OwnerProfileID: f.owners[0], EvidenceIDs: []string{first.ID}, Reason: "Withdraw a member", IdempotencyKey: uuid.NewString(), RequestHash: testHash("withdraw member")})
 	require.NoError(t, err)
+	if retry {
+		err = f.store.CompleteCommunityItem(ctx, *retryClaim, retryInput, contract.CommunityOutcome{InputHash: testHash("retry"), Method: "generation", Status: "standalone"}, "", time.Now())
+		require.ErrorIs(t, err, contract.ErrSourceStale)
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *retryClaim, contract.OrganizationResult{}, "stale_input", time.Now()))
+		var outcomes int
+		require.NoError(t, f.admin.Raw(`SELECT count(*) FROM community_placement_outcomes WHERE operation_id=?::uuid`, retryClaim.ID).Row().Scan(&outcomes))
+		require.Zero(t, outcomes)
+		return
+	}
 	revalidationDiscover(t, f, window)
 	status, err = f.store.MaintenanceStatus(ctx, time.Now())
 	require.NoError(t, err)
@@ -343,7 +603,9 @@ type communityHierarchyRejection struct {
 
 // runCommunityHierarchyRejection proposes the declared parent under its own child in one
 // production batch, so that placement closes a cycle and is rejected by the hierarchy check.
-func runCommunityHierarchyRejection(t *testing.T, wrap func(*ontologyFixture) contract.CommunityRepository) communityHierarchyRejection {
+const intermediateParentID = "10000000-0000-4000-8000-000000000003"
+
+func runCommunityHierarchyRejection(t *testing.T, stop string, wrap func(*ontologyFixture) contract.CommunityRepository) communityHierarchyRejection {
 	t.Helper()
 	ctx := t.Context()
 	f := newOntologyFixture(t)
@@ -352,12 +614,34 @@ func runCommunityHierarchyRejection(t *testing.T, wrap func(*ontologyFixture) co
 	parent.ID, child.ID = "10000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000002"
 	parent.Definition.Label, child.Definition.Label = "Database", "Database backup"
 	child.Definition.ParentID = parent.ID
-	_, err := f.store.PublishManager(manager, f.team, testPublication("hierarchy-rejection-seed", 0,
-		contract.Change{Record: parent}, contract.Change{Record: child}))
+	changes := []contract.Change{{Record: parent}, {Record: child}}
+	if stop == "indirect" {
+		middle := testTopic("database-operations")
+		middle.ID = intermediateParentID
+		middle.Definition.ParentID = parent.ID
+		child.Definition.ParentID = middle.ID
+		changes = append(changes, contract.Change{Record: middle})
+	}
+	_, err := f.store.PublishManager(manager, f.team, testPublication("hierarchy-rejection-seed", 0, changes...))
 	require.NoError(t, err)
+	if stop == "indirect" {
+		require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_community_work SET ready_at=NULL WHERE team_id=?::uuid AND topic_id<>?::uuid", f.team, parent.ID).Error)
+	}
 
+	pause := sync.OnceValue(func() error {
+		_, err := f.store.MaintenanceCommand(ctx, domain.TopicMaintenanceCommand{Action: "pause", OperationKey: uuid.NewString()}, time.Now(), nil)
+		return err
+	})
 	var calls atomic.Int32
 	transport := communityPlacementTransport(func(ctx context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+		if stop == "timeout" {
+			return modelprovider.StructuredResult{}, context.DeadlineExceeded
+		}
+		if stop == "pause" {
+			if err := pause(); err != nil {
+				return modelprovider.StructuredResult{}, err
+			}
+		}
 		if err := modelprovider.NotifyAdmission(ctx); err != nil {
 			return modelprovider.StructuredResult{}, err
 		}
@@ -391,9 +675,35 @@ func runCommunityHierarchyRejection(t *testing.T, wrap func(*ontologyFixture) co
 	return communityHierarchyRejection{f: f, parentID: parent.ID, childID: child.ID, calls: calls.Load(), progress: progress, err: err}
 }
 
+func testPlacementBeforeDispatch(t *testing.T, stop string) {
+	ctx := t.Context()
+	result := runCommunityHierarchyRejection(t, stop, nil)
+	f := result.f
+	require.True(t, result.progress)
+	require.Zero(t, result.calls)
+	status, err := f.store.MaintenanceStatus(ctx, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, stop == "pause", status.Paused)
+	require.Zero(t, status.Communities.Failed)
+	require.EqualValues(t, 2, status.Communities.Pending)
+	require.Zero(t, status.Usage.Attempts)
+	team, err := f.store.TeamTopicStatus(f.actor(0, "manager"), f.team)
+	require.NoError(t, err)
+	require.Equal(t, status.Communities, team.Communities)
+	var outcomes, due int
+	require.NoError(t, f.admin.Raw(`SELECT
+ (SELECT count(*) FROM community_placement_outcomes WHERE team_id=?::uuid),
+ (SELECT count(*) FROM topic_maintenance_community_work WHERE team_id=?::uuid AND ready_at<=statement_timestamp())`, f.team, f.team).Row().Scan(&outcomes, &due))
+	require.Zero(t, outcomes)
+	require.Equal(t, 2, due)
+	page, err := f.store.ListTopicWork(ctx, "community", "", "blocked", 0, 10)
+	require.NoError(t, err)
+	require.Empty(t, page.Items)
+}
+
 func testCommunityHierarchyRejectionDeferred(t *testing.T) {
 	ctx := t.Context()
-	rejection := runCommunityHierarchyRejection(t, nil)
+	rejection := runCommunityHierarchyRejection(t, "", nil)
 	f, manager := rejection.f, rejection.f.actor(0, "manager")
 	require.True(t, rejection.progress)
 	require.NoError(t, rejection.err, "a durably recorded hierarchy conflict is an item outcome")
@@ -401,19 +711,32 @@ func testCommunityHierarchyRejectionDeferred(t *testing.T) {
 	var disposition, failure, runStatus, runFailure string
 	var deferred bool
 	require.NoError(t, f.admin.Raw(`SELECT outcome.status,COALESCE(batch.failure_code,''),run.status,COALESCE(run.failure_code,''),
-		work.ready_at>statement_timestamp()
+		NOT (`+communityWorkReady+`)
 		FROM community_placement_outcomes AS outcome
 		JOIN topic_maintenance_batches AS batch ON batch.batch_id=outcome.operation_id
 		JOIN topic_maintenance_runs AS run ON run.run_id=batch.run_id
 		JOIN topic_maintenance_community_work AS work
 		  ON (work.team_id,work.shared_space_id,work.space_generation,work.topic_id)=(outcome.team_id,outcome.shared_space_id,outcome.space_generation,outcome.topic_id)
-		WHERE work.team_id=?::uuid AND work.topic_id=?::uuid`, f.team, rejection.parentID).
+		JOIN topics AS current ON (current.team_id,current.shared_space_id,current.space_generation,current.topic_id)=
+          (work.team_id,work.shared_space_id,work.space_generation,work.topic_id)
+        WHERE work.team_id=?::uuid AND work.topic_id=?::uuid`, f.team, rejection.parentID).
 		Row().Scan(&disposition, &failure, &runStatus, &runFailure, &deferred))
 	require.Equal(t, "failed", disposition)
 	require.Empty(t, failure)
 	require.NotEqual(t, "incomplete", runStatus)
 	require.Empty(t, runFailure)
 	require.True(t, deferred)
+	page, err := f.store.ListTopicWork(ctx, "community", "", "", 0, 1)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, rejection.parentID, page.Items[0].ID)
+	require.Equal(t, 1, page.Items[0].RetryScope["community"])
+	require.Nil(t, page.Items[0].NextAt)
+	require.Equal(t, "community_hierarchy_conflict", page.Items[0].Reason)
+	require.Equal(t, rejection.childID, page.Items[0].ConflictParent)
+	retryable, err := f.store.MaintenanceRunRetryable(ctx, page.Items[0].RunID)
+	require.NoError(t, err)
+	require.True(t, retryable)
 	failed, err := f.store.GetRecord(f.actor(1, "member"), f.team, rejection.parentID, 0)
 	require.NoError(t, err)
 	require.Equal(t, "failed", failed.CommunityPlacement)
@@ -429,6 +752,24 @@ func testCommunityHierarchyRejectionDeferred(t *testing.T) {
 	require.Zero(t, status.ActiveWork)
 	require.EqualValues(t, 2, status.Usage.Attempts)
 	require.Zero(t, status.Usage.UnreconciledAttempts)
+
+	// A retry lost after dispatch has no known rejected parent.
+	retry, err := f.store.MaintenanceCommand(ctx, domain.TopicMaintenanceCommand{Action: "retry", OperationKey: uuid.NewString(), RetryRunID: page.Items[0].RunID, MaxBatches: 1}, time.Now(), nil)
+	require.NoError(t, err)
+	turn, err := f.store.ClaimMaintenanceTurn(ctx, retry.WindowID, time.Now(), time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, turn)
+	_, batch, err := f.store.ClaimCommunities(ctx, *turn, retry.WindowID, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, batch)
+	batch.Participants = []string{rejection.parentID}
+	require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *batch, uuid.NewString(), 1, 100, 100, time.Now()))
+	require.NoError(t, f.store.expireOverdueMaintenanceBatches(ctx, batch.LeaseUntil.Add(batch.AttemptLease+time.Second)))
+	expired, err := f.store.ListTopicWork(ctx, "community", retry.ID, "failed", 0, 1)
+	require.NoError(t, err)
+	require.Len(t, expired.Items, 1)
+	require.Equal(t, "lease_lost", expired.Items[0].Reason)
+	require.Empty(t, expired.Items[0].ConflictParent)
 
 	failed.Definition.Description = "Updated database vocabulary"
 	_, err = managementService(f).SaveEdits(manager, contract.SaveEditsInput{
@@ -464,7 +805,7 @@ func (s *expiringCommunityLeaseStore) CompleteCommunityItem(ctx context.Context,
 
 func TestCommunityHierarchyRejectionPersistenceFailureFailsBatch(t *testing.T) {
 	var wrapper *expiringCommunityLeaseStore
-	rejection := runCommunityHierarchyRejection(t, func(f *ontologyFixture) contract.CommunityRepository {
+	rejection := runCommunityHierarchyRejection(t, "", func(f *ontologyFixture) contract.CommunityRepository {
 		wrapper = &expiringCommunityLeaseStore{Store: f.store, admin: f.admin}
 		return wrapper
 	})
@@ -486,7 +827,7 @@ func TestCommunityHierarchyRejectionPersistenceFailureFailsBatch(t *testing.T) {
 	require.Zero(t, failed)
 }
 
-func testCommunityStaleBatchPlacementRetried(t *testing.T) {
+func testCommunityStaleBatchPlacementRetried(t *testing.T, failWrite bool) {
 	ctx := t.Context()
 	f := newOntologyFixture(t)
 	manager := f.actor(0, "manager")
@@ -499,6 +840,12 @@ func testCommunityStaleBatchPlacementRetried(t *testing.T) {
 	require.NoError(t, f.admin.Exec(`UPDATE topic_maintenance_community_work SET ready_at=statement_timestamp()
 		WHERE team_id=?::uuid AND topic_id IN (?::uuid,?::uuid)`, f.team, parent.ID, child.ID).Error)
 
+	if failWrite {
+		require.NoError(t, f.admin.Exec(`CREATE FUNCTION reject_placement_write() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'fixture placement write failed'; END $$;
+ CREATE TRIGGER reject_placement_write BEFORE INSERT ON community_placement_outcomes
+ FOR EACH ROW EXECUTE FUNCTION reject_placement_write()`).Error)
+	}
 	var calls atomic.Int32
 	transport := communityPlacementTransport(func(ctx context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
 		if err := modelprovider.NotifyAdmission(ctx); err != nil {
@@ -507,6 +854,15 @@ func testCommunityStaleBatchPlacementRetried(t *testing.T) {
 		var input contract.CommunityInput
 		if err := json.Unmarshal([]byte(request.Messages[1].Content), &input); err != nil {
 			return modelprovider.StructuredResult{}, err
+		}
+		if failWrite {
+			if input.Topic.ID == parent.ID {
+				if err := f.admin.Exec("UPDATE topic_maintenance_community_work SET work_id=gen_random_uuid(),lease_batch_id=NULL,lease_until=NULL WHERE team_id=?::uuid AND topic_id=?::uuid", f.team, parent.ID).Error; err != nil {
+					return modelprovider.StructuredResult{}, err
+				}
+			}
+			calls.Add(1)
+			return modelprovider.StructuredResult{Content: `{"parent_id":""}`}, nil
 		}
 		selected := ""
 		if input.Topic.ID == child.ID {
@@ -535,6 +891,17 @@ func testCommunityStaleBatchPlacementRetried(t *testing.T) {
 
 	status, err := f.store.MaintenanceStatus(ctx, time.Now())
 	require.NoError(t, err)
+	if failWrite {
+		require.EqualValues(t, 1, status.Communities.Pending)
+		require.EqualValues(t, 1, status.Communities.Failed)
+		page, err := f.store.ListTopicWork(ctx, "community", "", "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		require.Equal(t, child.ID, page.Items[0].ID)
+		require.Equal(t, "publication_unconfirmed", page.Items[0].Reason)
+		require.Nil(t, page.Items[0].NextAt)
+		return
+	}
 	require.EqualValues(t, 1, status.Communities.Standalone)
 	require.EqualValues(t, 1, status.Communities.Pending)
 	require.Zero(t, status.Communities.Failed)

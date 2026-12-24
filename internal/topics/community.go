@@ -53,6 +53,7 @@ func (s CommunityAssessor) Assess(ctx context.Context, operationID string, input
 	}
 	limits := assessor.NormalizeSemanticAssessmentLimits(s.Limits)
 	if s.Decisions != nil && settings.Effective.CommunityPlacement {
+		recordDecisionModel(ctx, settings)
 		outcome.Method = "decision"
 		decisionCtx := assessment.AccountDecisions(ctx, s.accounting, uuid.NewString(), settings.Provider.MaxInputTokens)
 		parent, _, decisionErr := s.decide(decisionCtx, operationID, settings, input)
@@ -112,7 +113,7 @@ func (s CommunityAssessor) Assess(ctx context.Context, operationID string, input
 		},
 	}
 	assessment.AccountGeneration(&task, s.accounting, assessmentID, limits.MaxOutputTokens)
-	result, err := service.Run(ctx, task)
+	result, err := service.Run(assessment.WithParticipants(ctx, "generation", input.Topic.ID), task)
 	if err != nil {
 		return outcome, err
 	}
@@ -150,6 +151,7 @@ func (s CommunityAssessor) AssessBatch(ctx context.Context, operationID string, 
 		outcomes[i] = contract.CommunityOutcome{InputHash: hash, Method: "deterministic", Status: "standalone"}
 	}
 	if s.Decisions != nil && settings.Effective.CommunityPlacement {
+		recordDecisionModel(ctx, settings)
 		request := modelprovider.DecisionRequest{Workload: communityPolicy, OperationID: operationID, SettingsVersion: settings.Revision}
 		for i, input := range inputs {
 			if len(input.Candidates) == 0 {
@@ -265,6 +267,11 @@ func (s CommunityAssessor) decide(ctx context.Context, id string, settings domai
 	return answer.Choice, true, nil
 }
 
+func placementInterrupted(err error) bool {
+	return errors.Is(err, contract.ErrMaintenancePaused) || errors.Is(err, contract.ErrMaintenanceDisabled) ||
+		errors.Is(err, contract.ErrWindowClosed) || errors.Is(err, contract.ErrLeaseLost) || errors.Is(err, context.Canceled)
+}
+
 func (s *MaintenanceService) placeCommunity(ctx context.Context, work maintenanceWork) error {
 	claim, input := work.claim, *work.community
 	opCtx, cancel, accounting := s.maintenanceAdmission(ctx, claim, true)
@@ -285,6 +292,8 @@ func (s *MaintenanceService) placeCommunity(ctx context.Context, work maintenanc
 	placement.accounting = accounting
 	placement.contextWindow = work.policy.ContextWindowTokens
 	outcome, err := placement.Assess(opCtx, claim.ID, input, work.policy.Model)
+	captureDecisionLimit(&claim, err)
+	claim.Failures = map[string]contract.WorkFailure{input.Topic.ID: workFailure(err)}
 	failure := ""
 	if err != nil {
 		if errors.Is(context.Cause(opCtx), contract.ErrLeaseLost) {
@@ -298,13 +307,14 @@ func (s *MaintenanceService) placeCommunity(ctx context.Context, work maintenanc
 	status := outcome.Status
 	var persistErr error
 	var committed bool
-	interrupted := errors.Is(err, contract.ErrMaintenancePaused) || errors.Is(err, contract.ErrMaintenanceDisabled) ||
-		errors.Is(err, contract.ErrWindowClosed) || errors.Is(err, contract.ErrLeaseLost)
+	interrupted := placementInterrupted(err) || (claim.Failures[input.Topic.ID].Transient && accounting.unstarted(input.Topic.ID))
+	claim.ReleaseUnstarted = interrupted
 	if !interrupted {
 		persistErr = s.deps.Communities.CompleteCommunity(finishCtx, claim, input, outcome, failure, s.deps.Now())
 		if errors.Is(persistErr, contract.ErrConflict) && !errors.Is(persistErr, contract.ErrSourceStale) {
 			err = persistErr
 			failure = "community_hierarchy_conflict"
+			claim.Failures[input.Topic.ID] = contract.WorkFailure{Reason: failure, ConflictParent: outcome.ParentID}
 			rejected := outcome
 			rejected.Status, rejected.ParentID = "failed", ""
 			persistErr = s.deps.Communities.CompleteCommunity(finishCtx, claim, input, rejected, failure, s.deps.Now())
@@ -378,6 +388,7 @@ func (s *MaintenanceService) placeCommunityBatch(ctx context.Context, work maint
 				"topic_version", input.Topic.Version, "model", work.policy.Model, "policy", communityPolicy, "candidates", candidates)
 		}
 	}
+	claim.Failures = map[string]contract.WorkFailure{}
 	outcomes, itemErrors, batchErr := placement.AssessBatch(opCtx, claim.ID, work.communities, work.policy.Model)
 	finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer finishCancel()
@@ -385,18 +396,37 @@ func (s *MaintenanceService) placeCommunityBatch(ctx context.Context, work maint
 	hasOtherFailure := false
 	committed, rejectedCount := 0, 0
 	if batchErr != nil {
+		captureDecisionLimit(&claim, batchErr)
+		claim.Failures[""] = workFailure(batchErr)
+		claim.ReleaseUnstarted = claim.Failures[""].Transient
 		failures = append(failures, batchErr)
 		hasOtherFailure = true
 	} else {
 		for i, input := range work.communities {
 			if err := opCtx.Err(); err != nil {
+				claim.ReleaseUnstarted = true
+				claim.Failures[""] = workFailure(errors.Join(err, context.Cause(opCtx)))
 				failures = append(failures, errors.Join(err, context.Cause(opCtx)))
 				hasOtherFailure = true
 				break
 			}
 			outcome, itemErr := outcomes[i], itemErrors[i]
+			if placementInterrupted(itemErr) {
+				// The ledger distinguishes admitted calls from unstarted siblings.
+				failures = append(failures, itemErr)
+				hasOtherFailure = true
+				continue
+			}
 			failure := ""
 			if itemErr != nil {
+				captureDecisionLimit(&claim, itemErr)
+				claim.Failures[input.Topic.ID] = workFailure(itemErr)
+				if claim.Failures[input.Topic.ID].Transient && accounting.unstarted(input.Topic.ID) {
+					claim.ReleaseUnstarted = true
+					failures = append(failures, itemErr)
+					hasOtherFailure = true
+					continue
+				}
 				failure = maintenanceDiagnosticError(itemErr)
 				outcome.Status, outcome.ParentID = "failed", ""
 			}
@@ -409,13 +439,20 @@ func (s *MaintenanceService) placeCommunityBatch(ctx context.Context, work maint
 				proposedParent = []any{"proposed_parent_topic_id", outcome.ParentID, "proposed_parent_topic_version", communityCandidateVersion(input, outcome.ParentID)}
 				itemErr = errors.Join(itemErr, persistErr)
 				failure = "community_hierarchy_conflict"
+				claim.Failures[input.Topic.ID] = contract.WorkFailure{Reason: failure, ConflictParent: outcome.ParentID}
 				outcome.Status, outcome.ParentID = "failed", ""
 				persistErr = repository.CompleteCommunityItem(finishCtx, claim, input, outcome, failure, s.deps.Now())
 				// A durably recorded failed outcome is an item result, not a batch failure.
 				rejected = providerOK && persistErr == nil
 			}
-			if errors.Is(persistErr, contract.ErrSourceStale) {
+			// A stale work ID can result from alias enrichment alone. Keep any
+			// provider failure bound to its original material and parent versions.
+			if errors.Is(persistErr, contract.ErrSourceStale) && itemErr == nil {
+				claim.Failures[input.Topic.ID] = contract.WorkFailure{Reason: "stale_input"}
 				failure = "stale_input"
+			} else if persistErr != nil && itemErr == nil {
+				failure = "publication_unconfirmed"
+				claim.Failures[input.Topic.ID] = contract.WorkFailure{Reason: failure}
 			}
 			if itemErr == nil && persistErr == nil {
 				committed++
@@ -456,6 +493,9 @@ func (s *MaintenanceService) placeCommunityBatch(ctx context.Context, work maint
 	failure := ""
 	if combined != nil {
 		failure = maintenanceDiagnosticError(combined)
+		if errors.Is(combined, context.Canceled) {
+			failure = "request_cancelled"
+		}
 		if !hasOtherFailure {
 			failure = "stale_input"
 		}

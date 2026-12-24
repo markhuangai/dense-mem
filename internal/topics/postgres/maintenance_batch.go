@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -16,15 +17,28 @@ import (
 	"gorm.io/gorm"
 )
 
+// Each worker transaction needs the shared space for outcome RLS. Never
+// expand an authenticated actor's allowed spaces. Callers check the live
+// shared space and generation before reading any assignment history.
+func assignmentReadScope(ctx context.Context, id string, generation int64) (context.Context, error) {
+	if _, actor := requestctx.ActorFromContext(ctx); actor {
+		return ctx, nil
+	}
+	space, err := uuid.Parse(id)
+	if err != nil {
+		return ctx, topic.ErrLeaseLost
+	}
+	return requestctx.WithAllowedSpaces(ctx, []domain.MemorySpaceAccess{{ID: space, Kind: domain.MemorySpaceTeamShared, Generation: generation}}), nil
+}
+
 func (s *Store) ClaimMaintenanceBatch(ctx context.Context, turn topic.MaintenanceTurn, windowID string, now time.Time) (*topic.MaintenanceClaim, error) {
 	if err := requireAutomatic(ctx); err != nil {
 		return nil, err
 	}
-	spaceID, err := uuid.Parse(turn.SpaceID)
+	ctx, err := assignmentReadScope(ctx, turn.SpaceID, turn.Generation)
 	if err != nil {
-		return nil, topic.ErrLeaseLost
+		return nil, err
 	}
-	ctx = requestctx.WithAllowedSpaces(ctx, []domain.MemorySpaceAccess{{ID: spaceID, Kind: domain.MemorySpaceTeamShared, Generation: turn.Generation}})
 	claim := &topic.MaintenanceClaim{ID: uuid.NewString(), WindowID: windowID, TeamID: turn.TeamID, SpaceID: turn.SpaceID, Generation: turn.Generation, LeaseToken: turn.LeaseToken, LeaseUntil: turn.LeaseUntil, Revisions: map[string]int64{}}
 	err = s.withScope(ctx, turn.TeamID, false, func(tx *gorm.DB, fence scope) error {
 		if fence.SpaceID != turn.SpaceID || fence.Generation != turn.Generation {
@@ -42,10 +56,11 @@ func (s *Store) ClaimMaintenanceBatch(ctx context.Context, turn topic.Maintenanc
 			keys = append(keys, key)
 		}
 		var seeds []topic.SourceHandle
-		rows, err := tx.Raw(`SELECT source_kind,source_id,source_version FROM topic_maintenance_sources AS source WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND eligible AND
+		queued := make(map[string]string)
+		rows, err := tx.Raw(`SELECT source_kind,source_id,source_version,fingerprint FROM topic_maintenance_sources AS source WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND eligible AND
          NOT (source_kind || ':' || source_id=ANY(?::text[])) AND
          (NOT ? OR (source_kind='evidence' AND source_id=ANY(?::text[]))) AND
-         ((?<>'' AND source.last_run_id=NULLIF(?,'')::uuid AND status='failed') OR
+         ((?<>'' AND source.last_run_id=NULLIF(?,'')::uuid AND status='failed' AND `+currentSourceFailure+`) OR
          (?='' AND status='pending'))
          ORDER BY pending_at,source_kind,source_id LIMIT ?`, fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(keys), len(turn.ReassessEvidenceIDs) > 0, pq.Array(turn.ReassessEvidenceIDs), turn.RetryRunID, turn.RetryRunID, turn.RetryRunID, topic.MaintenancePageSize).Rows()
 		if err != nil {
@@ -53,10 +68,12 @@ func (s *Store) ClaimMaintenanceBatch(ctx context.Context, turn topic.Maintenanc
 		}
 		for rows.Next() {
 			var seed topic.SourceHandle
-			if err := rows.Scan(&seed.Kind, &seed.ID, &seed.Version); err != nil {
+			var fingerprint string
+			if err := rows.Scan(&seed.Kind, &seed.ID, &seed.Version, &fingerprint); err != nil {
 				_ = rows.Close()
 				return err
 			}
+			queued[seed.ID] = fingerprint
 			seeds = append(seeds, seed)
 		}
 		readErr := rows.Err()
@@ -68,7 +85,16 @@ func (s *Store) ClaimMaintenanceBatch(ctx context.Context, turn topic.Maintenanc
 			return closeErr
 		}
 		for _, seed := range seeds {
-			_, err := readSource(tx, fence, seed)
+			snapshot, err := readSource(tx, fence, seed)
+			if err == nil && turn.RetryRunID != "" {
+				live, fpErr := topic.SourceFingerprint(snapshot)
+				if fpErr != nil {
+					return fpErr
+				}
+				if live != queued[seed.ID] {
+					err = topic.ErrSourceStale
+				}
+			}
 			if err != nil && !errors.Is(err, topic.ErrSourceStale) {
 				return err
 			}
@@ -128,7 +154,7 @@ func admitMaintenanceBatchTx(ctx context.Context, tx *gorm.DB, turn topic.Mainte
 	var runID string
 	err = tx.Raw(`SELECT run.run_id::text FROM topic_maintenance_runs AS run JOIN topic_maintenance_windows AS win USING(window_id)
 		WHERE run.run_id=?::uuid AND run.window_id=?::uuid AND win.ends_at>? AND run.kind IN ('scheduled','run','retry','reassess') AND run.status IN ('pending','running')
-		 AND (run.max_batches=0 OR run.completed_batches+(SELECT count(*) FROM topic_maintenance_batches AS batch WHERE batch.run_id=run.run_id AND batch.status='running')<run.max_batches)
+		 AND `+runCapacity+`
 		 FOR NO KEY UPDATE OF run SKIP LOCKED`, turn.RunID, claim.WindowID, now).Row().Scan(&runID)
 	if errors.Is(err, sql.ErrNoRows) {
 		topic.RecordMaintenanceRefusal(ctx, maintenanceBatchKind(claim, community), topic.MaintenanceRunUnavailable)
@@ -166,7 +192,7 @@ func admitMaintenanceBatchTx(ctx context.Context, tx *gorm.DB, turn topic.Mainte
 			USING(team_id,shared_space_id,space_generation,topic_id)
 			WHERE work.team_id=?::uuid AND work.shared_space_id=?::uuid AND work.space_generation=?
 			AND work.topic_id=?::uuid AND work.topic_version=? AND work.work_id=?::uuid
-			AND work.topic_version=current.definition_version AND NOT current.retired AND `+communityWorkReady+`
+			AND work.topic_version=current.definition_version AND NOT current.retired AND `+communityEligible+` AND `+placementAvailable+`
 			FOR NO KEY UPDATE OF work SKIP LOCKED`, claim.TeamID, claim.SpaceID, claim.Generation,
 			community.Topic.ID, community.Topic.Version, community.WorkID).Row().Scan(&communityTopicID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -186,14 +212,74 @@ func admitMaintenanceBatchTx(ctx context.Context, tx *gorm.DB, turn topic.Mainte
 	}
 	kind := maintenanceBatchKind(claim, community)
 	claim.Kind = kind
-	if err := tx.Exec(`INSERT INTO topic_maintenance_batches(batch_id,run_id,window_id,team_id,shared_space_id,space_generation,lease_token,lease_until,sources,revisions,created_at,community_topic_id,batch_kind) VALUES(?::uuid,?::uuid,?::uuid,?::uuid,?::uuid,?,?::uuid,?,?::jsonb,?::jsonb,?,NULLIF(?,'')::uuid,?)`, claim.ID, runID, claim.WindowID, claim.TeamID, claim.SpaceID, claim.Generation, claim.LeaseToken, claim.LeaseUntil, string(sources), string(revisions), now, communityTopicID, kind).Error; err != nil {
+	// Assignment reassessment can change the shared revision while the
+	// equivalence input stays identical. Preserve its own recovery fence.
+	var equivalenceFingerprints any
+	if kind == "equivalence" {
+		encoded, err := json.Marshal(claim.Fingerprints)
+		if err != nil {
+			return false, err
+		}
+		equivalenceFingerprints = string(encoded)
+	}
+	if err := tx.Exec(`INSERT INTO topic_maintenance_batches(batch_id,run_id,window_id,team_id,shared_space_id,space_generation,lease_token,lease_until,sources,revisions,equivalence_fingerprints,created_at,community_topic_id,batch_kind) VALUES(?::uuid,?::uuid,?::uuid,?::uuid,?::uuid,?,?::uuid,?,?::jsonb,?::jsonb,?::jsonb,?,NULLIF(?,'')::uuid,?)`, claim.ID, runID, claim.WindowID, claim.TeamID, claim.SpaceID, claim.Generation, claim.LeaseToken, claim.LeaseUntil, string(sources), string(revisions), equivalenceFingerprints, now, communityTopicID, kind).Error; err != nil {
 		return false, err
+	}
+	if kind == "assignment" {
+		ids := make([]string, 0, len(claim.Sources))
+		for _, source := range claim.Sources {
+			ids = append(ids, source.ID)
+		}
+		if err := tx.Exec(`UPDATE topic_maintenance_batches SET assignment_inputs=(
+ SELECT jsonb_object_agg(source_id,`+assignmentInputs+`) FROM topic_maintenance_sources
+ WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind='evidence' AND source_id=ANY(?::text[]))
+ WHERE batch_id=?::uuid`, claim.TeamID, claim.SpaceID, claim.Generation, pq.Array(ids), claim.ID).Error; err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Exec(`UPDATE topic_maintenance_runs SET status='running',updated_at=clock_timestamp() WHERE run_id=?::uuid`, runID).Error; err != nil {
 		return false, err
 	}
+	if kind == "community" {
+		for id, version := range claim.Revisions {
+			var material int64
+			if err := tx.Raw(`SELECT material_definition_version FROM topics WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND topic_id=?::uuid AND definition_version=? AND NOT retired`, claim.TeamID, claim.SpaceID, claim.Generation, id, version).Row().Scan(&material); err != nil {
+				return false, err
+			}
+			claim.Subjects = append(claim.Subjects, topic.MaintenanceSubject{ID: id, Version: material})
+		}
+	}
+	claim.RetryRunID = turn.RetryRunID
+	if turn.RetryRunID != "" && kind == "assignment" {
+		for _, source := range claim.Sources {
+			if err := checkAssignmentRetry(tx, *claim, source); err != nil {
+				return false, err
+			}
+		}
+	}
+	if turn.RetryRunID != "" && kind == "equivalence" {
+		for _, source := range claim.Sources {
+			var valid bool
+			if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM topic_maintenance_sources WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind=? AND source_id=? AND eligible
+ AND equivalence_status='failed' AND equivalence_last_run_id=?::uuid AND fingerprint=?)`, claim.TeamID, claim.SpaceID, claim.Generation, source.Kind, source.ID, turn.RetryRunID, claim.Fingerprints[topic.SourceKey(source)]).Row().Scan(&valid); err != nil {
+				return false, err
+			}
+			if !valid {
+				return false, topic.ErrSourceStale
+			}
+		}
+	}
+	if err := reserveWork(tx, turn, claim); err != nil {
+		return false, err
+	}
 	return true, releaseMaintenanceTurnTx(tx, turn)
 }
+
+// Match maintenanceBusySources in reads that cannot acquire a claim.
+const sourceBusy = `EXISTS (SELECT FROM topic_maintenance_batches live
+ WHERE (live.team_id,live.shared_space_id,live.space_generation)=(source.team_id,source.shared_space_id,source.space_generation)
+ AND live.status='running' AND live.lease_until>statement_timestamp()
+ AND live.sources @> jsonb_build_array(jsonb_build_object('id',source.source_id)))`
 
 func maintenanceBusySources(tx *gorm.DB, fence scope) (map[string]bool, error) {
 	rows, err := tx.Raw(`SELECT sources FROM topic_maintenance_batches WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND status='running' AND lease_until>clock_timestamp()`, fence.TeamID, fence.SpaceID, fence.Generation).Rows()
@@ -244,7 +330,7 @@ func (s *Store) maintenanceGroupClosure(tx *gorm.DB, fence scope, initial []topi
 		before := len(handles)
 		for _, record := range views {
 			var members []topic.SourceHandle
-			if record.Current && record.Group != nil {
+			if !record.Retired && record.Group != nil {
 				members = record.Group.Members
 			}
 			for _, member := range members {
@@ -254,6 +340,17 @@ func (s *Store) maintenanceGroupClosure(tx *gorm.DB, fence scope, initial []topi
 				latest, err := latestMaintenanceHandle(tx, fence, member)
 				if err != nil {
 					return nil, false, err
+				}
+				if !record.Current {
+					// Withdrawn members remain in immutable history. They cannot
+					// participate in a new assessment of the remaining peers.
+					snapshot, err := readSource(tx, fence, latest)
+					if errors.Is(err, topic.ErrSourceStale) || err == nil && !snapshot.Eligible {
+						continue
+					}
+					if err != nil {
+						return nil, false, err
+					}
 				}
 				handles = append(handles, latest)
 			}
@@ -295,12 +392,14 @@ func collectMaintenanceRevisions(tx *gorm.DB, fence scope, claim *topic.Maintena
 		ids[i], positions[source.ID] = source.ID, i
 	}
 	rows, err := tx.Raw(`SELECT source_id,revision,source_version,
-		CASE WHEN source.force_reassessment THEN '' ELSE COALESCE((SELECT outcome.input_hash FROM topic_assignment_outcomes outcome WHERE
+		CASE WHEN topic_maintenance_sources.force_reassessment OR
+ `+assignmentSupportChanged+`
+ THEN '' ELSE COALESCE((SELECT outcome.input_hash FROM topic_assignment_outcomes outcome WHERE
 			(outcome.team_id,outcome.shared_space_id,outcome.space_generation,outcome.evidence_id)=
-			(source.team_id,source.shared_space_id,source.space_generation,source.source_id::uuid)
+			(topic_maintenance_sources.team_id,topic_maintenance_sources.shared_space_id,topic_maintenance_sources.space_generation,topic_maintenance_sources.source_id::uuid)
 			AND outcome.status IN ('assigned','uncategorized','ambiguous')
-			ORDER BY outcome.created_at DESC,outcome.outcome_id LIMIT 1),source.last_assignment_input_hash,'') END
-		FROM topic_maintenance_sources source WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind='evidence'
+			ORDER BY outcome.created_at DESC,outcome.outcome_id LIMIT 1),topic_maintenance_sources.last_assignment_input_hash,'') END
+		FROM topic_maintenance_sources WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind='evidence'
 		AND source_id=ANY(?::text[])`, fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(ids)).Rows()
 	if err != nil {
 		return err
@@ -352,6 +451,14 @@ func maintenanceBatchKind(claim *topic.MaintenanceClaim, community *topic.Commun
 	}
 }
 
+func interrupted(code string) bool {
+	switch code {
+	case "maintenance_paused", "maintenance_disabled", "window_closed", "configuration_invalid", "request_cancelled", "lease_lost":
+		return true
+	}
+	return false
+}
+
 func completeMaintenanceBatch(tx *gorm.DB, claim topic.MaintenanceClaim, result topic.OrganizationResult, failure string, now time.Time, phase *string) error {
 	*phase = "batch_fence"
 	var status string
@@ -398,6 +505,21 @@ func completeMaintenanceBatch(tx *gorm.DB, claim topic.MaintenanceClaim, result 
 	}
 	for _, source := range claim.Sources {
 		key := topic.SourceKey(source)
+		out := outcomes[key]
+		// Admission interrupts cannot turn a previously failed source into fresh work.
+		// An item with its own successful publication has already been checkpointed.
+		if interrupted(failure) || interrupted(out.Reason) || out.Status == "pending" {
+			var sent bool
+			if err := tx.Raw(`SELECT EXISTS(SELECT FROM topic_maintenance_attempts WHERE NOT canceled_before_dispatch AND batch_id=?::uuid AND (participants IS NULL OR ?=ANY(participants)))`, claim.ID, source.ID).Row().Scan(&sent); err != nil {
+				return err
+			}
+			if !sent {
+				continue
+			}
+			if out.Status != "completed" && out.Status != "organized" && out.Status != "uncategorized" {
+				outcomes[key] = topic.OrganizationOutcome{Source: source, Status: "failed", Reason: cmp.Or(out.Reason, failure, "publication_unconfirmed")}
+			}
+		}
 		if claim.Kind == "equivalence" {
 			outcome, exists := outcomes[key]
 			state := "failed"
@@ -407,14 +529,29 @@ func completeMaintenanceBatch(tx *gorm.DB, claim topic.MaintenanceClaim, result 
 			if state != "completed" && state != "failed" && state != "pending" {
 				return topic.ErrInvalid
 			}
-			updated := tx.Exec(`UPDATE topic_maintenance_sources SET equivalence_status=?,equivalence_last_run_id=?::uuid,updated_at=clock_timestamp()
+			updated := tx.Exec(`UPDATE topic_maintenance_sources SET equivalence_batch_id=?::uuid,equivalence_status=?,equivalence_reason=NULLIF(?,''),equivalence_last_run_id=?::uuid,updated_at=clock_timestamp()
 				WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind=? AND source_id=?
 				AND eligible AND fingerprint=? AND equivalence_fingerprint=? AND equivalence_status IN ('pending','failed')`,
-				state, claim.RunID, claim.TeamID, claim.SpaceID, claim.Generation, source.Kind, source.ID, claim.Fingerprints[key], claim.Fingerprints[key])
+				claim.ID, state, cmp.Or(outcome.Reason, failure), claim.RunID, claim.TeamID, claim.SpaceID, claim.Generation, source.Kind, source.ID, claim.Fingerprints[key], claim.Fingerprints[key])
 			if updated.Error != nil {
 				return updated.Error
 			}
+			if claim.Dispositions != nil && state == "failed" && updated.RowsAffected == 1 {
+				previous := "pending"
+				if claim.RetryRunID != "" {
+					previous = "failed"
+				}
+				*claim.Dispositions = append(*claim.Dispositions, topic.WorkDisposition{Limits: claim.LimitFailures, ID: source.ID, Revision: claim.Revisions[key], Previous: previous, State: state, Reason: cmp.Or(outcome.Reason, failure)})
+			}
 			progress = progress || (state == "completed" && updated.RowsAffected > 0)
+			// The seed receipt can already have checkpointed this exact batch.
+			if !progress && state == "completed" {
+				if err := tx.Raw(`SELECT EXISTS(SELECT FROM topic_maintenance_sources WHERE team_id=?::uuid AND shared_space_id=?::uuid
+ AND space_generation=? AND source_kind=? AND source_id=? AND eligible AND fingerprint=? AND equivalence_fingerprint=fingerprint
+ AND equivalence_batch_id=?::uuid AND equivalence_status='completed')`, claim.TeamID, claim.SpaceID, claim.Generation, source.Kind, source.ID, claim.Fingerprints[key], claim.ID).Row().Scan(&progress); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		revision, reuse := revisions[key]
@@ -436,6 +573,9 @@ func completeMaintenanceBatch(tx *gorm.DB, claim topic.MaintenanceClaim, result 
 				continue
 			}
 		} else if failure != "" {
+			if interrupted(failure) {
+				state = "failed"
+			}
 			reason = failure
 		}
 		var assessmentID any
@@ -443,14 +583,24 @@ func completeMaintenanceBatch(tx *gorm.DB, claim topic.MaintenanceClaim, result 
 			assessmentID = result.AssessmentID
 		}
 		legacyEquivalence := claim.Kind == "assignment" && !result.IsolatedOutcomes && result.Current && failure == "" && result.FailureCode == "" && result.AssessmentID != "" && (state == "organized" || state == "uncategorized")
-		updated := tx.Exec(`UPDATE topic_maintenance_sources SET status=?,reason=?,eligible=CASE WHEN ?='unavailable' THEN false ELSE eligible END,assessment_id=?::uuid,last_run_id=?::uuid,
+		updated := tx.Exec(`UPDATE topic_maintenance_sources SET force_reassessment=force_reassessment OR (?='failed' AND `+assignmentSupportChanged+`),
+ assignment_support=`+assignmentSupport+`,failure_dependencies=CASE WHEN ?='failed' THEN `+assignmentDependencies+` END,assignment_batch_id=?::uuid,status=?,reason=?,eligible=CASE WHEN ?='unavailable' THEN false ELSE eligible END,assessment_id=?::uuid,last_run_id=?::uuid,
 		 equivalence_status=CASE WHEN ? THEN 'completed' ELSE equivalence_status END,
 		 equivalence_fingerprint=CASE WHEN ? THEN fingerprint ELSE equivalence_fingerprint END,updated_at=clock_timestamp()
 		 WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind=? AND source_id=? AND revision=?
-		 AND NOT (last_run_id=?::uuid AND status IN ('organized','uncategorized'))
-		 AND (NOT ? OR (eligible AND status='pending' AND source_version=? AND fingerprint=?))`, state, reason, state, assessmentID, claim.RunID, legacyEquivalence, legacyEquivalence, claim.TeamID, claim.SpaceID, claim.Generation, source.Kind, source.ID, revision, claim.RunID, reuse, source.Version, fingerprints[key])
+		 AND (?<>'failed' OR EXISTS (SELECT 1 FROM topic_maintenance_batches b WHERE b.batch_id=?::uuid
+ AND (b.assignment_inputs IS NULL OR b.assignment_inputs->topic_maintenance_sources.source_id=`+assignmentInputs+`)))
+ AND NOT (last_run_id=?::uuid AND status IN ('organized','uncategorized'))
+		 AND (NOT ? OR (eligible AND status='pending' AND source_version=? AND fingerprint=?))`, state, state, claim.ID, state, reason, state, assessmentID, claim.RunID, legacyEquivalence, legacyEquivalence, claim.TeamID, claim.SpaceID, claim.Generation, source.Kind, source.ID, revision, state, claim.ID, claim.RunID, reuse, source.Version, fingerprints[key])
 		if updated.Error != nil {
 			return updated.Error
+		}
+		if claim.Dispositions != nil && state == "failed" && updated.RowsAffected == 1 {
+			previous := "pending"
+			if claim.RetryRunID != "" {
+				previous = "failed"
+			}
+			*claim.Dispositions = append(*claim.Dispositions, topic.WorkDisposition{Limits: claim.LimitFailures, ID: source.ID, Revision: revision, Previous: previous, State: state, Reason: reason})
 		}
 		progress = progress || ((state == "organized" || state == "uncategorized") && updated.RowsAffected > 0)
 	}
@@ -461,6 +611,17 @@ func completeMaintenanceBatch(tx *gorm.DB, claim topic.MaintenanceClaim, result 
 	}
 	if updated.RowsAffected != 1 {
 		return topic.ErrLeaseLost
+	}
+	if claim.Kind == "consolidation" {
+		if err := finishTopicConsolidation(tx, claim); err != nil {
+			return err
+		}
+	}
+	if err := finishWork(tx, claim, failure, now); err != nil {
+		return err
+	}
+	if err := recordDisposition(tx, claim); err != nil {
+		return err
 	}
 	if claim.Kind == "community" {
 		if err := tx.Exec(`UPDATE topic_maintenance_community_work SET lease_batch_id=NULL,lease_until=NULL
@@ -476,13 +637,17 @@ func completeMaintenanceBatch(tx *gorm.DB, claim topic.MaintenanceClaim, result 
 		return err
 	}
 	*phase = "run_update"
-	var bounded bool
-	if err := tx.Raw(`UPDATE topic_maintenance_runs SET completed_batches=completed_batches+1,failure_code=CASE WHEN ?<>'' THEN ? ELSE failure_code END,
-	 updated_at=clock_timestamp() WHERE run_id=?::uuid RETURNING max_batches>0 AND completed_batches>=max_batches`, failure, failure, claim.RunID).Row().Scan(&bounded); err != nil {
+	var bounded, lost bool
+	if err := tx.Raw(`UPDATE topic_maintenance_runs run SET completed_batches=completed_batches+1,failure_code=CASE WHEN ?<>'' THEN ? ELSE failure_code END,
+	 updated_at=clock_timestamp() WHERE run_id=?::uuid RETURNING CASE WHEN max_batches>0 THEN completed_batches+`+chargedLosses+`>=max_batches ELSE false END,
+ max_batches>0 AND completed_batches<max_batches`, failure, failure, claim.RunID).Row().Scan(&bounded, &lost); err != nil {
 		return err
 	}
 	if bounded {
 		requiredFailure := failure
+		if lost {
+			requiredFailure = "lease_lost"
+		}
 		if requiredFailure == "" {
 			requiredFailure = result.FailureCode
 		}

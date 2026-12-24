@@ -47,6 +47,24 @@ func mustLocation(t *testing.T, name string) *time.Location {
 }
 
 func TestMaintenanceCommandsAndOutcomes(t *testing.T) {
+	t.Run("logical retry bounds", func(t *testing.T) {
+		now := time.Unix(10000, 0)
+		f := WorkFailure{Transient: true}
+		for _, stage := range []string{"topic_embedding", "consolidation", "community"} {
+			first, second := time.Minute, 4*time.Minute
+			if stage == "community" {
+				first, second = 24*time.Hour, 24*time.Hour
+			}
+			require.Equal(t, now.Add(first), *f.Next(stage, 1, now))
+			require.Equal(t, now.Add(second), *f.Next(stage, 2, now))
+			require.Nil(t, f.Next(stage, 3, now))
+			require.Nil(t, WorkFailure{}.Next(stage, 1, now))
+		}
+		f.RetryAfter = 5 * time.Minute
+		require.Equal(t, now.Add(5*time.Minute), *f.Next("topic_embedding", 1, now))
+		require.Nil(t, f.Next("assignment", 1, now))
+		require.Nil(t, f.Next("equivalence", 1, now))
+	})
 	command, err := PrepareMaintenanceCommand(domain.TopicMaintenanceCommand{OperationKey: "bounded", Action: "run"})
 	require.NoError(t, err)
 	require.Equal(t, 1, command.MaxBatches)

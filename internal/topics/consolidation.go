@@ -30,7 +30,26 @@ func (s *MaintenanceService) executeTopicConsolidation(ctx context.Context, work
 	// Per-pair events must survive cancellation so the Logs panel keeps the pair that was in flight.
 	logCtx := context.WithoutCancel(opCtx)
 	started := time.Now()
-	decisions, probabilities, itemErrors, err := s.assessTopicPairs(opCtx, claim, work.pairs, work.policy, accounting)
+	claim.Failures = map[string]contract.WorkFailure{}
+	var decisions []bool
+	var probabilities []float64
+	var itemErrors []error
+	var err error
+	if len(work.pairs) == 1 && work.pairs[0].Resume {
+		decisions, probabilities, itemErrors = []bool{true}, []float64{0}, []error{nil}
+	} else {
+		decisions, probabilities, itemErrors, err = s.assessTopicPairs(opCtx, claim, work.pairs, work.policy, accounting)
+		captureDecisionLimit(&claim, err)
+		claim.Failures[""] = workFailure(err)
+		if claim.Failures[""].Transient {
+			for _, pair := range work.pairs {
+				if accounting.unstarted(pair.Left.ID + ":" + pair.Right.ID) {
+					claim.ReleaseUnstarted = true
+					break
+				}
+			}
+		}
+	}
 	var failures []error
 	deferred := false
 	var mergedCount, recordedCount, deferredCount, reassessmentPendingCount, failedCount int
@@ -43,6 +62,11 @@ func (s *MaintenanceService) executeTopicConsolidation(ctx context.Context, work
 		mergedBy := map[string]contract.TopicConsolidationResult{}
 		for i, pair := range work.pairs {
 			if itemErrors[i] != nil {
+				key := pair.Left.ID + ":" + pair.Right.ID
+				claim.Failures[key] = workFailure(itemErrors[i])
+				if claim.Failures[key].Transient && accounting.unstarted(key) {
+					claim.ReleaseUnstarted = true
+				}
 				failures = append(failures, itemErrors[i])
 				failedCount++
 				if s.deps.Logger != nil {
@@ -55,6 +79,8 @@ func (s *MaintenanceService) executeTopicConsolidation(ctx context.Context, work
 				continue
 			}
 			if err := opCtx.Err(); err != nil {
+				claim.ReleaseUnstarted = true
+				claim.Failures[""] = workFailure(errors.Join(err, context.Cause(opCtx)))
 				failures = append(failures, errors.Join(err, context.Cause(opCtx)))
 				break
 			}
@@ -63,6 +89,7 @@ func (s *MaintenanceService) executeTopicConsolidation(ctx context.Context, work
 				superseding, touched = mergedBy[pair.Right.ID]
 			}
 			if touched {
+				claim.Failures[pair.Left.ID+":"+pair.Right.ID] = contract.WorkFailure{Reason: "merged_in_batch"}
 				deferred = true
 				deferredCount++
 				if s.deps.Logger != nil {
@@ -91,6 +118,7 @@ func (s *MaintenanceService) executeTopicConsolidation(ctx context.Context, work
 				_, pairErr = s.deps.Consolidation.CompleteTopicConsolidationPair(opCtx, claim, pair, false)
 			}
 			if pairErr != nil {
+				claim.Failures[pair.Left.ID+":"+pair.Right.ID] = workFailure(maintenanceStorageError(errPublicationUnconfirmed, pairErr))
 				failures = append(failures, pairErr)
 				reason = maintenanceDiagnosticError(pairErr)
 			}
@@ -115,7 +143,7 @@ func (s *MaintenanceService) executeTopicConsolidation(ctx context.Context, work
 					"right_topic_id", pair.Right.ID, "right_topic_version", pair.Right.Version,
 					"survivor_topic_id", result.SurvivorID, "retired_topic_id", result.RetiredID,
 					"similarity_score", pair.Similarity, "decision_probability", probabilities[i],
-					"reassigned_memberships", result.MovedMemberships, "retired_memberships", result.RetiredMemberships,
+					"repair_dependencies", result.Dependencies, "proposal_reused", pair.Resume, "reassigned_memberships", result.MovedMemberships, "retired_memberships", result.RetiredMemberships,
 					"reparented_children", result.ReparentedChildren, "reason", reason, "error", pairErr)
 			}
 		}
@@ -124,7 +152,10 @@ func (s *MaintenanceService) executeTopicConsolidation(ctx context.Context, work
 	defer finishCancel()
 	combined := errors.Join(failures...)
 	completed := combined == nil && !deferred
-	combined = errors.Join(combined, s.deps.Consolidation.FinishTopicConsolidation(finishCtx, claim, completed))
+	if len(claim.Subjects) > 0 && deferredCount == 0 && !claim.ReleaseUnstarted && !maintenanceTurnInterrupted(combined) {
+		completed = true
+	}
+	claim.SettleConsolidationSeeds = completed
 	failure := ""
 	if combined != nil {
 		failure = maintenanceDiagnosticError(combined)
@@ -169,6 +200,7 @@ func (s *MaintenanceService) assessTopicPairs(ctx context.Context, claim contrac
 		}
 	}
 	if s.deps.Decisions != nil && settings.Effective.TopicAssignment {
+		recordDecisionModel(ctx, settings)
 		request := modelprovider.DecisionRequest{Workload: "topic_consolidation", OperationID: claim.ID, SettingsVersion: settings.Revision}
 		for i, pair := range pairs {
 			request.Groups = append(request.Groups, modelprovider.DecisionGroup{ID: fmt.Sprintf("pair_%d", i), Reference: pair.Left.ID + ":" + pair.Right.ID, Input: pair,
@@ -226,7 +258,7 @@ func (s *MaintenanceService) assessTopicPairs(ctx context.Context, claim contrac
 				}}
 			assessment.AccountGeneration(&task, accounting, id, limits.MaxOutputTokens)
 			service := generation.Service[bool]{Transport: s.deps.Placement.Transport, Logger: s.deps.Logger}
-			response, err := service.Run(ctx, task)
+			response, err := service.Run(assessment.WithParticipants(ctx, "generation", pair.Left.ID+":"+pair.Right.ID), task)
 			accepted[i], failures[i] = response.Value, err
 			return nil
 		})

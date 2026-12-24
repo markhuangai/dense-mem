@@ -132,7 +132,9 @@ func (s *Store) PrepareMaintenanceUpgrade(ctx context.Context, prepareAudit topi
 		if state.Disposition() != "ready" {
 			return nil
 		}
-		state.RecoveredBatches, err = expireMaintenanceBatchRecords(tx, now)
+		// This phase runs against the pre-retirement schema before work records exist.
+		recovered := tx.Exec(`UPDATE topic_maintenance_batches SET status='lost',failure_code='lease_lost' WHERE status='running' AND lease_until<=?`, now)
+		state.RecoveredBatches, err = recovered.RowsAffected, recovered.Error
 		if err != nil {
 			return err
 		}

@@ -25,6 +25,17 @@ func (e *DecisionInputBudgetError) Error() string {
 
 func (e *DecisionInputBudgetError) Unwrap() error { return ErrDecisionInputBudgetExceeded }
 
+// DecisionExchangeFailures preserves the provider's outer diagnostic while
+// exposing each failed exchange for callers deciding whether to retry an
+// atomic task. The other errors never contribute response fragments.
+type DecisionExchangeFailures struct {
+	Primary  error
+	Failures []error
+}
+
+func (e *DecisionExchangeFailures) Error() string { return e.Primary.Error() }
+func (e *DecisionExchangeFailures) Unwrap() error { return e.Primary }
+
 type DecisionKind string
 
 const (
@@ -57,10 +68,11 @@ type DecisionQuestion struct {
 
 // DecisionGroup is indivisible when a provider packs independent work into requests.
 type DecisionGroup struct {
-	ID        string
-	Reference string
-	Input     any
-	Questions []DecisionQuestion
+	Participants []string `json:"-"`
+	ID           string
+	Reference    string
+	Input        any
+	Questions    []DecisionQuestion
 }
 
 type DecisionRequest struct {
@@ -97,6 +109,7 @@ type DecisionUsage struct {
 }
 
 type DecisionReceipt struct {
+	References []string `json:"-"`
 	// ExchangeID only joins protected in-process diagnostics; it is not a public receipt field.
 	ExchangeID           string           `json:"-"`
 	Provider             string           `json:"provider"`

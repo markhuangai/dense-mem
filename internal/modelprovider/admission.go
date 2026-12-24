@@ -54,6 +54,32 @@ func NotifyAdmission(ctx context.Context) error {
 	return nil
 }
 
+// RequestIdentity retains only transport metadata, never the request body.
+type RequestIdentity struct {
+	Provider        string `json:"provider"`
+	Model           string `json:"model"`
+	RequestHash     string `json:"request_hash"`
+	Policy          string `json:"policy"`
+	SettingsVersion string `json:"settings_version,omitempty"`
+}
+
+type requestIdentityKey struct{}
+
+func NotifyRequestAdmission(ctx context.Context, identity RequestIdentity) error {
+	if callback := AdmissionCallbackFromContext(ctx); callback != nil {
+		return callback(context.WithValue(ctx, requestIdentityKey{}, identity))
+	}
+	return nil
+}
+
+func AdmissionIdentity(ctx context.Context) *RequestIdentity {
+	identity, ok := ctx.Value(requestIdentityKey{}).(RequestIdentity)
+	if !ok {
+		return nil
+	}
+	return &identity
+}
+
 type embeddingUsageKey struct{}
 
 // WithEmbeddingUsage attaches a per-response observer to the admitted batch.
@@ -68,4 +94,17 @@ func NotifyEmbeddingUsage(ctx context.Context, tokens int64) error {
 		return record(ctx, tokens)
 	}
 	return nil
+}
+
+type embeddingRangeKey struct{}
+
+// WithEmbeddingRange identifies the original documents in one transport chunk.
+func WithEmbeddingRange(ctx context.Context, start, end int) context.Context {
+	return context.WithValue(ctx, embeddingRangeKey{}, [2]int{start, end})
+}
+func EmbeddingRange(ctx context.Context, length int) (int, int) {
+	if r, ok := ctx.Value(embeddingRangeKey{}).([2]int); ok {
+		return r[0], r[1]
+	}
+	return 0, length
 }

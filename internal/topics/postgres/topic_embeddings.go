@@ -3,10 +3,13 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"math"
 	"sort"
+	"time"
 
 	"github.com/lib/pq"
 	semantic "github.com/markhuangai/dense-mem/internal/semanticwrite/contract"
@@ -48,8 +51,10 @@ func (s *Store) ReadTopicEmbeddingBatch(ctx context.Context, turn topic.Maintena
 			(embedding.team_id,embedding.shared_space_id,embedding.space_generation,embedding.topic_id)=
 			(current.team_id,current.shared_space_id,current.space_generation,current.topic_id)
 			AND embedding.embedding_contract_id=?::uuid AND embedding.topic_version=current.definition_version)
-			ORDER BY current.topic_id LIMIT ?`, fence.TeamID, fence.SpaceID, fence.Generation,
-			batch.Fence.EmbeddingContractID, 256).Rows()
+			AND (CASE WHEN ?='' THEN NOT EXISTS(SELECT 1`+embeddingWork+` AND NOT COALESCE(`+workDue+`,false))
+ ELSE EXISTS(SELECT 1`+embeddingWork+` AND w.state='failed' AND w.run_id=NULLIF(?,'')::uuid) END)
+ ORDER BY current.topic_id LIMIT ?`, fence.TeamID, fence.SpaceID, fence.Generation,
+			batch.Fence.EmbeddingContractID, turn.RetryRunID, batch.Fence.EmbeddingContractID, batch.Fence.EmbeddingContractID, turn.RetryRunID, 256).Rows()
 		if err != nil {
 			return err
 		}
@@ -67,6 +72,17 @@ func (s *Store) ReadTopicEmbeddingBatch(ctx context.Context, turn topic.Maintena
 		return nil, err
 	}
 	return &batch, nil
+}
+
+func (s *Store) ClaimTopicEmbeddings(ctx context.Context, turn topic.MaintenanceTurn, window string, now time.Time, batch *topic.TopicEmbeddingBatch) (bool, error) {
+	c := &topic.MaintenanceClaim{ID: uuid.NewString(), Kind: "topic_embedding", VectorGenerationID: batch.Fence.SearchGenerationID, WindowID: window, TeamID: turn.TeamID, SpaceID: turn.SpaceID, Generation: turn.Generation, LeaseToken: turn.LeaseToken, LeaseUntil: turn.LeaseUntil, Sources: []topic.SourceHandle{}, Revisions: map[string]int64{}}
+	for _, item := range batch.Topics {
+		c.Subjects = append(c.Subjects, topic.MaintenanceSubject{ID: item.ID, Version: item.Version, Contract: batch.Fence.EmbeddingContractID})
+		c.Revisions[item.ID] = item.Version
+	}
+	var err error
+	batch.Claim, err = s.admitMaintenanceBatch(ctx, turn, c, nil, now)
+	return batch.Claim != nil, err
 }
 
 func (s *Store) CompleteTopicEmbeddingBatch(ctx context.Context, turn topic.MaintenanceTurn, batch topic.TopicEmbeddingBatch, result semantic.Result) (int, error) {
@@ -102,14 +118,14 @@ func (s *Store) CompleteTopicEmbeddingBatch(ctx context.Context, turn topic.Main
 		if err != nil {
 			return err
 		}
-		if paused {
+		if paused && batch.Claim == nil {
 			return topic.ErrMaintenancePaused
 		}
 		enabled, err := maintenanceEnabled(tx)
 		if err != nil {
 			return err
 		}
-		if !enabled {
+		if !enabled && batch.Claim == nil {
 			return topic.ErrMaintenanceDisabled
 		}
 		fence, err := sharedScope(ctx, tx, turn.TeamID)
@@ -120,14 +136,23 @@ func (s *Store) CompleteTopicEmbeddingBatch(ctx context.Context, turn topic.Main
 			return topic.ErrLeaseLost
 		}
 		var valid bool
-		err = tx.Raw(`SELECT lease_until>clock_timestamp() FROM topic_maintenance_teams
+		if batch.Claim != nil {
+			if err := maintenancePublicationFence(topic.WithMaintenanceClaim(ctx, *batch.Claim), tx, fence); err != nil {
+				return err
+			}
+			if err := lockMaintenanceProgressTeam(tx, fence); err != nil {
+				return err
+			}
+		} else {
+			err = tx.Raw(`SELECT lease_until>clock_timestamp() FROM topic_maintenance_teams
 			WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND lease_token=?::uuid FOR NO KEY UPDATE`,
-			turn.TeamID, turn.SpaceID, turn.Generation, turn.LeaseToken).Row().Scan(&valid)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && !valid) {
-			return topic.ErrLeaseLost
-		}
-		if err != nil {
-			return err
+				turn.TeamID, turn.SpaceID, turn.Generation, turn.LeaseToken).Row().Scan(&valid)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && !valid) {
+				return topic.ErrLeaseLost
+			}
+			if err != nil {
+				return err
+			}
 		}
 		err = tx.Raw(`SELECT true FROM memory_spaces WHERE team_id=?::uuid AND id=?::uuid
 			AND generation=? AND kind='team_shared' AND lifecycle_state='active' FOR SHARE`,
@@ -175,18 +200,25 @@ func (s *Store) CompleteTopicEmbeddingBatch(ctx context.Context, turn topic.Main
 			}
 			count += int(updated.RowsAffected)
 		}
+		// A sibling may already have marked this run incomplete. A live,
+		// admitted batch can still drain within the original window.
 		// The run row is locked after the team, Topic and embedding rows, in
 		// the order finalization uses, so the two cannot deadlock.
 		err = tx.Raw(`SELECT true FROM topic_maintenance_runs AS run JOIN topic_maintenance_windows AS maintenance_window USING(window_id)
-			WHERE run.run_id=?::uuid AND run.status IN ('pending','running') AND maintenance_window.ends_at>clock_timestamp()
-			FOR SHARE OF run,maintenance_window`, turn.RunID).Row().Scan(&valid)
+			WHERE run.run_id=?::uuid AND (run.status IN ('pending','running') OR (? AND run.status='incomplete'))
+            AND maintenance_window.ends_at>clock_timestamp()
+			FOR SHARE OF run,maintenance_window`, turn.RunID, batch.Claim != nil).Row().Scan(&valid)
 		if errors.Is(err, sql.ErrNoRows) {
 			return topic.ErrWindowClosed
 		}
 		if err != nil {
 			return err
 		}
-		if err := checkMaintenanceTurn(tx, turn); err != nil {
+		if batch.Claim != nil {
+			if err := tx.Exec(`DELETE FROM topic_maintenance_work WHERE batch_id=?::uuid AND state='active'`, batch.Claim.ID).Error; err != nil {
+				return err
+			}
+		} else if err := checkMaintenanceTurn(tx, turn); err != nil {
 			return err
 		}
 		if count > 0 {
@@ -199,4 +231,104 @@ func (s *Store) CompleteTopicEmbeddingBatch(ctx context.Context, turn topic.Main
 		return 0, err
 	}
 	return count, nil
+}
+
+// Vector transports have no generation budget or output token estimate.
+// Count admissions before dispatch and only add observed input on response.
+func (s *Store) RecordVectorUsage(ctx context.Context, c topic.MaintenanceClaim, tokens int64) error {
+	// Missing or zero usage leaves the admitted call in the unavailable count.
+	if tokens <= 0 {
+		return nil
+	}
+	if c.Kind != "topic_embedding" {
+		return topic.ErrInvalid
+	}
+	return s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+		if err := maintenancePublicationFence(topic.WithMaintenanceClaim(ctx, c), tx, scope{TeamID: c.TeamID, SpaceID: c.SpaceID, Generation: c.Generation}); err != nil {
+			return err
+		}
+		// The transport runs chunks and retries serially. Its response callback
+		// runs before the next admission, including for a retried chunk.
+		updated := tx.Exec(`UPDATE topic_maintenance_batches SET vector_input=vector_input+?,vector_reports=vector_reports+1,
+ vector_exchanges=jsonb_set(vector_exchanges,'{-1,input}',to_jsonb(?::bigint))
+ WHERE batch_id=?::uuid AND vector_calls>0 AND vector_exchanges->-1->'input' IS NULL`, tokens, tokens, c.ID)
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected != 1 {
+			return topic.ErrAccounting
+		}
+		return nil
+	})
+}
+
+func (s *Store) AdmitVectorExchange(ctx context.Context, c topic.MaintenanceClaim) error {
+	if c.Kind != "topic_embedding" {
+		return topic.ErrInvalid
+	}
+	exchange := uuid.NewString()
+	prepared := false
+	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+		paused, err := maintenanceStateShared(tx)
+		if err != nil {
+			return err
+		}
+		if paused {
+			return topic.ErrMaintenancePaused
+		}
+		enabled, err := maintenanceEnabled(tx)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return topic.ErrMaintenanceDisabled
+		}
+		if err := maintenancePublicationFence(topic.WithMaintenanceClaim(ctx, c), tx, scope{TeamID: c.TeamID, SpaceID: c.SpaceID, Generation: c.Generation}); err != nil {
+			return err
+		}
+		if len(c.Participants) == 0 {
+			for _, item := range c.Subjects {
+				c.Participants = append(c.Participants, item.ID)
+			}
+		}
+		identity, err := json.Marshal(c.RequestIdentity)
+		if err != nil {
+			return err
+		}
+		updated := tx.Exec(`UPDATE topic_maintenance_batches b SET vector_exchanges=b.vector_exchanges||jsonb_build_object('participants',?::uuid[],'exchange',?::text,'request_identity',?::jsonb),vector_calls=vector_calls+1 WHERE batch_id=?::uuid AND EXISTS(SELECT 1 FROM topic_maintenance_windows win WHERE win.window_id=b.window_id AND win.ends_at>clock_timestamp())`, pq.Array(c.Participants), exchange, string(identity), c.ID)
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected != 1 {
+			return topic.ErrWindowClosed
+		}
+		err = tx.Exec(`UPDATE topic_maintenance_work SET dispatch='attempted',attempts=attempts+1 WHERE batch_id=?::uuid AND state='active' AND dispatch='none' AND topic_id=ANY(?::uuid[])`, c.ID, pq.Array(c.Participants)).Error
+		prepared = err == nil
+		return err
+	})
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil || !prepared {
+		return err
+	}
+	// Only this serial exchange is known not to have reached the transport.
+	// A previous chunk or retry can still own the item's logical charge.
+	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	refund := s.withMaintenanceSystem(recovery, func(tx *gorm.DB) error {
+		removed := tx.Exec(`UPDATE topic_maintenance_batches SET vector_exchanges=vector_exchanges - (-1),vector_calls=vector_calls-1
+          WHERE batch_id=?::uuid AND status='running' AND vector_exchanges->-1->>'exchange'=? AND vector_exchanges->-1->'input' IS NULL`, c.ID, exchange)
+		if removed.Error != nil || removed.RowsAffected == 0 {
+			return removed.Error
+		}
+		return tx.Exec(`UPDATE topic_maintenance_work w SET dispatch='none',attempts=attempts-1
+          WHERE w.batch_id=?::uuid AND w.state='active' AND w.dispatch='attempted' AND w.topic_id=ANY(?::uuid[])
+          AND NOT EXISTS (SELECT FROM topic_maintenance_batches b CROSS JOIN LATERAL jsonb_array_elements(b.vector_exchanges) e
+            WHERE b.batch_id=w.batch_id AND e->'participants' @> jsonb_build_array(w.topic_id::text))`, c.ID, pq.Array(c.Participants)).Error
+	})
+	if refund != nil {
+		return errors.Join(err, topic.ErrAccounting, refund)
+	}
+	return err
 }

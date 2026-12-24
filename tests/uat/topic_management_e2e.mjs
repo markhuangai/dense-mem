@@ -179,7 +179,12 @@ async function settle(key, ready = () => true) {
   await control("/topic-maintenance/runs", { operation_key: randomUUID(), max_batches: 100 });
   let complete = false;
   for (let i = 0; i < 150; i++) { const status = await ui("/status", undefined, key); if (status.coverage_complete && await ready()) { complete = true; break; } await new Promise((resolve) => setTimeout(resolve, 1000)); }
-  assert(complete, "team maintenance did not complete"); await control("/topic-maintenance/pause", { operation_key: randomUUID() });
+  assert(complete, "team maintenance did not complete");
+  const settled = await ui("/status", undefined, key);
+  assert.equal(settled.work.missing_vectors + settled.work.pending_seeds + settled.work.ready_pairs + settled.work.failed_vectors + settled.work.failed_pairs + settled.work.waiting_pairs, 0);
+  assert.equal(settled.work.delayed, undefined);
+  assert(!JSON.stringify(settled.work).includes("run_id"));
+  await control("/topic-maintenance/pause", { operation_key: randomUUID() });
 }
 async function providerCalls() { const response = await fetch(`${required("DENSE_MEM_E2E_PROVIDER_URL")}/health`); assert(response.ok); return (await response.json()).chat_requests; }
 async function saveEdits(edits) {

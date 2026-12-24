@@ -269,6 +269,162 @@ func TestRequiredDecisionOutageCannotCreateTopic(t *testing.T) {
 }
 
 func TestEquivalenceDecisionBatchThresholdAndCompleteValidation(t *testing.T) {
+	for _, decision := range []bool{true, false} {
+		t.Run(fmt.Sprintf("overlap decision=%t", decision), func(t *testing.T) {
+			var jobs []preparedEquivalence
+			ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+			for seed := range 2 {
+				p := preparedEquivalence{request: assessment.Request{RequestID: uuid.NewString(), EquivalenceOnly: true, SeedRef: "s0"}, binding: requestBinding{outcomeIndices: map[string]int{}}}
+				for i := range ids {
+					ref := fmt.Sprintf("s%d", i)
+					source := contract.SourceHandle{Kind: contract.EvidenceSource, Version: 1, ID: ids[(i+seed)%3]}
+					if i == 0 {
+						p.seed = source
+					}
+					p.binding.outcomeIndices[ref] = i
+					p.receipt.Sources = append(p.receipt.Sources, contract.SourceDependency{SourceHandle: source})
+					p.request.Items = append(p.request.Items, assessment.Item{Ref: ref, Kind: contract.EvidenceSource, Text: source.ID})
+					for j := range i {
+						p.request.Pairs = append(p.request.Pairs, assessment.Pair{Ref: fmt.Sprintf("p%d", len(p.request.Pairs)), LeftRef: fmt.Sprintf("s%d", j), RightRef: ref})
+					}
+				}
+				jobs = append(jobs, p)
+			}
+			var questions atomic.Int32
+			transport := testTransport(func(_ context.Context, in modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+				var req assessment.Request
+				if err := json.Unmarshal([]byte(in.Messages[1].Content), &req); err != nil {
+					return modelprovider.StructuredResult{}, err
+				}
+				resp := assessment.Response{RequestID: req.RequestID, Items: []assessment.Decision{}, Definitions: []assessment.Definition{}}
+				for _, pair := range req.Pairs {
+					questions.Add(1)
+					resp.Equivalence = append(resp.Equivalence, assessment.Equivalence{Ref: pair.Ref, Relation: "equivalent"})
+				}
+				body, err := json.Marshal(resp)
+				return modelprovider.StructuredResult{Content: string(body)}, err
+			})
+			organizer := &Service{provider: assessment.NewProvider(transport, "fixture", assessor.DefaultSemanticAssessmentLimits(), 300000).ForEquivalence()}
+			service := &MaintenanceService{deps: MaintenanceDependencies{Decisions: testDecisions(func(_ context.Context, r modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
+				result := modelprovider.DecisionResult{Answers: map[string]modelprovider.DecisionAnswer{}}
+				for _, g := range r.Groups {
+					for _, q := range g.Questions {
+						questions.Add(1)
+						yes := 0.99
+						result.Answers[q.Name] = modelprovider.DecisionAnswer{Type: modelprovider.DecisionPredicate, Probability: &yes}
+					}
+				}
+				return result, nil
+			})}}
+			failures := service.screenEquivalence(t.Context(), organizer, contract.MaintenanceClaim{ID: uuid.NewString()}, jobs, domain.DecisionRuntimeConfig{}, nil, decision)
+			for i, err := range failures {
+				require.NoError(t, err)
+				require.Len(t, jobs[i].response.Equivalence, 3)
+				if !decision {
+					require.Len(t, jobs[i].receipt.Result.Attempts, 1)
+				}
+			}
+			require.Equal(t, int32(3), questions.Load())
+			if !decision {
+				// Force both phases on one seed, then exercise the same validator as PostgreSQL.
+				one := jobs[:1]
+				one[0].receipt.Result.Attempts = nil
+				failures := service.screenEquivalence(t.Context(), organizer, contract.MaintenanceClaim{ID: uuid.NewString()}, one, domain.DecisionRuntimeConfig{}, nil, false)
+				require.NoError(t, failures[0])
+				require.Equal(t, int32(6), questions.Load())
+				receipt := one[0].receipt
+				receipt.ID = one[0].request.RequestID
+				receipt.Result.AssessmentID = receipt.ID
+				receipt.OperationKey = "fixture"
+				receipt.ProviderIdentity = "fixture"
+				receipt.EquivalenceOnly = true
+				fingerprint := "sha256:" + strings.Repeat("a", 64)
+				receipt.InputHash, receipt.ContextHash, receipt.BatchHash = fingerprint, fingerprint, fingerprint
+				for i, src := range receipt.Sources {
+					receipt.Sources[i].Fingerprint = fingerprint
+					receipt.Result.Outcomes = append(receipt.Result.Outcomes, contract.OrganizationOutcome{Source: src.SourceHandle, Status: "unchanged"})
+				}
+				require.NoError(t, contract.ValidateOrganizationReceipt(receipt))
+			}
+			jobs[0].response.Equivalence[0].Relation = "distinct"
+			jobs[1].response.Equivalence[1].Relation = "distinct"
+			rejectContradictoryComponents(jobs, failures)
+			for _, err := range failures {
+				require.Error(t, err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		sizes    []int
+		count    int
+		join     bool
+		conflict bool
+		overlap  bool
+	}{
+		{sizes: []int{10, 15, 17}, count: 39},
+		{sizes: []int{16, 12, 15}, count: 40},
+		{sizes: []int{16, 12, 15}, count: 37, overlap: true},
+		{sizes: []int{20}, count: 19},
+		{sizes: []int{3}, count: 3, join: true},
+		{sizes: []int{3}, count: 3, join: true, conflict: true},
+	} {
+		t.Run(fmt.Sprintf("%v conflict=%t overlap=%t", tc.sizes, tc.conflict, tc.overlap), func(t *testing.T) {
+			var prepared []preparedEquivalence
+			shared := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+			for seed, size := range tc.sizes {
+				p := preparedEquivalence{request: assessment.Request{RequestID: uuid.NewString(), EquivalenceOnly: true, SeedRef: "s0"}, binding: requestBinding{outcomeIndices: map[string]int{}}}
+				for i := range size {
+					ref := fmt.Sprintf("s%d", i)
+					id := contract.SourceHandle{Kind: contract.EvidenceSource, Version: 1, ID: uuid.NewString()}
+					// Each of the three seeds occurs in all neighborhoods. The
+					// three unordered seed pairs must each appear only once.
+					if tc.overlap && i < len(shared) {
+						id.ID = shared[(seed+i)%len(shared)]
+					}
+					if i == 0 {
+						p.seed = id
+					}
+					p.binding.outcomeIndices[ref] = i
+					p.receipt.Sources = append(p.receipt.Sources, contract.SourceDependency{SourceHandle: id})
+					p.request.Items = append(p.request.Items, assessment.Item{Ref: ref, Kind: contract.EvidenceSource})
+					for j := range i {
+						p.request.Pairs = append(p.request.Pairs, assessment.Pair{Ref: fmt.Sprintf("p%d", len(p.request.Pairs)), LeftRef: fmt.Sprintf("s%d", j), RightRef: ref})
+					}
+				}
+				prepared = append(prepared, p)
+			}
+			calls, total := 0, 0
+			service := &MaintenanceService{deps: MaintenanceDependencies{Decisions: testDecisions(func(_ context.Context, r modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
+				calls++
+				answer := modelprovider.DecisionResult{Answers: map[string]modelprovider.DecisionAnswer{}}
+				for _, group := range r.Groups {
+					req := group.Input.(assessment.Request)
+					require.Len(t, req.Pairs, len(group.Questions))
+					for _, pair := range req.Pairs {
+						require.Equal(t, calls == 1, pair.LeftRef == "s0")
+					}
+					for _, q := range group.Questions {
+						total++
+						prob := 0.01
+						if tc.join && (!tc.conflict || calls == 1) {
+							prob = 0.99
+						}
+						answer.Answers[q.Name] = modelprovider.DecisionAnswer{Type: modelprovider.DecisionPredicate, Probability: &prob}
+					}
+				}
+				return answer, nil
+			})}}
+			errs := service.screenEquivalence(t.Context(), nil, contract.MaintenanceClaim{ID: uuid.NewString()}, prepared, domain.DecisionRuntimeConfig{}, nil, true)
+			require.Equal(t, tc.count, total)
+			for _, err := range errs {
+				if tc.conflict {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+				}
+			}
+		})
+	}
 	items := []preparedEquivalence{
 		{seed: contract.SourceHandle{ID: "first"}, request: assessment.Request{RequestID: "one", EquivalenceOnly: true,
 			Items: []assessment.Item{{Ref: "a", Kind: contract.EvidenceSource}, {Ref: "b", Kind: contract.EvidenceSource}},

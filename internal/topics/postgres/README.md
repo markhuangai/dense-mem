@@ -19,11 +19,11 @@ fallback. Migrations follow the [offline upgrade procedure](../../../adr/archite
 Interrupted backfills and concurrent index builds are resumable.
 
 `TestOntologyMaintenanceCoalescingMeasurement` and `TestOntologyMaintenanceRevalidationDiscoveryMeasurement`
-are historical regression selectors. They run deterministic HTTP providers against real PostgreSQL in isolated first stages on shards 0 and 1, respectively.
-Production selects [the worker count](../../../.github/workflows/README.md#postgresql-scheduling) per run. Development retains seven workers.
-They retain `coalescing-markers-v3` and `discovery-receipts-v1`; neither calls a live model. Paired samples
-remain serialized with fresh state. Legacy three- and six-job selectors remain supported; the six-job
-measurement selection runs both complete cohorts sequentially during rollout. After plan conformance, request
+are historical regression selectors. The first measures `coalescing-markers-v4` with
+prepared assignment outcomes. The second checks incremental discovery using
+direct assignments. Neither calls a live model. Development retains seven
+workers. Production selects [the worker count](../../../.github/workflows/README.md#postgresql-scheduling)
+per run. After plan conformance, request
 the complete exact-source Development route:
 
 ```bash
@@ -42,24 +42,25 @@ Retain source SHA, immutable image digest, setup/test durations, deadline headro
 hashes, aggregate results and run-owned cleanup. Target five minutes of
 execution headroom within unchanged 27/30-minute limits.
 
-The receipt protocol requires one `protocol`, 90 `measurement`, 18 `coverage`, seven concurrency, three
-cancellation, one isolation and one lock-cancellation record. Its unique, overlap-64 and shared-5 workloads
-each have 100 sources, three fresh repetitions, two warmup pages and five alternating measured pairs. For each
-workload/mode, aggregate all 15 measured pages and retain repetition medians and receipt-width histograms.
-Report median and nearest-rank p95 (sorted sample `ceil(0.95*n)`). Pair observation overhead by
-repetition/sample using the median of `(enabled_page_ms / disabled_page_ms - 1) * 100`. Disabled freshness
-observations are unavailable, not zero calls. Require equal SQL counts per pair and unchanged source outcomes,
-provider calls/usage, receipts and canonical hashes. With 15 pages, p95 is the maximum and is not a stable
-tail.
+Require three discovery `measurement` records for fixtures of 1, 8 and 20
+sources, with pages limited to three. Periodic discovery must visit each
+source without refreshing it. A targeted marker must advance each matching
+revision once. Both passes require zero receipt checks and unchanged assignment
+history and canonical state. Retain SQL counts and timings for each size.
+Check seven concurrency, three cancellation, one isolation and one
+lock-cancellation record from the corresponding registered cases.
 
-The coalescing protocol requires one `coalescing_protocol`, 20 successful `coalescing_measurement` records and
-two `coalescing_comparison` records. Each shape has five alternating sequential/combined pairs, a fresh
-database per sample, 100 sources, five real 20-source receipts and 20 markers. Setup drains source
-notifications and runs ANALYZE after receipts and definition setup; there is no warmup drain. Overlap requires
-2,000 sequential versus 100 combined freshness checks and a lower combined median. Disjoint requires 100 in
-each mode and reports the measured change, including regressions. Require unchanged queue, canonical state and
-receipts and zero added provider calls. Preserve failed or incomplete samples; they cannot satisfy the
-five-pair gate.
+The coalescing protocol requires one `coalescing_protocol`, 20 successful
+`coalescing_measurement` records and two `coalescing_comparison` records.
+Each shape uses five alternating sequential and combined pairs, a fresh
+database per sample, 100 sources with direct assignments and 20 markers.
+Setup drains initial notifications and runs ANALYZE before measurement.
+Overlap requires 2,000 sequential versus 100 combined source refreshes
+and a lower combined median. Disjoint requires 100 in each mode. Report
+the measured change for both shapes, including regressions. Require zero
+receipt checks, unchanged queues, canonical state and assignment history,
+and zero added provider calls. Preserve failed or incomplete samples.
+Only successful samples count toward the five required pairs.
 
 Discovery duration includes commit. Preparation includes discovery, provider turns may overlap, and GORM
 timing excludes decoding/transaction boundaries; do not add these measurements as exclusive phases or infer
@@ -90,3 +91,17 @@ if the bounded scan returns fewer than the requested shortlist, the existing
 scoped exact-vector path completes it. The previous iterative setting is restored
 before another query uses the transaction. Unfiltered HNSW behavior is unchanged.
 The registered `TestRecallMetadata*` cases cover the affected retrieval paths.
+
+## Incremental maintenance
+
+The current source checkpoint and direct membership dependencies determine
+assignment freshness. A changed Evidence seed first compares against neighbors.
+Only proposed components need peer verification. Complete group validation
+and scoped publication fences still apply.
+
+The host keeps active vector, placement and consolidation work in
+`topic_maintenance_work`. Versioned receipts, vectors and placement outcomes
+remain authoritative. Check failed-run eligibility against the current scope.
+A waiting merge resumes from its validated proposal after dependency repair.
+Vector transports report input separately from structured model attempts.
+The offline upgrade preserves historical unknowns and makes no provider calls.

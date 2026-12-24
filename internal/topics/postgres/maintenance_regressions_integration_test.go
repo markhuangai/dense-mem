@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	auditapp "github.com/markhuangai/dense-mem/internal/audit/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	"github.com/markhuangai/dense-mem/internal/topics/assignment"
 	topiccontract "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
@@ -217,6 +219,141 @@ func TestOntologyMaintenanceDefinitionMarkersTargetReceiptsAndVocabulary(t *test
 }
 
 func TestOntologyMaintenanceTransitiveInvalidation(t *testing.T) {
+	t.Run("support refreshed before dependent marker", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		ctx := t.Context()
+		a := f.organizationEvidence(t, 0, "Definition support.", nil)
+		b := f.organizationEvidence(t, 1, "Atlas uses PostgreSQL.", nil)
+		def := testTopic("postgresql")
+		def.Sources = []topiccontract.SourceDependency{f.source(t, a)}
+		revalidationPublish(t, f, topiccontract.Change{Record: def})
+		settings := maintenanceSettings(t, f)
+		service, _ := maintenanceServiceFixture(t, f, settings, nil)
+		drainMaintenance(t, service)
+		var hash, fp string
+		require.NoError(t, f.admin.Raw("UPDATE topic_maintenance_sources SET status='pending' WHERE source_id=? RETURNING last_assignment_input_hash,fingerprint", b.ID).Row().Scan(&hash, &fp))
+		window := maintenanceWindow(t, f, settings)
+		turn, claim := maintenanceClaim(t, f, window)
+		require.Contains(t, claim.Sources, b)
+		_, err := f.knowledge.RetractEvidence(f.actor(0, "member"), knowledge.RetractEvidenceInput{TeamID: f.team, OwnerProfileID: f.owners[0], EvidenceIDs: []string{a.ID}, Reason: "withdraw support", IdempotencyKey: "withdraw-support", RequestHash: testHash("withdraw-support")})
+		require.NoError(t, err)
+		revalidationRefresh(t, f, a)
+		_, err = f.store.CommitMaintenanceItemAssignment(ctx, *claim, assignment.Publication{EvidenceID: b.ID, ExpectedFingerprint: fp, Outcome: assignment.Outcome{Unchanged: true, InputHash: hash}})
+		require.ErrorIs(t, err, topiccontract.ErrSourceStale)
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, topiccontract.OrganizationResult{IsolatedOutcomes: true, Outcomes: []topiccontract.OrganizationOutcome{{Source: b, Status: "pending", Reason: "stale_input"}}}, "", time.Now()))
+		require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+		restarted, calls := maintenanceServiceFixture(t, f, settings, nil)
+		drainMaintenance(t, restarted)
+		require.EqualValues(t, 1, calls())
+		drainMaintenance(t, restarted)
+		require.EqualValues(t, 1, calls())
+	})
+
+	t.Run("former membership cannot strand an assignment failure", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		ctx := t.Context()
+		source := f.organizationEvidence(t, 0, "Atlas uses PostgreSQL.", nil)
+		former, current := testTopic("database"), testTopic("postgresql")
+		revalidationPublish(t, f, topiccontract.Change{Record: former}, topiccontract.Change{Record: current})
+		member := func(id string) topiccontract.Record {
+			return topiccontract.Record{ID: uuid.NewString(), Kind: topiccontract.AssignmentKind, Assignment: &topiccontract.Assignment{Source: source, DefinitionID: id}, Sources: []topiccontract.SourceDependency{f.source(t, source)}}
+		}
+		old := member(former.ID)
+		revalidationPublish(t, f, topiccontract.Change{Record: old}, topiccontract.Change{Record: member(current.ID)})
+		accepted, err := f.store.GetRecord(f.actor(0, "manager"), f.team, old.ID, 0)
+		require.NoError(t, err)
+		old = accepted.Record
+		old.Retired = true
+		revalidationPublish(t, f, topiccontract.Change{Record: old, ExpectedVersion: 1})
+		config := maintenanceSettings(t, f)
+		window := maintenanceWindow(t, f, config)
+		_, claim := maintenanceClaim(t, f, window)
+		require.Contains(t, claim.Sources, source)
+		claim.Participants = []string{source.ID}
+		require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, uuid.NewString(), 1, 100, 100, time.Now()))
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, topiccontract.OrganizationResult{}, "provider_unavailable", time.Now()))
+		former.Definition.Description = "Storage engines"
+		revalidationPublish(t, f, topiccontract.Change{Record: former, ExpectedVersion: 1})
+		service, calls := maintenanceServiceFixture(t, f, config, nil)
+		drainMaintenance(t, service)
+		require.Zero(t, calls())
+		page, err := f.store.ListTopicWork(ctx, "assignment", claim.RunID, "failed", 0, 1)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		require.Equal(t, source.ID, page.Items[0].ID)
+		retryable, err := f.store.MaintenanceRunRetryable(ctx, claim.RunID)
+		require.NoError(t, err)
+		require.True(t, retryable)
+	})
+
+	for _, mode := range []string{"failure", "expiry", "undiscovered retry", "new occurrence"} {
+		t.Run("material edit during "+mode, func(t *testing.T) {
+			f := newOrganizationFixture(t)
+			ctx := t.Context()
+			source := f.organizationEvidence(t, 0, "Atlas uses PostgreSQL.", nil)
+			def := testTopic("postgresql")
+			revalidationPublish(t, f, topiccontract.Change{Record: def})
+			config := maintenanceSettings(t, f)
+			service, _ := maintenanceServiceFixture(t, f, config, nil)
+			drainMaintenance(t, service)
+			require.Equal(t, "organized", revalidationQueue(t, f, source).Status)
+			def.Definition.Description = "PostgreSQL storage"
+			revalidationPublish(t, f, topiccontract.Change{ExpectedVersion: 1, Record: def})
+			window := maintenanceWindow(t, f, config)
+			_, claim := maintenanceClaim(t, f, window)
+			require.Contains(t, claim.Sources, source)
+			claim.Participants = []string{source.ID}
+			require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, uuid.NewString(), 1, 100, 100, time.Now()))
+			if mode == "undiscovered retry" || mode == "new occurrence" {
+				require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, topiccontract.OrganizationResult{}, "provider_unavailable", time.Now()))
+				retryable, err := f.store.MaintenanceRunRetryable(ctx, claim.RunID)
+				require.NoError(t, err)
+				require.True(t, retryable)
+			}
+			// Leave the edit marker outstanding, as for a member beyond the first page.
+			if mode == "new occurrence" {
+				retry, err := f.store.MaintenanceCommand(ctx, domain.TopicMaintenanceCommand{Action: "retry", RetryRunID: claim.RunID, OperationKey: uuid.NewString(), MaxBatches: 1}, time.Now(), nil)
+				require.NoError(t, err)
+				turn, err := f.store.ClaimMaintenanceTurn(ctx, retry.WindowID, time.Now(), time.Minute)
+				require.NoError(t, err)
+				require.NotNil(t, turn)
+				require.Equal(t, retry.ID, turn.RunID)
+				require.NoError(t, f.rls.WithTeamProfileTx(f.actor(0, "member"), f.app, f.team, f.owners[0], func(tx *gorm.DB) error { return appendMaintenanceOccurrence(tx, f, source) }))
+				stale, err := f.store.ClaimMaintenanceBatch(ctx, *turn, retry.WindowID, time.Now())
+				require.NoError(t, err)
+				require.Nil(t, stale)
+				require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+			} else {
+				def.Definition.Description = "PostgreSQL data storage and replication"
+				revalidationPublish(t, f, topiccontract.Change{ExpectedVersion: 2, Record: def})
+			}
+			if mode == "undiscovered retry" {
+				require.Equal(t, "failed", revalidationQueue(t, f, source).Status)
+				retryable, err := f.store.MaintenanceRunRetryable(ctx, claim.RunID)
+				require.NoError(t, err)
+				require.False(t, retryable)
+				_, err = f.store.MaintenanceCommand(ctx, domain.TopicMaintenanceCommand{Action: "retry", RetryRunID: claim.RunID, OperationKey: uuid.NewString(), MaxBatches: 1}, time.Now(), nil)
+				require.ErrorIs(t, err, topiccontract.ErrInvalid)
+			} else if mode == "new occurrence" {
+				require.Equal(t, "pending", revalidationQueue(t, f, source).Status)
+			} else if mode == "expiry" {
+				require.NoError(t, f.store.expireOverdueMaintenanceBatches(ctx, claim.LeaseUntil.Add(time.Second)))
+			} else {
+				require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, topiccontract.OrganizationResult{}, "provider_unavailable", time.Now()))
+			}
+			if mode != "undiscovered retry" {
+				require.Equal(t, "pending", revalidationQueue(t, f, source).Status)
+			}
+			restarted, calls := maintenanceServiceFixture(t, f, config, nil)
+			drainMaintenance(t, restarted)
+			require.EqualValues(t, 1, calls())
+			require.Equal(t, "organized", revalidationQueue(t, f, source).Status)
+			revalidationRefresh(t, f, source)
+			drainMaintenance(t, restarted)
+			require.EqualValues(t, 1, calls())
+		})
+	}
+
 	f := newOrganizationFixture(t)
 	a := f.organizationEvidence(t, 0, "Evidence supporting database vocabulary.", nil)
 	b := f.organizationEvidence(t, 1, "Atlas uses PostgreSQL.", nil)
@@ -237,6 +374,12 @@ func TestOntologyMaintenanceTransitiveInvalidation(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, dependent)
+	restarted, calls := maintenanceServiceFixture(t, f, config, nil)
+	revalidationRefresh(t, f, b)
+	drainMaintenance(t, restarted)
+	require.Zero(t, calls(), "a marker without a dependency change leaves the accepted assignment current")
+	// Simulate a settled pre-upgrade row without a local support snapshot.
+	require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_sources SET assignment_support=NULL WHERE source_id=?", b.ID).Error)
 	_, err = f.knowledge.RetractEvidence(f.actor(0, "member"), knowledge.RetractEvidenceInput{TeamID: f.team, OwnerProfileID: f.owners[0], EvidenceIDs: []string{a.ID}, Reason: "withdraw definition support", IdempotencyKey: "withdraw-definition", RequestHash: testHash("withdraw-definition")})
 	require.NoError(t, err)
 	window := maintenanceWindow(t, f, config)
@@ -256,7 +399,24 @@ func TestOntologyMaintenanceTransitiveInvalidation(t *testing.T) {
 	view, err := f.store.GetRecord(context.Background(), f.team, dependent, 0)
 	require.NoError(t, err)
 	require.True(t, view.Current, "the accepted Assignment remains visible while its dependent source is queued for reassessment")
-	require.NoError(t, f.store.ReleaseMaintenanceTurn(context.Background(), *turn))
+	ctx := t.Context()
+	failed, err := f.store.ClaimMaintenanceBatch(ctx, *turn, window.ID, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, failed)
+	require.Contains(t, failed.Sources, b)
+	failed.Participants = []string{b.ID}
+	require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *failed, uuid.NewString(), 1, 100, 100, time.Now()))
+	require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *failed, topiccontract.OrganizationResult{}, "provider_unavailable", time.Now()))
+	require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+	drainMaintenance(t, restarted)
+	require.Zero(t, calls())
+	_, err = f.store.MaintenanceCommand(ctx, domain.TopicMaintenanceCommand{Action: "retry", OperationKey: uuid.NewString(), RetryRunID: failed.RunID, MaxBatches: 1}, time.Now(), nil)
+	require.NoError(t, err)
+	drainMaintenance(t, restarted)
+	require.EqualValues(t, 1, calls(), "withdrawn Topic support requires one fresh assessment on retry")
+	revalidationRefresh(t, f, b)
+	drainMaintenance(t, restarted)
+	require.EqualValues(t, 1, calls(), "a repeated marker cannot reset supporting Evidence")
 }
 
 func TestOntologyMaintenanceControlInterruptionResumesSameWindow(t *testing.T) {
@@ -303,6 +463,98 @@ func TestOntologyMaintenanceControlInterruptionResumesSameWindow(t *testing.T) {
 }
 
 func TestOntologyMaintenanceRetryDoesNotReleaseUnselectedFailures(t *testing.T) {
+	t.Run("a second operation cannot retry a leased failure", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		ctx := t.Context()
+		source := maintenanceEvidence(t, f, "Busy assignment.")
+		settings := concurrencyConfig(t, f, 2, 2)
+		window := maintenanceWindow(t, f, settings)
+		_, claim := maintenanceClaim(t, f, window)
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, topiccontract.OrganizationResult{}, "provider_unavailable", time.Now()))
+		cmd := domain.TopicMaintenanceCommand{Action: "retry", OperationKey: uuid.NewString(), RetryRunID: claim.RunID, MaxBatches: 1}
+		run, err := f.store.MaintenanceCommand(ctx, cmd, time.Now(), nil)
+		require.NoError(t, err)
+		_, live := maintenanceClaim(t, f, window)
+		require.Equal(t, run.ID, live.RunID)
+		live.Participants = []string{source.ID}
+		require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *live, uuid.NewString(), 1, 10, 10, time.Now()))
+		cmd.OperationKey = uuid.NewString()
+		_, err = f.store.MaintenanceCommand(ctx, cmd, time.Now(), nil)
+		require.ErrorIs(t, err, topiccontract.ErrInvalid)
+		page, err := f.store.ListTopicWork(ctx, "assignment", "", "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		require.Equal(t, source.ID, page.Items[0].ID)
+		require.Equal(t, "active", page.Items[0].State)
+		require.Equal(t, live.ID, page.Items[0].BatchID)
+		require.Equal(t, live.RunID, page.Items[0].RunID)
+		require.Equal(t, "attempted", page.Items[0].Dispatch)
+		require.NotNil(t, page.Items[0].BatchAttempts)
+		require.Equal(t, 1, *page.Items[0].BatchAttempts)
+		require.Empty(t, page.Items[0].RetryScope)
+		var calls int
+		require.NoError(t, f.admin.Raw("SELECT count(*) FROM topic_maintenance_attempts WHERE batch_id=?::uuid", live.ID).Row().Scan(&calls))
+		require.Equal(t, 1, calls)
+	})
+
+	t.Run("competing operators share one bounded retry across stages", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		ctx := t.Context()
+		config := maintenanceSettings(t, f)
+		window := maintenanceWindow(t, f, config)
+		source := f.organizationEvidence(t, 0, "Assignment and placement retry.", nil)
+		rec := testTopic("retry-placement")
+		revalidationPublish(t, f, topiccontract.Change{Record: rec})
+		_, claim := maintenanceClaim(t, f, window)
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, topiccontract.OrganizationResult{}, "organization_failed", time.Now()))
+		turn, err := f.store.ClaimMaintenanceTurn(ctx, window.ID, time.Now(), time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, turn)
+		_, placement, err := f.store.ClaimCommunities(ctx, *turn, window.ID, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, placement)
+		require.Equal(t, claim.RunID, placement.RunID)
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *placement, topiccontract.OrganizationResult{}, "organization_failed", time.Now()))
+		page, err := f.store.ListTopicWork(ctx, "", claim.RunID, "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 2)
+		require.Equal(t, map[string]int{"assignment": 1, "community": 1}, page.Items[0].RetryScope)
+		cmd := domain.TopicMaintenanceCommand{Action: "retry", OperationKey: uuid.NewString(), RetryRunID: claim.RunID, MaxBatches: 1}
+		_, err = f.store.MaintenanceCommand(ctx, cmd, time.Now(), func(topiccontract.MaintenanceRun) (auditapp.Entry, error) {
+			return auditapp.Entry{}, topiccontract.ErrAuditUnavailable
+		})
+		require.ErrorIs(t, err, topiccontract.ErrAuditUnavailable)
+		var persisted int
+		require.NoError(t, f.admin.Raw("SELECT count(*) FROM topic_maintenance_runs WHERE operation_key=?", cmd.OperationKey).Row().Scan(&persisted))
+		require.Zero(t, persisted)
+		unchanged, err := f.store.ListTopicWork(ctx, "", claim.RunID, "failed", 0, 10)
+		require.NoError(t, err)
+		require.Equal(t, page, unchanged)
+		var ids [2]string
+		var errs [2]error
+		var wg sync.WaitGroup
+		for i := range ids {
+			wg.Go(func() {
+				run, err := f.store.MaintenanceCommand(ctx, cmd, time.Now(), nil)
+				ids[i], errs[i] = run.ID, err
+			})
+		}
+		wg.Wait()
+		require.NoError(t, errs[0])
+		require.NoError(t, errs[1])
+		require.NotEmpty(t, ids[0])
+		require.Equal(t, ids[0], ids[1])
+		service, _ := maintenanceServiceFixture(t, f, config, nil)
+		drainMaintenance(t, service)
+		page, err = f.store.ListTopicWork(ctx, "", claim.RunID, "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		require.Contains(t, []string{source.ID, rec.ID}, page.Items[0].ID)
+		var batches int
+		require.NoError(t, f.admin.Raw("SELECT count(*) FROM topic_maintenance_batches WHERE run_id=?::uuid", ids[0]).Row().Scan(&batches))
+		require.Equal(t, 1, batches)
+	})
+
 	f := newOrganizationFixture(t)
 	f.organizationEvidence(t, 0, "alpha", nil)
 	maintenanceOtherTeam(t, f).organizationEvidence(t, 0, "bravo", nil)
@@ -423,19 +675,25 @@ func TestOntologyMaintenanceCompetingAdmissionAndCrashRecovery(t *testing.T) {
 	restarted := NewStore(f.app, f.rls)
 	next, err := restarted.ClaimMaintenanceTurn(context.Background(), window.ID, time.Now().UTC(), time.Minute)
 	require.NoError(t, err)
-	require.NotNil(t, next)
-	status, err := restarted.MaintenanceStatus(context.Background(), time.Now().UTC())
-	require.NoError(t, err)
-	require.EqualValues(t, 2, status.Usage.UnreconciledAttempts)
-	require.False(t, status.CoverageComplete)
+	if next != nil {
+		claim, err := restarted.ClaimMaintenanceBatch(t.Context(), *next, window.ID, time.Now())
+		require.NoError(t, err)
+		require.Nil(t, claim)
+		require.NoError(t, restarted.ReleaseMaintenanceTurn(t.Context(), *next))
+	}
+	for range 2 {
+		require.NoError(t, restarted.expireOverdueMaintenanceBatches(t.Context(), time.Now()))
+		status, err := restarted.MaintenanceStatus(t.Context(), time.Now())
+		require.NoError(t, err)
+		require.Zero(t, status.Usage.UnreconciledAttempts)
+		require.EqualValues(t, 2, status.Usage.UnavailableUsageAttempts)
+		require.EqualValues(t, 2, status.Usage.Attempts)
+		require.EqualValues(t, 2, status.Counts.Failed)
+		require.False(t, status.CoverageComplete)
+	}
 	var lost int
-	require.NoError(t, f.admin.Raw(`SELECT count(*) FROM topic_maintenance_batches WHERE status='lost'`).Row().Scan(&lost))
+	require.NoError(t, f.admin.Raw("SELECT count(*) FROM topic_maintenance_batches WHERE status='lost'").Row().Scan(&lost))
 	require.Equal(t, 2, lost)
-	claim, err := restarted.ClaimMaintenanceBatch(context.Background(), *next, window.ID, time.Now().UTC())
-	require.NoError(t, err)
-	require.NotNil(t, claim)
-	require.NoError(t, restarted.AdmitMaintenanceAttempt(context.Background(), *claim, uuid.NewString(), 1, 30, 30, time.Now().UTC()))
-	require.NoError(t, restarted.ReleaseMaintenanceTurn(context.Background(), *next))
 }
 
 func TestOntologyMaintenanceClaimRefreshesCurrentVersion(t *testing.T) {
