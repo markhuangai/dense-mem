@@ -9,6 +9,12 @@ locks the catalog, Topic names and rows, then Evidence in sorted order; an
 over-bound publication rolls back. Alias-only survivor revisions retain the
 accepted Assignment fingerprint and effective placement.
 
+Team transfer preserves publication revisions. A destination allocates each new
+revision above the current maximum for that team, shared space and generation,
+even when the local sequence lags behind imported history. Concurrent writers
+retry only collisions on that scoped revision. Replaying a saved operation
+returns its original publication and revision.
+
 The registered PostgreSQL cases include vector revision and scope fences,
 Community batch eligibility and stale-item isolation, consolidation
 membership, hierarchy, and publication-bound regressions, in-batch merge

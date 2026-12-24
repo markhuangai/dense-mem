@@ -345,8 +345,16 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	}), "outcome requires distinct Topics in its active scope")
 	destination := topics.NewStore(b.App, b.RLS)
 	changed.Definition.Description = "Changed parent after transfer"
-	_, err = destination.PublishManager(transferHistoryContext(ctx, first), team.String(), topic.Publication{OperationKey: "history-edit-parent", ExpectedRevision: 7, Reason: "Invalidate the imported parent", Changes: []topic.Change{{ExpectedVersion: 3, Record: changed}}})
+	edit := topic.Publication{OperationKey: "history-edit-parent", ExpectedRevision: 7, Reason: "Invalidate the imported parent", Changes: []topic.Change{{ExpectedVersion: 3, Record: changed}}}
+	manager := transferHistoryContext(ctx, first)
+	published, err := destination.PublishManager(manager, team.String(), edit)
 	require.NoError(t, err)
+	require.Greater(t, published.Revision, edit.ExpectedRevision)
+	replay, err := destination.PublishManager(manager, team.String(), edit)
+	require.NoError(t, err)
+	require.True(t, replay.Existing)
+	require.Equal(t, published.ID, replay.ID)
+	require.Equal(t, published.Revision, replay.Revision)
 	require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
 		var due bool
 		if err := tx.Raw("SELECT ready_at<=statement_timestamp() FROM topic_maintenance_community_work WHERE team_id=? AND topic_id=?", team, child.ID).Row().Scan(&due); err != nil {
@@ -355,6 +363,10 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 		require.True(t, due)
 		return nil
 	}))
+	changed.Definition.Description = "Second edit after transfer"
+	next, err := destination.PublishManager(manager, team.String(), topic.Publication{OperationKey: "history-edit-parent-again", ExpectedRevision: published.Revision, Reason: "Advance the imported catalog", Changes: []topic.Change{{ExpectedVersion: 4, Record: changed}}})
+	require.NoError(t, err)
+	require.Greater(t, next.Revision, published.Revision)
 }
 
 func TestTeamTransferCancelBeforePauseAllowsNewMove(t *testing.T) {
