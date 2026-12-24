@@ -239,7 +239,7 @@ func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
 					delay = "180"
 				}
 				w.Header().Set("Retry-After", delay)
-				http.Error(w, "busy", 503)
+				http.Error(w, "busy", http.StatusServiceUnavailable)
 			}))
 			defer server.Close()
 			protector := observability.NewCredentialProtector("decision-test-key")
