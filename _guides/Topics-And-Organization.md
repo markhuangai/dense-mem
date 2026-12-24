@@ -25,6 +25,10 @@ Remember can assign several direct Topics to each Evidence item. Its scoped shor
 
 The scheduler interleaves assignment, Topic-vector backfill, consolidation, Community placement, and Evidence equivalence. New Topics do not requeue the existing corpus. A material edit or retirement rechecks direct members; an uncategorized item remains terminal until its Evidence changes or an operator requests reassessment. Consolidation preserves the manager-authored Topic when there is one, then the earliest published Topic, then the lower ID. It retains the survivor's memberships and placement and moves eligible memberships with history.
 
+With the incremental maintenance update, the 12- or 24-hour database check can rediscover settled work without calling a model. Assignment checks the accepted Evidence fingerprint and current direct memberships. A Topic created by that assignment or a change to an unrelated shortlist does not require another assessment. Vector backfill selects missing vectors for the current definition and embedding contract. Consolidation can wait for a membership repair and revalidate its proposal locally.
+
+Evidence equivalence starts with new or changed Evidence. Each seed is compared with eligible neighbors. Overlapping comparisons in one batch are shared. If A matches both B and C, the worker needs proof that B and C match before publishing the group. A contradictory or incomplete group cannot be published.
+
 Community placement considers manager-authored Topics and Topics with at least two active direct members. When enabled, a Community Decision places a Topic under its selected parent at a probability of at least 0.80 and otherwise records a standalone result. Consolidation and independent Evidence equivalence use the Topic assignment Decision setting and a 0.95 threshold. Disabled Decision stages use structured generation. Evidence equivalence preserves each passage's exact text and provenance. This describes [Topic maintenance policy](https://github.com/markhuangai/dense-mem/blob/main/adr/architecture.md#maintenance); check your deployed application revision for availability.
 
 ## Discover And Follow A Topic

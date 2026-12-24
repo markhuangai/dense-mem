@@ -187,6 +187,7 @@ flowchart LR
 | --- | --- |
 | `GET/PATCH /control/api/config/topic-maintenance` | Read/update supported settings. |
 | `GET /control/api/topic-maintenance/status` | Current policy, pause state, usage, and progress. |
+| `GET /control/api/topic-maintenance/work` | Pending work, current failures and waiting merges. Optional filters are `stage`, `state`, `run`, `offset` and `limit` (1–50). |
 | `GET /control/api/topic-maintenance/runs` | Bounded run history. |
 | `POST /control/api/topic-maintenance/runs` | Explicit bounded run with retained `operation_key` and optional `max_batches`. |
 | `POST /control/api/topic-maintenance/runs/{runId}/retry` | Supported explicit retry of the selected run. |
@@ -194,6 +195,28 @@ flowchart LR
 | `POST /control/api/topic-maintenance/pause` or `/resume` | Idempotent admission control with retained operation key. |
 
 The reassessment body contains `operation_key` and `evidence_ids`. The server resolves the team's current shared-space generation. An invalid, private, or out-of-team target rejects the whole request. Replaying the same operation key and input returns the first run; changing the input under that key conflicts. The action is audited. Ordinary run retry selects failed work from the selected run.
+
+### Investigate unresolved work
+
+Check your deployed revision for the incremental maintenance update.
+
+The private control endpoint `GET /control/api/topic-maintenance/work` accepts optional `stage` (assignment, topic_embedding, consolidation, community or equivalence), `state` (pending, failed, waiting or blocked), `run` (UUID), `limit` (1–50) and `offset` (0–1,000,000). Blocked includes both failed and waiting items. Pending work can still need a vector or an open window. Use the response’s `more` flag to page through the current snapshot.
+
+ In **Memory housekeeping**, open a failure count to see the current IDs, last known reason and suggested remedy. The list includes individual rejections in completed batches. Expired captures leave gaps. A missing vector by itself cannot show whether a request was sent.
+
+| Stage | Automatic recovery for a new temporary provider failure |
+| --- | --- |
+| Assignment and Evidence equivalence | Explicit failed-run retry only |
+| Topic vectors and consolidation | Wait one minute, then four minutes |
+| Community placement | Wait one day before each of two retries |
+
+These waits start after the provider finishes its internal attempts. A provider delay or a closed window can extend them. Three assessments include the initial assessment. Unknown and permanent failures stop immediately. For a blocked merge, resolve its failed assignment first. Uncategorized Evidence remains searchable and requires a separate reassessment only if you want a new classification.
+
+Known failures from before upgrade stay stopped. Check protected diagnostics and correct the cause before selecting **Retry failed Topic work**. Start with one batch. A retry can incur provider charges and covers eligible failures from the selected run across stages. A missing run link prevents retry. After an upgrade or Team Transfer, an older failure may lack the rejected parent’s ID. Repairing that parent alone may leave the child on hold.
+
+For a reported Decision input overrun, compare the estimate, reported usage and effective limit in **Model decisions**. HTTP 200 can still fail complete-task validation. A sibling exchange may have stayed within the limit.
+
+**Recorded model usage** is cumulative. Compare two **Current window** snapshots in the same window and correlate stage, run, batch and source versions with provider admissions. A scan alone cannot establish repeated model use. Missing usage cannot establish zero cost.
 
 Inspect Topic assignment, Community placement, and Evidence-equivalence counts, failed or ambiguous outcomes, and unreconciled or unavailable usage. One-member automatic Topics do not block Community coverage. Filter structured logs by team, run, and batch to inspect candidate degradation, provider failures, stale inputs, and retry outcomes; protected payload chunks carry indexes and hashes for reconstruction. Pause stops background admission and lets dispatched work finish. Foreground assignment and Topic reads continue while enabled and paused. Disabling organization defers assignments and Topic reads. Ordinary Recall remains available.
 
