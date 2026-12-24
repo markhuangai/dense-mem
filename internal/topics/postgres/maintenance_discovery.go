@@ -109,9 +109,9 @@ func maintenanceSourcePage(tx *gorm.DB, fence scope, kind topic.SourceKind, curs
 // neighbor completion or host scheduling. Empty source fingerprints force
 // ordinary paged discovery to verify the live mapped Evidence before reuse.
 func RestoreTransferredSeeds(tx *gorm.DB, team string) error {
-	return tx.Exec(`INSERT INTO topic_maintenance_sources(team_id,shared_space_id,space_generation,source_kind,source_id,source_version,equivalence_fingerprint)
+	return tx.Exec(`INSERT INTO topic_maintenance_sources(team_id,shared_space_id,space_generation,source_kind,source_id,source_version,equivalence_status,equivalence_fingerprint)
  SELECT DISTINCT ON (o.shared_space_id,o.space_generation,d.item->>'id')
- o.team_id,o.shared_space_id,o.space_generation,'evidence',d.item->>'id',1,d.item->>'fingerprint'
+ o.team_id,o.shared_space_id,o.space_generation,'evidence',d.item->>'id',1,'uninitialized',d.item->>'fingerprint'
  FROM evidence_equivalence_outcomes o
  CROSS JOIN LATERAL jsonb_array_elements(o.body->'sources') d(item)
  WHERE o.team_id=?::uuid AND o.body->'result'->>'current'='true'

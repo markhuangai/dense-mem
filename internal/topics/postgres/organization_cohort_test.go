@@ -365,6 +365,8 @@ func cohortTopicTransport(t *testing.T, model string) (modelprovider.StructuredT
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
+		case "topic_consolidation_v1":
+			body = []byte(`{"equivalent":false}`)
 		case "community_placement_v1":
 			body = []byte(`{"parent_id":""}`)
 		default:

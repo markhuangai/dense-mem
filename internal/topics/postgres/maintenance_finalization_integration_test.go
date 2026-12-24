@@ -29,9 +29,6 @@ func TestOntologyMaintenanceFinalizationCancellationAndDiscovery(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			x := newFinalizationFixture(t)
 			f, ctx := x.f, context.Background()
-			discovery, err := f.store.ClaimMaintenanceTurn(ctx, x.window.ID, time.Now().UTC(), time.Minute)
-			require.NoError(t, err)
-			require.NotNil(t, discovery)
 			require.NoError(t, f.rls.WithTeamTx(ctx, f.app, f.team, func(tx *gorm.DB) error {
 				for _, source := range x.claim.Sources {
 					if err := tx.Exec(`SELECT dense_mem_enqueue_topic_marker(?::uuid,?::uuid,?,'evidence_fragments',?,'evidence',?)`,
@@ -41,6 +38,9 @@ func TestOntologyMaintenanceFinalizationCancellationAndDiscovery(t *testing.T) {
 				}
 				return nil
 			}))
+			discovery, err := f.store.ClaimMaintenanceTurn(ctx, x.window.ID, time.Now().UTC(), time.Minute)
+			require.NoError(t, err)
+			require.NotNil(t, discovery)
 			x.stageOutcome(t, mode)
 			before, history := f.canonicalSnapshot(t), x.history(t)
 			calls, receipts := x.calls.Load(), receiptCount(t, f)

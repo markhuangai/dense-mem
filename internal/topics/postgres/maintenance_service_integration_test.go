@@ -509,12 +509,15 @@ func testEquivalenceReportedLimit(t *testing.T, scope string) {
 	settings := maintenanceSettings(t, f)
 	window := maintenanceWindow(t, f, settings)
 	turn, claim := maintenanceClaim(t, f, window)
-	assigned := topic.OrganizationResult{Current: true, IsolatedOutcomes: true}
+	assigned := topic.OrganizationResult{Current: true}
 	for _, source := range claim.Sources {
 		assigned.Outcomes = append(assigned.Outcomes, topic.OrganizationOutcome{Source: source, Status: "uncategorized"})
 	}
 	require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, assigned, "", time.Now()))
 	require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+	for _, source := range sources {
+		require.Equal(t, "uncategorized", revalidationQueue(t, f, source).Status)
+	}
 	budget := 3000
 	if scope == "request" {
 		budget = 512
@@ -723,12 +726,13 @@ func testSparseDecisionSize(t *testing.T, mode string, count int) {
 			sources = append(sources, f.organizationEvidence(t, i%2, fmt.Sprintf("Unrelated peer %d.", i), nil))
 		}
 	}
-	seedOrganizationVectors(t, f, sources)
+	var vectors map[string][]float32
 	if split {
 		// The two seeds have opposite vectors. Each sees the same nineteen
 		// peers, including one common positive, but not the other seed.
-		require.NoError(t, f.admin.Exec(`UPDATE search_documents SET embedding=CASE WHEN source_id=?::uuid THEN '[0,1,0]'::vector ELSE '[0,-1,0]'::vector END WHERE source_id IN (?::uuid,?::uuid)`, sources[0].ID, sources[0].ID, sources[2].ID).Error)
+		vectors = map[string][]float32{sources[0].ID: {0, 1, 0}, sources[2].ID: {0, -1, 0}}
 	}
+	seedOrganizationVectorsWithOverrides(t, f, sources, vectors)
 	other := maintenanceOtherTeam(t, f)
 	foreign := other.organizationEvidence(t, 0, "Foreign peer canary.", nil)
 	seedOrganizationVectors(t, other, []topic.SourceHandle{foreign})

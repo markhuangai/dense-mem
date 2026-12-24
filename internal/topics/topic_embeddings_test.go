@@ -263,6 +263,13 @@ func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
 				require.False(t, f.Transient)
 				for i, id := range names {
 					limits := itemLimits(claim.LimitFailures, id)
+					var output bytes.Buffer
+					observability.NewConsoleWithProtector(observability.LevelTrace, protector, &output).Slog().Warn("topic_maintenance.item_disposition", "limit_failures", loggedDecisionLimits(claim.LimitFailures, id))
+					var event struct {
+						Limits []contract.DecisionLimit `json:"limit_failures"`
+					}
+					require.NoError(t, json.Unmarshal(output.Bytes(), &event))
+					require.Equal(t, limits, event.Limits)
 					require.Equal(t, 1025, limits[0].Reported)
 					require.Equal(t, 1300, limits[1].Reported)
 					for n, limit := range limits {

@@ -138,8 +138,14 @@ func ontologyUpgradeSnapshot(t *testing.T, db *gorm.DB) map[string]string {
 			}[table]).Row().Scan(&physical); err != nil {
 				return err
 			}
+			projection := "to_jsonb(row)-'estimated_input_tokens'-'max_output_tokens'"
+			if physical == "ontology_maintenance_attempts" {
+				// Expect the upgrade to preserve historical usage without inventing
+				// participants, request details or pre-dispatch cancellations.
+				projection += ` || '{"participants":null,"call_kind":null,"canceled_before_dispatch":false,"request_identity":null}'::jsonb`
+			}
 			var value string
-			if err := tx.Raw(`SELECT COALESCE(jsonb_agg(to_jsonb(row)-'estimated_input_tokens'-'max_output_tokens' ORDER BY to_jsonb(row)::text)::text,'[]') FROM ` + physical + ` AS row`).Row().Scan(&value); err != nil {
+			if err := tx.Raw(`SELECT COALESCE(jsonb_agg(item ORDER BY item::text)::text,'[]') FROM (SELECT ` + projection + ` AS item FROM ` + physical + ` AS row) snapshot`).Row().Scan(&value); err != nil {
 				return err
 			}
 			result[table] = value

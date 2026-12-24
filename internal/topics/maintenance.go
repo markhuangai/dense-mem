@@ -502,7 +502,7 @@ func (s *MaintenanceService) executeBatch(ctx context.Context, work maintenanceW
 					"input_revision", d.Revision, "previous_state", d.Previous, "resulting_state", state,
 					"status", httpStatus, "duration_ms", time.Since(startedAt).Milliseconds(),
 					"usage_available", d.UsageAvailable, "internal_calls", d.Calls, "batch_status_scope", true,
-					"limit_failures", itemLimits(d.Limits, d.ID), "logical_attempt", d.Attempts, "dispatch", d.Dispatch, "reason", d.Reason,
+					"limit_failures", loggedDecisionLimits(d.Limits, d.ID), "logical_attempt", d.Attempts, "dispatch", d.Dispatch, "reason", d.Reason,
 					"next_at", d.NextAt, "delay_ms", delay.Milliseconds(), "next_action", action, "batch_outcome", maintenanceBatchOutcome(runErr))
 			}
 		}

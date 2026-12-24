@@ -55,6 +55,19 @@ func itemLimits(limits []contract.DecisionLimit, key string) []contract.Decision
 	return result
 }
 
+// Protected log sinks accept primitive maps and slices, not nested structs.
+func loggedDecisionLimits(limits []contract.DecisionLimit, key string) []map[string]any {
+	var entries []map[string]any
+	for _, l := range itemLimits(limits, key) {
+		entry := map[string]any{"affected": l.Affected, "exchange": l.Exchange, "estimated": l.Estimated, "reported": l.Reported, "limit": l.Limit}
+		if l.Scope != "" {
+			entry["scope"] = l.Scope
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
 func retryableServerStatus(status int) bool {
 	switch status {
 	case 500, 502, 503, 504, 529:
