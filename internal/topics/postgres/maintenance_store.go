@@ -494,19 +494,9 @@ func (s *Store) previewMaintenanceTurn(ctx context.Context, windowID string, now
 		 SELECT 1 FROM topic_maintenance_markers AS marker WHERE marker.team_id=state.team_id AND marker.shared_space_id=state.shared_space_id AND marker.space_generation=state.space_generation)
 		 OR EXISTS(SELECT 1 FROM topic_maintenance_sources AS source WHERE source.team_id=state.team_id AND source.shared_space_id=state.shared_space_id AND source.space_generation=state.space_generation AND source.eligible AND NOT `+sourceBusy+` AND
 		 (source.status='pending' OR (? AND source.equivalence_status='pending')))
-		 OR (? AND EXISTS(SELECT 1 FROM topics AS pending_topic JOIN embedding_contracts AS active_contract
-		 ON active_contract.lifecycle_state='active' AND active_contract.distance_metric='cosine'
-		 JOIN search_index_generations AS active_generation ON active_generation.embedding_contract_id=active_contract.embedding_contract_id
-		 AND active_generation.activation_state='active'
-		 WHERE pending_topic.team_id=state.team_id AND pending_topic.shared_space_id=state.shared_space_id
-		 AND pending_topic.space_generation=state.space_generation AND NOT pending_topic.retired AND NOT EXISTS(
- SELECT 1 FROM topic_maintenance_work w WHERE (w.team_id,w.shared_space_id,w.space_generation,w.topic_id,w.topic_version,w.contract_id)=
- (pending_topic.team_id,pending_topic.shared_space_id,pending_topic.space_generation,pending_topic.topic_id,pending_topic.definition_version,active_contract.embedding_contract_id)
- AND w.stage='topic_embedding' AND NOT COALESCE(`+workDue+`,false)) AND NOT EXISTS(
-		 SELECT 1 FROM topic_embeddings AS embedding WHERE
-		 (embedding.team_id,embedding.shared_space_id,embedding.space_generation,embedding.topic_id)=
-		 (pending_topic.team_id,pending_topic.shared_space_id,pending_topic.space_generation,pending_topic.topic_id)
-		 AND embedding.embedding_contract_id=active_contract.embedding_contract_id AND embedding.topic_version=pending_topic.definition_version)))
+		 OR (? AND EXISTS(SELECT 1`+topicVectorRows+`
+		 WHERE (t.team_id,t.shared_space_id,t.space_generation)=(state.team_id,state.shared_space_id,state.space_generation)
+		 AND NOT t.retired AND e.topic_id IS NULL AND `+vectorReady+`))
 		 OR (? AND EXISTS(SELECT 1`+currentWork+` AND w.stage='consolidation'
  AND (w.team_id,w.shared_space_id,w.space_generation)=(state.team_id,state.shared_space_id,state.space_generation) AND (`+workDue+` OR `+repairReady+`)))
  OR (? AND EXISTS(SELECT 1 FROM topic_embeddings AS embedding JOIN topics AS current

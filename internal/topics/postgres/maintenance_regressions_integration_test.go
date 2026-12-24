@@ -524,6 +524,10 @@ func TestOntologyMaintenanceRetryDoesNotReleaseUnselectedFailures(t *testing.T) 
 		require.NoError(t, err)
 		require.Len(t, page.Items, 2)
 		require.Equal(t, map[string]int{"assignment": 1, "community": 1}, page.Items[0].RetryScope)
+		filtered, err := f.store.ListTopicWork(ctx, "community", claim.RunID, "failed", 0, 1)
+		require.NoError(t, err)
+		require.Len(t, filtered.Items, 1)
+		require.Equal(t, page.Items[0].RetryScope, filtered.Items[0].RetryScope)
 		cmd := domain.TopicMaintenanceCommand{Action: "retry", OperationKey: uuid.NewString(), RetryRunID: claim.RunID, MaxBatches: 1}
 		_, err = f.store.MaintenanceCommand(ctx, cmd, time.Now(), func(topiccontract.MaintenanceRun) (auditapp.Entry, error) {
 			return auditapp.Entry{}, topiccontract.ErrAuditUnavailable

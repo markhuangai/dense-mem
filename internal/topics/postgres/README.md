@@ -111,8 +111,8 @@ remain authoritative. Check failed-run eligibility against the current scope.
 A waiting merge resumes from its validated proposal after dependency repair.
 Vector transports report input separately from structured model attempts.
 The offline upgrade preserves historical unknowns and makes no provider calls.
-A placement failure can hold a child only while its parent dependency matches.
+Live placement conflicts track the rejected parent and its ancestry.
 Upgrade checks the queued parent version and the material revision at the
 failed batch or outcome. Transfer uses the material revision and outcome
-timestamps because the queue and batches stay local. A later material edit
-leaves the child eligible for ordinary placement.
+timestamps because the queue and batches stay local. Both can detect a
+material change to the installed parent even when the rejected parent is unknown.

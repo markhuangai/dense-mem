@@ -3,12 +3,19 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"time"
+
 	"github.com/lib/pq"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"gorm.io/gorm"
-	"time"
 )
+
+const visibleTopicVectors = topicVectorRows + `
+ JOIN teams tm ON tm.id=t.team_id AND tm.status='active' AND tm.deleted_at IS NULL
+ JOIN memory_spaces sp ON sp.team_id=t.team_id AND sp.id=t.shared_space_id AND sp.generation=t.space_generation AND sp.lifecycle_state='active'
+ WHERE NOT t.retired`
 
 func readWorkCounts(tx *gorm.DB, team string, c *topic.WorkCounts) error {
 	if err := tx.Raw(`SELECT count(*) FILTER(WHERE w.stage='topic_embedding' AND w.state='failed'),
@@ -16,14 +23,9 @@ func readWorkCounts(tx *gorm.DB, team string, c *topic.WorkCounts) error {
  count(*) FILTER(WHERE ?='' AND w.next_at>statement_timestamp())`+currentWork+` AND (?='' OR w.team_id=NULLIF(?,'')::uuid)`, team, team, team).Row().Scan(&c.FailedVectors, &c.FailedPairs, &c.WaitingPairs, &c.ReadyPairs, &c.ActivePairs, &c.Delayed); err != nil {
 		return err
 	}
-	return tx.Raw(`SELECT count(*) FILTER(WHERE e.topic_id IS NULL AND NOT EXISTS(SELECT FROM topic_maintenance_work w WHERE
- (w.team_id,w.shared_space_id,w.space_generation,w.topic_id,w.topic_version,w.contract_id)=(t.team_id,t.shared_space_id,t.space_generation,t.topic_id,t.definition_version,ec.embedding_contract_id) AND w.stage='topic_embedding' AND w.state='failed')),count(*) FILTER(WHERE e.consolidation_pending)
- FROM topics t JOIN teams tm ON tm.id=t.team_id AND tm.status='active' AND tm.deleted_at IS NULL
- JOIN memory_spaces sp ON sp.team_id=t.team_id AND sp.id=t.shared_space_id AND sp.generation=t.space_generation AND sp.lifecycle_state='active'
- JOIN embedding_contracts ec ON ec.lifecycle_state='active' AND ec.distance_metric='cosine'
- LEFT JOIN topic_embeddings e ON (e.team_id,e.shared_space_id,e.space_generation,e.topic_id,e.topic_version,e.embedding_contract_id)=
- (t.team_id,t.shared_space_id,t.space_generation,t.topic_id,t.definition_version,ec.embedding_contract_id)
- WHERE NOT t.retired AND (?='' OR t.team_id=NULLIF(?,'')::uuid) AND EXISTS(SELECT 1 FROM search_index_generations g WHERE g.embedding_contract_id=ec.embedding_contract_id AND g.activation_state='active')`, team, team).Row().Scan(&c.MissingVectors, &c.PendingSeeds)
+	return tx.Raw(`SELECT count(*) FILTER(WHERE e.topic_id IS NULL AND w.state IS DISTINCT FROM 'failed'),
+ count(*) FILTER(WHERE e.consolidation_pending)`+visibleTopicVectors+`
+ AND (?='' OR t.team_id=NULLIF(?,'')::uuid)`, team, team).Row().Scan(&c.MissingVectors, &c.PendingSeeds)
 }
 
 const workSourceJoin = maintenanceActiveSourceJoin + `
@@ -53,15 +55,8 @@ func (s *Store) ListTopicWork(ctx context.Context, stage, run, state string, off
  AND d.search_state='current' AND d.embedding IS NOT NULL AND ec.lifecycle_state='active' AND g.activation_state='active') THEN 'evidence_embedding_unavailable' WHEN source.equivalence_status='pending' THEN 'pending_equivalence' ELSE source.equivalence_reason END,'unknown',NULL,NULL,NULL,NULL,COALESCE(live.batch_kind<>'equivalence',false)`+workSourceJoin+`
  WHERE source.eligible AND source.equivalence_status IN ('failed','pending')
  UNION ALL SELECT CASE WHEN e.topic_id IS NULL THEN 'topic_embedding' ELSE 'consolidation' END,'pending',t.team_id,t.topic_id::text,'',NULL,NULL,NULL,
- CASE WHEN e.topic_id IS NULL THEN 'missing_vector' ELSE 'pending_seed' END,'unknown',NULL,NULL,NULL,NULL,false
- FROM topics t JOIN teams tm ON tm.id=t.team_id AND tm.status='active' AND tm.deleted_at IS NULL
- JOIN memory_spaces sp ON sp.team_id=t.team_id AND sp.id=t.shared_space_id AND sp.generation=t.space_generation AND sp.lifecycle_state='active'
- JOIN embedding_contracts ec ON ec.lifecycle_state='active' AND ec.distance_metric='cosine'
- LEFT JOIN topic_embeddings e ON (e.team_id,e.shared_space_id,e.space_generation,e.topic_id,e.topic_version,e.embedding_contract_id)=
- (t.team_id,t.shared_space_id,t.space_generation,t.topic_id,t.definition_version,ec.embedding_contract_id)
- WHERE NOT t.retired AND (e.consolidation_pending OR (e.topic_id IS NULL AND NOT EXISTS(SELECT 1 FROM topic_maintenance_work w
- WHERE (w.team_id,w.shared_space_id,w.space_generation,w.topic_id,w.topic_version,w.contract_id)=(t.team_id,t.shared_space_id,t.space_generation,t.topic_id,t.definition_version,ec.embedding_contract_id)
- AND w.stage='topic_embedding'))) AND EXISTS(SELECT 1 FROM search_index_generations g WHERE g.embedding_contract_id=ec.embedding_contract_id AND g.activation_state='active')
+ CASE WHEN e.topic_id IS NULL THEN 'missing_vector' ELSE 'pending_seed' END,'unknown',NULL,NULL,NULL,NULL,false`+visibleTopicVectors+`
+ AND (e.consolidation_pending OR (e.topic_id IS NULL AND w.topic_id IS NULL))
  UNION ALL SELECT 'community','pending',current.team_id,current.topic_id::text,'',NULL,NULL,NULL,'pending_placement','unknown',NULL,NULL,NULL,NULL,false
  FROM topic_maintenance_community_work work JOIN topics current USING(team_id,shared_space_id,space_generation,topic_id)
  JOIN teams tm ON tm.id=work.team_id AND tm.status='active' AND tm.deleted_at IS NULL
@@ -72,19 +67,26 @@ func (s *Store) ListTopicWork(ctx context.Context, stage, run, state string, off
  (SELECT src.last_run_id`+repairBlockers+` AND src.status='failed' ORDER BY src.source_id LIMIT 1),false`+currentWork+` AND (w.state IN ('failed','waiting') OR (w.state='active' AND w.stage IN ('topic_embedding','community')))
  ), page AS MATERIALIZED (SELECT * FROM unresolved u WHERE (?='' OR state=? OR (?='pending' AND state='active') OR (?='blocked' AND state IN ('failed','waiting'))) AND (?='' OR stage=?) AND (?='' OR run_id=NULLIF(?,'')::uuid)
  ORDER BY state,updated_at DESC NULLS LAST,team_id,stage,id,peer LIMIT ? OFFSET ?)
- SELECT stage,state,team_id::text,id,COALESCE(peer,''),COALESCE(run_id::text,''),COALESCE(batch_id::text,historical_id,''),COALESCE(updated_at,historical_time),COALESCE(NULLIF(reason,''),'history_unavailable'),CASE WHEN dispatch='unknown' AND EXISTS(SELECT FROM topic_maintenance_attempts a WHERE NOT a.canceled_before_dispatch AND a.batch_id=u.batch_id AND u.id=ANY(a.participants)) THEN
- CASE WHEN reason='lease_lost' THEN 'uncertain' ELSE 'attempted' END WHEN u.stage IN ('assignment','equivalence') AND EXISTS(SELECT FROM topic_maintenance_batches b WHERE b.batch_id=u.batch_id AND b.status='completed' AND b.logical_count IS NOT NULL)
- AND NOT EXISTS(SELECT FROM topic_maintenance_attempts a WHERE NOT a.canceled_before_dispatch AND a.batch_id=u.batch_id AND a.participants IS NULL) THEN 'none' ELSE dispatch END,attempts,next_at,
- COALESCE(dependency::text,''),COALESCE(dependency_run::text,''),CASE WHEN stage='topic_embedding' THEN (SELECT b.vector_calls FROM topic_maintenance_batches b WHERE b.batch_id=u.batch_id) WHEN batch_id IS NOT NULL THEN
- (SELECT NULLIF(count(*),0) FROM topic_maintenance_attempts a WHERE NOT a.canceled_before_dispatch AND a.batch_id=u.batch_id) END,
- COALESCE((SELECT b.limit_failure::text FROM topic_maintenance_batches b WHERE b.batch_id=u.batch_id AND u.reason IN ('reported_context_limit','configured_context_limit')),'null'),
- COALESCE((SELECT jsonb_object_agg(r.stage,r.total)::text FROM (SELECT x.stage,count(*) AS total FROM unresolved x WHERE x.run_id=u.run_id AND x.state='failed' AND x.reason IS DISTINCT FROM 'in_progress' GROUP BY x.stage) r),'null')
- ,COALESCE((SELECT b.failure_code FROM topic_maintenance_batches b WHERE b.batch_id=u.batch_id),historical_failure,''),
+ SELECT u.stage,u.state,u.team_id::text,u.id,COALESCE(u.peer,''),COALESCE(u.run_id::text,''),
+ COALESCE(u.batch_id::text,historical_id,''),COALESCE(u.updated_at,historical_time),COALESCE(NULLIF(u.reason,''),'history_unavailable'),
+ CASE WHEN u.dispatch='unknown' AND calls.participated THEN CASE WHEN u.reason='lease_lost' THEN 'uncertain' ELSE 'attempted' END
+      WHEN u.stage IN ('assignment','equivalence') AND b.status='completed' AND b.logical_count IS NOT NULL
+        AND calls.unknown=0 THEN 'none' ELSE u.dispatch END,u.attempts,u.next_at,
+ COALESCE(u.dependency::text,''),COALESCE(u.dependency_run::text,''),
+ CASE WHEN u.stage='topic_embedding' THEN b.vector_calls ELSE calls.total END,
+ COALESCE(CASE WHEN u.reason IN ('reported_context_limit','configured_context_limit') THEN b.limit_failure::text END,'null'),
+ COALESCE(b.failure_code,historical_failure,''),
  COALESCE((SELECT w.conflict_parent::text FROM topic_maintenance_work w WHERE u.reason='community_hierarchy_conflict' AND w.batch_id=u.batch_id AND w.topic_id::text=u.id AND w.stage='community'),'')
 ,COALESCE((SELECT jsonb_build_object('id',ec.embedding_contract_id,'model',ec.model,'dimensions',ec.dimensions)::text
  FROM topic_maintenance_work w JOIN embedding_contracts ec ON ec.embedding_contract_id=w.contract_id
  WHERE u.stage='topic_embedding' AND w.stage=u.stage AND w.team_id=u.team_id AND w.topic_id::text=u.id AND w.batch_id=u.batch_id),'null')
  ,other_stage,COALESCE(exchange.provider,''),COALESCE(exchange.model,'') FROM page u
+ LEFT JOIN topic_maintenance_batches b ON b.batch_id=u.batch_id
+ CROSS JOIN LATERAL (
+   SELECT NULLIF(count(*),0) AS total,count(*) FILTER(WHERE a.participants IS NULL) AS unknown,
+          bool_or(u.id=ANY(a.participants)) AS participated
+   FROM topic_maintenance_attempts a WHERE a.batch_id=u.batch_id AND NOT a.canceled_before_dispatch
+ ) calls
  LEFT JOIN LATERAL (
  SELECT a.request_identity->>'provider' AS provider,a.request_identity->>'model' AS model
  FROM topic_maintenance_attempts a WHERE a.batch_id=u.batch_id AND NOT a.canceled_before_dispatch
@@ -109,11 +111,12 @@ func (s *Store) ListTopicWork(ctx context.Context, stage, run, state string, off
 			return err
 		}
 		defer rows.Close()
+		var runIDs []string
 		for rows.Next() {
 			var i topic.WorkItem
-			var over, scope, embedding string
+			var over, embedding string
 			var otherStage bool
-			if err := rows.Scan(&i.Stage, &i.State, &i.TeamID, &i.ID, &i.Peer, &i.RunID, &i.BatchID, &i.UpdatedAt, &i.Reason, &i.Dispatch, &i.Attempts, &i.NextAt, &i.Dependency, &i.DependencyRun, &i.BatchAttempts, &over, &scope, &i.BatchFailure, &i.ConflictParent, &embedding, &otherStage, &i.Provider, &i.Model); err != nil {
+			if err := rows.Scan(&i.Stage, &i.State, &i.TeamID, &i.ID, &i.Peer, &i.RunID, &i.BatchID, &i.UpdatedAt, &i.Reason, &i.Dispatch, &i.Attempts, &i.NextAt, &i.Dependency, &i.DependencyRun, &i.BatchAttempts, &over, &i.BatchFailure, &i.ConflictParent, &embedding, &otherStage, &i.Provider, &i.Model); err != nil {
 				return err
 			}
 			if len(page.Items) == limit {
@@ -126,13 +129,9 @@ func (s *Store) ListTopicWork(ctx context.Context, stage, run, state string, off
 			if err := json.Unmarshal([]byte(over), &i.LimitFailures); err != nil {
 				return err
 			}
-			if err := json.Unmarshal([]byte(scope), &i.RetryScope); err != nil {
-				return err
-			}
 			if otherStage {
 				i.Blocker = "another_stage_in_progress"
 			} else if i.Reason == "in_progress" {
-				i.RetryScope = nil
 				i.State = "active"
 				i.Blocker = "active_batch"
 			} else if i.State == "pending" || i.NextAt != nil && !i.NextAt.After(observed) {
@@ -149,9 +148,26 @@ func (s *Store) ListTopicWork(ctx context.Context, stage, run, state string, off
 					i.Blocker = "awaiting_admission"
 				}
 			}
+			if i.RunID != "" && i.State != "active" {
+				runIDs = append(runIDs, i.RunID)
+			}
 			page.Items = append(page.Items, i)
 		}
-		return rows.Err()
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		// Use the same run-wide scope as the retry command, even on a filtered page.
+		scopes, err := maintenanceRetryScopes(tx, runIDs)
+		if err != nil {
+			return err
+		}
+		for n := range page.Items {
+			item := &page.Items[n]
+			if item.State != "active" {
+				item.RetryScope = scopes[item.RunID]
+			}
+		}
+		return nil
 	})
 	return page, err
 }

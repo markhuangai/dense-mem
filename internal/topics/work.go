@@ -187,13 +187,7 @@ func (s *MaintenanceService) Work(ctx context.Context, stage, run, state string,
 	if _, err := s.policy(ctx); err != nil {
 		return contract.WorkPage{}, err
 	}
-	repo, ok := s.deps.Repository.(interface {
-		ListTopicWork(context.Context, string, string, string, int, int) (contract.WorkPage, error)
-	})
-	if !ok {
-		return contract.WorkPage{}, contract.ErrConfiguration
-	}
-	page, err := repo.ListTopicWork(ctx, stage, run, state, offset, limit)
+	page, err := s.deps.Repository.ListTopicWork(ctx, stage, run, state, offset, limit)
 	for n := range page.Items {
 		i := &page.Items[n]
 		if i.LimitFailures != nil {

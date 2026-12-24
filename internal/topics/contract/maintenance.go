@@ -132,12 +132,12 @@ type TopicEmbeddingBatch struct {
 	Topics []TopicEmbeddingCandidate
 }
 
-type VectorAccounting interface {
-	AdmitVectorExchange(context.Context, MaintenanceClaim) error
-	RecordVectorUsage(context.Context, MaintenanceClaim, int64) error
-}
 type TopicEmbeddingRepository interface {
 	ReadTopicEmbeddingBatch(context.Context, MaintenanceTurn) (*TopicEmbeddingBatch, error)
+	// Successful admission sets the batch claim and releases the selection turn.
+	ClaimTopicEmbeddings(context.Context, MaintenanceTurn, string, time.Time, *TopicEmbeddingBatch) (bool, error)
+	AdmitVectorExchange(context.Context, MaintenanceClaim) error
+	RecordVectorUsage(context.Context, MaintenanceClaim, int64) error
 	CompleteTopicEmbeddingBatch(context.Context, MaintenanceTurn, TopicEmbeddingBatch, semantic.Result) (int, error)
 }
 
@@ -333,6 +333,7 @@ type MaintenanceRepository interface {
 	MaintenanceCommand(context.Context, domain.TopicMaintenanceCommand, time.Time, MaintenanceAudit) (MaintenanceRun, error)
 	MaintenanceStatus(context.Context, time.Time) (MaintenanceStatus, error)
 	ListMaintenanceRuns(context.Context, string, int) (MaintenanceRunPage, error)
+	ListTopicWork(context.Context, string, string, string, int, int) (WorkPage, error)
 }
 
 type maintenanceClaimKey struct{}

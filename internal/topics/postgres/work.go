@@ -42,10 +42,6 @@ const placementWork = ` FROM topic_maintenance_work w WHERE
  (w.team_id,w.shared_space_id,w.space_generation,w.topic_id)=(work.team_id,work.shared_space_id,work.space_generation,work.topic_id)
  AND w.stage='community' AND w.topic_version=current.material_definition_version AND ` + sameParent
 
-const embeddingWork = ` FROM topic_maintenance_work w WHERE
- (w.team_id,w.shared_space_id,w.space_generation,w.topic_id,w.topic_version)=(current.team_id,current.shared_space_id,current.space_generation,current.topic_id,current.definition_version)
- AND w.stage='topic_embedding' AND w.contract_id=?::uuid`
-
 func reserveWork(tx *gorm.DB, turn topic.MaintenanceTurn, c *topic.MaintenanceClaim) error {
 
 	for i, item := range c.Subjects {

@@ -345,7 +345,7 @@ func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
 	}{
 		{"HTTP 503", failureBody, http.StatusServiceUnavailable, false},
 		{"HTTP 503 while database logs are shed", failureBody, http.StatusServiceUnavailable, true},
-		{"HTTP 200", `{"data":[{"index":1,"embedding":[0,1,0]},{"index":0,"embedding":[1,0,0]}]}`, http.StatusOK, false},
+		{"HTTP 200", `{"data":[{"index":1,"embedding":[0,1,0]},{"index":0,"embedding":[1,0,0]}],"usage":{"prompt_tokens":17}}`, http.StatusOK, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := observability.WithAuthenticationSecrets(t.Context(), scoped)
@@ -417,7 +417,10 @@ func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
 			require.True(t, progress)
 			require.EqualValues(t, 1, calls.Load())
 			NewMaintenanceScheduler(service, root.ContextSlog()).logTurnFailure(ctx, turnError)
-			require.Equal(t, []contract.MaintenanceTurn{turn}, repository.released)
+			require.Empty(t, repository.released, "admission already released the turn")
+			require.NotNil(t, repository.batch.Claim)
+			require.Equal(t, repository.batch.Claim.ID, repository.finalized)
+			require.Equal(t, []string{batch.Topics[0].ID, batch.Topics[1].ID}, repository.participants)
 			require.NotContains(t, output.String(), configured)
 			require.NotContains(t, output.String(), scoped)
 			events := make(map[string]map[string]any)
@@ -459,6 +462,7 @@ func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
 			if test.status == http.StatusOK {
 				require.NoError(t, turnError)
 				require.Empty(t, repository.failures)
+				require.EqualValues(t, 17, repository.tokens)
 				require.Equal(t, []semanticwrite.Result{{
 					Fence: batch.Fence, Model: model, Embeddings: []semanticwrite.Embedding{
 						{DocumentHash: batch.Topics[0].ID + "@3", Vector: []float32{1, 0, 0}},
@@ -476,6 +480,7 @@ func TestTopicEmbeddingBackfillDiagnostics(t *testing.T) {
 				require.EqualError(t, turnError, "semantic write: embedding provider unavailable: provider call failed")
 				var failure *maintenanceTurnError
 				require.ErrorAs(t, turnError, &failure)
+				require.Equal(t, repository.finalized, failure.BatchID)
 				require.Equal(t, turn.RunID, failure.RunID)
 				require.Equal(t, turn.TeamID, failure.TeamID)
 				require.Equal(t, stage, failure.Stage)
@@ -575,14 +580,37 @@ func TestTopicEmbeddingBackfillProviderClassification(t *testing.T) {
 
 type topicEmbeddingTurnRecorder struct {
 	maintenancePreparationRepository
-	batch       contract.TopicEmbeddingBatch
-	completions []semanticwrite.Result
-	failures    []string
-	released    []contract.MaintenanceTurn
+	batch        contract.TopicEmbeddingBatch
+	completions  []semanticwrite.Result
+	failures     []string
+	released     []contract.MaintenanceTurn
+	finalized    string
+	participants []string
+	tokens       int64
 }
 
 func (r *topicEmbeddingTurnRecorder) ReadTopicEmbeddingBatch(_ context.Context, _ contract.MaintenanceTurn) (*contract.TopicEmbeddingBatch, error) {
 	return &r.batch, nil
+}
+
+func (r *topicEmbeddingTurnRecorder) ClaimTopicEmbeddings(_ context.Context, turn contract.MaintenanceTurn, _ string, _ time.Time, batch *contract.TopicEmbeddingBatch) (bool, error) {
+	batch.Claim = &contract.MaintenanceClaim{ID: uuid.NewString(), Kind: "topic_embedding", TeamID: turn.TeamID, SpaceID: turn.SpaceID, Generation: turn.Generation, RunID: turn.RunID}
+	return true, nil
+}
+
+func (r *topicEmbeddingTurnRecorder) AdmitVectorExchange(_ context.Context, claim contract.MaintenanceClaim) error {
+	r.participants = claim.Participants
+	return nil
+}
+
+func (r *topicEmbeddingTurnRecorder) RecordVectorUsage(_ context.Context, _ contract.MaintenanceClaim, tokens int64) error {
+	r.tokens += tokens
+	return nil
+}
+
+func (r *topicEmbeddingTurnRecorder) CompleteMaintenanceBatch(_ context.Context, claim contract.MaintenanceClaim, _ contract.OrganizationResult, _ string, _ time.Time) error {
+	r.finalized = claim.ID
+	return nil
 }
 
 func (r *topicEmbeddingTurnRecorder) CompleteTopicEmbeddingBatch(_ context.Context, _ contract.MaintenanceTurn, _ contract.TopicEmbeddingBatch, result semanticwrite.Result) (int, error) {

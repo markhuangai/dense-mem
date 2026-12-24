@@ -17,6 +17,20 @@ import (
 	"gorm.io/gorm"
 )
 
+// Preview, selection and coverage use the same current vector and hold.
+// A gap can be unclaimed, active or failed. Only an unclaimed gap or a
+// due failure belongs in an automatic batch.
+const topicVectorRows = ` FROM topics t
+ JOIN embedding_contracts ec ON ec.lifecycle_state='active' AND ec.distance_metric='cosine'
+ AND EXISTS(SELECT FROM search_index_generations g WHERE g.embedding_contract_id=ec.embedding_contract_id AND g.activation_state='active')
+ LEFT JOIN topic_embeddings e ON (e.team_id,e.shared_space_id,e.space_generation,e.topic_id,e.topic_version,e.embedding_contract_id)=
+ (t.team_id,t.shared_space_id,t.space_generation,t.topic_id,t.definition_version,ec.embedding_contract_id)
+ LEFT JOIN topic_maintenance_work w ON e.topic_id IS NULL AND w.stage='topic_embedding'
+ AND (w.team_id,w.shared_space_id,w.space_generation,w.topic_id,w.topic_version,w.contract_id)=
+ (t.team_id,t.shared_space_id,t.space_generation,t.topic_id,t.definition_version,ec.embedding_contract_id)`
+
+const vectorReady = `(w.topic_id IS NULL OR ` + workDue + `)`
+
 func (s *Store) ReadTopicEmbeddingBatch(ctx context.Context, turn topic.MaintenanceTurn) (*topic.TopicEmbeddingBatch, error) {
 	if err := requireAutomatic(ctx); err != nil {
 		return nil, err
@@ -43,18 +57,13 @@ func (s *Store) ReadTopicEmbeddingBatch(ctx context.Context, turn topic.Maintena
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Raw(`SELECT current.topic_id::text,current.definition_version,
-			concat_ws(' ',current.topic_key,current.label,current.description,array_to_string(current.aliases,' '))
-			FROM topics AS current WHERE current.team_id=?::uuid AND current.shared_space_id=?::uuid
-			AND current.space_generation=? AND NOT current.retired AND NOT EXISTS (
-			SELECT 1 FROM topic_embeddings AS embedding WHERE
-			(embedding.team_id,embedding.shared_space_id,embedding.space_generation,embedding.topic_id)=
-			(current.team_id,current.shared_space_id,current.space_generation,current.topic_id)
-			AND embedding.embedding_contract_id=?::uuid AND embedding.topic_version=current.definition_version)
-			AND (CASE WHEN ?='' THEN NOT EXISTS(SELECT 1`+embeddingWork+` AND NOT COALESCE(`+workDue+`,false))
- ELSE EXISTS(SELECT 1`+embeddingWork+` AND w.state='failed' AND w.run_id=NULLIF(?,'')::uuid) END)
- ORDER BY current.topic_id LIMIT ?`, fence.TeamID, fence.SpaceID, fence.Generation,
-			batch.Fence.EmbeddingContractID, turn.RetryRunID, batch.Fence.EmbeddingContractID, batch.Fence.EmbeddingContractID, turn.RetryRunID, 256).Rows()
+		rows, err := tx.Raw(`SELECT t.topic_id::text,t.definition_version,
+			concat_ws(' ',t.topic_key,t.label,t.description,array_to_string(t.aliases,' '))`+topicVectorRows+`
+			WHERE t.team_id=?::uuid AND t.shared_space_id=?::uuid AND t.space_generation=? AND NOT t.retired
+			AND ec.embedding_contract_id=?::uuid AND e.topic_id IS NULL
+			AND CASE WHEN ?='' THEN `+vectorReady+` ELSE w.state='failed' AND w.run_id=NULLIF(?,'')::uuid END
+			ORDER BY t.topic_id LIMIT 256`, fence.TeamID, fence.SpaceID, fence.Generation,
+			batch.Fence.EmbeddingContractID, turn.RetryRunID, turn.RetryRunID).Rows()
 		if err != nil {
 			return err
 		}

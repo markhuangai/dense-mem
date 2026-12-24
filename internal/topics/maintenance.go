@@ -305,16 +305,11 @@ func (s *MaintenanceService) prepareTurn(ctx context.Context) (work *maintenance
 				return nil, true, err
 			}
 			if batch != nil {
-				if repo, ok := s.deps.TopicEmbeddings.(interface {
-					ClaimTopicEmbeddings(context.Context, contract.MaintenanceTurn, string, time.Time, *contract.TopicEmbeddingBatch) (bool, error)
-				}); ok {
-					admitted, err := repo.ClaimTopicEmbeddings(turnCtx, *turn, window.ID, s.deps.Now(), batch)
-					if err != nil || !admitted {
-						return nil, true, err
-					}
-					return &maintenanceWork{turn: turn, claim: *batch.Claim, embedding: batch, policy: window.Policy}, true, nil
+				admitted, err := s.deps.TopicEmbeddings.ClaimTopicEmbeddings(turnCtx, *turn, window.ID, s.deps.Now(), batch)
+				if err != nil || !admitted {
+					return nil, true, err
 				}
-				return &maintenanceWork{turn: turn, embedding: batch, policy: window.Policy}, true, nil
+				return &maintenanceWork{turn: turn, claim: *batch.Claim, embedding: batch, policy: window.Policy}, true, nil
 			}
 		case 2:
 			if s.deps.Consolidation == nil {
@@ -455,7 +450,7 @@ func (s *MaintenanceService) executeBatch(ctx context.Context, work maintenanceW
 	var dispositions []contract.WorkDisposition
 	if s.deps.Logger != nil {
 		work.claim.Dispositions = &dispositions
-		if work.embedding != nil && work.embedding.Claim != nil {
+		if work.embedding != nil {
 			work.embedding.Claim.Dispositions = &dispositions
 		}
 	}
