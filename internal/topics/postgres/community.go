@@ -325,7 +325,13 @@ func (s *Store) completeCommunity(ctx context.Context, claim topic.MaintenanceCl
 				return err
 			}
 			if conflict != nil {
-				return topic.ErrConflict
+				rejected := &topic.CommunityConflict{ParentID: conflict.ParentID}
+				if err := tx.Raw(`SELECT rejected.material_definition_version,`+conflictPath+`
+ FROM topics rejected WHERE (rejected.team_id,rejected.shared_space_id,rejected.space_generation,rejected.topic_id)=
+ (?::uuid,?::uuid,?,?::uuid)`, fence.TeamID, fence.SpaceID, fence.Generation, conflict.ParentID).Row().Scan(&rejected.MaterialVersion, pq.Array(&rejected.Path)); err != nil {
+					return err
+				}
+				return rejected
 			}
 		}
 		settled := outcome.Status == "placed" || outcome.Status == "standalone"

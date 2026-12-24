@@ -314,7 +314,8 @@ func (s *MaintenanceService) placeCommunity(ctx context.Context, work maintenanc
 		if errors.Is(persistErr, contract.ErrConflict) && !errors.Is(persistErr, contract.ErrSourceStale) {
 			err = persistErr
 			failure = "community_hierarchy_conflict"
-			claim.Failures[input.Topic.ID] = contract.WorkFailure{Reason: failure, ConflictParent: outcome.ParentID}
+			conflict, _ := errors.AsType[*contract.CommunityConflict](persistErr)
+			claim.Failures[input.Topic.ID] = contract.WorkFailure{Reason: failure, Conflict: conflict}
 			rejected := outcome
 			rejected.Status, rejected.ParentID = "failed", ""
 			persistErr = s.deps.Communities.CompleteCommunity(finishCtx, claim, input, rejected, failure, s.deps.Now())
@@ -439,7 +440,8 @@ func (s *MaintenanceService) placeCommunityBatch(ctx context.Context, work maint
 				proposedParent = []any{"proposed_parent_topic_id", outcome.ParentID, "proposed_parent_topic_version", communityCandidateVersion(input, outcome.ParentID)}
 				itemErr = errors.Join(itemErr, persistErr)
 				failure = "community_hierarchy_conflict"
-				claim.Failures[input.Topic.ID] = contract.WorkFailure{Reason: failure, ConflictParent: outcome.ParentID}
+				conflict, _ := errors.AsType[*contract.CommunityConflict](persistErr)
+				claim.Failures[input.Topic.ID] = contract.WorkFailure{Reason: failure, Conflict: conflict}
 				outcome.Status, outcome.ParentID = "failed", ""
 				persistErr = repository.CompleteCommunityItem(finishCtx, claim, input, outcome, failure, s.deps.Now())
 				// A durably recorded failed outcome is an item result, not a batch failure.

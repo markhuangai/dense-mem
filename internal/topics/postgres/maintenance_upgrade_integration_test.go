@@ -104,7 +104,11 @@ func upgradedPlacementFixture(t *testing.T, changeParent bool) *ontologyFixture 
 	for _, name := range []string{"linked", "unlinked", "resolved", "retired"} {
 		changes = append(changes, topic.Change{Record: testTopic(name)})
 	}
-	revalidationPublish(t, f, changes...)
+	// Use the publication revision directly. ListRecords reads placement
+	// holds, which do not exist on the pre-upgrade schema.
+	manager := f.actor(0, "manager")
+	seed, err := f.store.PublishManager(manager, f.team, testPublication(uuid.NewString(), 0, changes...))
+	require.NoError(t, err)
 	require.NoError(t, f.admin.Exec(`UPDATE topics SET retired=true WHERE topic_key='retired';
  INSERT INTO topic_maintenance_community_work(team_id,shared_space_id,space_generation,topic_id,topic_version,ready_at)
  SELECT team_id,shared_space_id,space_generation,topic_id,definition_version,now()-interval '1 day' FROM topics
@@ -124,7 +128,8 @@ func upgradedPlacementFixture(t *testing.T, changeParent bool) *ontologyFixture 
 		require.NoError(t, f.admin.Exec("UPDATE topics SET parent_topic_id=?,placement='placed',version=version+1 WHERE topic_id IN (?,?)", parent.ID, changes[0].Record.ID, changes[1].Record.ID).Error)
 		require.NoError(t, f.admin.Exec(`UPDATE topic_maintenance_community_work SET parent_topic_id=?,parent_topic_version=1 WHERE topic_id IN (?,?)`, parent.ID, changes[0].Record.ID, changes[1].Record.ID).Error)
 		parent.Definition.Description = "Parent edited after placement failure"
-		revalidationPublish(t, f, topic.Change{ExpectedVersion: 1, Record: parent})
+		_, err = f.store.PublishManager(manager, f.team, testPublication(uuid.NewString(), seed.Revision, topic.Change{ExpectedVersion: 1, Record: parent}))
+		require.NoError(t, err)
 		require.NoError(t, f.admin.Exec(`INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status)
  SELECT team_id,shared_space_id,space_generation,topic_id,definition_version,'after-parent-edit','fixture','failed' FROM topics WHERE topic_key='unlinked'`).Error)
 	}

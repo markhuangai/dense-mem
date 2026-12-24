@@ -115,5 +115,5 @@ END $backfill$;
 -- +goose StatementEnd
 -- +goose Down
 -- +goose StatementBegin
-DO $$ BEGIN RAISE EXCEPTION 'Restore the offline backup or repair forward'; END $$;
+DO $$ BEGIN RAISE EXCEPTION 'Restore the offline backup or repair forward before reopening writes. Once writes resume, this migration requires forward recovery.'; END $$;
 -- +goose StatementEnd

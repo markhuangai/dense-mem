@@ -168,11 +168,14 @@ func finishWork(tx *gorm.DB, c topic.MaintenanceClaim, failure string, now time.
 			f.Reason = "publication_unconfirmed"
 		}
 		d := topic.WorkDisposition{ID: key, Previous: item.Previous, Revision: item.Version, State: "failed", Reason: f.Reason}
-		if err := tx.Raw(`UPDATE topic_maintenance_work AS w SET state='failed',reason=?,conflict_parent=NULLIF(?,'')::uuid,
- (conflict_version,conflict_path)=(SELECT rejected.material_definition_version,`+conflictPath+` FROM topics rejected WHERE
- (rejected.team_id,rejected.shared_space_id,rejected.space_generation,rejected.topic_id)=(w.team_id,w.shared_space_id,w.space_generation,NULLIF(?,'')::uuid)),updated_at=?,previous=NULL,next_at=CASE WHEN NOT historical AND dispatch='attempted' THEN CASE attempts WHEN 1 THEN ?::timestamptz WHEN 2 THEN ?::timestamptz END END
+		var parent, version, path any
+		if f.Conflict != nil {
+			parent, version, path = f.Conflict.ParentID, f.Conflict.MaterialVersion, pq.Array(f.Conflict.Path)
+		}
+		if err := tx.Raw(`UPDATE topic_maintenance_work AS w SET state='failed',reason=?,conflict_parent=?::uuid,
+ conflict_version=?,conflict_path=?::uuid[],updated_at=?,previous=NULL,next_at=CASE WHEN NOT historical AND dispatch='attempted' THEN CASE attempts WHEN 1 THEN ?::timestamptz WHEN 2 THEN ?::timestamptz END END
     WHERE batch_id=?::uuid AND state='active' AND topic_id=?::uuid AND peer_id IS NOT DISTINCT FROM NULLIF(?,'')::uuid RETURNING attempts,dispatch,next_at`,
-			f.Reason, f.ConflictParent, f.ConflictParent, now, f.Next(c.Kind, 1, now), f.Next(c.Kind, 2, now), c.ID, item.ID, item.Peer).Row().Scan(&d.Attempts, &d.Dispatch, &d.NextAt); err != nil {
+			f.Reason, parent, version, path, now, f.Next(c.Kind, 1, now), f.Next(c.Kind, 2, now), c.ID, item.ID, item.Peer).Row().Scan(&d.Attempts, &d.Dispatch, &d.NextAt); err != nil {
 			if err == sql.ErrNoRows {
 				continue
 			}

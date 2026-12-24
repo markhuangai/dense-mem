@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
@@ -205,13 +206,32 @@ func TestCommunityBatchEligibilityAndPerItemFences(t *testing.T) {
 		require.Len(t, page.Items, 1)
 		require.Equal(t, rejection.parentID, page.Items[0].ID)
 		run := page.Items[0].RunID
-		manager := f.actor(0, "manager")
-		middle, err := f.store.GetRecord(manager, f.team, intermediateParentID, 0)
-		require.NoError(t, err)
-		middle.Definition.ParentID = ""
-		_, err = managementService(f).SaveEdits(manager, contract.SaveEditsInput{OperationKey: uuid.NewString(), Reason: "Remove the intermediate parent edge", Edits: []contract.ManagementEdit{{Action: "define", Kind: contract.Topic, RecordID: middle.ID, ExpectedVersion: middle.EditVersion, Definition: middle.Definition}}})
-		require.NoError(t, err)
+		repairIntermediateParent(t, f)
 		retryable, err := f.store.MaintenanceRunRetryable(ctx, run)
+		require.NoError(t, err)
+		require.False(t, retryable)
+		var ready bool
+		require.NoError(t, f.admin.Raw(`SELECT EXISTS(SELECT FROM topic_maintenance_community_work work JOIN topics AS current USING(team_id,shared_space_id,space_generation,topic_id)
+ WHERE work.team_id=?::uuid AND work.topic_id=?::uuid AND `+communityEligible+` AND `+communitySelection("")+`)`, f.team, rejection.parentID).Row().Scan(&ready))
+		require.True(t, ready)
+	})
+	t.Run("manager repairs an ancestor between rejection and failure recording", func(t *testing.T) {
+		var wrapper *repairingCommunityStore
+		rejection := runCommunityHierarchyRejection(t, "indirect", func(f *ontologyFixture) contract.CommunityRepository {
+			wrapper = &repairingCommunityStore{Store: f.store, repair: func() { repairIntermediateParent(t, f) }}
+			return wrapper
+		})
+		require.NoError(t, rejection.err)
+		require.NotEmpty(t, wrapper.runID)
+		require.EqualValues(t, 1, rejection.calls)
+		f := rejection.f
+		var rejectedPath []string
+		require.NoError(t, f.admin.Raw(`SELECT conflict_path FROM topic_maintenance_work WHERE team_id=?::uuid AND run_id=?::uuid AND topic_id=?::uuid AND reason='community_hierarchy_conflict'`, f.team, wrapper.runID, rejection.parentID).Row().Scan(pq.Array(&rejectedPath)))
+		require.Equal(t, []string{intermediateParentID, rejection.parentID}, rejectedPath)
+		page, err := f.store.ListTopicWork(t.Context(), "community", "", "failed", 0, 10)
+		require.NoError(t, err)
+		require.Empty(t, page.Items)
+		retryable, err := f.store.MaintenanceRunRetryable(t.Context(), wrapper.runID)
 		require.NoError(t, err)
 		require.False(t, retryable)
 		var ready bool
@@ -634,6 +654,30 @@ type communityHierarchyRejection struct {
 
 // runCommunityHierarchyRejection proposes the declared parent under its own child in one
 // production batch, so that placement closes a cycle and is rejected by the hierarchy check.
+type repairingCommunityStore struct {
+	*Store
+	repair func()
+	runID  string
+}
+
+func (s *repairingCommunityStore) CompleteCommunityItem(ctx context.Context, claim contract.MaintenanceClaim, input contract.CommunityInput, outcome contract.CommunityOutcome, failure string, now time.Time) error {
+	if failure == "community_hierarchy_conflict" {
+		s.runID = claim.RunID
+		s.repair()
+	}
+	return s.Store.CompleteCommunityItem(ctx, claim, input, outcome, failure, now)
+}
+
+func repairIntermediateParent(t *testing.T, f *ontologyFixture) {
+	t.Helper()
+	manager := f.actor(0, "manager")
+	middle, err := f.store.GetRecord(manager, f.team, intermediateParentID, 0)
+	require.NoError(t, err)
+	middle.Definition.ParentID = ""
+	_, err = managementService(f).SaveEdits(manager, contract.SaveEditsInput{OperationKey: uuid.NewString(), Reason: "Remove the intermediate parent edge", Edits: []contract.ManagementEdit{{Action: "define", Kind: contract.Topic, RecordID: middle.ID, ExpectedVersion: middle.EditVersion, Definition: middle.Definition}}})
+	require.NoError(t, err)
+}
+
 const intermediateParentID = "10000000-0000-4000-8000-000000000003"
 
 func runCommunityHierarchyRejection(t *testing.T, stop string, wrap func(*ontologyFixture) contract.CommunityRepository) communityHierarchyRejection {

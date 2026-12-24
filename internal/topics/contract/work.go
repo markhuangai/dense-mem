@@ -37,11 +37,23 @@ type WorkDisposition struct {
 	Attempts                              int
 	NextAt                                *time.Time
 }
+
+// CommunityConflict identifies the hierarchy inspected while the catalog was locked.
+// Recording the failed outcome may happen after a manager has repaired that path.
+type CommunityConflict struct {
+	ParentID        string
+	MaterialVersion int64
+	Path            []string
+}
+
+func (*CommunityConflict) Error() string { return ErrConflict.Error() }
+func (*CommunityConflict) Unwrap() error { return ErrConflict }
+
 type WorkFailure struct {
-	ConflictParent string
-	Reason         string
-	Transient      bool
-	RetryAfter     time.Duration
+	Conflict   *CommunityConflict
+	Reason     string
+	Transient  bool
+	RetryAfter time.Duration
 }
 
 func (f WorkFailure) Next(stage string, attempts int, now time.Time) *time.Time {
