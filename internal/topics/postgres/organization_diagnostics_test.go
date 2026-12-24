@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -230,4 +231,16 @@ func TestOrganizationDiagnosticHashesSurviveAggregateCaptureLimit(t *testing.T) 
 	require.NotContains(t, entry, "request_body")
 	require.NotContains(t, entry, "response_body")
 	require.NotContains(t, string(data), cfg.AIVerifierAPIKey)
+}
+
+func TestExpiredDispositionLogsAttemptCount(t *testing.T) {
+	for _, tc := range []struct {
+		count *int
+		want  string
+	}{{nil, "<nil>"}, {new(0), "0"}, {new(2), "2"}} {
+		var out strings.Builder
+		d := expiredDisposition{Stage: "topic_embedding", Attempts: tc.count}
+		d.log(t.Context(), slog.New(slog.NewTextHandler(&out, nil)))
+		require.Contains(t, strings.Fields(out.String()), "logical_attempt="+tc.want)
+	}
 }
