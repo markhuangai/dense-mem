@@ -466,7 +466,9 @@ func (s *MaintenanceService) executeBatch(ctx context.Context, work maintenanceW
 			for _, d := range dispositions {
 				action := "inspect_failed_run"
 				var delay time.Duration
+				var nextAt any
 				if d.NextAt != nil {
+					nextAt = *d.NextAt
 					action = "wait_for_maintenance"
 					delay = max(0, d.NextAt.Sub(s.deps.Now()))
 				}
@@ -503,7 +505,7 @@ func (s *MaintenanceService) executeBatch(ctx context.Context, work maintenanceW
 					"status", httpStatus, "duration_ms", time.Since(startedAt).Milliseconds(),
 					"usage_available", d.UsageAvailable, "internal_calls", d.Calls, "batch_status_scope", true,
 					"limit_failures", loggedDecisionLimits(d.Limits, d.ID), "logical_attempt", d.Attempts, "dispatch", d.Dispatch, "reason", d.Reason,
-					"next_at", d.NextAt, "delay_ms", delay.Milliseconds(), "next_action", action, "batch_outcome", maintenanceBatchOutcome(runErr))
+					"next_at", nextAt, "delay_ms", delay.Milliseconds(), "next_action", action, "batch_outcome", maintenanceBatchOutcome(runErr))
 			}
 		}
 	}()

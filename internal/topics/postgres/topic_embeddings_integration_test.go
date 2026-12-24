@@ -193,11 +193,12 @@ func TestTopicEmbeddingBackfillRevisionAndScopeFences(t *testing.T) {
 				}
 				sink.mu.Unlock()
 				require.Equal(t, []string{severity}, levels)
+				// Runnable covers every stage. Let unrelated work finish first.
+				drainMaintenance(t, service)
 				status, statusErr := service.Status(ctx)
 				require.NoError(t, statusErr)
 				require.False(t, status.Runnable)
 				require.False(t, status.CoverageComplete)
-				drainMaintenance(t, service)
 				require.EqualValues(t, attempt, calls.Load())
 				restarted, _ := maintenanceServiceFixture(t, f, settings, nil)
 				fresh := embedding.NewOpenAIEmbeddingProvider(&config.Config{AIAPIURL: server.URL, AIAPIKey: "fixture", AIEmbeddingModel: "fixture-embedding", AIEmbeddingDimensions: 3, AIEmbeddingTimeoutSeconds: 5}, server.Client())
@@ -576,6 +577,7 @@ func TestTopicEmbeddingBackfillRevisionAndScopeFences(t *testing.T) {
 				require.Equal(t, batch.Claim.ID, item.BatchID)
 				require.Equal(t, 1, *item.Attempts)
 				require.NotNil(t, item.NextAt)
+				require.Equal(t, item.NextAt.UTC().Format(time.RFC3339Nano), recovered["next_at"])
 			}
 		}
 		other := maintenanceOtherTeam(t, f)

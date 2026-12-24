@@ -389,6 +389,7 @@ type expiredDisposition struct {
 
 func (d expiredDisposition) log(ctx context.Context, logger *slog.Logger) {
 	state, action, dispatch, reason := "pending", "resume_selection", "none", "lease_lost"
+	var nextAt any
 	level := slog.LevelWarn
 	if d.Outcome == "completed" || d.Outcome == "organized" || d.Outcome == "uncategorized" || d.Outcome == "ambiguous" {
 		state, action, reason, level = d.Outcome, "retain_publication", "published", slog.LevelInfo
@@ -404,13 +405,16 @@ func (d expiredDisposition) log(ctx context.Context, logger *slog.Logger) {
 		}
 	} else if d.PriorState != "" {
 		state, action, reason = d.PriorState, "restore_hold", d.PriorReason
+		if d.NextAt != nil {
+			nextAt = *d.NextAt
+		}
 	} else if d.Stage == "assignment" || d.Stage == "equivalence" {
 		state = "unchanged"
 	}
 	logger.Log(ctx, level, "topic_maintenance.item_disposition", "team_id", d.TeamID, "space_id", d.SpaceID, "space_generation", d.SpaceGeneration,
 		"stage", d.Stage, "run_id", d.RunID, "batch_id", d.BatchID, "item_id", d.ItemID, "input_revision", d.Revision, "peer_id", d.PeerID, "peer_version", d.PeerVersion, "contract_id", d.ContractID,
 		"previous_state", "active", "prior_run_id", d.PriorRun, "resulting_state", state, "reason", reason, "dispatch", dispatch, "charged", d.Admitted,
-		"logical_attempt", d.Attempts, "next_at", d.NextAt, "next_action", action, "batch_outcome", "lease_lost", "usage_available", d.UsageAvailable)
+		"logical_attempt", d.Attempts, "next_at", nextAt, "next_action", action, "batch_outcome", "lease_lost", "usage_available", d.UsageAvailable)
 }
 
 func (s *Store) previewMaintenanceTurn(ctx context.Context, windowID string, now time.Time) (*maintenanceTurnPreview, error) {

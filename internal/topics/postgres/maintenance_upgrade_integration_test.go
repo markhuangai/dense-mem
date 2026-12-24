@@ -416,7 +416,10 @@ func TestOntologyMaintenanceUpgradePreservesPrivateAndGenerationFences(t *testin
 		other := maintenanceOtherTeam(t, f)
 		check := func(owner *ontologyFixture, index int, spaces []domain.MemorySpaceAccess, want int) {
 			t.Helper()
-			ctx := requestctx.WithAllowedSpaces(owner.actor(index, "member"), spaces)
+			actor, ok := requestctx.ActorFromContext(owner.actor(index, "member"))
+			require.True(t, ok)
+			actor.AllowedSpaces = spaces
+			ctx := requestctx.WithActor(t.Context(), actor)
 			require.NoError(t, f.rls.WithTeamProfileTx(ctx, f.app, owner.team, owner.owners[index], func(tx *gorm.DB) error {
 				var n int
 				if err := tx.Raw("SELECT count(*) FROM topic_maintenance_work WHERE team_id=?::uuid", f.team).Row().Scan(&n); err != nil {
