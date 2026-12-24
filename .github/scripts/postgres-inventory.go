@@ -8,6 +8,7 @@ import (
 	"go/build"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,7 +34,13 @@ func main() {
 }
 func inventory() error {
 	var policy selector
-	raw, err := os.ReadFile(os.Args[1])
+	var raw []byte
+	var err error
+	if os.Args[1] == "-" {
+		raw, err = io.ReadAll(os.Stdin)
+	} else {
+		raw, err = os.ReadFile(os.Args[1])
+	}
 	if err != nil {
 		return err
 	}

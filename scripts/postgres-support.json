@@ -1,0 +1,47 @@
+{
+  "evidence_only": {
+    "packages": [
+      "./internal/storage/postgres",
+      "./internal/knowledge/postgres",
+      "./internal/recall/postgres",
+      "./internal/trace/postgres",
+      "./internal/privacy/postgres",
+      "./internal/operations/postgres",
+      "./cmd/internal/migrationapp",
+      "./cmd/internal/serverapp"
+    ],
+    "run": "^(TestEvidenceOnlyPostgres|TestRecallAccuracy)",
+    "skip": "^$",
+    "timeout": "30m",
+    "require": false
+  },
+  "audit": {
+    "packages": [
+      "./internal/service"
+    ],
+    "run": "^TestAudit",
+    "skip": "^$",
+    "timeout": "5m",
+    "require": false
+  },
+  "session": {
+    "packages": [
+      "./internal/knowledge/postgres",
+      "./internal/settings",
+      "./internal/http"
+    ],
+    "run": "^Test(Session|Decision|EvidenceInsertPreservesDriverFailures|SettingsControlPortal|PublicBaseURLCutoverControlAndDestinationGuard|OAuthASDiscoveryAndAuthorizationCodeFlowIntegration|SSOOIDCCallbackSkipsArchivedTeamMappingIntegration|MCPConnectionCutoverHistoricalOAuthStateIntegration)",
+    "skip": "^$",
+    "timeout": "15m",
+    "require": true
+  },
+  "parallel": {
+    "packages": [
+      "./internal/topics/postgres"
+    ],
+    "run": "^TestOntologyMaintenance(Parallel|Revalidation).*$",
+    "skip": "^TestOntologyMaintenanceRevalidationDiscoveryMeasurement$",
+    "timeout": "30m",
+    "require": false
+  }
+}

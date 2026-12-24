@@ -16,7 +16,7 @@ const run = { id: 200, run_attempt: 1, repository: { full_name: approved.source_
   event: "workflow_dispatch", path: policy.REQUEST_WORKFLOW, status: "completed", conclusion: "success",
   run_started_at: "2026-10-01T00:01:00Z", referenced_workflows: [{ path: `${policy.SIGNER_WORKFLOW}@${approved.trusted_revision}`, sha: approved.trusted_revision }] };
 const jobs = policy.requiredForkJobs(scenarios).map((name) => ({ name: `Contributor E2E / ${name}`, conclusion: "success",
-  steps: name.startsWith("Fork scenario ") ? ["Run scenario", "Stop scenario stack"].map((name) => ({ name, conclusion: "success" })) : [] }));
+  steps: name.startsWith("Fork PostgreSQL ") ? [{name:"Run real PostgreSQL precheck shard and cleanup",conclusion:"success"}] : name.startsWith("Fork scenario ") ? ["Run scenario", "Stop scenario stack"].map((name) => ({ name, conclusion: "success" })) : [] }));
 
 test("fork receipt accepts the full job name declared by the reusable workflow", async () => {
   const workflow = await readFile(new URL("../../.github/workflows/production-e2e-scenario.yml", import.meta.url), "utf8");
@@ -25,8 +25,7 @@ test("fork receipt accepts the full job name declared by the reusable workflow",
   const prefix = caller.match(/receipt_job_prefix: "([^"]+)"/)[1];
   const declared = `${prefix}${fullName}`;
   assert.ok(policy.requiredForkJobs(["full"]).includes(declared));
-  const completed = ["Fork rootless controller precheck", ...[0, 1, 2, 3, 4, 5, 6].map((shard) => `Fork PostgreSQL precheck shard ${shard}`), "Sign fork E2E receipt"]
-    .map((name) => ({ name, conclusion: "success" }));
+  const completed = jobs.filter(job=>!job.name.includes("Fork scenario "));
   completed.push({ name: `Contributor E2E / ${declared}`, conclusion: "success", steps: ["Run scenario", "Stop scenario stack"].map((name) => ({ name, conclusion: "success" })) });
   policy.requireCompleteForkJobs(completed, ["full"]);
   assert.throws(() => policy.requireCompleteForkJobs(completed.map((job) => job.name.endsWith(declared) ? { ...job, name: "Fork scenario dreaming_telemetry_portal" } : job), ["full"]), /required fork job/);
@@ -77,7 +76,11 @@ test("fork receipt binds approved source, image, preview attempt, workflow revis
   assert.equal(receipt.preview_run_attempt, "2");
   assert.equal(receipt.fork_run_id, "200");
   assert.equal(receipt.trusted_revision, approved.trusted_revision);
-  assert.deepEqual(receipt.postgres_prechecks, Array(7).fill("success"));
+  assert.equal(receipt.version,2);
+  assert.match(receipt.postgres_plan,/^[0-9a-f]{64}$/);
+  assert.equal(receipt.postgres_prechecks.length,jobs.filter(j=>j.name.includes("Fork PostgreSQL")).length);
+  assert.throws(()=>policy.requireCompleteForkJobs([...jobs,{name:"Fork PostgreSQL precheck shard 999",conclusion:"success"}],scenarios));
+  assert.throws(()=>policy.requireCompleteForkJobs(jobs.map(j=>j.name.includes("Fork PostgreSQL")?{...j,steps:[]}:j),scenarios));
   assert.equal(receipt.scenarios.length, scenarios.length);
   assert.ok(receipt.scenarios.every((entry) => entry.result === "success" && entry.cleanup === "success"));
 });
@@ -178,7 +181,7 @@ test("approval requires a current open public fork with the exact PR head", () =
 test("the trusted registry can grow without changing receipt policy and every added job and cleanup remains required", () => {
   const extended = [...scenarios, "additional_approved_scenario"];
   const extendedJobs = policy.requiredForkJobs(extended).map((name) => ({ name, conclusion: "success",
-    steps: name.startsWith("Fork scenario ") ? ["Run scenario", "Stop scenario stack"].map((name) => ({ name, conclusion: "success" })) : [] }));
+    steps: name.startsWith("Fork PostgreSQL ") ? [{name:"Run real PostgreSQL precheck shard and cleanup",conclusion:"success"}] : name.startsWith("Fork scenario ") ? ["Run scenario", "Stop scenario stack"].map((name) => ({ name, conclusion: "success" })) : [] }));
   policy.requireCompleteForkJobs(extendedJobs, extended);
   const receipt = policy.successReceipt(approved, run, extended);
   assert.deepEqual(receipt.scenarios.map((entry) => entry.name), extended);
@@ -210,4 +213,50 @@ test('fork approval accepts the exact queued publisher path with completed produ
   assert.equal(result.source_sha, approved.source_sha);
   publisherJobs.push({ ...publisherJobs[0], name: 'Publish trusted preview' });
   await assert.rejects(policy.approvedForkPreview({ github, pullNumber: 42, sourceSha: approved.source_sha, runId: 100, runAttempt: 2 }), /trusted preview job/);
+});
+
+test("only the matching pre-migration harness can issue a version one receipt",()=>{
+  const trustedRevision="6db5bcb87a8609431f0208e396df6a49bfdbea66";
+  const previous={...approved,trusted_revision:trustedRevision};
+  const legacyRun={...run,referenced_workflows:[{...run.referenced_workflows[0],sha:trustedRevision}]};
+  const receipt=policy.successReceipt(previous,legacyRun,scenarios);
+  assert.equal(receipt.version,1);
+  assert.deepEqual(receipt.postgres_prechecks,Array(7).fill("success"));
+  const legacy=jobs.filter(j=>!j.name.includes("Fork PostgreSQL") || /shard [0-6]$/.test(j.name));
+  policy.requireCompleteForkJobs(legacy,scenarios,{trustedRevision});
+  assert.throws(()=>policy.requireCompleteForkJobs(legacy,scenarios,{trustedRevision:approved.trusted_revision}));
+  assert.throws(()=>policy.successReceipt(approved,legacyRun,scenarios));
+  assert.notEqual(policy.receiptBytes({...receipt,trusted_revision:approved.trusted_revision}),
+    policy.receiptBytes(policy.successReceipt(approved,run,scenarios)));
+});
+
+test("fork job pagination rejects missing, conflicting, duplicated and foreign pages",async()=>{
+  const list=jobs.map((job,i)=>({...job,id:i+1,run_id:run.id,run_attempt:1}));
+  assert.ok(list.length>30);
+  const read=modify=>policy.forkJobs(approved,run,async route=>{
+    const page=Number(new URLSearchParams(route.split("?")[1]).get("page"));
+    const result={total_count:list.length,jobs:list.slice((page-1)*30,page*30)};
+    if(page===2) modify(result);
+    return result;
+  });
+  assert.deepEqual(await read(()=>{}),list);
+  for(const change of [p=>p.jobs.pop(),p=>p.total_count++,p=>p.jobs[0]=list[0],
+      p=>p.jobs[0]={...list[30],run_id:0}]) await assert.rejects(read(change));
+});
+
+test("public fork job reads restart after a page-two 502 and bound retries", async () => {
+  const list = jobs.map((job, i) => ({ ...job, id: i + 1, run_id: run.id, run_attempt: run.run_attempt }));
+  const waits = [], pages = [];
+  let failures = 1;
+  const read = () => policy.forkJobs(approved, run, async route => {
+    const page = Number(new URLSearchParams(route.split("?")[1]).get("page"));
+    pages.push(page);
+    if (page === 2 && failures-- > 0) throw Object.assign(new Error("page two"), { status: 502 });
+    return { total_count: list.length, jobs: list.slice((page - 1) * 30, page * 30) };
+  }, ms => waits.push(ms));
+  assert.deepEqual(await read(), list);
+  assert.deepEqual(pages.slice(0, 4), [1, 2, 1, 2]);
+  failures = 3;
+  await assert.rejects(read(), /page two/);
+  assert.deepEqual(waits, [1000, 1000, 2000]);
 });

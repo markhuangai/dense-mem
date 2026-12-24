@@ -398,7 +398,11 @@ precheck_capability() {
   local run_id="$1" attempt="$2" image_ref="$3" source_dir="$4" capabilities="${5:-}" bounded="${6:-0}"
   validate_decimal "$run_id"
   validate_decimal "$attempt"
-  validate_image_ref "$image_ref"
+  if [[ "${DENSE_MEM_CI_SOURCE_ONLY:-}" == 1 ]]; then
+    [[ "$image_ref" =~ ^(docker.io/library/)?golang@sha256:[a-f0-9]{64}$ ]] || fail "expected pinned Go runner"
+  else
+    validate_image_ref "$image_ref"
+  fi
   local image_digest="${image_ref##*@}"
   validate_digest "$image_digest"
   [[ -d "$source_dir" && "$source_dir" == /* ]] || fail "precheck source directory must be absolute"
@@ -410,8 +414,16 @@ precheck_capability() {
   elif [[ -n "$capabilities" ]]; then
     [[ "$capabilities" =~ ^[a-z0-9_-]+(,[a-z0-9_-]+)*$ ]] || fail "invalid precheck capability selection"
   fi
-  validate_bundle
-  doctor >/dev/null
+  if [[ "${DENSE_MEM_CI_SOURCE_ONLY:-}" == 1 ]]; then
+    [[ -f "$ENV_FILE" && "$(stat -c %a "$ENV_FILE")" == 600 && -O "$ENV_FILE" ]] || fail "invalid source test configuration"
+    if [[ "${DENSE_MEM_CI_LOCAL:-0}" != 1 ]]; then
+      [[ "$(docker info --format '{{json .SecurityOptions}}')" == *rootless* ]] || fail "source tests require rootless Docker"
+      [[ "$(env_value DOCKER_HOST)" == "${DOCKER_HOST:?}" ]] || fail "source Docker endpoint mismatch"
+    fi
+  else
+    validate_bundle
+    doctor >/dev/null
+  fi
 
   local docker_socket
   docker_socket="$(docker_socket_path)"
@@ -448,6 +460,17 @@ precheck_capability() {
   local test_image
   test_image="$(env_value DENSE_MEM_CI_GO_TEST_IMAGE 2>/dev/null || printf '%s' golang:1.26.12-bookworm)"
   [[ "$test_image" =~ ^[A-Za-z0-9._/:@-]+$ ]] || fail "invalid precheck Go test image"
+  local PG_STAGE_PROFILES="" coverpkg=""
+  if [[ "${DENSE_MEM_CI_SOURCE_ONLY:-}" == 1 ]]; then
+    test_image="$image_ref"
+    PG_STAGE_PROFILES="$(node "$CONTROLLER_DIR/postgres-proof.cjs" profiles "$case_ids")" || fail "invalid coverage assignment"
+    if [[ -n "$PG_STAGE_PROFILES" ]]; then
+      coverpkg="$("$CONTROLLER_DIR/go-packages.sh" --root "$source_dir" --coverage | grep -v '/cmd/server$' | paste -sd,)" || fail "package discovery failed"
+      [[ -n "$coverpkg" ]] || fail "empty coverage packages"
+    fi
+  elif [[ "${PG_LANE:-}" == fork && -n "${PG_PLAN_FILE:-}" ]]; then
+    test_image="$(node "$CONTROLLER_DIR/postgres-proof.cjs" runner)" || fail "invalid fork runner"
+  fi
   local test_status=0
   local -a runner_command=(go -C cmd/e2e run . --root /workspace --phase precheck --timeout 40m --total-timeout 58m)
   if [[ "$bounded" == 1 ]]; then
@@ -461,6 +484,8 @@ precheck_capability() {
   if run_go_source_container \
     "$source_dir" "$test_image" "$project" "$run_id" "$attempt" precheck precheck "$image_digest" \
     "$precheck_network" "$docker_socket" "$ENV_FILE" -- \
+    "DENSE_MEM_PG_PROFILES=${PG_STAGE_PROFILES}" \
+    "DENSE_MEM_PG_COVERPKG=${coverpkg}" \
     "TESTCONTAINERS_RYUK_DISABLED=true" \
     "DENSE_MEM_REPOSITORY_TESTCONTAINERS=1" \
     "DENSE_MEM_REQUIRE_POSTGRES_TESTS=1" \
@@ -647,8 +672,8 @@ precheck() {
   local -a selections=()
   local shard_count=3 shard_index="" bounded=0
   if [[ "$capabilities" == plan:* ]]; then
-    [[ "$capabilities" =~ ^plan:([0-9])$ ]] || fail "invalid planned precheck worker"
-    capabilities="$(node "$source_dir/scripts/postgres-proof.cjs" select "${BASH_REMATCH[1]}")" || fail "invalid PostgreSQL plan, sync main"
+    [[ "$capabilities" =~ ^plan:((source-)?[0-9]+)$ ]] || fail "invalid planned precheck worker"
+    capabilities="$(node "$CONTROLLER_DIR/postgres-proof.cjs" select "${BASH_REMATCH[1]}")" || fail "invalid PostgreSQL plan, sync main"
     [[ "$capabilities" == cases:?* ]] || fail "empty planned selection"
     bounded=1
   fi

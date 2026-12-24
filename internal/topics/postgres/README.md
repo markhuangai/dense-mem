@@ -13,46 +13,24 @@ The registered PostgreSQL cases include vector revision and scope fences,
 Community batch eligibility and stale-item isolation, consolidation
 membership, hierarchy, and publication-bound regressions, in-batch merge
 deferral, and Community hierarchy-conflict item outcomes, including the
-failed-persistence case. They run through
-the exact-source Development E2E PostgreSQL shards, not a local database
-fallback. Migrations follow the [offline upgrade procedure](../../../adr/architecture.md#offline-upgrades).
-Interrupted backfills and concurrent index builds are resumable.
+failed-persistence case. Hosted validation after approval must pass the complete source
+plan, `ontology_organization` and `ontology_management` on the exact revision.
+[Development](../../../scripts/README.md) is optional. Select `postgres_shards=topics`
+for earlier feedback. Migrations follow the [offline upgrade procedure](../../../adr/architecture.md#offline-upgrades).
 
-`TestOntologyMaintenanceCoalescingMeasurement` and `TestOntologyMaintenanceRevalidationDiscoveryMeasurement`
-are historical regression selectors. They run deterministic HTTP providers against real PostgreSQL in isolated first stages on shards 0 and 1, respectively.
-Production selects [the worker count](../../../.github/workflows/README.md#postgresql-scheduling) per run. Development retains seven workers.
-They retain `coalescing-markers-v3` and `discovery-receipts-v1`; neither calls a live model. Paired samples
-remain serialized with fresh state. Legacy three- and six-job selectors remain supported; the six-job
-measurement selection runs both complete cohorts sequentially during rollout. After plan conformance, request
-the complete exact-source Development route:
+Current-schema tests clone an empty migrated template and populate fresh data
+per sample. Historical schemas and fixed roles keep dedicated servers.
+`TestOntologyMaintenanceCoalescingMeasurement` and
+`TestOntologyMaintenanceRevalidationDiscoveryMeasurement` run uninstrumented
+in separate first stages. Keep job logs, source SHA, plan, runner and image
+digests, setup and execution durations, deadline headroom and cleanup evidence.
+Reassemble Go JSON `Output` by package and test through each newline.
+Keep failed samples and record setup separately from SQL under measurement.
 
-```bash
-gh workflow run development-e2e.yml --repo markhuangai/dense-mem --ref main \
-  -f source_ref="$pushed_source_sha" -f postgres_shards=all \
-  -f scenarios=ontology_organization,ontology_management
-```
+Discovery checks 1, 8 and 20 sources, pages of at most three, periodic reads,
+exact requeues, unchanged canonical state and zero receipt checks.
 
-Retain all seven job logs in a new ignored run directory. Decode outer Go test JSON, then concatenate `Output`
-chunks by `(Package, Test)` through each newline before parsing `ontology_discovery_*` records; Go splits long
-output into 1,024-character chunks. Verify run ID, exact tested source and image digest against the workflow
-receipt, and source/workload hashes against the tested files. Require the complete current registry exactly
-once, selected scenarios, aggregate and owned cleanup.
-
-Retain source SHA, immutable image digest, setup/test durations, deadline headroom, protocol and raw-log
-hashes, aggregate results and run-owned cleanup. Target five minutes of
-execution headroom within unchanged 27/30-minute limits.
-
-The receipt protocol requires one `protocol`, 90 `measurement`, 18 `coverage`, seven concurrency, three
-cancellation, one isolation and one lock-cancellation record. Its unique, overlap-64 and shared-5 workloads
-each have 100 sources, three fresh repetitions, two warmup pages and five alternating measured pairs. For each
-workload/mode, aggregate all 15 measured pages and retain repetition medians and receipt-width histograms.
-Report median and nearest-rank p95 (sorted sample `ceil(0.95*n)`). Pair observation overhead by
-repetition/sample using the median of `(enabled_page_ms / disabled_page_ms - 1) * 100`. Disabled freshness
-observations are unavailable, not zero calls. Require equal SQL counts per pair and unchanged source outcomes,
-provider calls/usage, receipts and canonical hashes. With 15 pages, p95 is the maximum and is not a stable
-tail.
-
-The coalescing protocol requires one `coalescing_protocol`, 20 successful `coalescing_measurement` records and
+The `coalescing-markers-v4` protocol requires one `coalescing_protocol`, 20 successful `coalescing_measurement` records and
 two `coalescing_comparison` records. Each shape has five alternating sequential/combined pairs, a fresh
 database per sample, 100 sources, five real 20-source receipts and 20 markers. Setup drains source
 notifications and runs ANALYZE after receipts and definition setup; there is no warmup drain. Overlap requires

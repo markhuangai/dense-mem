@@ -90,9 +90,11 @@ func TestOntologyCurrentReadersDistinguishDependencyAndSourceChanges(t *testing.
 				_, err = f.store.PublishManager(f.actor(0, "manager"), f.team, testPublication("retire", publication.Revision, topiccontract.Change{ExpectedVersion: topicView.Version, Record: topicView.Record}))
 				require.NoError(t, err)
 			case "missing dependency":
+				var appRole string
+				require.NoError(t, f.app.Raw("SELECT current_user").Row().Scan(&appRole))
 				require.NoError(t, f.rls.WithSystemTx(context.Background(), f.admin, func(tx *gorm.DB) error {
 					var policy string
-					if err := tx.Raw(`SELECT format('CREATE POLICY missing_dependency_fixture ON topic_record_heads AS RESTRICTIVE FOR SELECT TO ontology_app USING (record_id <> %L::uuid)', ?::text)`, topic.ID).Row().Scan(&policy); err != nil {
+					if err := tx.Raw(`SELECT format('CREATE POLICY missing_dependency_fixture ON topic_record_heads AS RESTRICTIVE FOR SELECT TO %I USING (record_id <> %L::uuid)', ?::text, ?::text)`, appRole, topic.ID).Row().Scan(&policy); err != nil {
 						return err
 					}
 					return tx.Exec(policy).Error

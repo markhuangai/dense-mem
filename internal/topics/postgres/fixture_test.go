@@ -26,13 +26,28 @@ import (
 	"github.com/pressly/goose/v3"
 	goosedb "github.com/pressly/goose/v3/database"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	postgrescontainer "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/network"
-	"github.com/testcontainers/testcontainers-go/wait"
 	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+var topicCluster testfixture.Cluster
+
+func TestMain(m *testing.M) {
+	status := m.Run()
+	if err := topicCluster.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, "Topic PostgreSQL process cleanup failed")
+		status = 1
+	}
+	os.Exit(status)
+}
+
+func migrateTopics(ctx context.Context, admin *gorm.DB) error {
+	migrator, err := storage.NewMigrator(admin)
+	if err != nil {
+		return err
+	}
+	return migrator.RunUp(ctx)
+}
 
 type ontologyFixture struct {
 	admin       *gorm.DB
@@ -65,55 +80,38 @@ func newOntologyFixtureWithMode(t *testing.T, historical, maintenance bool) *ont
 	if os.Getenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS") != "1" {
 		t.Skip("set DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 for disposable ontology PostgreSQL cases")
 	}
-	alias := "ontology-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-	options := []testcontainers.ContainerCustomizer{postgrescontainer.WithDatabase("ontology_test"), postgrescontainer.WithUsername("testuser"), postgrescontainer.WithPassword("testpass"),
-		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(time.Minute))}
-	labels := map[string]string{}
-	for _, pair := range [][2]string{{"contract", "CONTRACT"}, {"repository", "REPOSITORY"}, {"run-id", "RUN_ID"}, {"run-attempt", "RUN_ATTEMPT"}, {"image-digest", "IMAGE_DIGEST"}} {
-		if value := os.Getenv("DENSE_MEM_CI_PRECHECK_" + pair[1]); value != "" {
-			labels["io.dense-mem.ci."+pair[0]] = value
-		}
-	}
-	if project := os.Getenv("DENSE_MEM_CI_PRECHECK_PROJECT"); project != "" {
-		labels["com.docker.compose.project"] = project
-		labels["io.dense-mem.ci.phase"] = "precheck"
-		labels["io.dense-mem.ci.scenario"] = "precheck"
-		labels["io.dense-mem.ci.created-at"] = time.Now().UTC().Format(time.RFC3339)
-	}
-	if len(labels) > 0 {
-		options = append(options, testcontainers.WithLabels(labels))
-	}
-	if name := os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK"); name != "" {
-		options = append(options, network.WithNetworkName([]string{alias}, name))
-	}
-	container, err := testfixture.Run(context.Background(), "pgvector/pgvector:0.8.2-pg18-trixie", options...)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, container.Terminate(context.Background())) })
-	dsn, err := container.ConnectionString(context.Background(), "sslmode=disable")
-	require.NoError(t, err)
-	if os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK") != "" {
-		dsn = "postgres://testuser:testpass@" + alias + ":5432/ontology_test?sslmode=disable"
-	}
-	admin, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
-	migrator, err := storage.NewMigrator(admin)
-	require.NoError(t, err)
-	if historical {
-		require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
-	} else {
-		require.NoError(t, migrator.RunUp(context.Background()))
-	}
+	var admin, app *gorm.DB
 	var schema map[string]string
-	if !maintenance {
-		schema = ontologySchemaSnapshot(t, admin)
-		require.NoError(t, rollbackOntologySchemaTo(t, admin, 20261004190000))
-	}
-	if historical {
-		pool, err := admin.DB()
+	if !historical && maintenance {
+		clone, err := topicCluster.New(t.Context(), migrateTopics)
 		require.NoError(t, err)
-		require.NoError(t, testfixture.InstallLegacyOntologyStorage(context.Background(), pool))
-	}
-	require.NoError(t, admin.Exec(`CREATE ROLE ontology_app LOGIN PASSWORD 'ontology_test' NOSUPERUSER NOBYPASSRLS;
+		t.Cleanup(func() { require.NoError(t, clone.Close()) })
+		admin, app = clone.Admin, clone.App
+	} else {
+		container, dsn, err := testfixture.StartDedicated(t.Context())
+		if container != nil {
+			t.Cleanup(func() { require.NoError(t, container.Terminate(context.Background())) })
+		}
+		require.NoError(t, err)
+		admin, err = gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
+		require.NoError(t, err)
+		migrator, err := storage.NewMigrator(admin)
+		require.NoError(t, err)
+		if historical {
+			require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
+		} else {
+			require.NoError(t, migrator.RunUp(context.Background()))
+		}
+		if !maintenance {
+			schema = ontologySchemaSnapshot(t, admin)
+			require.NoError(t, rollbackOntologySchemaTo(t, admin, 20261004190000))
+		}
+		if historical {
+			pool, err := admin.DB()
+			require.NoError(t, err)
+			require.NoError(t, testfixture.InstallLegacyOntologyStorage(context.Background(), pool))
+		}
+		require.NoError(t, admin.Exec(`CREATE ROLE ontology_app LOGIN PASSWORD 'ontology_test' NOSUPERUSER NOBYPASSRLS;
 		GRANT USAGE ON SCHEMA public TO ontology_app;
 		GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO ontology_app;
 		ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO ontology_app;
@@ -121,21 +119,23 @@ func newOntologyFixtureWithMode(t *testing.T, historical, maintenance bool) *ont
 		ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE,SELECT ON SEQUENCES TO ontology_app;
 		GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(UUID,UUID) TO ontology_app;
 		GRANT EXECUTE ON FUNCTION dense_mem_lock_memory_space(UUID,UUID) TO ontology_app`).Error)
-	parsed, err := url.Parse(dsn)
-	require.NoError(t, err)
-	parsed.User = url.UserPassword("ontology_app", "ontology_test")
-	app, err := gorm.Open(gormpostgres.Open(parsed.String()), &gorm.Config{})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		db, err := app.DB()
+		parsed, err := url.Parse(dsn)
 		require.NoError(t, err)
-		require.NoError(t, db.Close())
-		db, err = admin.DB()
+		parsed.User = url.UserPassword("ontology_app", "ontology_test")
+		app, err = gorm.Open(gormpostgres.Open(parsed.String()), &gorm.Config{})
 		require.NoError(t, err)
-		require.NoError(t, db.Close())
-	})
+		t.Cleanup(func() {
+			db, err := app.DB()
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+			db, err = admin.DB()
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+		})
+	}
 	rls := storage.NewRLS()
 	fixture := &ontologyFixture{admin: admin, app: app, rls: rls, store: NewStore(app, rls), knowledge: knowledge.NewStore(app, rls), schema: schema}
+	started := time.Now()
 	team := &domain.Team{Name: "ontology-" + uuid.NewString()}
 	require.NoError(t, access.NewTeamRepository(admin, rls).Create(context.Background(), team))
 	fixture.team = team.ID.String()
@@ -148,6 +148,7 @@ func newOntologyFixtureWithMode(t *testing.T, historical, maintenance bool) *ont
 	require.NoError(t, rls.WithSystemTx(context.Background(), admin, func(tx *gorm.DB) error {
 		return tx.Raw(`SELECT id::text,generation FROM memory_spaces WHERE team_id=?::uuid AND kind='team_shared'`, fixture.team).Row().Scan(&fixture.space, &fixture.generation)
 	}))
+	testfixture.FixtureDiagnostic(t.Context(), "population", t.Name(), started, nil)
 	return fixture
 }
 

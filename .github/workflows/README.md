@@ -101,24 +101,35 @@ describes the separate server checks for each adapter.
 
 ## PostgreSQL scheduling
 
-Production authorization freezes a source- and image-bound plan. The scheduler
-tries 7 to 10 workers, starting at eight without history, and targets 22 minutes
-including setup. The 27-minute execution deadline still starts before setup and
-the job timeout is 30 minutes. Shards 0 and 1 each run one complete measurement
-in a fresh first container. Each worker groups remaining roots in one driver,
-with fresh fixtures and batches of at most 40 cases per package.
+After admin approval, shared CI runs one PostgreSQL plan for the reviewed
+owner head alongside the preview build. The controller requires both source
+proof and all scenarios on that preview. On main, CI Push creates a fresh
+plan. Release classification and publication verify its exact run, aggregate,
+plan and producer receipts. Candidate images still run every image scenario.
+When automatic CI already ran, approval schedules only missing prechecks.
+Fork CI runs coverage upstream. The approved upstream harness signs a v2
+receipt binding the pinned fork plan and every worker after cleanup.
 
-Coverage has an independent inventory and history. Its planner fetches the
-tested commit into a bare Git repository and reads only regular Go test files
-and the optional selector policy from it. The trusted reader parses Go test
-declarations for the four packages in [the ordinary policy](../../scripts/postgres-coverage.json)
-using integration build constraints. One to three instrumented producers share
-the work, starting at two. Core keeps its support profiles. Both plans use
-longest-first assignment. Coverage prices parallel packages by their longest
-lane and effective concurrency. Prechecks charge for extra packages and batches.
+The [planner](../scripts/postgres-matrix.cjs) reads regular test sources as
+data and joins [prechecks](../../scripts/e2e-db-cases) to the
+[ordinary](../../scripts/postgres-coverage.json) and
+[support](../../scripts/postgres-support.json) selectors by package and test.
+Eligible roots emit both real test results and atomic coverage. Measurements,
+pacing and lock recovery checks retain separate modes. The bootstrap seed
+test keeps its instrumented run on the host so the resource monitor can use
+the Docker CLI to sample its PostgreSQL container. Coverage merges seven logical
+groups across the selected producers and must exceed 90% before rounding.
 
-Only successful main CI pushes and main candidate validation contribute to
-their respective histories. The planner takes up to three compatible samples
+[Development](../../scripts/README.md) accepts names or `all`. The scheduler
+packs the longest cases first, accounts for 40-case package batches and fresh
+measurement stages, and targets 22 minutes including setup. Execution stops
+at 27 minutes from before setup, leaving cleanup within the 30-minute job.
+Concurrency limits are ten source jobs, four coverage jobs and seven workers
+for Development or forks. Job counts can exceed concurrency. Compare queue
+waves and end-to-end wait as well as the slowest job.
+
+Only successful main CI pushes train the source estimates.
+The planner takes up to three compatible samples
 from the last ten completed runs within 14 days. Missing data produces a
 warning. The [initial precheck estimates](../../scripts/postgres-timing-seed.json)
 come from [775 passed roots](https://github.com/markhuangai/dense-mem/actions/runs/50200624478).
@@ -152,11 +163,12 @@ a trusted job resolves each part's latest real successful execution. The merge
 job checks the same-run artifact directories against those attempts before
 calculating coverage. A partial or
 merge-only rerun can retain an earlier successful producer. The selected profiles
-must match the checked-out source, run, and producer attempt; core's nested
-PostgreSQL support must match core. A corrupt newest artifact fails without
-falling back. The log records each selection before checksum and threshold checks.
-Parallel and revalidation maintenance coverage runs in core's sealed PostgreSQL
-support set. The combined deduplicated statement coverage must exceed 90%.
+must match the checked-out source, run, and producer attempt. Use
+`postgres_result` and `coverage_selected` to identify the producer for a
+missing or corrupt artifact, including parallel and revalidation tests.
+Rerun that producer and its dependents. A corrupt newest artifact fails
+without falling back. Only historical `coverage` plans seal nested PostgreSQL
+support with core and require retrying core for that support. The combined deduplicated statement coverage must exceed 90%.
 
 ## Publish documentation
 
@@ -214,7 +226,7 @@ Keep GitHub Pages disabled. Only `content.markhuang.ai` publishes the site.
 
 The automatic workflow reuses the exact successful main CI result, requires
 processed CodeQL analyses, and tests one release-stamped production candidate.
-The full controller, all planned PostgreSQL shards, source scenario matrix and cleanup
+The controller, upstream PostgreSQL proof, candidate scenario matrix and cleanup
 must pass. Migration rehearsal, demo startup and Python verification overlap.
 The five stamped Python combinations run in parallel, preserving packaging,
 reproducibility, vulnerability, attestation and publication checks.

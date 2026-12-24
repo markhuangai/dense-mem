@@ -297,7 +297,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           sparse-checkout: |
             .github/scripts
-            scripts/e2e-scenarios.json
+            scripts
       - name: Await and verify the signed contributor run
         uses: actions/github-script@v9
         env:

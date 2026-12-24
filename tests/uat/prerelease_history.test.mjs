@@ -5,6 +5,7 @@ import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
+import scheduler from '../../scripts/postgres-shards.cjs';
 import history from '../../.github/scripts/prerelease-history.cjs';
 import cleanup from '../../.github/scripts/pr-image-cleanup.cjs';
 import policy from '../../.github/scripts/image-release-policy.cjs';
@@ -415,7 +416,46 @@ test('merge, squash and linear rebase histories emit the GitHub title only at ea
   assert.doesNotMatch(notes, /without a PR subject|rebased commit/);
 });
 
-function releaseFixture() {
+function mainEvidence(source) {
+  const {digest, measurements, schedule, key} = scheduler;
+  const artifacts = [], archives = new Map(), jobs = [];
+  function upload(name, file, value) {
+    const bytes=execFileSync('python3',['-c',`import io,sys,zipfile
+b=io.BytesIO()
+with zipfile.ZipFile(b,"w") as z: z.writestr(sys.argv[1],sys.stdin.buffer.read())
+sys.stdout.buffer.write(b.getvalue())`,file],{input:JSON.stringify(value)});
+    const id = archives.size+1000;
+    archives.set(id,bytes);
+    const artifact={id,name,size_in_bytes:bytes.length,workflow_run:{id:10},digest:'sha256:'+digest(bytes)};
+    artifacts.push(artifact);
+    return artifact;
+  }
+  const rows = [...measurements, 'ordinary','session','audit','parallel','evidence_only'].map((id,i) => ({
+    id, name:'Test'+i, package:'./fixture', ...(i>=2?{profile:id}:{})
+  }));
+  const plan = {...schedule('combined',rows),history:[],issued:1,environment:'linux-amd64-go1.26.12-clones-v3',
+    run:'10',image:'',source,candidate:digest('')};
+  plan.inventory=digest(plan.rows);
+  plan.generation=1;
+  const hash=digest(plan), id=upload('pg-plan-combined-'+hash,'plan.json',plan).id;
+  const seals=[];
+  for(const {part,stages} of plan.workers) {
+    const name=part==='core'?'Go coverage core':'PostgreSQL source '+part;
+    jobs.push(successful('CI / '+name));
+    const receipt={part,attempt:1,plan:hash,source,image:'',run:'10',profiles:digest(part),
+      runner:plan.runner,cleanup:stages.length,
+      times:Object.fromEntries(rows.filter(r=>stages.flat().includes(r.id)).map(r=>[key(r),10]))};
+    upload('pg-proof-combined-'+part+'-1','receipt.json',receipt);
+    seals.push(digest(receipt));
+  }
+  jobs.push(successful('CI / Aggregate repository CI'));
+  const value={source,run:10,attempt:1,merged:digest(seals),ref:JSON.stringify({hash,id,count:plan.workers.length})};
+  const main=upload('pg-main-1','source.json',value);
+  return {archives,artifacts,jobs:jobs.map((j,i)=>({...j,id:i+1000,run_id:10})),proof:{...value,artifact:main.id,digest:main.digest}};
+}
+
+function releaseFixture(sourceSHA = source) {
+  const source = sourceSHA;
   const context = { repo: repository, eventName: 'workflow_run', workflow: 'Release prerelease', ref: 'refs/heads/main',
     runId: 100, runAttempt: 1, actor: 'Z-M-Huang', payload: { workflow_run: null } };
   const ci = { id: 10, run_attempt: 1, workflow_id: 30, path: '.github/workflows/ci-push.yml', event: 'push',
@@ -430,7 +470,8 @@ function releaseFixture() {
   const python = { source_sha: source, should_publish: 'true', decision_attempt: '1', artifact_id: '13', artifact_hash: `sha256:${'b'.repeat(64)}`, producer_attempt: '1' };
   const artifacts = [production, demo].map(value => ({ id: value.artifact_id, name: `rc-${value.variant}-${source}-1`, digest: value.artifact_hash, workflow_run: { id: 100 }, expired: false }));
   artifacts.push({ id: 13, name: 'python-release-1', digest: python.artifact_hash, workflow_run: { id: 100 }, expired: false });
-  const productionNames = ['Authorize and resolve production image', 'Rootless controller precheck', ...Array.from({ length: 7 }, (_, i) => `PostgreSQL precheck shard ${i}`),
+  const evidence=mainEvidence(source);
+  const productionNames = ['Authorize and resolve production image', 'Rootless controller precheck',
     'evidence_telemetry_portal / Run evidence_telemetry_portal', 'mcp_sdk_parity / Run mcp_sdk_parity', 'Aggregate production E2E results'];
   const jobs = ['Classify release changes', 'Rehearse migrations on staging data / Authorize rehearsal revision', 'Rehearse migrations on staging data / Rehearse migrations on staging data',
     'Verify demo startup and cleanup', 'Verify changed Python prerelease / Resolve Python release source', 'Verify changed Python prerelease / Verify Python release artifacts',
@@ -442,20 +483,21 @@ function releaseFixture() {
   const github = { rest: { actions: { getWorkflow: async () => ({ data: { id: 30 } }),
     getWorkflowRun: async args => ({ data: args.run_id === 10 ? ci : { ...run, run_attempt: 1 } }),
     getWorkflowRunAttempt: async args => ({ data: args.run_id === 10 ? ci : run }), listWorkflowRuns: 'runs', listJobsForWorkflowRunAttempt: 'jobs',
+    downloadArtifact:async args=>({data:evidence.archives.get(args.artifact_id)}),
     getArtifact: async args => ({ data: artifacts.find(value => value.id === args.artifact_id) }), listWorkflowRunArtifacts: 'artifacts' },
     codeScanning: { listRecentAnalyses: 'analyses' } },
     paginate: async (endpoint, args) => {
       if (endpoint === 'runs') return [codeql];
-      if (endpoint === 'artifacts') return artifacts;
+      if (endpoint === 'artifacts') return args.run_id===10?evidence.artifacts:artifacts;
       if (endpoint === 'analyses') return ['actions', 'go', 'javascript-typescript'].map((language, index) => ({ id: index + 1, created_at: '2026-12-12T00:01:00Z', commit_sha: source, ref: 'refs/heads/main', category: `/language:${language}`, analysis_key: '.github/workflows/codeql.yml:analyze', error: '' }));
-      if (args.run_id === 10) return [successful('CI / Aggregate repository CI')];
+      if (args.run_id === 10) return evidence.jobs;
       if (args.run_id === 20) return ['CodeQL analysis', 'Analyze (actions)', 'Analyze (go)', 'Analyze (javascript-typescript)'].map(successful);
       return jobs;
     } };
   const core = { info: value => logs.push(JSON.parse(value)), error: value => logs.push(JSON.parse(value)) };
-  const parameters = { github, context, core, source, postgresCount: 7, tag: production.tag, upstream: { ...ci }, production: JSON.stringify(production), demo: JSON.stringify(demo),
+  const parameters = { github, context, core, source, sourceProof:evidence.proof, postgresCount: 0, tag: production.tag, upstream: { ...ci }, production: JSON.stringify(production), demo: JSON.stringify(demo),
     verifiedProduction: JSON.stringify(production), verifiedDemo: JSON.stringify(demo), python, registry: { scenarios: [{ name: 'full' }, { name: 'mcp_sdk_parity' }] } };
-  return { github, parameters, jobs, logs, ci, codeql, artifacts, production, demo };
+  return { github, parameters, jobs, logs, evidence, ci, codeql, artifacts, production, demo };
 }
 
 test('publication fence rechecks upstream CI, producer identity, test attempts and all stamped Python cases', async () => {
@@ -523,7 +565,7 @@ test('manual seed quiescence uses the actual triggering source and a complete de
   await assert.rejects(invoke(), /proven publication/);
 });
 
-test('structured log evidence diagnoses a missing shard and reconstructs chunks without operational secrets', async () => {
+test('structured log evidence diagnoses a missing scenario and reconstructs chunks without operational secrets', async () => {
   const { workflowEvents, loggedGate } = await import('../../.github/scripts/workflow-events.cjs');
   const entries = [];
   const context = { repo: repository, runId: 100, runAttempt: 2, actor: 'Z-M-Huang' };
@@ -537,9 +579,9 @@ test('structured log evidence diagnoses a missing shard and reconstructs chunks 
   assert.equal(reconstructed.detail, '[REDACTED]');
   assert.equal(reconstructed.admitted_title, 'token password secret are valid title text');
   const fixture = releaseFixture();
-  fixture.jobs.splice(fixture.jobs.findIndex(value => value.name.endsWith('PostgreSQL precheck shard 3')), 1);
-  await assert.rejects(history.verifyPublicationFence(fixture.parameters), /precheck shard 3/);
-  const problem = fixture.logs.find(value => value.expected === 'PostgreSQL precheck shard 3');
+  fixture.jobs.splice(fixture.jobs.findIndex(value => value.name.endsWith('mcp_sdk_parity / Run mcp_sdk_parity')), 1);
+  await assert.rejects(history.verifyPublicationFence(fixture.parameters), /Run mcp_sdk_parity/);
+  const problem = fixture.logs.find(value => value.expected === 'mcp_sdk_parity / Run mcp_sdk_parity');
   assert.deepEqual(problem.observed, []);
   assert.equal(problem.outcome, 'failure');
   await assert.rejects(loggedGate({ context, core, env, name: 'fixture_error', operation: async () => { throw new Error(`blocked ${env.GITHUB_TOKEN}`); } }), /blocked/);
@@ -562,17 +604,18 @@ test('reserved full reruns fail visibly before rebuilding, even after main advan
   const baseline = commit('released'); git('tag', 'v2.9.5-rc.0');
   const candidate = commit('candidate'); git('tag', 'v2.9.5-rc.1');
   const advanced = commit('main advanced');
-  const { github, parameters, ci } = releaseFixture();
-  ci.head_sha = candidate;
+  const { github, parameters, ci } = releaseFixture(candidate);
   parameters.context.payload.workflow_run = { ...ci };
   const published = { ...run, id: 44, display_title: `Release prerelease: ${baseline}` };
   let main = advanced;
   github.rest.repos = { getBranch: async () => ({ data: { commit: { sha: main } } }), listReleases: 'releases' };
   github.rest.actions.getWorkflowRunAttempt = async args => ({ data: args.run_id === 10 ? ci : published });
+  const paginate = github.paginate;
   github.paginate = async (endpoint, args) => {
+    if (args.run_id === ci.id) return paginate(endpoint, args);
     if (endpoint === 'runs') return [published];
     if (endpoint === 'releases') return [{ id: 1, tag_name: 'v2.9.5-rc.0', prerelease: true, draft: false }];
-    return [successful(args.run_id === 10 ? 'CI / Aggregate repository CI' : 'Publish complete prerelease v2.9.5-rc.0')];
+    return [successful('Publish complete prerelease v2.9.5-rc.0')];
   };
   const workflow = await readWorkflow('release-rc.yml');
   const execute = githubScript(workflow.jobs['classify-release'], 'Verify combined main and resolve publication range');
@@ -641,19 +684,19 @@ test('Python matrix and artifact build select receipt-owned merged source before
 test("copied jobs cannot certify a rebuilt production candidate at either release fence",async()=>{
   const {parameters,github,jobs,production,artifacts}=releaseFixture();
   parameters.context.runAttempt=2;
-  const target=jobs.find(j=>j.name.endsWith("PostgreSQL precheck shard 0"));
+  const target=jobs.find(j=>j.name.endsWith("Rootless controller precheck"));
   Object.assign(target,{runner_id:7,completed_at:"2026-12-12T00:05:00Z"});
   const retry=jobs.filter(j=>j.name===production.producer_job || j.name.startsWith("Verify complete production candidate / "))
     .map(j=>({...j,id:j.id+100,run_attempt:2,created_at:"2026-12-12T00:06:00Z"}));
   const paginate=github.paginate;
   github.paginate=(endpoint,args)=>endpoint==="jobs"&&args.run_id===100&&args.attempt_number===2?retry:paginate(endpoint,args);
   const matrix=JSON.stringify({include:parameters.registry.scenarios});
-  await assert.rejects(history.verifyProductionJobs({...parameters,matrix,minimumAttempt:2}),/predates candidate.*shard 0/);
+  await assert.rejects(history.verifyProductionJobs({...parameters,matrix,minimumAttempt:2}),/predates candidate.*Rootless controller/);
   github.rest.actions.getWorkflowRun=async args=>({data:args.run_id===100?{...run,run_attempt:2}:parameters.upstream});
   production.run_attempt="2";
   artifacts[0].name=`rc-production-${source}-2`;
   parameters.production=parameters.verifiedProduction=JSON.stringify(production);
-  await assert.rejects(history.verifyPublicationFence(parameters),/predates candidate.*shard 0/);
+  await assert.rejects(history.verifyPublicationFence(parameters),/predates candidate.*Rootless controller/);
   retry.find(j=>j.name===target.name).runner_id=8;
   const obsolete = successful("Verify complete production candidate / PostgreSQL precheck shard 7");
   jobs.push({...obsolete,id:900});
@@ -663,6 +706,19 @@ test("copied jobs cannot certify a rebuilt production candidate at either releas
   await assert.rejects(history.verifyPublicationFence(parameters),/unexpected production precheck shard/);
   const workflow=await readWorkflow("release-rc.yml");
   const fence=Object.values(workflow.jobs).flatMap(j=>j.steps||[]).find(s=>s.id==="fence");
-  assert.equal(fence.env.PLAN_REF,"${{ needs.verify-production.outputs.plan_ref }}");
-  assert.match(fence.with.script,/postgres-matrix\.cjs.*\.verify\([\s\S]*ref: process.env.PLAN_REF[\s\S]*verifyPublicationFence\(\{[^}]*postgresCount/);
+  assert.equal(fence.env.PLAN_REF,undefined);
+  assert.match(fence.with.script,/verifyPublicationFence\(\{[^}]*sourceProof: plan.sourceProof/);
+});
+
+test("main CI evidence rejects an expired plan, foreign receipt and superseded upstream proof",async()=>{
+  const {parameters,evidence}=releaseFixture();
+  const plan=evidence.artifacts[0];
+  plan.expired=true;
+  await assert.rejects(history.verifyPublicationFence(parameters),/invalid plan.json/);
+  plan.expired=false;
+  evidence.artifacts[1].workflow_run.id=11;
+  await assert.rejects(history.verifyPublicationFence(parameters),/invalid receipt.json/);
+  evidence.artifacts[1].workflow_run.id=10;
+  parameters.sourceProof={...parameters.sourceProof,run:11};
+  await assert.rejects(history.verifyPublicationFence(parameters),/proof changed/);
 });

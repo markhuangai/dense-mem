@@ -855,3 +855,45 @@ func TestPlannedPrecheckRejectsUnreadableInventory(t *testing.T) {
 		}
 	}
 }
+
+func TestPlannedPrecheckAtomicProfile(t *testing.T) {
+	root := t.TempDir()
+	for name, src := range map[string]string{
+		"go.mod":                 "module example.com/proof\n\ngo 1.26\n",
+		"scripts/go-packages.sh": "echo example.com/proof/sample\n",
+		"sample/value.go":        "package sample\nfunc value()int{return 42}\n",
+		"sample/value_test.go": `package sample
+ import ("os";"testing")
+ func TestShared(t *testing.T){
+ f,err:=os.OpenFile("invoked",os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
+ if err!=nil{t.Fatal(err)}
+ f.Close()
+ t.Run("required",func(t *testing.T){if value()!=42{t.Fatal("wrong value")}})
+ }
+ `,
+	} {
+		file := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []databaseCase{{ID: "sample/TestShared", Phase: "precheck", Package: "./sample", Run: "^TestShared$", RequiredSubtests: []string{"required"}}}
+	raw := `{"sample/TestShared":{"Group":"session","Timeout":"1m"}}`
+	if _, err := plannedBatches(root, cases, raw, "foreign"); err == nil {
+		t.Fatal("wrong package accepted")
+	}
+	batches, err := plannedBatches(root, cases, raw, "example.com/proof/sample")
+	if err != nil || len(batches) != 1 {
+		t.Fatalf("batches: %v %v", batches, err)
+	}
+	if err = runBatch(root, batches[0], time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "postgres-profiles", "session-0.raw"))
+	if err != nil || !strings.HasPrefix(string(data), "mode: atomic\n") || !strings.Contains(string(data), "value.go:") || !strings.HasSuffix(string(data), " 1\n") {
+		t.Fatalf("profile: %s %v", data, err)
+	}
+}

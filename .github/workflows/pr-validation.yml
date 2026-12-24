@@ -87,6 +87,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/ci-shared.yml
     with:
+      full-postgres: ${{ inputs.head_repository == github.repository }}
       source-repository: ${{ inputs.head_repository }}
       source-revision: ${{ inputs.head_sha }}
       migration-base-ref: ${{ needs.admit.outputs.main_sha }}
@@ -443,6 +444,7 @@ jobs:
       statuses: read
     uses: ./.github/workflows/production-image-e2e.yml
     with:
+      run_prechecks: ${{ inputs.should_run_ci != 'true' }}
       image: ${{ needs.publish.outputs.image }}
       source_repository: ${{ inputs.head_repository }}
       source_revision: ${{ inputs.head_sha }}
@@ -453,7 +455,7 @@ jobs:
 
   result:
     name: Summarize approved validation
-    needs: [admit, publish, report, production-e2e]
+    needs: [admit, publish, report, production-e2e, ci]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -467,10 +469,15 @@ jobs:
           PUBLICATION: ${{ needs.publish.result }}
           REPORT: ${{ needs.report.result }}
           E2E: ${{ needs.production-e2e.result }}
+          RUN_CI: ${{ inputs.should_run_ci }}
+          CI: ${{ needs.ci.result }}
+          SOURCE_PROOF: ${{ needs.ci.outputs.source_proof }}
         run: |
           set -euo pipefail
           published=false
           passed=false
           [[ "$ADMISSION" != success || "$PUBLICATION" != success || "$REPORT" != success ]] || published=true
-          [[ "$ADMISSION" != success || "$E2E" != success ]] || passed=true
+          if [[ "$ADMISSION" == success && "$E2E" == success && "$published" == true ]]; then
+            if [[ "$RUN_CI" == false || ( "$RUN_CI" == true && "$CI" == success && -n "$SOURCE_PROOF" ) ]]; then passed=true; fi
+          fi
           printf 'image_published=%s\ne2e_passed=%s\n' "$published" "$passed" >> "$GITHUB_OUTPUT"
