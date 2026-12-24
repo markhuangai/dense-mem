@@ -1,8 +1,14 @@
+-- Lock/rewrite impact: ALTER TABLE takes exclusive locks with a 5s lock timeout.
+-- Nullable columns and constant defaults avoid rewriting existing rows.
+-- RLS impact: forced RLS scopes reads by team, active generation and allowed
+-- shared space. Only system and migration transactions can write work rows.
+-- Backfill: install write fences and a checkpoint here. The next migration
+-- validates the batch constraint and populates historical holds in pages.
+-- Backward compatibility: drain workers and keep writers offline throughout.
+-- Rollback: restore the verified backup before reopening writes. Repair forward
+-- after writes resume.
 -- +goose Up
 -- +goose StatementBegin
--- Offline upgrade. Metadata-only nullable columns, no outcome rewrite. Validate
--- the replacement batch constraint separately. Restore backup before reopening
--- writes, repair forward afterwards. Host work is never part of team transfer.
 SET LOCAL lock_timeout='5s';
 ALTER TABLE topic_assignment_outcomes ADD COLUMN source_fingerprint text;
 -- Snapshot only the sources supporting linked definitions. Membership

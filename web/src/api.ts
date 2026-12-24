@@ -976,16 +976,6 @@ export class ControlApi {
     return this.requestEnvelope<RecallFeedbackEvent>(`/recall-feedback-events/${encodeURIComponent(recallId)}`);
   }
 
-
-
-
-
-
-
-
-
-
-
   private async requestEnvelope<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const payload = await this.request<{ data: T }>(path, options);
     return payload.data;
