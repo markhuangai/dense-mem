@@ -77,12 +77,16 @@ func newHistoricalOntologyFixture(t *testing.T) *ontologyFixture {
 
 func newOntologyFixtureWithMode(t *testing.T, historical, maintenance bool) *ontologyFixture {
 	t.Helper()
+	return newOntologyFixtureThrough(t, historical, maintenance, 0)
+}
+func newOntologyFixtureThrough(t *testing.T, historical, maintenance bool, version int64) *ontologyFixture {
+	t.Helper()
 	if os.Getenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS") != "1" {
 		t.Skip("set DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 for disposable ontology PostgreSQL cases")
 	}
 	var admin, app *gorm.DB
 	var schema map[string]string
-	if !historical && maintenance {
+	if !historical && maintenance && version == 0 {
 		clone, err := topicCluster.New(t.Context(), migrateTopics)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, clone.Close()) })
@@ -99,6 +103,8 @@ func newOntologyFixtureWithMode(t *testing.T, historical, maintenance bool) *ont
 		require.NoError(t, err)
 		if historical {
 			require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
+		} else if version > 0 {
+			require.NoError(t, migrator.RunUpTo(t.Context(), version))
 		} else {
 			require.NoError(t, migrator.RunUp(context.Background()))
 		}

@@ -146,7 +146,11 @@ type headingFixture struct {
 }
 
 func newHeadingFixture(t *testing.T) *headingFixture {
-	admin, app, rls, cleanup := setupRememberProcessorIntegrationDB(t)
+	return newHeadingFixtureAtMigration(t, 0)
+}
+func newHeadingFixtureAtMigration(t *testing.T, version int64) *headingFixture {
+	t.Helper()
+	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, version)
 	t.Cleanup(cleanup)
 	model, width := ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
 	team, id := uuid.New(), uuid.New()
@@ -231,7 +235,8 @@ func TestHeadingAtomicRemember(t *testing.T) {
 		require.Zero(t, f.provider.calls)
 	})
 	t.Run("populated_upgrade", func(t *testing.T) {
-		f := newHeadingFixture(t)
+		// Start at the reversible heading migration, before the forward-only Topic upgrade.
+		f := newHeadingFixtureAtMigration(t, 20261221141226)
 		req := headingRequest("Atlas", domain.MemorySpacePrivate)
 		_, err := f.service.Remember(f.ctx, req)
 		require.NoError(t, err)

@@ -70,7 +70,7 @@ function requireForkRun(run, approved, { terminal = true } = {}) {
 
 // Only the immutable pre-migration harness can attest the former seven results.
 // The approval and referenced workflow must independently pin this revision.
-const legacyHarness = "6db5bcb87a8609431f0208e396df6a49bfdbea66";
+const legacyHarness = "ce3dca8b7a7133fcea2a71ae857427be97c9dae9";
 let pinnedForkPlan;
 function forkPlan() {
   return pinnedForkPlan ??= require("../../scripts/postgres-shards.cjs").manualPlan(path.resolve(__dirname, "../.."), "fork", ["all"]);

@@ -83,6 +83,9 @@ try {
   await until(async () => Number(query(`SELECT count(*) FROM topic_maintenance_batches WHERE status='running' AND lease_until>clock_timestamp()`)) === 0, 90000, "pause failed to drain admitted batches");
   assert.deepEqual(canonical(), canonicalBefore, "parallel ontology must preserve canonical Knowledge");
   const stopped = await providerHealth();
+  const pendingWork = await control("/topic-maintenance/work?state=pending&limit=1");
+  assert(pendingWork.items.length <= 1);
+  for (const item of pendingWork.items) assert.equal(item.blocker, "maintenance_paused");
   await delay(1000);
   assert.equal((await providerHealth()).assessment_calls, stopped.assessment_calls, "pause admitted another provider request");
   await control("/config/topic-maintenance", { items: [{ key: "TOPIC_MAINTENANCE_ENABLED", value: "false" }] }, "PATCH");

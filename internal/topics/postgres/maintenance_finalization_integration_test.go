@@ -3,9 +3,13 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/markhuangai/dense-mem/internal/observability"
+	organization "github.com/markhuangai/dense-mem/internal/topics"
+	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/topics/assignment"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -24,9 +29,6 @@ func TestOntologyMaintenanceFinalizationCancellationAndDiscovery(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			x := newFinalizationFixture(t)
 			f, ctx := x.f, context.Background()
-			discovery, err := f.store.ClaimMaintenanceTurn(ctx, x.window.ID, time.Now().UTC(), time.Minute)
-			require.NoError(t, err)
-			require.NotNil(t, discovery)
 			require.NoError(t, f.rls.WithTeamTx(ctx, f.app, f.team, func(tx *gorm.DB) error {
 				for _, source := range x.claim.Sources {
 					if err := tx.Exec(`SELECT dense_mem_enqueue_topic_marker(?::uuid,?::uuid,?,'evidence_fragments',?,'evidence',?)`,
@@ -36,6 +38,9 @@ func TestOntologyMaintenanceFinalizationCancellationAndDiscovery(t *testing.T) {
 				}
 				return nil
 			}))
+			discovery, err := f.store.ClaimMaintenanceTurn(ctx, x.window.ID, time.Now().UTC(), time.Minute)
+			require.NoError(t, err)
+			require.NotNil(t, discovery)
 			x.stageOutcome(t, mode)
 			before, history := f.canonicalSnapshot(t), x.history(t)
 			calls, receipts := x.calls.Load(), receiptCount(t, f)
@@ -114,7 +119,7 @@ func TestOntologyMaintenanceFinalizationCancellationAndDiscovery(t *testing.T) {
 			require.Equal(t, receipts, receiptCount(t, f))
 			statusAfter, err := f.store.MaintenanceStatus(ctx, time.Now())
 			require.NoError(t, err)
-			require.Equal(t, statusBefore.Window, statusAfter.Window)
+			requireUnchangedMaintenanceUsage(t, statusBefore.Window, statusAfter.Window)
 			if x.result.FailureCode != "" {
 				require.Equal(t, statusBefore.LastSuccessfulProgress, statusAfter.LastSuccessfulProgress)
 			}
@@ -163,7 +168,7 @@ func TestOntologyMaintenanceFinalizationReceiptsAndAccounting(t *testing.T) {
 			require.Equal(t, history, x.history(t))
 			statusAfter, err := x.f.store.MaintenanceStatus(ctx, time.Now())
 			require.NoError(t, err)
-			require.Equal(t, statusBefore.Window, statusAfter.Window)
+			requireUnchangedMaintenanceUsage(t, statusBefore.Window, statusAfter.Window)
 			if mode == "zero_attempts" {
 				require.Zero(t, calls)
 			} else if mode == "unknown_usage" || mode == "failed_unknown_usage" {
@@ -191,6 +196,133 @@ func TestOntologyMaintenanceFinalizationReceiptsAndAccounting(t *testing.T) {
 }
 
 func TestOntologyMaintenanceFinalizationRacesAndFences(t *testing.T) {
+	t.Run("expiry after paid equivalence seed publication", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		ctx := topic.WithEquivalenceStage(t.Context())
+		a := maintenanceEvidence(t, f, "First published observation.")
+		b := maintenanceEvidence(t, f, "Independent stalled observation.")
+		seedOrganizationVectors(t, f, []topic.SourceHandle{a, b})
+		settings := maintenanceSettings(t, f)
+		window := maintenanceWindow(t, f, settings)
+		assignments, _ := maintenanceServiceFixture(t, f, settings, nil)
+		drainMaintenance(t, assignments)
+		turn, err := f.store.ClaimMaintenanceTurn(ctx, window.ID, time.Now(), time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, turn)
+		claim, err := f.store.ClaimMaintenanceEquivalence(ctx, *turn, window.ID, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, claim)
+		require.ElementsMatch(t, []topic.SourceHandle{a, b}, claim.Sources)
+		claim.Participants = []string{a.ID}
+		id := uuid.NewString()
+		require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, id, 1, 100, 100, time.Now()))
+		transport, calls := organizationFixtureTransport(t, func(a, b assessment.Item) bool { return false }, nil, "fixture-model")
+		service := organization.NewService(f.store, assessment.NewProvider(transport, "fixture-model", maintenanceFixtureLimits(), int(window.Policy.ContextWindowTokens)).ForEquivalence())
+		input := topic.OrganizationInput{OperationKey: "equivalence:" + claim.ID + ":" + a.ID, Sources: []topic.SourceHandle{a, b}, EquivalenceOnly: true}
+		result, err := service.Organize(topic.WithMaintenanceClaim(ctx, *claim), f.team, input)
+		require.NoError(t, err)
+		require.True(t, result.Current)
+		require.EqualValues(t, 1, calls.Load())
+		require.NoError(t, f.store.ReconcileMaintenanceAttempt(ctx, *claim, id, topic.AssessmentAttempt{Number: 1, ReportedInputTokens: 11, ReportedOutputTokens: 3, ReportedTotalTokens: 14}))
+		claim.Participants = []string{b.ID}
+		require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, uuid.NewString(), 1, 100, 100, time.Now()))
+		var trace bytes.Buffer
+		root := observability.NewConsoleWithProtector(observability.LevelTrace, observability.NewCredentialProtector("test-protected-key"), &trace)
+		sink := &dispositionLogSink{}
+		require.NoError(t, root.AttachSink(sink))
+		require.NoError(t, f.store.expireOverdueMaintenanceBatches(topic.WithRecoveryLogger(ctx, root.Slog()), claim.LeaseUntil.Add(claim.AttemptLease+time.Minute)))
+		var records []map[string]any
+		sink.mu.Lock()
+		for _, r := range sink.records {
+			records = append(records, r.Attrs)
+		}
+		sink.mu.Unlock()
+		var console []map[string]any
+		for _, line := range bytes.Split(bytes.TrimSpace(trace.Bytes()), []byte("\n")) {
+			var event map[string]any
+			require.NoError(t, json.Unmarshal(line, &event))
+			console = append(console, event)
+		}
+		for _, events := range [][]map[string]any{records, console} {
+			require.Len(t, events, 2)
+			for _, event := range events {
+				require.Equal(t, claim.ID, event["batch_id"])
+				if event["item_id"] == a.ID {
+					require.Equal(t, "completed", event["resulting_state"])
+					require.Equal(t, "retain_publication", event["next_action"])
+					require.Equal(t, true, event["usage_available"])
+				} else {
+					require.Equal(t, b.ID, event["item_id"])
+					require.Equal(t, "failed", event["resulting_state"])
+					require.Equal(t, "uncertain", event["dispatch"])
+					require.Equal(t, false, event["usage_available"])
+				}
+			}
+		}
+	})
+
+	t.Run("expiry after one assignment publication", func(t *testing.T) {
+		f := newOrganizationFixture(t)
+		ctx := t.Context()
+		a := f.organizationEvidence(t, 0, "Current storage observation.", nil)
+		b := f.organizationEvidence(t, 1, "Second storage observation.", nil)
+		def := testTopic("storage")
+		revalidationPublish(t, f, topic.Change{Record: def})
+		settings := maintenanceSettings(t, f)
+		window := maintenanceWindow(t, f, settings)
+		_, claim := maintenanceClaim(t, f, window)
+		require.ElementsMatch(t, []topic.SourceHandle{a, b}, claim.Sources)
+		claim.Participants = []string{a.ID, b.ID}
+		assessment := uuid.NewString()
+		require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, assessment, 1, 100, 100, time.Now()))
+		attempt := topic.AssessmentAttempt{Number: 1, ReportedInputTokens: 31, ReportedOutputTokens: 11, ReportedTotalTokens: 42}
+		require.NoError(t, f.store.ReconcileMaintenanceAttempt(ctx, *claim, assessment, attempt))
+		_, err := f.store.CommitMaintenanceItemAssignment(ctx, *claim, assignment.Publication{EvidenceID: a.ID, ExpectedFingerprint: f.source(t, a).Fingerprint, Outcome: assignment.Outcome{Text: "Current storage observation.", Method: "decision", InputHash: testHash("current storage"), Matches: []assignment.Match{{ID: def.ID, Version: 1}}}})
+		require.NoError(t, err)
+		for range 2 {
+			require.NoError(t, f.store.expireOverdueMaintenanceBatches(ctx, claim.LeaseUntil.Add(time.Second)))
+			require.NoError(t, f.store.ReconcileMaintenanceAttempt(ctx, *claim, assessment, attempt))
+		}
+		require.Equal(t, "organized", revalidationQueue(t, f, a).Status)
+		failed, err := f.store.ListTopicWork(ctx, "assignment", claim.RunID, "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, failed.Items, 1)
+		require.Equal(t, b.ID, failed.Items[0].ID)
+		require.Equal(t, "uncertain", failed.Items[0].Dispatch)
+		require.Equal(t, "lease_lost", failed.Items[0].Reason)
+		service, calls := maintenanceServiceFixture(t, f, settings, nil)
+		drainMaintenance(t, service)
+		require.Zero(t, calls())
+		status, err := service.Status(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, status.Usage.Attempts)
+		require.EqualValues(t, 42, status.Usage.ReportedTotalTokens)
+		// Recovery knows which participants were admitted. Only a genuinely
+		// historical batch with missing metrics makes the aggregate unknown.
+		var logical, skipped, held, failures int
+		require.NoError(t, f.admin.Raw("SELECT logical_count,skipped_count,held_count,failed_count FROM topic_maintenance_batches WHERE batch_id=?::uuid", claim.ID).Row().Scan(&logical, &skipped, &held, &failures))
+		require.Equal(t, []int{2, 0, 0, 1}, []int{logical, skipped, held, failures})
+		require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_batches SET logical_count=NULL,skipped_count=NULL,held_count=NULL,failed_count=NULL WHERE batch_id=?::uuid", claim.ID).Error)
+		f.organizationEvidence(t, 0, "Third storage observation.", nil)
+		drainMaintenance(t, service)
+		require.Positive(t, calls())
+		status, err = service.Status(ctx)
+		require.NoError(t, err)
+		require.NotEmpty(t, status.Window.Stages)
+		var found bool
+		for _, stage := range status.Window.Stages {
+			if stage.Stage == "assignment" {
+				found = true
+				require.Nil(t, stage.Logical)
+				require.Nil(t, stage.Skipped)
+				require.Nil(t, stage.Held)
+				require.Nil(t, stage.Failed)
+				require.Greater(t, stage.Calls, int64(1))
+			}
+		}
+		require.True(t, found)
+	})
+
 	for _, testCase := range []struct {
 		name      string
 		recovery  bool
@@ -455,8 +587,18 @@ func TestOntologyMaintenanceFinalizationAdmissionAndIsolation(t *testing.T) {
 				require.Equal(t, "lost", x.batchStatus(t))
 				require.Zero(t, maintenanceRunByID(t, x.f, x.claim.RunID).CompletedBatches)
 				healthy.assertCompletedOutcome(t)
+				afterRecovery := x.queuedSources(t)
+				if receiptMode == "reported" {
+					require.Equal(t, queued, afterRecovery)
+				} else {
+					var held int
+					require.NoError(t, x.f.admin.Raw(`SELECT count(*) FROM topic_maintenance_sources
+ WHERE team_id=?::uuid AND eligible AND status='failed' AND reason='lease_lost'
+ AND assignment_batch_id=?::uuid AND last_run_id=?::uuid`, x.f.team, x.claim.ID, x.claim.RunID).Row().Scan(&held))
+					require.Equal(t, len(x.claim.Sources), held)
+				}
 				require.ErrorIs(t, x.f.store.CompleteMaintenanceBatch(ctx, *x.claim, x.result, x.result.FailureCode, time.Now()), topic.ErrLeaseLost)
-				require.Equal(t, queued, x.queuedSources(t))
+				require.Equal(t, afterRecovery, x.queuedSources(t))
 				require.Equal(t, history, x.history(t))
 				require.Equal(t, healthyHistory, healthy.history(t))
 				require.Equal(t, calls, x.calls.Load())
@@ -517,7 +659,7 @@ func TestOntologyMaintenanceFinalizationAdmissionAndIsolation(t *testing.T) {
 			statusAfter, err := f.store.MaintenanceStatus(ctx, time.Now())
 			require.NoError(t, err)
 			require.Equal(t, 1, statusAfter.ActiveWork, "new useful work replaces the terminal-held slot")
-			require.Equal(t, statusBefore.Window, statusAfter.Window)
+			requireUnchangedMaintenanceUsage(t, statusBefore.Window, statusAfter.Window)
 			require.Equal(t, statusBefore.LastSuccessfulProgress, statusAfter.LastSuccessfulProgress)
 			require.Equal(t, history, x.history(t))
 			require.Equal(t, calls, x.calls.Load())
@@ -636,4 +778,31 @@ func TestOntologyMaintenanceFinalizationRejectsMismatchedReceipt(t *testing.T) {
 			require.ErrorIs(t, validateMaintenanceReceipt(*x.claim, decoded), topic.ErrInvalid)
 		})
 	}
+}
+
+// Finalization fills previously unknown disposition counts without changing
+// window policy, call counts or previously reconciled usage.
+func requireUnchangedMaintenanceUsage(t *testing.T, before, after *topic.MaintenanceWindow) {
+	t.Helper()
+	require.NotNil(t, before)
+	require.NotNil(t, after)
+	expected := *before
+	expected.Stages = append([]topic.StageUsage(nil), before.Stages...)
+	require.Len(t, after.Stages, len(before.Stages))
+	for i, stage := range after.Stages {
+		old := &expected.Stages[i]
+		if old.Logical == nil {
+			old.Logical = stage.Logical
+		}
+		if old.Held == nil {
+			old.Held = stage.Held
+		}
+		if old.Skipped == nil {
+			old.Skipped = stage.Skipped
+		}
+		if old.Failed == nil {
+			old.Failed = stage.Failed
+		}
+	}
+	require.Equal(t, expected, *after)
 }

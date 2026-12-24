@@ -51,11 +51,22 @@ async function prepare() {
       records.push({ evidence_id: evidenceID, owner: index % 2 ? "a" : "b", input, trace, sentinel });
     }
     const sharedInput = { target_space: "team_shared", idempotency_key: `transfer-shared-${randomUUID()}`, evidence: [{ content: `Shared transfer history ${randomUUID()}.`, source_type: "manual" }] };
-    const shared = await tool(aURL, ownerA.api_key, "remember", sharedInput);
+    const policy = await control(aControl, aToken, "/config/topic-maintenance");
+    await control(aControl, aToken, "/topic-maintenance/pause", { operation_key: randomUUID() });
+    let shared;
+    try {
+      await enableTopics(aControl, aToken);
+      shared = await tool(aURL, ownerA.api_key, "remember", sharedInput);
+    } finally {
+      await control(aControl, aToken, "/config/topic-maintenance", { items: policy.items.map(({ key, value }) => ({ key, value })) }, "PATCH");
+      await control(aControl, aToken, "/topic-maintenance/resume", { operation_key: randomUUID() });
+    }
+    const assignment = assignmentState("postgres", team.id, shared.evidence[0].evidence_id);
+    assert(assignment.fingerprint && assignment.count === 1, "foreground assignment must be present before transfer");
     const sessionInput = { idempotency_key: randomUUID(), framework: "generic", app_name: "transfer-e2e", user_id: `transfer-${mode}`, session_id: randomUUID(), events: [{ event_id: "original", text: "Ari uses Go. café 🧭", occurred_at: "2026-10-10T12:00:00Z" }] };
     const session = await tool(aURL, ownerA.api_key, "ingest_session", sessionInput);
     assert.equal(session.processing_state, "completed");
-    const data = { team, existing, ownerA, ownerB, unrelated, existingKey, retired, expired, records, sharedInput, shared, sessionInput, session, destinationName: `${name} imported` };
+    const data = { team, existing, ownerA, ownerB, unrelated, existingKey, retired, expired, records, sharedInput, shared, assignment, sessionInput, session, destinationName: `${name} imported` };
     if (mode === "chromium") {
       data.sso = await seedSSO(team.id, existing.id);
       data.erasure = await privateRecord(team, "Post-transfer erasure");
@@ -106,6 +117,11 @@ async function verify() {
   const fixture = JSON.parse(await readFile(privatePath, "utf8"));
   try {
     for (const [mode, data] of Object.entries(fixture.fixtures)) {
+      const imported = assignmentState("postgres-b", data.team.id, data.shared.evidence[0].evidence_id);
+      assert.equal(imported.count, data.assignment.count, "assignment history changed before destination maintenance");
+      assert.equal(imported.fingerprint, data.assignment.fingerprint, "import changed the foreground assignment fingerprint");
+      const localFailures = await control(bControl, bToken, "/topic-maintenance/work?state=failed");
+      assert(!localFailures.items.some(item => item.team_id === data.team.id && item.run_id), "imported history must not expose a source maintenance run");
       const bTeams = await control(bControl, bToken, "/teams?limit=100&offset=0");
       assert(bTeams.some((team) => team.id === data.team.id && team.name === data.destinationName), "imported team is missing or was merged by display name");
       assert(bTeams.some((team) => team.id === data.existing.id && team.name === data.existing.name), "existing destination team was altered");
@@ -157,6 +173,8 @@ async function verify() {
     }
     const settings = await control(bControl, bToken, "/config/general");
     assert(JSON.stringify(settings) === JSON.stringify(fixture.settings), "import changed B's host settings");
+    // The maintenance exercise below advances the host settings revision.
+    await verifyAssignmentReuse(Object.values(fixture.fixtures));
     const logs = [dockerLogs("server"), dockerLogs("server-b")];
     for (const log of [...logs, dockerLogs("postgres"), dockerLogs("postgres-b")]) {
       assert(!/deadlock detected|40P01|checkpoint_release_failed/i.test(log), "transfer encountered a deadlock or failed checkpoint release");
@@ -239,6 +257,63 @@ async function privateRecord(team, name) {
   const evidenceID = result.evidence?.[0]?.evidence_id;
   assert(evidenceID, "missing privacy fixture Evidence");
   return { team, api_key, content, evidenceID };
+}
+
+async function enableTopics(base, token) {
+  await control(base, token, "/config/topic-maintenance", { items: [
+    { key: "TOPIC_MAINTENANCE_ENABLED", value: "true" },
+    { key: "TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS", value: "300000" },
+  ] }, "PATCH");
+}
+
+function assignmentState(host, team, evidence) {
+  const result = spawnSync("docker", ["exec", "-i", container(host), "sh", "-ec",
+    'psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v team="$1" -v evidence="$2"',
+    "transfer-topic-fixture", team, evidence], {
+    encoding: "utf8", input: `BEGIN READ ONLY;
+      SET LOCAL app.tx_mode='system';
+      SET LOCAL app.storage_layout='feature-storage-v1';
+      SET LOCAL app.topic_layout='topic-storage-v1';
+      SELECT json_build_object('count', count(*), 'fingerprint', max(o.source_fingerprint),
+        'fingerprints', count(DISTINCT o.source_fingerprint), 'statuses', json_agg(o.status ORDER BY o.created_at),
+        'current', bool_or(s.fingerprint=o.source_fingerprint AND s.status IN ('organized','uncategorized')),
+        'calls', (SELECT count(*) FROM topic_maintenance_attempts a JOIN topic_maintenance_batches b USING(batch_id)
+          WHERE b.team_id=:'team'::uuid AND b.batch_kind='assignment' AND :'evidence'=ANY(a.participants)))
+      FROM topic_assignment_outcomes o LEFT JOIN topic_maintenance_sources s
+        ON (o.team_id,o.shared_space_id,o.space_generation,o.evidence_id::text)=(s.team_id,s.shared_space_id,s.space_generation,s.source_id)
+      WHERE o.team_id=:'team'::uuid AND o.evidence_id=:'evidence'::uuid;
+      COMMIT;`,
+  });
+  assert.equal(result.status, 0, "could not inspect mapped assignment state");
+  return JSON.parse(result.stdout.trim());
+}
+
+async function verifyAssignmentReuse(fixtures) {
+  const policy = await control(bControl, bToken, "/config/topic-maintenance");
+  try {
+    await enableTopics(bControl, bToken);
+    await control(bControl, bToken, "/topic-maintenance/runs", { operation_key: randomUUID(), max_batches: 20 });
+    for (const data of fixtures) {
+      let state;
+      for (let i = 0; i < 90; i++) {
+        state = assignmentState("postgres-b", data.team.id, data.shared.evidence[0].evidence_id);
+        if (state.current) break;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      assert.equal(state.current, true, "imported assignment did not settle against its mapped source");
+      assert.equal(state.count, data.assignment.count,
+        `destination rewrote accepted assignment history (statuses=${state.statuses}, fingerprints=${state.fingerprints}, calls=${state.calls})`);
+      assert.equal(state.fingerprint, data.assignment.fingerprint, "assignment source identity changed on transfer");
+      assert.equal(state.calls, 0, "destination reassessed a settled imported assignment");
+    }
+  } finally {
+    const values = ({ items }) => items.map(({ key, value }) => ({ key, value }));
+    await control(bControl, bToken, "/config/topic-maintenance", { items: values(policy) }, "PATCH");
+    const restored = await control(bControl, bToken, "/config/topic-maintenance");
+    // Saving materializes defaults for empty fields and advances the revision.
+    const effectivePolicy = ({ effective: { settings_version, ...settings } }) => settings;
+    assert.deepEqual(effectivePolicy(restored), effectivePolicy(policy), "destination maintenance settings were not restored");
+  }
 }
 
 function markVectorsMissing(team, ...ids) {

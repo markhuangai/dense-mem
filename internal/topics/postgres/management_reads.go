@@ -97,14 +97,17 @@ func (s *Store) TeamTopicStatus(ctx context.Context, teamID string) (topic.TeamT
 			return err
 		}
 		if err := tx.Raw(`SELECT count(*) FILTER(WHERE current.placement='placed'),count(*) FILTER(WHERE current.placement='standalone'),
-			count(*) FILTER(WHERE current.placement='declared' AND latest.status IS DISTINCT FROM 'failed' AND `+communityEligible+`),
+			count(*) FILTER(WHERE latest.status='pending' AND `+communityEligible+`),
 			count(*) FILTER(WHERE latest.status='failed' AND `+communityEligible+`)
 			FROM topics AS current `+latestCommunityOutcome+`
 			WHERE current.team_id=?::uuid AND current.shared_space_id=?::uuid AND current.space_generation=? AND NOT current.retired`,
 			fence.TeamID, fence.SpaceID, fence.Generation).Row().Scan(&result.Communities.Placed, &result.Communities.Standalone, &result.Communities.Pending, &result.Communities.Failed); err != nil {
 			return err
 		}
-		result.CoverageComplete = result.DiscoveryComplete && result.Counts.Pending == 0 && result.Counts.Ambiguous == 0 && result.Counts.Failed == 0 && result.Equivalence.Pending == 0 && result.Equivalence.Failed == 0 && result.Communities.Pending == 0 && result.Communities.Failed == 0
+		if err := readWorkCounts(tx, fence.TeamID, &result.Work); err != nil {
+			return err
+		}
+		result.CoverageComplete = result.Work.Complete() && result.DiscoveryComplete && result.Counts.Pending == 0 && result.Counts.Ambiguous == 0 && result.Counts.Failed == 0 && result.Equivalence.Pending == 0 && result.Equivalence.Failed == 0 && result.Communities.Pending == 0 && result.Communities.Failed == 0
 		return nil
 	})
 	return result, err

@@ -3,6 +3,7 @@ package structured
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -208,7 +209,10 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 	}
 	diagnostics.FailurePhase = "admission"
 	admissionStarted := time.Now()
-	admissionErr := modelprovider.NotifyAdmission(ctx)
+	var admissionErr error
+	if modelprovider.AdmissionCallbackFromContext(ctx) != nil {
+		admissionErr = modelprovider.NotifyRequestAdmission(ctx, modelprovider.RequestIdentity{Provider: openAIVerifierProvider, Model: model, RequestHash: fmt.Sprintf("%x", sha256.Sum256(bodyBytes)), Policy: request.SchemaName})
+	}
 	admissionMS := time.Since(admissionStarted).Milliseconds()
 	diagnostics.AdmissionMS = &admissionMS
 	if admissionErr != nil {
@@ -233,9 +237,10 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 			}
 		}
 		return modelprovider.StructuredResult{}, &ProviderError{
-			Provider:     openAIVerifierProvider,
-			Message:      "HTTP request failed",
-			FailureClass: ProviderFailureClassTransport,
+			Provider:       openAIVerifierProvider,
+			Message:        "HTTP request failed",
+			NetworkFailure: modelprovider.TransientNetworkFailure(err),
+			FailureClass:   ProviderFailureClassTransport,
 		}
 	}
 	statusCode = httpResp.StatusCode
@@ -246,21 +251,23 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 	diagnostics.HTTPMS = &httpMS
 	if readErr != nil {
 		recordOpenAIExchange(ctx, "assessor", model, bodyBytes, rawResponse, httpResp.Header.Get("Content-Type"), httpResp.StatusCode, "response_read_failed", started, readErr)
-		if openAIRequestTimedOutOrCanceled(ctx, readErr) {
-			latencyOutcome = "timeout"
-			return modelprovider.StructuredResult{}, &TimeoutError{Provider: openAIVerifierProvider, Message: "provider response timed out or was canceled"}
+		if httpResp.StatusCode == http.StatusOK || errors.Is(ctx.Err(), context.Canceled) {
+			if openAIRequestTimedOutOrCanceled(ctx, readErr) {
+				latencyOutcome = "timeout"
+				return modelprovider.StructuredResult{}, &TimeoutError{Provider: openAIVerifierProvider, Message: "provider response timed out or was canceled"}
+			}
+			return modelprovider.StructuredResult{}, &ProviderError{Provider: openAIVerifierProvider, Message: "failed to read provider response", FailureClass: ProviderFailureClassProtocol, NetworkFailure: modelprovider.TransientNetworkFailure(readErr), RetryAfter: time.Duration(modelprovider.RetryAfterSeconds(httpResp.Header.Get("Retry-After"), time.Now())) * time.Second}
 		}
-		return modelprovider.StructuredResult{}, &ProviderError{Provider: openAIVerifierProvider, Message: "failed to read provider response", FailureClass: ProviderFailureClassProtocol}
-	}
-	if len(rawResponse) > openAIVerifierMaxResponseBytes {
+	} else if len(rawResponse) > openAIVerifierMaxResponseBytes {
 		recordOpenAIExchange(ctx, "assessor", model, bodyBytes, rawResponse, httpResp.Header.Get("Content-Type"), httpResp.StatusCode, "response_too_large", started, nil)
 		class := ProviderFailureClassProtocol
 		if request.SchemaName == observability.AIOperationRecallAssessment {
 			class = "response_too_large"
 		}
 		return modelprovider.StructuredResult{}, &ProviderError{Provider: openAIVerifierProvider, Message: fmt.Sprintf("provider response exceeds %d byte transport limit", openAIVerifierMaxResponseBytes), FailureClass: class}
+	} else {
+		recordOpenAIExchange(ctx, "assessor", model, bodyBytes, rawResponse, httpResp.Header.Get("Content-Type"), httpResp.StatusCode, "captured", started, nil)
 	}
-	recordOpenAIExchange(ctx, "assessor", model, bodyBytes, rawResponse, httpResp.Header.Get("Content-Type"), httpResp.StatusCode, "captured", started, nil)
 
 	diagnostics.FailurePhase = "response_status"
 	if modelprovider.CreditBalanceExhausted(httpResp.StatusCode, rawResponse) {
@@ -281,6 +288,7 @@ func (v *OpenAI) Complete(ctx context.Context, request modelprovider.StructuredR
 			Provider:     openAIVerifierProvider,
 			Message:      fmt.Sprintf("provider returned HTTP %d", httpResp.StatusCode),
 			FailureClass: openAIHTTPFailureClass(httpResp.StatusCode),
+			RetryAfter:   time.Duration(modelprovider.RetryAfterSeconds(httpResp.Header.Get("Retry-After"), time.Now())) * time.Second,
 			StatusCode:   httpResp.StatusCode,
 		}
 	}

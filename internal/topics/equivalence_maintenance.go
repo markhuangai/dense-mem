@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,15 +13,16 @@ import (
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	contract "github.com/markhuangai/dense-mem/internal/topics/contract"
-	"golang.org/x/sync/errgroup"
 )
 
 type preparedEquivalence struct {
-	seed    contract.SourceHandle
-	context contract.OrganizationContext
-	receipt contract.OrganizationReceipt
-	request assessment.Request
-	binding requestBinding
+	participants []string
+	seed         contract.SourceHandle
+	context      contract.OrganizationContext
+	receipt      contract.OrganizationReceipt
+	request      assessment.Request
+	binding      requestBinding
+	response     assessment.Response
 }
 
 func (s *MaintenanceService) executeEquivalence(ctx context.Context, work maintenanceWork) (runErr error) {
@@ -95,8 +95,11 @@ func (s *MaintenanceService) executeEquivalence(ctx context.Context, work mainte
 		outcomes[contract.SourceKey(source)] = contract.OrganizationOutcome{Source: source, Status: "completed"}
 	}
 	setFailure := func(source contract.SourceHandle, cause error) {
-		status, reason := "failed", maintenanceDiagnosticError(cause)
-		if errors.Is(cause, contract.ErrSourceStale) || errors.Is(cause, contract.ErrLeaseLost) {
+		status, reason := "failed", workFailure(cause).Reason
+		captureDecisionLimit(&claim, cause)
+		if errors.Is(cause, contract.ErrLeaseLost) {
+			reason = "lease_lost"
+		} else if errors.Is(cause, contract.ErrSourceStale) {
 			status, reason = "pending", "stale_input"
 		}
 		outcomes[contract.SourceKey(source)] = contract.OrganizationOutcome{Source: source, Status: status, Reason: reason}
@@ -116,84 +119,121 @@ func (s *MaintenanceService) executeEquivalence(ctx context.Context, work mainte
 		}
 		ready = append(ready, neighborhood)
 	}
-	if s.deps.Decisions == nil || !settings.Effective.TopicAssignment {
-		assessor := *organizer
-		assessor.provider = organizer.provider.ForEquivalence()
-		assess := func(neighborhood contract.EquivalenceNeighborhood, suffix string) error {
-			input := contract.OrganizationInput{OperationKey: "equivalence:" + claim.ID + ":" + neighborhood.Seed.ID + suffix, Sources: neighborhood.Sources, EquivalenceOnly: true}
-			value, err := assessor.Organize(opCtx, claim.TeamID, input)
-			if err == nil && !value.Current {
-				return contract.ErrSourceStale
-			}
-			return err
+	useDecision := s.deps.Decisions != nil && settings.Effective.TopicAssignment
+	if useDecision {
+		recordDecisionModel(opCtx, settings)
+	}
+	if !useDecision {
+		if organizer.provider == nil {
+			return contract.ErrConfiguration
 		}
-		refresh := make([]bool, len(ready))
-		var mu sync.Mutex
-		var group errgroup.Group
-		group.SetLimit(4)
-		for index, neighborhood := range ready {
-			group.Go(func() error {
-				err := assess(neighborhood, "")
-				var rejection *contract.FreshnessError
-				if errors.As(err, &rejection) {
-					refresh[index] = true
-					return nil
-				}
-				if err != nil {
-					mu.Lock()
-					setFailure(neighborhood.Seed, err)
-					itemErrors = append(itemErrors, err)
-					mu.Unlock()
-				}
-				return nil
-			})
-		}
-		_ = group.Wait()
-		for index, neighborhood := range ready {
-			if !refresh[index] {
-				continue
-			}
-			if err := assess(neighborhood, ":refresh"); err != nil {
-				setFailure(neighborhood.Seed, err)
-				itemErrors = append(itemErrors, err)
-			}
-		}
-	} else {
-		prepared := make([]preparedEquivalence, 0, len(ready))
-		for _, neighborhood := range ready {
-			item, err := prepareDecisionEquivalence(opCtx, organizer, claim, neighborhood, settings)
-			if err != nil {
-				setFailure(neighborhood.Seed, err)
-				itemErrors = append(itemErrors, err)
-				continue
-			}
-			prepared = append(prepared, item)
-		}
-		responses, err := s.decideEquivalence(opCtx, claim, prepared, settings, accounting)
+		local := *organizer
+		local.provider = organizer.provider.ForOperation(opCtx).ForEquivalence()
+		organizer = &local
+	}
+	prepared := make([]preparedEquivalence, 0, len(ready))
+	for _, neighborhood := range ready {
+		item, err := prepareDecisionEquivalence(opCtx, organizer, claim, neighborhood, settings)
 		if err != nil {
-			for _, item := range prepared {
-				setFailure(item.seed, err)
-			}
+			setFailure(neighborhood.Seed, err)
 			itemErrors = append(itemErrors, err)
-		} else {
-			for i := range prepared {
-				item := &prepared[i]
-				publication, err := buildPublication(claim.TeamID, item.context, item.request, responses[i], item.binding, &item.receipt)
-				value, err := organizer.finish(opCtx, claim.TeamID, item.receipt, publication, err)
-				if err == nil && !value.Current {
-					err = contract.ErrSourceStale
-				}
-				if err != nil {
-					setFailure(item.seed, err)
-					itemErrors = append(itemErrors, err)
+			continue
+		}
+		if item.receipt.Result.Existing {
+			continue
+		}
+		prepared = append(prepared, item)
+	}
+	failures := s.screenEquivalence(opCtx, organizer, claim, prepared, settings, accounting, useDecision)
+	published := map[string]int64{}
+	for i := range prepared {
+		item := &prepared[i]
+		err := failures[i]
+		if err == nil && len(published) > 0 {
+			err = refreshPublishedGroups(opCtx, organizer, claim.TeamID, item, published)
+		}
+		if err == nil {
+			publication, buildErr := buildPublication(claim.TeamID, item.context, item.request, item.response, item.binding, &item.receipt)
+			var value contract.OrganizationResult
+			value, err = organizer.finish(opCtx, claim.TeamID, item.receipt, publication, buildErr)
+			if err == nil && value.Current {
+				for _, change := range publication.Changes {
+					published[change.Record.ID] = change.ExpectedVersion + 1
 				}
 			}
+			if err == nil && !value.Current {
+				err = contract.ErrSourceStale
+			}
+		}
+		if err != nil {
+			setFailure(item.seed, err)
+			itemErrors = append(itemErrors, err)
 		}
 	}
 	for _, source := range claim.Sources {
 		result.Outcomes = append(result.Outcomes, outcomes[contract.SourceKey(source)])
 	}
 	return errors.Join(itemErrors...)
+}
+
+// An earlier seed may have published a group in this neighborhood. Only
+// rebase on versions written by this batch. Paid answers stay bound to
+// identical Evidence, and CommitOrganization fences the refreshed snapshot.
+func refreshPublishedGroups(ctx context.Context, organizer *Service, team string, item *preparedEquivalence, published map[string]int64) error {
+	handles := make([]contract.SourceHandle, len(item.receipt.Sources))
+	for i, source := range item.receipt.Sources {
+		handles[i] = source.SourceHandle
+	}
+	current, err := organizer.repository.ReadEquivalence(ctx, team, handles)
+	if err != nil {
+		return err
+	}
+	hash, err := contract.OrganizationContextHash(current)
+	if err != nil || hash == item.receipt.ContextHash {
+		return err
+	}
+	if len(current.Sources) != len(handles) {
+		return contract.ErrSourceStale
+	}
+	for i, source := range current.Sources {
+		fp, err := contract.SourceFingerprint(source)
+		if err != nil {
+			return err
+		}
+		if !source.Eligible || source.SourceHandle != handles[i] || fp != item.receipt.Sources[i].Fingerprint {
+			return contract.ErrSourceStale
+		}
+	}
+	old := map[string]int64{}
+	for _, view := range item.context.Records {
+		old[view.ID] = view.Version
+	}
+	for _, view := range current.Records {
+		if old[view.ID] != view.Version && published[view.ID] != view.Version {
+			return contract.ErrSourceStale
+		}
+		delete(old, view.ID)
+	}
+	for id := range old {
+		if published[id] == 0 {
+			return contract.ErrSourceStale
+		}
+	}
+	fixed := map[string]string{}
+	for _, pair := range organizationPairs(item.request.Items, item.binding.sources, contract.SourceSnapshot{}, current.Records) {
+		fixed[pair.Ref] = pair.RequiredRelation
+	}
+	for i, pair := range item.request.Pairs {
+		if relation := fixed[pair.Ref]; relation != "" && relation != item.response.Equivalence[i].Relation {
+			return contract.ErrSourceStale
+		}
+	}
+	state := contract.SnapshotOrganizationContext(current)
+	item.context = current
+	item.receipt.ContextHash = hash
+	item.receipt.ContextState = &state
+	item.receipt.Dependencies, err = contract.OrganizationDependencies(current)
+	return err
 }
 
 func prepareDecisionEquivalence(ctx context.Context, organizer *Service, claim contract.MaintenanceClaim, neighborhood contract.EquivalenceNeighborhood, settings domain.DecisionRuntimeConfig) (preparedEquivalence, error) {
@@ -206,9 +246,21 @@ func prepareDecisionEquivalence(ctx context.Context, organizer *Service, claim c
 	if err != nil {
 		return item, err
 	}
-	identity, err := modelprovider.DecisionInputHash(struct{ Provider, Model, Revision string }{settings.Provider.Provider, settings.Provider.Model, settings.Revision})
+	model := settings.Provider.Model
+	if !settings.Effective.TopicAssignment {
+		model = organizer.provider.Identity()
+	}
+	identity, err := modelprovider.DecisionInputHash(struct{ Policy, Provider, Model, Revision, Seed string }{"seed-equivalence-v1", settings.Provider.Provider, model, settings.Revision, item.seed.ID})
 	if err != nil {
 		return item, err
+	}
+	cached, found, err := organizer.repository.FindOrganization(ctx, claim.TeamID, input, identity)
+	if err != nil {
+		return item, err
+	}
+	if found && cached.Current && cached.FailureCode == "" {
+		item.receipt.Result.Existing = true
+		return item, nil
 	}
 	receipt := contract.OrganizationReceipt{ID: uuid.NewString(), OperationKey: input.OperationKey, ProviderIdentity: identity, EquivalenceOnly: true}
 	receipt.InputHash, err = contract.OrganizationInputHash(input, identity)
@@ -240,7 +292,7 @@ func prepareDecisionEquivalence(ctx context.Context, organizer *Service, claim c
 		if err != nil {
 			return item, err
 		}
-		if source.SourceHandle == item.seed && fingerprint != claim.Fingerprints[contract.SourceKey(item.seed)] {
+		if source.SourceHandle == item.seed && claim.Fingerprints != nil && fingerprint != claim.Fingerprints[contract.SourceKey(item.seed)] {
 			return item, contract.ErrSourceStale
 		}
 		receipt.Sources = append(receipt.Sources, contract.SourceDependency{SourceHandle: source.SourceHandle, Fingerprint: fingerprint})
@@ -250,10 +302,16 @@ func prepareDecisionEquivalence(ctx context.Context, organizer *Service, claim c
 		}
 		ref := fmt.Sprintf("s%d", i)
 		item.request.Items = append(item.request.Items, assessment.Item{Ref: ref, Kind: source.Kind, Text: contract.SourceDisplayText(source), OwnerRef: owners[source.OwnerID], Context: contract.SourceDisplayContext(source)})
-		item.request.Pairs = organizationPairs(item.request.Items, item.binding.sources, source, item.context.Records)
+		if source.SourceHandle == item.seed {
+			item.request.SeedRef = ref
+		}
 		item.binding.sources[ref] = source
 		item.binding.outcomeIndices[ref] = i
 	}
+	if item.request.SeedRef == "" {
+		return item, contract.ErrSourceStale
+	}
+	item.request.Pairs = organizationPairs(item.request.Items, item.binding.sources, contract.SourceSnapshot{}, item.context.Records)
 	receipt.BatchHash, err = contract.OrganizationBatchHash(receipt.Sources, identity)
 	if err != nil {
 		return item, err
@@ -265,7 +323,7 @@ func prepareDecisionEquivalence(ctx context.Context, organizer *Service, claim c
 func (s *MaintenanceService) decideEquivalence(ctx context.Context, claim contract.MaintenanceClaim, items []preparedEquivalence, settings domain.DecisionRuntimeConfig, accounting assessment.AttemptAccounting) ([]assessment.Response, error) {
 	request := modelprovider.DecisionRequest{Workload: "evidence_equivalence", OperationID: claim.ID, SettingsVersion: settings.Revision}
 	for index, item := range items {
-		group := modelprovider.DecisionGroup{ID: fmt.Sprintf("evidence_%d", index), Reference: item.seed.ID, Input: item.request}
+		group := modelprovider.DecisionGroup{ID: fmt.Sprintf("evidence_%d", index), Reference: item.seed.ID, Participants: item.participants, Input: item.request}
 		for _, pair := range item.request.Pairs {
 			if pair.RequiredRelation == "" {
 				group.Questions = append(group.Questions, modelprovider.DecisionQuestion{Name: fmt.Sprintf("e%d_%s", index, pair.Ref), Type: modelprovider.DecisionPredicate,

@@ -9,6 +9,12 @@ locks the catalog, Topic names and rows, then Evidence in sorted order; an
 over-bound publication rolls back. Alias-only survivor revisions retain the
 accepted Assignment fingerprint and effective placement.
 
+Team transfer preserves publication revisions. A destination allocates each new
+revision above the current maximum for that team, shared space and generation,
+even when the local sequence lags behind imported history. Concurrent writers
+retry only collisions on that scoped revision. Replaying a saved operation
+returns its original publication and revision.
+
 The registered PostgreSQL cases include vector revision and scope fences,
 Community batch eligibility and stale-item isolation, consolidation
 membership, hierarchy, and publication-bound regressions, in-batch merge
@@ -17,6 +23,7 @@ failed-persistence case. Hosted validation after approval must pass the complete
 plan, `ontology_organization` and `ontology_management` on the exact revision.
 [Development](../../../scripts/README.md) is optional. Select `postgres_shards=topics`
 for earlier feedback. Migrations follow the [offline upgrade procedure](../../../adr/architecture.md#offline-upgrades).
+Interrupted backfills and concurrent index builds are resumable.
 
 Current-schema tests clone an empty migrated template and populate fresh data
 per sample. Historical schemas and fixed roles keep dedicated servers.
@@ -27,17 +34,30 @@ digests, setup and execution durations, deadline headroom and cleanup evidence.
 Reassemble Go JSON `Output` by package and test through each newline.
 Keep failed samples and record setup separately from SQL under measurement.
 
-Discovery checks 1, 8 and 20 sources, pages of at most three, periodic reads,
-exact requeues, unchanged canonical state and zero receipt checks.
+Neither measurement calls a live model. The coalescing fixture uses
+`coalescing-markers-v4` with prepared assignment outcomes. Incremental
+discovery uses direct assignments. Retain protocol and workload hashes
+and check the [scheduling limits](../../../.github/workflows/README.md#postgresql-scheduling).
 
-The `coalescing-markers-v4` protocol requires one `coalescing_protocol`, 20 successful `coalescing_measurement` records and
-two `coalescing_comparison` records. Each shape has five alternating sequential/combined pairs, a fresh
-database per sample, 100 sources, five real 20-source receipts and 20 markers. Setup drains source
-notifications and runs ANALYZE after receipts and definition setup; there is no warmup drain. Overlap requires
-2,000 sequential versus 100 combined freshness checks and a lower combined median. Disjoint requires 100 in
-each mode and reports the measured change, including regressions. Require unchanged queue, canonical state and
-receipts and zero added provider calls. Preserve failed or incomplete samples; they cannot satisfy the
-five-pair gate.
+Require three discovery `measurement` records for fixtures of 1, 8 and 20
+sources, with pages limited to three. Periodic discovery must visit each
+source without refreshing it. A targeted marker must advance each matching
+revision once. Both passes require zero receipt checks and unchanged assignment
+history and canonical state. Retain SQL counts and timings for each size.
+Check seven concurrency, three cancellation, one isolation and one
+lock-cancellation record from the corresponding registered cases.
+
+The coalescing protocol requires one `coalescing_protocol`, 20 successful
+`coalescing_measurement` records and two `coalescing_comparison` records.
+Each shape uses five alternating sequential and combined pairs, a fresh
+database per sample, 100 sources with direct assignments and 20 markers.
+Setup drains initial notifications and runs ANALYZE before measurement.
+Overlap requires 2,000 sequential versus 100 combined source refreshes
+and a lower combined median. Disjoint requires 100 in each mode. Report
+the measured change for both shapes, including regressions. Require zero
+receipt checks, unchanged queues, canonical state and assignment history,
+and zero added provider calls. Preserve failed or incomplete samples.
+Only successful samples count toward the five required pairs.
 
 Discovery duration includes commit. Preparation includes discovery, provider turns may overlap, and GORM
 timing excludes decoding/transaction boundaries; do not add these measurements as exclusive phases or infer
@@ -68,3 +88,22 @@ if the bounded scan returns fewer than the requested shortlist, the existing
 scoped exact-vector path completes it. The previous iterative setting is restored
 before another query uses the transaction. Unfiltered HNSW behavior is unchanged.
 The registered `TestRecallMetadata*` cases cover the affected retrieval paths.
+
+## Incremental maintenance
+
+The current source checkpoint and direct membership dependencies determine
+assignment freshness. A changed Evidence seed first compares against neighbors.
+Only proposed components need peer verification. Complete group validation
+and scoped publication fences still apply.
+
+The host keeps active vector, placement and consolidation work in
+`topic_maintenance_work`. Versioned receipts, vectors and placement outcomes
+remain authoritative. Check failed-run eligibility against the current scope.
+A waiting merge resumes from its validated proposal after dependency repair.
+Vector transports report input separately from structured model attempts.
+The offline upgrade preserves historical unknowns and makes no provider calls.
+Live placement conflicts track the rejected parent and its ancestry.
+Upgrade checks the queued parent version and the material revision at the
+failed batch or outcome. Transfer uses the material revision and outcome
+timestamps because the queue and batches stay local. Both can detect a
+material change to the installed parent even when the rejected parent is unknown.

@@ -3,6 +3,7 @@ package embedding
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -158,7 +159,7 @@ func (p *OpenAIEmbeddingProvider) embedBatch(ctx context.Context, texts []string
 	for start := 0; start < len(texts); start += p.maxBatchItems {
 		end := min(start+p.maxBatchItems, len(texts))
 		requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "embedding_batch", Batch: start/p.maxBatchItems + 1, Batches: (len(texts) + p.maxBatchItems - 1) / p.maxBatchItems})
-		chunk, _, chunkErr := embed(ctx, texts[start:end])
+		chunk, _, chunkErr := embed(modelprovider.WithEmbeddingRange(ctx, start, end), texts[start:end])
 		if chunkErr != nil {
 			return nil, "", chunkErr
 		}
@@ -210,8 +211,11 @@ func (p *OpenAIEmbeddingProvider) embedChunk(ctx context.Context, texts []string
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	if err := modelprovider.NotifyAdmission(ctx); err != nil {
-		return nil, "", err
+	if modelprovider.AdmissionCallbackFromContext(ctx) != nil {
+		identity := modelprovider.RequestIdentity{Provider: "openai", Model: p.model, Policy: "embeddings", RequestHash: fmt.Sprintf("%x", sha256.Sum256(bodyBytes))}
+		if err := modelprovider.NotifyRequestAdmission(ctx, identity); err != nil {
+			return nil, "", err
+		}
 	}
 	attemptStart := time.Now()
 	resp, err := p.httpClient.Do(req)
@@ -235,6 +239,11 @@ func (p *OpenAIEmbeddingProvider) embedChunk(ctx context.Context, texts []string
 	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, openAIEmbeddingMaxResponseBytes+1))
 	if err != nil {
 		recordEmbeddingExchange(ctx, p.model, bodyBytes, rawBody, resp.Header.Get("Content-Type"), resp.StatusCode, "response_read_failed", nil, err)
+		if resp.StatusCode != http.StatusOK {
+			var partial openAIEmbeddingResponse
+			_ = json.Unmarshal(rawBody, &partial)
+			return nil, "", &embeddingcontract.ProviderHTTPError{Status: resp.StatusCode, Message: nonJSONProviderErrorMessage, Code: providerErrorCode(partial.Error), Type: providerErrorType(partial.Error), RetryAfter: retryAfterDuration(resp.Header.Get("Retry-After"))}
+		}
 		return nil, "", &embeddingcontract.ProviderError{
 			Provider:     "openai",
 			Message:      "failed to read response",

@@ -102,7 +102,13 @@ func (e *Executor) Execute(ctx context.Context, plan Plan) (Result, error) {
 	vectors, model, err := e.provider.EmbedBatch(providerCtx, texts)
 	if err != nil {
 		if providerCtx.Err() != nil {
-			return Result{}, providerContextError(ctx, providerCtx, providerCtx.Err())
+			contextErr := providerContextError(ctx, providerCtx, providerCtx.Err())
+			// Headers can establish a rejection or backoff before the body
+			// times out. Keep that evidence unless the caller canceled.
+			if contextErr == ErrProviderTimeout && providerHTTPFailure(err) {
+				return Result{}, &ExecutionError{Reason: ReasonProviderCall, Kind: contextErr, Cause: err}
+			}
+			return Result{}, contextErr
 		}
 		var executionError *ExecutionError
 		if errors.As(err, &executionError) {

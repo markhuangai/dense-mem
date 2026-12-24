@@ -51,6 +51,11 @@ func (s *Store) ClaimTopicConsolidation(ctx context.Context, turn topic.Maintena
 		if err := checkMaintenanceTurn(tx, turn); err != nil {
 			return err
 		}
+		var err error
+		pairs, err = pendingPair(tx, turn)
+		if err != nil || len(pairs) > 0 || turn.RetryRunID != "" {
+			return err
+		}
 		type seed struct {
 			id, vector string
 			version    int64
@@ -125,7 +130,10 @@ func (s *Store) ClaimTopicConsolidation(ctx context.Context, turn topic.Maintena
 					(right_topic.team_id,right_topic.shared_space_id,right_topic.space_generation,right_topic.topic_id,right_topic.definition_version,left_vector.embedding_contract_id)
 					WHERE left_topic.team_id=?::uuid AND left_topic.shared_space_id=?::uuid AND left_topic.space_generation=?
 					AND left_topic.topic_id=?::uuid AND right_topic.topic_id=?::uuid AND NOT left_topic.retired AND NOT right_topic.retired
-					AND left_vector.embedding_contract_id=?::uuid AND NOT EXISTS(SELECT 1 FROM topic_consolidation_assessments AS done
+					AND left_vector.embedding_contract_id=?::uuid AND NOT EXISTS(SELECT 1 FROM topic_maintenance_work w WHERE
+ (w.team_id,w.shared_space_id,w.space_generation,w.topic_id,w.topic_version,w.peer_id,w.peer_version,w.contract_id)=
+ (left_topic.team_id,left_topic.shared_space_id,left_topic.space_generation,left_topic.topic_id,left_topic.definition_version,right_topic.topic_id,right_topic.definition_version,left_vector.embedding_contract_id)
+ AND w.stage='consolidation') AND NOT EXISTS(SELECT 1 FROM topic_consolidation_assessments AS done
 					WHERE (done.team_id,done.shared_space_id,done.space_generation,done.left_topic_id,done.left_version,done.right_topic_id,done.right_version,done.embedding_contract_id)=
 					(left_topic.team_id,left_topic.shared_space_id,left_topic.space_generation,left_topic.topic_id,left_topic.definition_version,right_topic.topic_id,right_topic.definition_version,left_vector.embedding_contract_id))`,
 					fence.TeamID, fence.SpaceID, fence.Generation, left, right, seed.active.ID).Row().Scan(
@@ -143,7 +151,7 @@ func (s *Store) ClaimTopicConsolidation(ctx context.Context, turn topic.Maintena
 		}
 		return nil
 	})
-	if err != nil || len(seedIDs) == 0 {
+	if err != nil || len(seedIDs) == 0 && len(pairs) == 0 {
 		return nil, nil, err
 	}
 	if len(pairs) == 0 {
@@ -163,11 +171,14 @@ func (s *Store) ClaimTopicConsolidation(ctx context.Context, turn topic.Maintena
 		})
 		return nil, nil, err
 	}
+	for _, p := range pairs {
+		claim.Subjects = append(claim.Subjects, topic.MaintenanceSubject{ID: p.Left.ID, Version: p.Left.Version, Peer: p.Right.ID, PeerVersion: p.Right.Version, Contract: p.EmbeddingContractID, Resume: p.Resume})
+	}
 	admitted := false
 	err = s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
 		var err error
 		admitted, err = admitMaintenanceBatchTx(ctx, tx, turn, claim, nil, now)
-		if err != nil || !admitted {
+		if err != nil || !admitted || len(seedIDs) == 0 {
 			return err
 		}
 		updated := tx.Exec(availableConsolidationSeeds+`UPDATE topic_embeddings AS embedding SET consolidation_batch_id=?::uuid,consolidation_lease_until=?`+updateAvailableConsolidationSeeds,
@@ -234,6 +245,9 @@ func (s *Store) CompleteTopicConsolidationPair(ctx context.Context, claim topic.
 			if count != 2 {
 				return topic.ErrSourceStale
 			}
+		}
+		if err := tx.Exec(`DELETE FROM topic_maintenance_work WHERE batch_id=?::uuid AND topic_id=?::uuid AND peer_id=?::uuid`, claim.ID, pair.Left.ID, pair.Right.ID).Error; err != nil {
+			return err
 		}
 		return tx.Exec(`INSERT INTO topic_consolidation_assessments(team_id,shared_space_id,space_generation,left_topic_id,left_version,right_topic_id,right_version,embedding_contract_id)
 			VALUES(?::uuid,?::uuid,?,?::uuid,?,?::uuid,?,?::uuid) ON CONFLICT DO NOTHING`,
@@ -422,6 +436,7 @@ func (s *Store) mergeTopicPair(tx *gorm.DB, fence scope, claim topic.Maintenance
 	survivor.Definition = &definition
 	loser.Retired = true
 	changes := []topic.Change{{Record: survivor, ExpectedVersion: survivor.Version}, {Record: loser, ExpectedVersion: loser.Version}}
+	var blockedMemberships []string
 	for _, id := range evidenceIDs {
 		memberships, err := assignmentMemberships(tx, fence, id)
 		if err != nil {
@@ -441,11 +456,14 @@ func (s *Store) mergeTopicPair(tx *gorm.DB, fence scope, claim topic.Maintenance
 			return result, sourceErr
 		}
 		if sourceErr == nil && (!view.Current || acceptedVersions[id] < versions[loserID].material) {
-			if err := refreshMaintenanceSource(tx, fence, handle, true); err != nil {
+			result.Dependencies = append(result.Dependencies, id)
+			blockedMemberships = append(blockedMemberships, old.ID)
+			if err := refreshMaintenanceSource(tx, fence, handle, false); err != nil {
 				return result, err
 			}
-			if err := tx.Exec(`UPDATE topic_maintenance_sources SET force_reassessment=true WHERE team_id=?::uuid AND shared_space_id=?::uuid
-				AND space_generation=? AND source_kind='evidence' AND source_id=? AND eligible`, fence.TeamID, fence.SpaceID, fence.Generation, id).Error; err != nil {
+			if err := tx.Exec(`UPDATE topic_maintenance_sources SET force_reassessment=true,status='pending',revision=CASE WHEN status='pending' THEN revision ELSE revision+1 END,
+ pending_at=CASE WHEN status='pending' THEN pending_at ELSE clock_timestamp() END WHERE team_id=?::uuid AND shared_space_id=?::uuid
+				AND space_generation=? AND source_kind='evidence' AND source_id=? AND eligible AND status<>'failed' AND NOT force_reassessment`, fence.TeamID, fence.SpaceID, fence.Generation, id).Error; err != nil {
 				return result, err
 			}
 			result.ReassessmentRequired = true
@@ -489,7 +507,7 @@ func (s *Store) mergeTopicPair(tx *gorm.DB, fence scope, claim topic.Maintenance
 	if result.ReassessmentRequired {
 		result.RetiredID = ""
 		result.MovedMemberships, result.RetiredMemberships = 0, 0
-		return result, nil
+		return result, tx.Exec(`UPDATE topic_maintenance_work SET state='waiting',reason='membership_repair',dependencies=?::uuid[],updated_at=clock_timestamp() WHERE batch_id=?::uuid AND topic_id=?::uuid AND peer_id=?::uuid`, pq.Array(blockedMemberships), claim.ID, pair.Left.ID, pair.Right.ID).Error
 	}
 	placementOnly := 0
 	for _, child := range children {
@@ -615,13 +633,9 @@ func reparentConsolidationChildren(tx *gorm.DB, fence scope, children []consolid
 	return nil
 }
 
-func (s *Store) FinishTopicConsolidation(ctx context.Context, claim topic.MaintenanceClaim, completed bool) error {
-	return s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
-		fence := scope{TeamID: claim.TeamID, SpaceID: claim.SpaceID, Generation: claim.Generation}
-		if err := maintenancePublicationFence(topic.WithMaintenanceClaim(ctx, claim), tx, fence); err != nil {
-			return err
-		}
-		return tx.Exec(`UPDATE topic_embeddings AS embedding SET
+// Seed settlement and pair dispositions must survive or roll back together.
+func finishTopicConsolidation(tx *gorm.DB, claim topic.MaintenanceClaim) error {
+	return tx.Exec(`UPDATE topic_embeddings AS embedding SET
 			consolidation_pending=CASE WHEN ? AND EXISTS(SELECT 1 FROM topics AS current WHERE
 			(current.team_id,current.shared_space_id,current.space_generation,current.topic_id,current.definition_version)=
 			(embedding.team_id,embedding.shared_space_id,embedding.space_generation,embedding.topic_id,embedding.topic_version)
@@ -629,6 +643,5 @@ func (s *Store) FinishTopicConsolidation(ctx context.Context, claim topic.Mainte
 			consolidation_batch_id=NULL,consolidation_lease_until=NULL
 			WHERE embedding.team_id=?::uuid AND embedding.shared_space_id=?::uuid AND embedding.space_generation=?
 			AND embedding.topic_id=ANY(?::uuid[]) AND embedding.consolidation_batch_id=?::uuid`,
-			completed, claim.TeamID, claim.SpaceID, claim.Generation, pq.Array(claimTopicIDs(claim)), claim.ID).Error
-	})
+		claim.SettleConsolidationSeeds, claim.TeamID, claim.SpaceID, claim.Generation, pq.Array(claimTopicIDs(claim)), claim.ID).Error
 }

@@ -46,6 +46,7 @@ func registerTopicMaintenanceRoutes(api *echo.Group, h *controlConfigHandler) {
 		return
 	}
 	api.GET("/topic-maintenance/status", h.getTopicMaintenanceStatus)
+	api.GET("/topic-maintenance/work", h.listTopicWork)
 	api.GET("/topic-maintenance/runs", h.listTopicMaintenanceRuns)
 	api.POST("/topic-maintenance/runs", h.runTopicMaintenance, middleware.BindAndValidateStrict[controlTopicMaintenanceRunRequest](topicMaintenanceCommandBodyKey))
 	api.POST("/topic-maintenance/runs/:runId/retry", h.retryTopicMaintenance, middleware.BindAndValidateStrict[controlTopicMaintenanceRunRequest](topicMaintenanceCommandBodyKey))
@@ -169,4 +170,34 @@ func topicMaintenanceControlError(err error) error {
 	default:
 		return httperr.New(httperr.SERVICE_UNAVAILABLE, "topic maintenance unavailable")
 	}
+}
+
+func (h *controlConfigHandler) listTopicWork(c *echo.Context) error {
+	limit, offset := 50, 0
+	for key, values := range c.QueryParams() {
+		invalid := httperr.New(httperr.VALIDATION_ERROR, "invalid Topic work filter")
+		if len(values) != 1 || values[0] == "" {
+			return invalid
+		}
+		switch key {
+		case "stage", "run", "state":
+		case "limit", "offset":
+			value, err := strconv.Atoi(values[0])
+			if err != nil {
+				return invalid
+			}
+			if key == "limit" {
+				limit = value
+			} else {
+				offset = value
+			}
+		default:
+			return invalid
+		}
+	}
+	page, err := h.topicMaintenance.Work(c.Request().Context(), c.QueryParam("stage"), c.QueryParam("run"), c.QueryParam("state"), offset, limit)
+	if err != nil {
+		return topicMaintenanceControlError(err)
+	}
+	return response.SuccessOK(c, page)
 }

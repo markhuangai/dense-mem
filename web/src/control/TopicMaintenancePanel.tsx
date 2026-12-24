@@ -9,6 +9,7 @@ import { RefreshCw, X } from "lucide-react";
 import type { ControlApi, TopicMaintenanceRunPage, TopicMaintenanceStatus } from "../api";
 import { LoadingState, SectionHeading, UsageMeter } from "../ui/components";
 import { formatDate, readError } from "./utils";
+import { TopicWork } from "./TopicWork";
 import { TopicFailureDiagnostics } from "./TopicFailureDiagnostics";
 
 const TOPIC_MAINTENANCE_ACTIVE_POLL_MS = 10_000;
@@ -31,6 +32,7 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
   const [error, setError] = useState("");
   const [refreshError, setRefreshError] = useState("");
   const [message, setMessage] = useState("");
+  const [workStage, setWorkStage] = useState("");
   const [diagnosticRun, setDiagnosticRun] = useState("");
   const [retryKey, setRetryKey] = useState<{ intent: string; key: string } | null>(null);
   const [reassessTeam, setReassessTeam] = useState("");
@@ -160,6 +162,13 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
   const validReassessment = validUUID.test(reassessTeam.trim()) && evidenceIds.length > 0 && evidenceIds.length <= 20
     && evidenceIds.every((id) => validUUID.test(id)) && new Set(evidenceIds.map((id) => id.toLowerCase())).size === evidenceIds.length;
 
+  function workCount(stage: string, count: number, kind = "unresolved") {
+    const state = kind === "unresolved" ? (stage === "consolidation" ? "blocked" : "failed") : kind === "ambiguous" ? "ambiguous" : "pending";
+    const selection = stage + ":" + state;
+    return count ? <Button type="button" variant="outline" aria-label={`Inspect ${count} ${kind} ${stage.replaceAll("_", " ")} items`}
+      aria-expanded={workStage === selection} onClick={() => setWorkStage(workStage === selection ? "" : selection)}>{count.toLocaleString()}</Button> : "0";
+  }
+
   return <div className="topic-operations">
     <section className="surface topic-coverage" aria-label="Topic assignment coverage">
       <SectionHeading title="Topic assignment coverage" actions={<div className="button-row">
@@ -173,21 +182,30 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
       {!status ? <LoadingState label="Loading topic coverage" compact /> : <>
         <UsageMeter label="Assigned / eligible" value={status.counts.organized} limit={status.counts.eligible} detail={status.counts.eligible ? "Of discovered eligible records" : "No eligible records discovered"} />
         <dl className="summary-grid">
-          <div><dt>Pending</dt><dd>{status.counts.pending.toLocaleString()}</dd></div>
-          <div><dt>Failed</dt><dd>{status.counts.failed.toLocaleString()}</dd></div>
+          <div><dt>Pending</dt><dd>{workCount("assignment", status.counts.pending, "pending")}</dd></div>
+          <div><dt>Failed</dt><dd>{workCount("assignment", status.counts.failed)}</dd></div>
           <div><dt>Uncategorized</dt><dd>{(status.counts.uncategorized ?? 0).toLocaleString()}</dd></div>
-          <div><dt>Ambiguous</dt><dd>{status.counts.ambiguous.toLocaleString()}</dd></div>
+          <div><dt>Ambiguous</dt><dd>{workCount("assignment", status.counts.ambiguous, "ambiguous")}</dd></div>
           {status.communities && <>
             <div><dt>Placed Topics</dt><dd>{status.communities.placed.toLocaleString()}</dd></div>
             <div><dt>Standalone Topics</dt><dd>{status.communities.standalone.toLocaleString()}</dd></div>
-            <div><dt>Pending Topic placement</dt><dd>{status.communities.pending.toLocaleString()}</dd></div>
-            <div><dt>Failed Topic placement</dt><dd>{status.communities.failed.toLocaleString()}</dd></div>
+            <div><dt>Pending Topic placement</dt><dd>{workCount("community", status.communities.pending, "pending")}</dd></div>
+            <div><dt>Failed Topic placement</dt><dd>{workCount("community", status.communities.failed)}</dd></div>
           </>}
           {status.equivalence && <>
-            <div><dt>Pending equivalence</dt><dd>{status.equivalence.pending.toLocaleString()}</dd></div>
-            <div><dt>Failed equivalence</dt><dd>{status.equivalence.failed.toLocaleString()}</dd></div>
+            <div><dt>Pending equivalence</dt><dd>{workCount("equivalence", status.equivalence.pending, "pending")}</dd></div>
+            <div><dt>Failed equivalence</dt><dd>{workCount("equivalence", status.equivalence.failed)}</dd></div>
           </>}
+          <div><dt>Ready for a maintenance turn</dt><dd>{status.runnable == null ? "Unknown" : status.runnable ? "Yes" : "No"}</dd></div>
           <div><dt>Active work</dt><dd>{status.active_work.toLocaleString()}</dd></div>
+          {status.work && <>
+            <div><dt>Missing Topic vectors</dt><dd>{workCount("topic_embedding", status.work.missing_vectors, "missing")}</dd></div>
+            <div><dt>Failed vectors</dt><dd>{workCount("topic_embedding", status.work.failed_vectors)}</dd></div>
+            <div><dt>Pending seeds and repaired pairs</dt><dd>{workCount("consolidation", status.work.pending_seeds + (status.work.ready_pairs ?? 0), "pending")}</dd></div>
+            <div><dt>Active consolidation pairs</dt><dd>{status.work.active_pairs ?? 0}</dd></div>
+            <div><dt>Failed or waiting pairs</dt><dd>{workCount("consolidation", status.work.failed_pairs + status.work.waiting_pairs)}</dd></div>
+            <div><dt>Delayed retries</dt><dd>{status.work.delayed ?? 0}</dd></div>
+          </>}
           <div><dt>Unfinished attempts</dt><dd>{status.usage.unreconciled_attempts.toLocaleString()}</dd></div>
           <div><dt>Oldest pending</dt><dd>{oldestAge === null ? "none" : `${oldestAge} min`}</dd></div>
           <div><dt>Last progress</dt><dd className="summary-date">{status.last_successful_progress ? formatDate(status.last_successful_progress) : "none"}</dd></div>
@@ -198,6 +216,10 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
       </>}
     </section>
     {status && <>
+      {workStage && <TopicWork key={workStage} api={api} stage={workStage.split(":")[0]} state={workStage.split(":")[1]} observed={status.observed_at} batches={batches}
+        blocked={busy || loadingMore || Boolean(refreshError) || !windowState || !status.enabled || status.paused || Boolean(status.configuration_error) || !Number.isInteger(batches) || batches < 1 || batches > 100}
+        diagnostics={(id, trigger) => { diagnosticTrigger.current = trigger; setDiagnosticRun(id); }}
+        retry={(run) => void command("run", run)} />}
       <section className="surface topic-window" aria-label="Current topic window">
         <SectionHeading title="Current window" subtitle={windowState ? `${formatDate(windowState.starts_at)} – ${formatDate(windowState.ends_at)}` : "No maintenance window has opened."} />
         {windowState && <>
@@ -210,6 +232,7 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
             <div><dt>Usage unavailable</dt><dd>{windowState.usage.unavailable_usage_attempts.toLocaleString()} attempts</dd></div>
             <div><dt>Partial usage</dt><dd>{windowState.usage.partial_usage_attempts.toLocaleString()} attempts</dd></div>
           </dl>
+          {windowState.stages?.map(stage => <p key={stage.stage}>{stage.stage.replaceAll("_", " ")} · {stage.calls} calls ({stage.vector_calls ?? 0} vector) · {stage.logical ?? "unknown"} assessments · {stage.skipped ?? "unknown"} without a call · {stage.held ?? "unknown"} held · {stage.failed ?? "unknown"} failed · {stage.input} input · {stage.output} output</p>)}
           <p className="form-meta">Reported token totals exclude unavailable usage.</p>
         </>}
         <div className="pending-policy"><h3>Pending policy</h3><dl>
@@ -236,7 +259,7 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
         </form>
       </section>
       <section className="surface topic-usage" aria-label="Topic maintenance usage">
-        <SectionHeading title="Recorded model usage" />
+        <SectionHeading title="Recorded model usage" subtitle="Cumulative across recorded windows. Includes recorded vector calls. Missing usage is unknown." />
         <p>{status.usage.reported_input_tokens.toLocaleString()} reported input tokens · {status.usage.reported_output_tokens.toLocaleString()} reported output tokens</p>
         <p className="form-meta">Usage unavailable for {status.usage.unavailable_usage_attempts.toLocaleString()} attempts; partial usage for {status.usage.partial_usage_attempts.toLocaleString()} attempts. Historical budget-era attempts with unavailable usage: {status.historical_usage.unavailable_usage_attempts.toLocaleString()}.</p>
       </section>
@@ -244,8 +267,15 @@ export function TopicMaintenancePanel({ api, onStatus }: { api: ControlApi; onSt
         <SectionHeading title="Recent runs" subtitle="Recorded processing outcomes and historical allowance grants." />
         <div className="table-wrap"><Table className="data-table"><TableHeader><TableRow><TableHead>Run</TableHead><TableHead>Kind</TableHead><TableHead>Status</TableHead><TableHead>Batches / historical tokens</TableHead><TableHead>Reason</TableHead><TableHead>Action</TableHead></TableRow></TableHeader><TableBody>
           {runs.runs.map((run) => <TableRow key={run.id} className={diagnosticRun === run.id ? "selected-row" : undefined}>
-            <TableCell title={run.id}>{run.id.slice(0, 8)}</TableCell><TableCell>{run.kind === "allowance" ? "Historical allowance" : run.kind}</TableCell><TableCell><span className={`status-pill ${run.status === "completed" ? "success" : run.status === "failed" ? "error" : run.retryable ? "warning" : "neutral"}`}>{run.status}</span></TableCell><TableCell>{run.kind === "allowance" ? `${(run.input_tokens ?? 0).toLocaleString()} input / ${(run.output_tokens ?? 0).toLocaleString()} output` : `${run.completed_batches}${run.max_batches ? ` / ${run.max_batches}` : ""}`}</TableCell><TableCell>{run.failure_code ?? "—"}</TableCell>
-            <TableCell><div className="button-row">{run.retryable && <Button variant="outline" type="button" disabled={busy || loadingMore || Boolean(refreshError) || !status.enabled || status.paused || Boolean(status.configuration_error)} onClick={() => void command("run", run.id)}>Retry failed Topic work</Button>}{(run.failure_code || run.status === "failed") && <Button variant="outline" type="button" onClick={(event) => {
+            <TableCell title={run.id}>{run.id.slice(0, 8)}{run.stages?.map((stage) => <p className="form-meta" key={stage.stage}>
+              {stage.stage.replaceAll("_", " ")} · {stage.calls} calls · {stage.input} reported input · {stage.output} reported output · {stage.missing} without usage · {stage.logical ?? "unknown"} assessments · {stage.skipped ?? "unknown"} without a call · {stage.held ?? "unknown"} held · {stage.failed ?? "unknown"} failed
+            </p>)}</TableCell><TableCell>{run.kind === "allowance" ? "Historical allowance" : run.kind}</TableCell><TableCell><span className={`status-pill ${run.status === "completed" ? "success" : run.status === "failed" ? "error" : run.retryable ? "warning" : "neutral"}`}>{run.status}</span></TableCell><TableCell>{run.kind === "allowance" ? `${(run.input_tokens ?? 0).toLocaleString()} input / ${(run.output_tokens ?? 0).toLocaleString()} output` : `${run.completed_batches}${run.max_batches ? ` / ${run.max_batches}` : ""}`}</TableCell><TableCell>{run.failure_code ?? "—"}</TableCell>
+            <TableCell>
+              {run.retryable && <p className="form-meta">
+                Eligible now · {Object.entries(run.retry_scope ?? {}).map(([stage, count]) => count + " " + stage.replaceAll("_", " ")).join(", ") || "scope unavailable"}.
+                {" "}Up to {batches} {batches === 1 ? "batch" : "batches"}. Provider charges may apply.
+              </p>}
+              <div className="button-row">{run.retryable && <Button variant="outline" type="button" disabled={busy || loadingMore || Boolean(refreshError) || !windowState || !status.enabled || status.paused || Boolean(status.configuration_error) || !Number.isInteger(batches) || batches < 1 || batches > 100} onClick={() => void command("run", run.id)}>Retry failed Topic work</Button>}{(run.retryable || run.failure_code || run.status === "failed") && <Button variant="outline" type="button" onClick={(event) => {
               diagnosticTrigger.current = event.currentTarget;
               setDiagnosticRun(run.id);
             }}>View failure diagnostics</Button>}</div></TableCell>

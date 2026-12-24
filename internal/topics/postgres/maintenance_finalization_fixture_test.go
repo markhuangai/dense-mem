@@ -183,11 +183,14 @@ func (x *finalizationFixture) assertCompletedOutcome(t *testing.T) {
 			found := x.f.admin.Raw(`SELECT status,reason,assessment_id::text FROM topic_maintenance_sources WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind=? AND source_id=? AND revision=?`, x.claim.TeamID, x.claim.SpaceID, x.claim.Generation, source.Kind, source.ID, x.claim.Revisions[topic.SourceKey(source)]).Scan(&row)
 			require.NoError(t, found.Error)
 			if found.RowsAffected > 0 {
-				state := "failed"
 				if failure == "maintenance_paused" {
-					state = "pending"
+					// This fixture pauses before dispatch. No attempt owns the source.
+					require.Equal(t, "pending", row.Status)
+					require.Empty(t, row.Reason)
+					require.Empty(t, row.AssessmentID)
+					continue
 				}
-				require.Equal(t, state, row.Status)
+				require.Equal(t, "failed", row.Status)
 				require.Equal(t, failure, row.Reason)
 				require.Equal(t, x.result.AssessmentID, row.AssessmentID)
 			}

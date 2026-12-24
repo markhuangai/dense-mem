@@ -812,6 +812,14 @@ export class ControlApi {
 
   getTopicMaintenanceStatus(): Promise<TopicMaintenanceStatus> { return this.requestEnvelope<TopicMaintenanceStatus>("/topic-maintenance/status"); }
 
+  listTopicWork(stage: string, offset: number, state: string, run = "") {
+    const query = new URLSearchParams({ limit: "25", offset: String(offset) });
+    if (stage) query.set("stage", stage);
+    if (state) query.set("state", state);
+    if (run) query.set("run", run);
+    return this.requestEnvelope<import("./topic-maintenance-api-types").TopicWorkPage>(`/topic-maintenance/work?${query}`);
+  }
+
   listTopicMaintenanceRuns(cursor = ""): Promise<TopicMaintenanceRunPage> { return this.requestEnvelope<TopicMaintenanceRunPage>(`/topic-maintenance/runs?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`); }
 
   runTopicMaintenance(operationKey: string, maxBatches: number, retryRunId?: string): Promise<TopicMaintenanceRun> {
@@ -967,16 +975,6 @@ export class ControlApi {
   getRecallFeedbackEvent(recallId: string): Promise<RecallFeedbackEvent> {
     return this.requestEnvelope<RecallFeedbackEvent>(`/recall-feedback-events/${encodeURIComponent(recallId)}`);
   }
-
-
-
-
-
-
-
-
-
-
 
   private async requestEnvelope<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const payload = await this.request<{ data: T }>(path, options);

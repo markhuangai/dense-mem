@@ -216,7 +216,7 @@ test('fork approval accepts the exact queued publisher path with completed produ
 });
 
 test("only the matching pre-migration harness can issue a version one receipt",()=>{
-  const trustedRevision="6db5bcb87a8609431f0208e396df6a49bfdbea66";
+  const trustedRevision="ce3dca8b7a7133fcea2a71ae857427be97c9dae9";
   const previous={...approved,trusted_revision:trustedRevision};
   const legacyRun={...run,referenced_workflows:[{...run.referenced_workflows[0],sha:trustedRevision}]};
   const receipt=policy.successReceipt(previous,legacyRun,scenarios);

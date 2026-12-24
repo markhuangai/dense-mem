@@ -60,11 +60,10 @@ type scriptedPairResult struct {
 // scriptedConsolidationRepo answers each store call from a script, as the PostgreSQL store would.
 type scriptedConsolidationRepo struct {
 	contract.TopicConsolidationRepository
-	t        *testing.T
-	script   map[consolidationStoreCall]scriptedPairResult
-	mu       sync.Mutex
-	calls    []consolidationStoreCall
-	finished []bool
+	t      *testing.T
+	script map[consolidationStoreCall]scriptedPairResult
+	mu     sync.Mutex
+	calls  []consolidationStoreCall
 }
 
 func (r *scriptedConsolidationRepo) CompleteTopicConsolidationPair(_ context.Context, _ contract.MaintenanceClaim, pair contract.TopicConsolidationPair, merge bool) (contract.TopicConsolidationResult, error) {
@@ -78,13 +77,6 @@ func (r *scriptedConsolidationRepo) CompleteTopicConsolidationPair(_ context.Con
 		return contract.TopicConsolidationResult{}, errors.New("unexpected store call")
 	}
 	return scripted.result, scripted.err
-}
-
-func (r *scriptedConsolidationRepo) FinishTopicConsolidation(_ context.Context, _ contract.MaintenanceClaim, completed bool) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.finished = append(r.finished, completed)
-	return nil
 }
 
 func consolidationDecisions(equivalent ...string) (testDecisions, testDecisionSettings) {
@@ -229,6 +221,24 @@ func TestTopicConsolidationDefersPairsTouchingInBatchMerge(t *testing.T) {
 	pairs := []contract.TopicConsolidationPair{
 		consolidationPair(s, c), consolidationPair(s, m), consolidationPair(s, x), consolidationPair(x2, m), consolidationPair(y, z),
 	}
+	t.Run("split decision leaves untouched seeds pending", func(t *testing.T) {
+		store := &scriptedConsolidationRepo{t: t}
+		_, settings := consolidationDecisions()
+		decisions := testDecisions(func(ctx context.Context, request modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
+			require.Len(t, request.Groups, 2)
+			capture := modelprovider.DecisionAccountingFromContext(ctx)
+			receipt := modelprovider.DecisionReceipt{Batch: 1, Attempt: 1, EstimatedInputTokens: 20, References: []string{request.Groups[0].Reference}}
+			call, err := capture.BeforeDecisionExchange(ctx, receipt)
+			require.NoError(t, err)
+			require.NoError(t, modelprovider.NotifyAdmission(call))
+			require.NoError(t, capture.AfterDecisionExchange(call, receipt, false))
+			return modelprovider.DecisionResult{}, context.DeadlineExceeded
+		})
+		h := runMaintenanceBatch(t, slog.LevelInfo, "", MaintenanceDependencies{Consolidation: store, Decisions: decisions, DecisionSettings: settings}, maintenanceWork{claim: contract.MaintenanceClaim{Kind: "consolidation", Subjects: []contract.MaintenanceSubject{{ID: s, Peer: c}, {ID: s, Peer: m}}}, pairs: pairs[:2]})
+		require.ErrorIs(t, h.err, context.DeadlineExceeded)
+		require.Equal(t, []bool{false}, h.maint.finishedSeeds)
+		require.Empty(t, store.calls)
+	})
 	run := func(t *testing.T, level slog.Level) (*maintenanceLogHarness, *scriptedConsolidationRepo) {
 		t.Helper()
 		store := &scriptedConsolidationRepo{t: t, script: map[consolidationStoreCall]scriptedPairResult{
@@ -244,7 +254,7 @@ func TestTopicConsolidationDefersPairsTouchingInBatchMerge(t *testing.T) {
 		require.NoError(t, h.err)
 		require.Equal(t, []consolidationStoreCall{{s, c, true}, {s, c, false}, {s, m, true}, {y, z, false}}, store.calls,
 			"only pairs untouched by the committed merge reach the store")
-		require.Equal(t, []bool{false}, store.finished, "deferred seeds must stay pending")
+		require.Equal(t, []bool{false}, h.maint.finishedSeeds, "deferred seeds must stay pending")
 		h.requireNoFailureSignals(t)
 		return h, store
 	}
@@ -320,7 +330,7 @@ func TestTopicConsolidationDefersPairsTouchingInBatchMerge(t *testing.T) {
 			maintenanceWork{claim: contract.MaintenanceClaim{Kind: "consolidation"}, pairs: []contract.TopicConsolidationPair{consolidationPair(s, m), consolidationPair(s, y)}})
 		require.NoError(t, h.err)
 		require.Equal(t, []consolidationStoreCall{{s, m, true}, {s, y, false}}, store.calls)
-		require.Equal(t, []bool{false}, store.finished)
+		require.Equal(t, []bool{false}, h.maint.finishedSeeds)
 		h.requireNoFailureSignals(t)
 		events := h.events(t)
 		require.Empty(t, eventsNamed(events, "topic_dedup.merge_deferred"))
@@ -365,7 +375,7 @@ func TestTopicConsolidationStaleOutsideInBatchMergeFails(t *testing.T) {
 				maintenanceWork{claim: contract.MaintenanceClaim{Kind: "consolidation"}, pairs: tc.pairs})
 			require.ErrorIs(t, h.err, contract.ErrSourceStale)
 			require.Equal(t, tc.calls, store.calls, "an unrelated stale pair is never deferred")
-			require.Equal(t, []bool{false}, store.finished)
+			require.Equal(t, []bool{false}, h.maint.finishedSeeds)
 			require.Equal(t, "stale_input", h.maint.completedCode)
 			require.Equal(t, "stale_input", h.maint.recordedCode)
 			events := h.events(t)

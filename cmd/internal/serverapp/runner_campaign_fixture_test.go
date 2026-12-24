@@ -38,6 +38,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	"github.com/markhuangai/dense-mem/internal/settings"
 	settingspg "github.com/markhuangai/dense-mem/internal/settings/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	assessmentfixture "github.com/markhuangai/dense-mem/internal/testfixture/assessment"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
@@ -117,8 +118,13 @@ func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServ
 	t.Cleanup(upstream.Close)
 	transport := structured.NewOpenAI(&config.Config{AIVerifierAPIURL: upstream.URL, AIVerifierAPIKey: "synthetic", AIVerifierModel: "runner-ontology"}, upstream.Client())
 	limits := assessor.DefaultSemanticAssessmentLimits()
-	maintenance := buildTopicMaintenance(topicStore, configuration, transport, limits, "runner-ontology", 0, 0, audit, nil, organization.MaintenanceDiagnosticCapture{})
+	var maintenanceStore topicMaintenanceStore = topicStore
+	if version != 0 {
+		maintenanceStore = legacyRunnerTopicStore{Store: topicStore, db: app, rls: rls}
+	}
+	maintenance := buildTopicMaintenance(maintenanceStore, configuration, transport, limits, "runner-ontology", 0, 0, audit, nil, organization.MaintenanceDiagnosticCapture{})
 	assignment := organization.NewAssignmentService(topicStore, configuration, transport, nil, limits, "runner-ontology", nil)
+	maintenance.WithTopicEmbeddings(topicStore, runnerTopicEmbedder{embedder}, time.Minute)
 	maintenance.WithTopicProcessing(assignment, topicStore, topicStore, organization.CommunityAssessor{Transport: transport, Limits: limits}, nil)
 	_, err = maintenance.Command(ctx, domain.TopicMaintenanceCommand{Action: "pause", OperationKey: uuid.NewString()}, "", "")
 	require.NoError(t, err)
@@ -146,6 +152,37 @@ func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServ
 	manifest := evalharness.Manifest{ImportWorkers: 10, Model: "runner-ontology", ContextWindowTokens: 300000, EmbeddingModel: model, EmbeddingDimensions: dimensions}
 	return &runnerServiceFixture{admin: admin, native: native, manifest: manifest, mcp: mcp, control: control, maintenance: maintenance,
 		topicStore: topicStore, provider: provider, reconciliation: searchapp.NewSearchReconciliationService(searchapp.SearchReconciliationDependencies{Repository: search, Projection: store, Executor: semanticwrite.NewProviderExecutor(embedder)})}
+}
+
+// The logical restore fixture exports a pre-upgrade database with maintenance
+// disabled. Read its actual pause, configuration and lease state without
+// querying the later work ledger. The restored database uses the current store.
+type legacyRunnerTopicStore struct {
+	*topicpg.Store
+	db  *gorm.DB
+	rls *postgres.RLS
+}
+
+func (s legacyRunnerTopicStore) MaintenanceStatus(ctx context.Context, now time.Time) (topic.MaintenanceStatus, error) {
+	status := topic.MaintenanceStatus{ObservedAt: now}
+	err := s.rls.WithSystemTx(ctx, s.db, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT paused,(SELECT value='true' FROM app_config WHERE key=?),
+ (SELECT count(*) FROM topic_maintenance_teams WHERE lease_until>?) +
+ (SELECT count(*) FROM topic_maintenance_batches WHERE status='running' AND lease_until>?)
+ FROM topic_maintenance_state WHERE singleton`, domain.AppConfigTopicMaintenanceEnabled, now, now).Row().Scan(&status.Paused, &status.Enabled, &status.ActiveWork)
+	})
+	return status, err
+}
+
+type runnerTopicEmbedder struct {
+	rememberProcessorIntegrationSearchEmbedder
+}
+
+func (e runnerTopicEmbedder) EmbedBatch(ctx context.Context, texts []string) ([][]float32, string, error) {
+	if err := modelprovider.NotifyAdmission(ctx); err != nil {
+		return nil, "", err
+	}
+	return e.rememberProcessorIntegrationSearchEmbedder.EmbedBatch(ctx, texts)
 }
 
 func runnerControlServer(t *testing.T, maintenance *organization.MaintenanceService, configuration *settings.AppConfigServiceImpl, convergence searchapp.SearchConvergenceReader) *httptest.Server {
@@ -222,6 +259,8 @@ func runnerTopicProcessResponse(schema string, content []byte) ([]byte, error) {
 			})
 		}
 		return json.Marshal(map[string]any{"request_id": input.RequestID, "status": "assigned", "matches": matches, "proposals": proposals})
+	case "topic_consolidation_v1":
+		return []byte(`{"equivalent":false}`), nil
 	case "community_placement_v1":
 		return []byte(`{"parent_id":""}`), nil
 	case assessment.EquivalenceSchemaName:

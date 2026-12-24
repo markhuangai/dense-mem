@@ -57,6 +57,7 @@ type equivalenceMaintenanceRepo struct {
 	contract.MaintenanceRepository
 	completedResult contract.OrganizationResult
 	completedCode   string
+	finishedSeeds   []bool
 	recordedCode    string
 }
 
@@ -66,7 +67,8 @@ func (r *equivalenceMaintenanceRepo) AdmitMaintenanceAttempt(context.Context, co
 func (r *equivalenceMaintenanceRepo) ReconcileMaintenanceAttempt(context.Context, contract.MaintenanceClaim, string, contract.AssessmentAttempt) error {
 	return nil
 }
-func (r *equivalenceMaintenanceRepo) CompleteMaintenanceBatch(_ context.Context, _ contract.MaintenanceClaim, result contract.OrganizationResult, failure string, _ time.Time) error {
+func (r *equivalenceMaintenanceRepo) CompleteMaintenanceBatch(_ context.Context, claim contract.MaintenanceClaim, result contract.OrganizationResult, failure string, _ time.Time) error {
+	r.finishedSeeds = append(r.finishedSeeds, claim.SettleConsolidationSeeds)
 	r.completedResult = result
 	r.completedCode = failure
 	return nil
@@ -200,10 +202,6 @@ type failingConsolidationRepo struct {
 	contract.TopicConsolidationRepository
 }
 
-func (failingConsolidationRepo) FinishTopicConsolidation(context.Context, contract.MaintenanceClaim, bool) error {
-	return nil
-}
-
 type errorStructuredTransport struct{ err error }
 
 func (t errorStructuredTransport) Complete(ctx context.Context, _ modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
@@ -217,6 +215,18 @@ func (t errorStructuredTransport) Complete(ctx context.Context, _ modelprovider.
 }
 
 func TestCommunityAndConsolidationRecordFailureDiagnostics(t *testing.T) {
+	t.Run("assignment keeps outer Decision error and specific item cause", func(t *testing.T) {
+		source := contract.SourceHandle{Kind: contract.EvidenceSource, ID: uuid.NewString(), Version: 1}
+		cause := &modelprovider.ProviderError{FailureClass: "request_invalid", StatusCode: 200, Cause: &modelprovider.DecisionInputLimit{Reported: 101, Limit: 100, References: []string{source.ID}}}
+		h := runMaintenanceBatch(t, slog.LevelInfo, "", MaintenanceDependencies{Assign: func(context.Context, contract.MaintenanceClaim, domain.TopicMaintenanceConfig, assessment.AttemptAccounting) (contract.OrganizationResult, error) {
+			return contract.OrganizationResult{IsolatedOutcomes: true, Outcomes: []contract.OrganizationOutcome{{Source: source, Status: "failed", Reason: workFailure(cause).Reason}}}, cause
+		}}, maintenanceWork{claim: contract.MaintenanceClaim{Kind: "assignment", Sources: []contract.SourceHandle{source}}})
+		require.Error(t, h.err)
+		require.Equal(t, "request_invalid", h.maint.completedCode)
+		require.Equal(t, "request_invalid", h.maint.recordedCode)
+		require.Equal(t, "reported_context_limit", h.maint.completedResult.Outcomes[0].Reason)
+	})
+
 	teamID, runID := uuid.NewString(), uuid.NewString()
 	protector := observability.NewCredentialProtector()
 	sink := &captureLogSink{}

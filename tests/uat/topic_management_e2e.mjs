@@ -36,7 +36,7 @@ try {
   const ids = [await remember("Atlas stores PostgreSQL data.", manager), await remember("Atlas uses PostgreSQL for data storage.", b.api_key)];
   const privateID = await remember("Atlas stores PostgreSQL data.", privateKey.api_key, "private");
   const foreignID = await remember("Atlas stores PostgreSQL data.", foreign.api_key);
-  const canonical = snapshot();
+  const beforeSettlement = snapshot();
   await expectStatus("/status", undefined, c.api_key, 403);
   await ui("/status", undefined, readonly.api_key);
   await expectStatus("/edits", {}, readonly.api_key, 403);
@@ -50,8 +50,17 @@ try {
     const { kind, version } = page.sources[0]; sources.push({ kind, id, version });
   }
   await settle(manager, async () => (await recall()).length === 1);
-  const assignmentCount = () => Number(executeFixtureSQL(`SELECT count(*) FROM topic_assignment_outcomes WHERE team_id='${teamID}'::uuid AND evidence_id=ANY(ARRAY[${ids.map((id) => `'${id}'`).join(",")}]::uuid[])`));
-  const beforeDefine = assignmentCount();
+  assert.deepEqual(snapshot(), beforeSettlement);
+  const unrelated = await remember("Borealis uses Redis for coordination.", manager);
+  const canonical = snapshot();
+  await settle(manager);
+  const tracked = [...ids, unrelated];
+  for (const id of tracked) assert.match(id, /^[0-9a-f-]{36}$/);
+  const assignmentCounts = () => JSON.parse(executeFixtureSQL(`SELECT jsonb_object_agg(evidence_id, n) FROM
+    (SELECT evidence_id, count(*) AS n FROM topic_assignment_outcomes WHERE team_id='${teamID}'::uuid
+      AND evidence_id=ANY(ARRAY[${tracked.map((id) => `'${id}'`).join(",")}]::uuid[]) GROUP BY evidence_id) outcomes`));
+  const beforeDefine = assignmentCounts();
+  for (const id of tracked) assert(beforeDefine[id] > 0, "each tracked item must have a settled assignment");
   const unusedKey = `atlas-postgresql-alternative-${randomUUID()}`;
   await saveEdits([{ action: "define", expected_version: 0, kind: "topic", definition: { key: unusedKey, label: "Atlas PostgreSQL alternative vocabulary", description: "PostgreSQL database storage", aliases: [] } }]);
   const topics = (await ui("/records?kind=topic&limit=200")).records;
@@ -60,16 +69,23 @@ try {
   const markers = Number(executeFixtureSQL(`SELECT count(*) FROM topic_maintenance_markers WHERE team_id='${teamID}'::uuid AND anchor_kind='topic_record_heads' AND anchor_id='${added.id}'`));
   assert.equal(markers, 0, "a new Topic must not enqueue definition markers");
   await settle(manager);
-  assert.equal(assignmentCount(), beforeDefine, "a new Topic must not requeue existing Evidence");
+  assert.deepEqual(assignmentCounts(), beforeDefine, "a new Topic must not requeue existing Evidence");
   assert.deepEqual((await mcp("recall_memory", { topic_ids: [added.id], limit: 20 }, manager)).results, []);
   const memberTopic = (await ui("/records?kind=topic&limit=200")).records.find((record) => record.definition?.key === "memory-storage");
   assert(memberTopic);
-  const directMembers = Number(executeFixtureSQL(`SELECT count(*) FROM topic_memberships WHERE team_id='${teamID}'::uuid AND topic_id='${memberTopic.id}'::uuid AND NOT retired AND evidence_id=ANY(ARRAY[${ids.map((id) => `'${id}'`).join(",")}]::uuid[])`));
-  assert(directMembers > 0, "material edit fixture needs a direct member");
+  const directMembers = new Set(executeFixtureSQL(`SELECT evidence_id FROM topic_memberships WHERE team_id='${teamID}'::uuid AND topic_id='${memberTopic.id}'::uuid AND NOT retired`).split("\n"));
+  assert(ids.some((id) => directMembers.has(id)), "material edit fixture needs a direct member");
+  assert(!directMembers.has(unrelated), "the Redis record must be outside the edited Topic");
+  const beforeEditCalls = await providerCalls();
   await saveEdits([{ action: "define", record_id: memberTopic.id, expected_version: memberTopic.edit_version ?? memberTopic.version,
     kind: "topic", definition: { ...memberTopic.definition, description: `${memberTopic.definition.description} Reviewed for operations.` } }]);
+  assert.deepEqual(await providerCalls(), beforeEditCalls, "a material edit must be provider-free during Save");
   await settle(manager);
-  assert(assignmentCount() > beforeDefine, "a material Topic edit must reassess direct members");
+  const afterEdit = assignmentCounts();
+  for (const id of tracked) {
+    if (directMembers.has(id)) assert(afterEdit[id] > beforeDefine[id], "a direct member must be reassessed");
+    else assert.equal(afterEdit[id], beforeDefine[id], "unrelated Evidence must remain settled");
+  }
   const edit = { action: "define", kind: "topic", expected_version: 0, definition: { key: `manager-${randomUUID()}`, label: "Manager storage vocabulary", description: "Shared database facilities", aliases: [] } };
   const input = { operation_key: randomUUID(), reason: "Review database vocabulary", edits: [edit] };
   for (const retired of [
@@ -179,7 +195,12 @@ async function settle(key, ready = () => true) {
   await control("/topic-maintenance/runs", { operation_key: randomUUID(), max_batches: 100 });
   let complete = false;
   for (let i = 0; i < 150; i++) { const status = await ui("/status", undefined, key); if (status.coverage_complete && await ready()) { complete = true; break; } await new Promise((resolve) => setTimeout(resolve, 1000)); }
-  assert(complete, "team maintenance did not complete"); await control("/topic-maintenance/pause", { operation_key: randomUUID() });
+  assert(complete, "team maintenance did not complete");
+  const settled = await ui("/status", undefined, key);
+  assert.equal(settled.work.missing_vectors + settled.work.pending_seeds + settled.work.ready_pairs + settled.work.failed_vectors + settled.work.failed_pairs + settled.work.waiting_pairs, 0);
+  assert.equal(settled.work.delayed, undefined);
+  assert(!JSON.stringify(settled.work).includes("run_id"));
+  await control("/topic-maintenance/pause", { operation_key: randomUUID() });
 }
 async function providerCalls() { const response = await fetch(`${required("DENSE_MEM_E2E_PROVIDER_URL")}/health`); assert(response.ok); return (await response.json()).chat_requests; }
 async function saveEdits(edits) {

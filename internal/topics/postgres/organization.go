@@ -606,6 +606,19 @@ func (s *Store) CommitOrganization(ctx context.Context, teamID string, receipt t
 		if err := insertOrganization(tx, fence, receipt); err != nil {
 			return err
 		}
+		// Publish the seed checkpoint with its receipt, before releasing the batch
+		// fence. A crash while processing siblings must not reopen this seed.
+		if claim, ok := topic.MaintenanceClaimFromContext(ctx); ok && claim.Kind == "equivalence" && receipt.EquivalenceOnly && receipt.Result.Current {
+			for _, seed := range claim.Sources {
+				if receipt.OperationKey != "equivalence:"+claim.ID+":"+seed.ID {
+					continue
+				}
+				if err := tx.Exec(`UPDATE topic_maintenance_sources SET equivalence_status='completed',equivalence_reason=NULL,equivalence_batch_id=?::uuid,equivalence_last_run_id=?::uuid,updated_at=clock_timestamp()
+ WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND source_kind='evidence' AND source_id=? AND eligible AND equivalence_status IN ('pending','failed') AND fingerprint=? AND equivalence_fingerprint=fingerprint`, claim.ID, claim.RunID, fence.TeamID, fence.SpaceID, fence.Generation, seed.ID, claim.Fingerprints[topic.SourceKey(seed)]).Error; err != nil {
+					return err
+				}
+			}
+		}
 		result = receipt.Result
 		return nil
 	})

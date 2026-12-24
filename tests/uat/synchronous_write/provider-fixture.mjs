@@ -34,6 +34,7 @@ const admissionTiming = { events: [], dropped: 0, instrumentation_ms: 0 };
 const embeddingTiming = { events: [], dropped: 0, instrumentation_ms: 0 };
 let assessmentCalls = 0;
 let embeddingCalls = 0;
+let upgradeSearchCalls = 0;
 const chatRequests = [];
 const gatewayEnabled = process.env.DENSE_MEM_E2E_GATEWAY_HEADERS === "1";
 const transferEmbeddings = process.env.DENSE_MEM_E2E_TRANSFER_EMBEDDINGS === "1";
@@ -81,7 +82,7 @@ const server = createServer(async (request, response) => {
   const isEmbedding = request.url?.endsWith("/embeddings");
   const sequence = isEmbedding ? ++embeddingCalls : 0;
   if (request.method === "GET" && request.url === "/health") {
-    sendJSON(response, 200, { status: "ok", fault, gateway, assessment_calls: assessmentCalls, embedding_calls: embeddingCalls, chat_requests: chatRequests, active_ontology_requests: activeOntologyRequests, max_active_ontology_requests: maxActiveOntologyRequests, held_admission_requests: heldAdmissionRequests.size, admission_timing: admissionTiming, embedding_timing: embeddingTiming });
+    sendJSON(response, 200, { status: "ok", fault, gateway, assessment_calls: assessmentCalls, embedding_calls: embeddingCalls, upgrade_search_calls: upgradeSearchCalls, chat_requests: chatRequests, active_ontology_requests: activeOntologyRequests, max_active_ontology_requests: maxActiveOntologyRequests, held_admission_requests: heldAdmissionRequests.size, admission_timing: admissionTiming, embedding_timing: embeddingTiming });
     return;
   }
   let body = "";
@@ -236,6 +237,9 @@ const server = createServer(async (request, response) => {
     }
     const dimensions = omitDimensions ? Number(process.env.DENSE_MEM_E2E_EMBEDDING_DIMENSIONS) : payload.dimensions;
     const inputs = Array.isArray(payload.input) ? payload.input : [payload.input || ""];
+    // Search reconciliation indexes the two identical synthetic Evidence fragments
+    // after each successful startup in the upgrade matrix. Never exempt a mixed batch.
+    if (inputs.length && inputs.every(input => input === "Exact progress Evidence. café 🧭")) upgradeSearchCalls++;
     // Numbered synthetic Recall corpus never forwards input to an external
     // embedding endpoint. Rank bootstrap text apart from its grounded support.
     if (process.env.DECISION_TLS === "1" && inputs.every(input => /orchardhop/i.test(String(input)))) {

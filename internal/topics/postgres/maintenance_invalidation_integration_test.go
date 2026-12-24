@@ -175,6 +175,11 @@ func TestOntologyMaintenanceInvalidationFamilies(t *testing.T) {
 }
 
 func TestTopicMaintenanceReassessmentReplayAndIsolation(t *testing.T) {
+	t.Run("success", func(t *testing.T) { testReassessment(t, false) })
+	t.Run("failed reassessment requires original run", func(t *testing.T) { testReassessment(t, true) })
+}
+
+func testReassessment(t *testing.T, fail bool) {
 	f := newOrganizationFixture(t)
 	ctx := context.Background()
 	first := f.organizationEvidence(t, 0, "A foreground uncategorized note.", nil)
@@ -227,6 +232,22 @@ func TestTopicMaintenanceReassessmentReplayAndIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, claim)
 	require.ElementsMatch(t, []topic.SourceHandle{first, second}, claim.Sources)
+	for _, source := range claim.Sources {
+		require.Empty(t, claim.PriorAssignmentHashes[topic.SourceKey(source)], "only explicit reassessment bypasses the accepted outcome")
+	}
+	if fail {
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, topic.OrganizationResult{}, "provider_unavailable", time.Now()))
+		require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+		command.OperationKey = uuid.NewString()
+		_, err = service.Command(ctx, command, "192.0.2.30", "reassess-test")
+		require.ErrorIs(t, err, topic.ErrInvalid)
+		var retained int
+		require.NoError(t, f.admin.Raw(`SELECT count(*) FROM topic_maintenance_sources WHERE team_id=?::uuid AND status='failed' AND last_run_id=?::uuid`, f.team, run.ID).Row().Scan(&retained))
+		require.Equal(t, 2, retained)
+		_, err = service.Command(ctx, domain.TopicMaintenanceCommand{Action: "retry", OperationKey: uuid.NewString(), RetryRunID: run.ID, MaxBatches: 1}, "192.0.2.30", "retry-test")
+		require.NoError(t, err)
+		return
+	}
 	result := topic.OrganizationResult{Current: true, IsolatedOutcomes: true}
 	for _, source := range claim.Sources {
 		require.Empty(t, claim.PriorAssignmentHashes[topic.SourceKey(source)])
@@ -248,6 +269,42 @@ func TestTopicMaintenanceReassessmentReplayAndIsolation(t *testing.T) {
 		require.Equal(t, "uncategorized", status)
 		require.False(t, forced)
 	}
+	require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+	turn, err = f.store.ClaimMaintenanceTurn(topic.WithEquivalenceStage(ctx), run.WindowID, time.Now(), time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, turn)
+	if turn.TeamID != f.team {
+		require.Equal(t, other.team, turn.TeamID)
+		require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+		turn, err = f.store.ClaimMaintenanceTurn(topic.WithEquivalenceStage(ctx), run.WindowID, time.Now(), time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, turn)
+	}
+	require.Equal(t, f.team, turn.TeamID)
+	eq, err := f.store.ClaimMaintenanceEquivalence(ctx, *turn, run.WindowID, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, eq)
+	require.Contains(t, eq.Sources, first)
+	require.Contains(t, eq.Sources, second)
+	eq.Participants = []string{first.ID, second.ID}
+	require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *eq, uuid.NewString(), 1, 100, 100, time.Now()))
+	// Only the second Evidence gains a new occurrence. Both assignment
+	// revisions advance while the dispatched comparisons are in flight.
+	command.OperationKey = uuid.NewString()
+	command.EvidenceIDs = []string{first.ID}
+	_, err = service.Command(ctx, command, "192.0.2.30", "reassess-while-comparing")
+	require.NoError(t, err)
+	require.NoError(t, f.rls.WithSystemTx(ctx, f.app, func(tx *gorm.DB) error { return appendMaintenanceOccurrence(tx, f, second) }))
+	revalidationRefresh(t, f, second)
+	require.NoError(t, f.store.expireOverdueMaintenanceBatches(ctx, eq.LeaseUntil.Add(time.Minute)))
+	page, err := f.store.ListTopicWork(ctx, "equivalence", eq.RunID, "failed", 0, 10)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, first.ID, page.Items[0].ID)
+	require.Equal(t, "uncertain", page.Items[0].Dispatch)
+	var pending bool
+	require.NoError(t, f.admin.Raw(`SELECT equivalence_status='pending' AND fingerprint<>? FROM topic_maintenance_sources WHERE team_id=?::uuid AND source_id=?`, eq.Fingerprints[topic.SourceKey(second)], f.team, second.ID).Row().Scan(&pending))
+	require.True(t, pending)
 }
 
 func TestOntologyMaintenancePrivateGenerationAndABCIsolation(t *testing.T) {

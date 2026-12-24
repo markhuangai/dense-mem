@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TopicWork } from "./TopicWork";
 import { ControlApi, type TopicMaintenanceStatus } from "../api";
 import { generalConfigSnapshot, jsonResponse } from "../App.test-helpers";
 import { TopicMaintenanceConfigPanel } from "./ConfigPanel";
@@ -20,6 +21,97 @@ function fixture() {
 }
 
 describe("Topic maintenance controls", () => {
+  it("opens diagnostics for the failed assignment holding a merge", async () => {
+    const api = fixture();
+    const diagnostics = vi.fn();
+    vi.spyOn(api, "listTopicWork").mockResolvedValue({ more: false, items: [{
+      id: "left", peer: "right", stage: "consolidation", state: "waiting", team_id: "team", dispatch: "attempted",
+      reason: "membership_repair", remedy: "Repair the assignment.", updated_at: status.observed_at,
+      run_id: "merge-run", dependency: "evidence-id", dependency_run: run.id,
+    }] });
+    render(<TopicWork api={api} stage="consolidation" state="waiting" observed={status.observed_at} blocked={false} batches={1} diagnostics={diagnostics} retry={vi.fn()} />);
+    const link = await screen.findByRole("button", { name: /View assignment evidence-id in failed run/ });
+    fireEvent.click(link);
+    expect(diagnostics).toHaveBeenCalledWith(run.id, link);
+    expect(screen.queryByRole("button", { name: /Retry failed Topic work/ })).toBeNull();
+  });
+  it("identifies a local question limit without implying provider contact", async () => {
+    const api = fixture();
+    vi.spyOn(api, "listTopicWork").mockResolvedValue({ more: false, items: [{
+      id: "example", stage: "assignment", state: "failed", team_id: "team", dispatch: "none",
+      reason: "configured_context_limit", remedy: "Review the question limit.", updated_at: status.observed_at,
+      limit_failures: [{ scope: "shared state plus question", exchange: 0, estimated: 700, reported: 0, limit: 512, affected: false }],
+    }] });
+    render(<TopicMaintenancePanel api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Inspect 1 unresolved assignment/ }));
+    expect(await screen.findByText(/Before dispatch.*Per-question.*Estimated 700 tokens, allowed 512/)).toBeTruthy();
+    expect(screen.queryByText(/HTTP 200 on exchange/)).toBeNull();
+  });
+  it("shows a rejected exchange and prevents an invalid run retry", async () => {
+    const api = fixture();
+    vi.spyOn(api, "listTopicWork").mockResolvedValue({ more: false, items: [{
+      id: "example", stage: "assignment", state: "failed", team_id: "team", dispatch: "attempted",
+      provider: "openai", model: "fixture", reason: "reported_context_limit", remedy: "Review model settings.", updated_at: status.observed_at,
+      limit_failures: [
+        { exchange: 1, estimated: 400, reported: 1100, limit: 1000, affected: false },
+        { exchange: 2, estimated: 500, reported: 1200, limit: 1000, affected: true },
+      ],
+      retry_scope: { assignment: 1, equivalence: 2 }, run_id: run.id,
+    }] });
+    render(<TopicMaintenancePanel api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Inspect 1 unresolved assignment/ }));
+    expect(await screen.findByText("Last provider openai · fixture")).toBeTruthy();
+    expect(await screen.findByText(/reported 1200, allowed 1000.*This item was in the rejected exchange/)).toBeTruthy();
+    expect(screen.getByText(/reported 1100, allowed 1000.*blocked sibling items/)).toBeTruthy();
+    expect(screen.getByText(/1 assignment, 2 equivalence/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Maximum batches"), {target: {value:"101"}});
+    expect((screen.getByRole("button", {name:/Retry failed Topic work for run/}) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it("opens ambiguous assignments without a failed-run action", async () => {
+    const api = fixture();
+    vi.mocked(api.getTopicMaintenanceStatus).mockResolvedValue({ ...status, counts: { ...status.counts, ambiguous: 1 } });
+    const list = vi.spyOn(api, "listTopicWork").mockResolvedValue({ more: false, items: [{
+      id: "legacy", stage: "assignment", state: "ambiguous", team_id: "team", dispatch: "unknown",
+      reason: "ambiguous_assignment", remedy: "Review the Evidence and Topic definitions.", updated_at: status.observed_at,
+    }] });
+    render(<TopicMaintenancePanel api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Inspect 1 ambiguous assignment/ }));
+    expect(await screen.findByText(/Review the Evidence/)).toBeTruthy();
+    expect(list).toHaveBeenCalledWith("assignment", 0, "ambiguous");
+    expect(screen.queryByRole("button", { name: /Retry failed Topic work for run/ })).toBeNull();
+  });
+  it("pages through retries and discards a late reply after switching to pending work", async () => {
+    const api = fixture();
+    const failed = { id: "due", stage: "assignment", state: "failed", team_id: "team", dispatch: "attempted",
+      reason: "rate_limited", remedy: "Check capacity.", blocker: "maintenance_paused", next_at: status.observed_at, updated_at: status.observed_at };
+    let release!: () => void;
+    const list = vi.spyOn(api, "listTopicWork").mockResolvedValueOnce({more:true,items:[failed]})
+      .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({more:false,items:[{...failed,id:"stale-result"}]}); }))
+      .mockResolvedValueOnce({more:false,items:[{...failed,id:"pending-result",state:"pending",next_at:undefined,blocker:"maintenance_paused"}]});
+    render(<TopicMaintenancePanel api={api} />);
+    fireEvent.click(await screen.findByRole("button", {name:/Inspect 1 unresolved assignment/}));
+    expect(await screen.findByText(/Retry due.*maintenance paused/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", {name:"Next items"}));
+    expect(list).toHaveBeenCalledWith("assignment", 25, "failed");
+    fireEvent.click(screen.getByRole("button", {name:/Inspect 1 pending assignment/}));
+    expect(await screen.findByText(/maintenance paused/i)).toBeTruthy();
+    await act(async () => release());
+    expect(screen.queryByText(/stale-result/)).toBeNull();
+    expect(screen.getByText(/pending-result/)).toBeTruthy();
+    expect((screen.getByRole("button",{name:"Previous items"}) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it("explains unresolved historical work without inventing a run", async () => {
+    const api = fixture();
+    const list = vi.spyOn(api, "listTopicWork").mockResolvedValue({ more: false, items: [{
+      id: "source-1", stage: "assignment", state: "failed", team_id: "team-1", dispatch: "unknown",
+      reason: "history_unavailable", remedy: "Check protected logs.", updated_at: status.observed_at,
+    }] });
+    render(<TopicMaintenancePanel api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Inspect 1 unresolved assignment/ }));
+    expect(await screen.findByText(/Retry unavailable without a verified run/)).toBeTruthy();
+    expect(list).toHaveBeenCalledWith("assignment", 0, "failed");
+    expect(screen.queryByRole("button", { name: /Retry failed Topic work for run/ })).toBeNull();
+  });
   it("submits selected uncategorized Evidence for one team", async () => {
     const api = fixture();
     const reassess = vi.spyOn(api, "reassessUncategorizedEvidence").mockResolvedValue({ ...run, kind: "reassess", status: "pending" });
@@ -213,12 +305,15 @@ describe("Topic maintenance controls", () => {
   it("offers retry only for the run that owns retryable failures", async () => {
     const api = fixture();
     const unrelated = { ...run, id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", retryable: false, failure_code: "budget_deferred" };
-    vi.mocked(api.listTopicMaintenanceRuns).mockResolvedValue({ runs: [unrelated, run] });
+    vi.mocked(api.listTopicMaintenanceRuns).mockResolvedValue({ runs: [unrelated, { ...run, retry_scope: { topic_embedding: 2 },
+      stages: ["assignment", "topic_embedding"].map(stage => ({stage, failed: 2, calls: 1, input: 3, output: 1, missing: 0})) }] });
     const command = vi.spyOn(api, "runTopicMaintenance").mockResolvedValue(run);
     render(<TopicMaintenancePanel api={api} />);
     await screen.findByText("budget_deferred");
     const buttons = screen.getAllByRole("button", { name: "Retry failed Topic work" });
     expect(buttons).toHaveLength(1);
+    expect(screen.getByText("Eligible now · 2 topic embedding. Up to 1 batch. Provider charges may apply.")).toBeTruthy();
+    expect(command).not.toHaveBeenCalled();
     fireEvent.click(buttons[0]);
     await screen.findByRole("status");
     expect(command).toHaveBeenCalledWith(expect.any(String), 1, run.id);
