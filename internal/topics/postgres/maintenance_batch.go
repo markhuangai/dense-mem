@@ -638,9 +638,10 @@ func completeMaintenanceBatch(tx *gorm.DB, claim topic.MaintenanceClaim, result 
 	}
 	*phase = "run_update"
 	var bounded, lost bool
+	var runFailure string
 	if err := tx.Raw(`UPDATE topic_maintenance_runs run SET completed_batches=completed_batches+1,failure_code=CASE WHEN ?<>'' THEN ? ELSE failure_code END,
 	 updated_at=clock_timestamp() WHERE run_id=?::uuid RETURNING CASE WHEN max_batches>0 THEN completed_batches+`+chargedLosses+`>=max_batches ELSE false END,
- max_batches>0 AND completed_batches<max_batches`, failure, failure, claim.RunID).Row().Scan(&bounded, &lost); err != nil {
+ max_batches>0 AND completed_batches<max_batches,failure_code`, failure, failure, claim.RunID).Row().Scan(&bounded, &lost, &runFailure); err != nil {
 		return err
 	}
 	if bounded {
@@ -650,6 +651,10 @@ func completeMaintenanceBatch(tx *gorm.DB, claim topic.MaintenanceClaim, result 
 		}
 		if requiredFailure == "" {
 			requiredFailure = result.FailureCode
+		}
+		// A healthy sibling can finish last after the bounded run was interrupted.
+		if requiredFailure == "" && interrupted(runFailure) {
+			requiredFailure = runFailure
 		}
 		if err := completeMaintenanceRun(tx, claim.RunID, "", false, requiredFailure); err != nil {
 			return err

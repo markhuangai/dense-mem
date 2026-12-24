@@ -145,8 +145,10 @@ func testOntologyCohortWithMatching(t *testing.T, maintenance bool, matching []e
 					counters = append(counters, count)
 					return service
 				}}).WithTopicProcessing(assigner, f.store, f.store, organization.CommunityAssessor{Transport: transport, Limits: limits, Logger: logger}, nil)
+				_, vectors, counts := maintenanceHTTPProviders(t, false, nil)
+				maintained.WithTopicEmbeddings(f.store, vectors, time.Minute)
 				callCount = func() int32 {
-					total := topicCalls.Load()
+					total := topicCalls.Load() + counts.vectors.Load()
 					for _, count := range counters {
 						total += count.Load()
 					}
@@ -167,6 +169,8 @@ func testOntologyCohortWithMatching(t *testing.T, maintenance bool, matching []e
 				status, err := maintained.Status(ctx)
 				require.NoError(t, err)
 				require.True(t, status.CoverageComplete)
+				require.Zero(t, status.Work.MissingVectors)
+				require.Zero(t, status.Work.PendingSeeds)
 				require.Zero(t, status.ActiveWork)
 				require.Zero(t, status.Counts.Pending)
 				require.Zero(t, status.Counts.Failed)

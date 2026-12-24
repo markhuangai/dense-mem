@@ -96,7 +96,7 @@ func upgradeSnapshot(t *testing.T, x legacyMaintenance) map[string]string {
 	return result
 }
 
-func upgradedPlacementFixture(t *testing.T) *ontologyFixture {
+func upgradedPlacementFixture(t *testing.T, changeParent bool) *ontologyFixture {
 	t.Helper()
 	ctx := t.Context()
 	f := newOntologyFixtureThrough(t, false, true, 20261221141226)
@@ -119,6 +119,15 @@ func upgradedPlacementFixture(t *testing.T) *ontologyFixture {
  SELECT team_id,shared_space_id,space_generation,batch_id,topic_id,definition_version,'historical','fixture','failed',now()-interval '1 hour' FROM topics LEFT JOIN batch ON topic_id=community_topic_id;
  INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status)
  SELECT team_id,shared_space_id,space_generation,topic_id,definition_version,'resolved','fixture','standalone' FROM topics WHERE topic_key='resolved'`).Error)
+	if changeParent {
+		parent := changes[2].Record
+		require.NoError(t, f.admin.Exec("UPDATE topics SET parent_topic_id=?,placement='placed',version=version+1 WHERE topic_id IN (?,?)", parent.ID, changes[0].Record.ID, changes[1].Record.ID).Error)
+		require.NoError(t, f.admin.Exec(`UPDATE topic_maintenance_community_work SET parent_topic_id=?,parent_topic_version=1 WHERE topic_id IN (?,?)`, parent.ID, changes[0].Record.ID, changes[1].Record.ID).Error)
+		parent.Definition.Description = "Parent edited after placement failure"
+		revalidationPublish(t, f, topic.Change{ExpectedVersion: 1, Record: parent})
+		require.NoError(t, f.admin.Exec(`INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status)
+ SELECT team_id,shared_space_id,space_generation,topic_id,definition_version,'after-parent-edit','fixture','failed' FROM topics WHERE topic_key='unlinked'`).Error)
+	}
 	migrator, err := storage.NewMigrator(f.admin)
 	require.NoError(t, err)
 	require.NoError(t, migrator.RunUpTo(ctx, 20261223120001))
@@ -155,8 +164,23 @@ func TestOntologyMaintenanceUpgradePreservesHistoryAndAdmission(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a material parent edit invalidates an older placement failure", func(t *testing.T) {
+		f := upgradedPlacementFixture(t, true)
+		var ready bool
+		require.NoError(t, f.admin.Raw(`SELECT q.ready_at<=statement_timestamp() AND q.parent_topic_version=1 AND parent.material_definition_version=2
+ AND NOT EXISTS(SELECT FROM topic_maintenance_work w WHERE w.team_id=q.team_id AND w.topic_id=q.topic_id AND w.stage='community')
+ FROM topic_maintenance_community_work q JOIN topics child USING(team_id,shared_space_id,space_generation,topic_id)
+ JOIN topics parent ON parent.team_id=q.team_id AND parent.topic_id=q.parent_topic_id WHERE child.topic_key='linked'`).Row().Scan(&ready))
+		require.True(t, ready)
+		var held bool
+		require.NoError(t, f.admin.Raw(`SELECT w.historical AND w.next_at IS NULL AND w.parent_identity=concat_ws(':',q.parent_topic_id,2,false)
+ FROM topic_maintenance_work w JOIN topic_maintenance_community_work q USING(team_id,shared_space_id,space_generation,topic_id)
+ JOIN topics child USING(team_id,shared_space_id,space_generation,topic_id)
+ WHERE child.topic_key='unlinked' AND w.stage='community'`).Row().Scan(&held))
+		require.True(t, held, "failure after the parent edit must stay held")
+	})
 	t.Run("latest placement outcome controls historical hold", func(t *testing.T) {
-		f := upgradedPlacementFixture(t)
+		f := upgradedPlacementFixture(t, false)
 		ctx := t.Context()
 		var keys []string
 		require.NoError(t, f.admin.Raw(`SELECT topic_key FROM topic_maintenance_work JOIN topics USING(team_id,shared_space_id,space_generation,topic_id)
@@ -383,7 +407,7 @@ func TestOntologyMaintenanceUpgradeRejectsRequestActorsAndReceiptSpoofing(t *tes
 
 func TestOntologyMaintenanceUpgradePreservesPrivateAndGenerationFences(t *testing.T) {
 	t.Run("historical holds respect profile scope", func(t *testing.T) {
-		f := upgradedPlacementFixture(t)
+		f := upgradedPlacementFixture(t, false)
 		other := maintenanceOtherTeam(t, f)
 		check := func(owner *ontologyFixture, index int, spaces []domain.MemorySpaceAccess, want int) {
 			t.Helper()

@@ -618,7 +618,14 @@ func restorePlacementQueue(tx *gorm.DB, team uuid.UUID) error {
     INSERT INTO topic_maintenance_work(team_id,shared_space_id,space_generation,stage,topic_id,topic_version,state,historical,parent_identity,updated_at)
     SELECT team_id,shared_space_id,space_generation,'community',topic_id,material_definition_version,'failed',true,
       CASE WHEN parent_topic_id IS NOT NULL THEN concat_ws(':',parent_topic_id,parent_material,parent_retired) END,created_at
-    FROM restored WHERE status IN ('failed','ambiguous')`, team).Error
+    FROM restored r WHERE status IN ('failed','ambiguous')
+    -- Failures carry no parent fields and the queue is host-local. A later
+    -- material parent revision invalidates the failure, unlike an alias edit.
+    AND (r.parent_topic_id IS NULL OR EXISTS (
+      SELECT FROM topic_record_revisions rev
+      WHERE (rev.team_id,rev.shared_space_id,rev.space_generation,rev.record_id,rev.version)=
+        (r.team_id,r.shared_space_id,r.space_generation,r.parent_topic_id,r.parent_material)
+      AND rev.created_at<=r.created_at))`, team).Error
 }
 
 func (r *store) publishHistoryTx(tx *gorm.DB, identity *transfer.PrivateIdentity, job transfer.Job) error {

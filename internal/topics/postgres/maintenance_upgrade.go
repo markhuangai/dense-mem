@@ -145,12 +145,13 @@ func (s *Store) PrepareMaintenanceUpgrade(ctx context.Context, prepareAudit topi
 }
 
 func closeMaintenanceUpgradeRuns(ctx context.Context, tx *gorm.DB, now time.Time, prepareAudit topic.MaintenanceAudit) (int64, error) {
-	var runs []topic.MaintenanceRun
+	var runs []struct{ ID, Kind, OperationKey string }
 	if err := tx.Raw(`SELECT run_id::text AS id,kind,operation_key FROM topic_maintenance_runs
 	 WHERE kind IN ('scheduled','run','retry') AND status IN ('pending','running') ORDER BY run_id`).Scan(&runs).Error; err != nil {
 		return 0, err
 	}
-	for _, run := range runs {
+	for _, row := range runs {
+		run := topic.MaintenanceRun{ID: row.ID, Kind: row.Kind, OperationKey: row.OperationKey}
 		if err := recordMaintenanceFailureTx(tx, run.ID, "window_closed", now); err != nil {
 			return 0, err
 		}

@@ -128,6 +128,37 @@ func TestCommunityPlacementChecksRevisionsAndAccountsForProviderWork(t *testing.
 }
 
 func TestCommunityBatchEligibilityAndPerItemFences(t *testing.T) {
+	t.Run("first failure tracks the manager declared parent", func(t *testing.T) {
+		ctx := t.Context()
+		f := newOntologyFixture(t)
+		parent, child := testTopic("declared-parent"), testTopic("declared-child")
+		child.Definition.ParentID = parent.ID
+		revalidationPublish(t, f, contract.Change{Record: parent}, contract.Change{Record: child})
+		window := maintenanceWindow(t, f, maintenanceSettings(t, f))
+		turn, err := f.store.ClaimMaintenanceTurn(ctx, window.ID, time.Now(), time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, turn)
+		inputs, claim, err := f.store.ClaimCommunities(ctx, *turn, window.ID, time.Now())
+		require.NoError(t, err)
+		require.Len(t, inputs, 2)
+		require.NotNil(t, claim)
+		claim.Participants = []string{child.ID}
+		id := uuid.NewString()
+		require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, id, 1, 100, 100, time.Now()))
+		require.NoError(t, f.store.ReconcileMaintenanceAttempt(ctx, *claim, id, contract.AssessmentAttempt{Number: 1}))
+		claim.ReleaseUnstarted = true
+		claim.Failures = map[string]contract.WorkFailure{child.ID: {Reason: "provider_authentication_failed"}}
+		require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *claim, contract.OrganizationResult{}, "provider_authentication_failed", time.Now()))
+		page, err := f.store.ListTopicWork(ctx, "community", "", "failed", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		require.Equal(t, child.ID, page.Items[0].ID)
+		parent.Definition.Description = "New material parent definition"
+		revalidationPublish(t, f, contract.Change{Record: parent, ExpectedVersion: 1})
+		page, err = f.store.ListTopicWork(ctx, "community", "", "pending", 0, 10)
+		require.NoError(t, err)
+		require.True(t, slices.ContainsFunc(page.Items, func(item contract.WorkItem) bool { return item.ID == child.ID }))
+	})
 	t.Run("alias change during a historical retry", func(t *testing.T) {
 		ctx := t.Context()
 		rejection := runCommunityHierarchyRejection(t, "", nil)

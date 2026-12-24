@@ -15,7 +15,7 @@ const workDue = workDueBy + `statement_timestamp())`
 const workDueBy = `(w.state='failed' AND NOT w.historical AND w.attempts<3 AND w.next_at<=`
 
 const placementParent = `(SELECT concat_ws(':',parent.topic_id,parent.material_definition_version,parent.retired)
- FROM topic_maintenance_community_work q JOIN topics parent ON
+ FROM topics q JOIN topics parent ON
  (parent.team_id,parent.shared_space_id,parent.space_generation,parent.topic_id)=(q.team_id,q.shared_space_id,q.space_generation,q.parent_topic_id)
  WHERE (q.team_id,q.shared_space_id,q.space_generation,q.topic_id)=(w.team_id,w.shared_space_id,w.space_generation,w.topic_id))`
 
@@ -266,12 +266,14 @@ const currentWork = ` FROM topic_maintenance_work w JOIN topics current ON
  (done.team_id,done.shared_space_id,done.space_generation,done.left_topic_id,done.left_version,done.right_topic_id,done.right_version,done.embedding_contract_id)=
  (w.team_id,w.shared_space_id,w.space_generation,w.topic_id,w.topic_version,w.peer_id,w.peer_version,w.contract_id))))))`
 
-const repairBlockers = ` FROM topic_maintenance_sources src
- WHERE (src.team_id,src.shared_space_id,src.space_generation)=(w.team_id,w.shared_space_id,w.space_generation)
- AND src.source_kind='evidence' AND src.source_id=ANY(w.dependencies::text[]) AND src.eligible AND src.status IN ('failed','pending','ambiguous')
- AND EXISTS(SELECT 1 FROM topic_memberships m WHERE
- (m.team_id,m.shared_space_id,m.space_generation,m.evidence_id)=(w.team_id,w.shared_space_id,w.space_generation,src.source_id::uuid)
- AND m.topic_id IN (w.topic_id,w.peer_id) AND NOT m.retired)`
+// Evidence may already have a valid membership in the survivor. Only the
+// exact stale memberships recorded during the merge can block its resumption.
+const repairBlockers = ` FROM topic_memberships m JOIN topic_maintenance_sources src ON
+ (src.team_id,src.shared_space_id,src.space_generation,src.source_kind,src.source_id)=
+ (m.team_id,m.shared_space_id,m.space_generation,'evidence',m.evidence_id::text)
+ WHERE (m.team_id,m.shared_space_id,m.space_generation)=(w.team_id,w.shared_space_id,w.space_generation)
+ AND m.record_id=ANY(w.dependencies) AND NOT m.retired AND m.topic_id IN (w.topic_id,w.peer_id)
+ AND src.eligible AND src.status IN ('failed','pending','ambiguous')`
 
 const repairReady = `(w.state='waiting' AND NOT EXISTS(SELECT 1` + repairBlockers + `))`
 

@@ -37,6 +37,8 @@ BEGIN
     OR EXISTS(SELECT FROM topic_maintenance_attempts WHERE reconciled_at IS NULL)
     THEN RAISE EXCEPTION 'Quiesce Topic maintenance and drain attempts before resuming'; END IF;
   SELECT placement_checkpoint INTO cursor_id FROM topic_maintenance_state WHERE singleton FOR UPDATE;
+  -- Failure preserves the last accepted parent version. A stale version
+  -- can therefore predate a newer failure against the edited parent.
   WITH page AS MATERIALIZED (
    SELECT w.* FROM topic_maintenance_community_work w
    WHERE cursor_id IS NULL OR w.work_id>cursor_id ORDER BY w.work_id LIMIT 100
@@ -44,7 +46,7 @@ BEGIN
    INSERT INTO topic_maintenance_work(team_id,shared_space_id,space_generation,stage,topic_id,topic_version,state,historical,parent_identity,run_id,batch_id,updated_at)
    SELECT p.team_id,p.shared_space_id,p.space_generation,'community',p.topic_id,t.material_definition_version,'failed',true,
    (SELECT concat_ws(':',parent.topic_id,parent.material_definition_version,parent.retired) FROM topics parent
-   WHERE (parent.team_id,parent.shared_space_id,parent.space_generation,parent.topic_id)=(p.team_id,p.shared_space_id,p.space_generation,p.parent_topic_id)),b.run_id,b.batch_id,o.created_at
+   WHERE (parent.team_id,parent.shared_space_id,parent.space_generation,parent.topic_id)=(p.team_id,p.shared_space_id,p.space_generation,t.parent_topic_id)),b.run_id,b.batch_id,o.created_at
    FROM page p JOIN topics t USING(team_id,shared_space_id,space_generation,topic_id)
    JOIN LATERAL (SELECT status,operation_id,created_at FROM community_placement_outcomes o
     WHERE (o.team_id,o.shared_space_id,o.space_generation,o.topic_id)=
@@ -53,6 +55,14 @@ BEGIN
    LEFT JOIN topic_maintenance_batches b ON (b.team_id,b.shared_space_id,b.space_generation,b.batch_id)=
     (p.team_id,p.shared_space_id,p.space_generation,o.operation_id) AND b.batch_kind='community'
    WHERE p.ready_at IS NOT NULL AND EXISTS (SELECT 1 FROM memory_spaces sp WHERE sp.team_id=p.team_id AND sp.id=p.shared_space_id AND sp.generation=p.space_generation AND sp.lifecycle_state='active' AND sp.kind='team_shared') AND NOT t.retired AND t.definition_version=p.topic_version AND o.status IN ('failed','ambiguous')
+   AND (t.parent_topic_id IS NULL OR EXISTS (
+     SELECT FROM topics parent WHERE (parent.team_id,parent.shared_space_id,parent.space_generation,parent.topic_id)=
+       (p.team_id,p.shared_space_id,p.space_generation,t.parent_topic_id)
+     AND ((p.parent_topic_id=t.parent_topic_id AND p.parent_topic_version BETWEEN parent.material_definition_version AND parent.definition_version) OR EXISTS (
+       SELECT FROM topic_record_revisions rev
+       WHERE (rev.team_id,rev.shared_space_id,rev.space_generation,rev.record_id,rev.version)=
+         (parent.team_id,parent.shared_space_id,parent.space_generation,parent.topic_id,parent.material_definition_version)
+       AND rev.created_at<=COALESCE(b.created_at,o.created_at)))))
    ON CONFLICT DO NOTHING
   ) SELECT work_id INTO last_id FROM page ORDER BY work_id DESC LIMIT 1;
   EXIT WHEN last_id IS NULL;
@@ -75,13 +85,21 @@ IF EXISTS(
  WITH expected AS (
  SELECT p.team_id,p.shared_space_id,p.space_generation,p.topic_id,t.material_definition_version AS topic_version,
  b.batch_id,b.run_id,(SELECT concat_ws(':',parent.topic_id,parent.material_definition_version,parent.retired) FROM topics parent
- WHERE (parent.team_id,parent.shared_space_id,parent.space_generation,parent.topic_id)=(p.team_id,p.shared_space_id,p.space_generation,p.parent_topic_id)) AS parent_identity FROM topic_maintenance_community_work p JOIN topics t USING(team_id,shared_space_id,space_generation,topic_id)
- JOIN LATERAL (SELECT status,operation_id FROM community_placement_outcomes o
+ WHERE (parent.team_id,parent.shared_space_id,parent.space_generation,parent.topic_id)=(p.team_id,p.shared_space_id,p.space_generation,t.parent_topic_id)) AS parent_identity FROM topic_maintenance_community_work p JOIN topics t USING(team_id,shared_space_id,space_generation,topic_id)
+ JOIN LATERAL (SELECT status,operation_id,created_at FROM community_placement_outcomes o
  WHERE (o.team_id,o.shared_space_id,o.space_generation,o.topic_id)=(p.team_id,p.shared_space_id,p.space_generation,p.topic_id)
  AND o.topic_version BETWEEN t.material_definition_version AND t.definition_version ORDER BY created_at DESC,outcome_id LIMIT 1) o ON true
  LEFT JOIN topic_maintenance_batches b ON (b.team_id,b.shared_space_id,b.space_generation,b.batch_id)=
  (p.team_id,p.shared_space_id,p.space_generation,o.operation_id) AND b.batch_kind='community'
  WHERE p.ready_at IS NOT NULL AND EXISTS (SELECT 1 FROM memory_spaces sp WHERE sp.team_id=p.team_id AND sp.id=p.shared_space_id AND sp.generation=p.space_generation AND sp.lifecycle_state='active' AND sp.kind='team_shared') AND NOT t.retired AND t.definition_version=p.topic_version AND o.status IN ('failed','ambiguous')
+   AND (t.parent_topic_id IS NULL OR EXISTS (
+     SELECT FROM topics parent WHERE (parent.team_id,parent.shared_space_id,parent.space_generation,parent.topic_id)=
+       (p.team_id,p.shared_space_id,p.space_generation,t.parent_topic_id)
+     AND ((p.parent_topic_id=t.parent_topic_id AND p.parent_topic_version BETWEEN parent.material_definition_version AND parent.definition_version) OR EXISTS (
+       SELECT FROM topic_record_revisions rev
+       WHERE (rev.team_id,rev.shared_space_id,rev.space_generation,rev.record_id,rev.version)=
+         (parent.team_id,parent.shared_space_id,parent.space_generation,parent.topic_id,parent.material_definition_version)
+       AND rev.created_at<=COALESCE(b.created_at,o.created_at)))))
 
  ), actual AS (SELECT * FROM topic_maintenance_work WHERE stage='community' AND historical)
  SELECT 1 FROM expected e FULL JOIN actual w USING(team_id,shared_space_id,space_generation,topic_id)

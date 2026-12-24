@@ -323,6 +323,11 @@ func TestOntologyMaintenanceTransitiveInvalidation(t *testing.T) {
 				require.NoError(t, err)
 				require.Nil(t, stale)
 				require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+				// The empty retry closes on its own tick before scheduled work resumes.
+				empty, err := f.store.ClaimMaintenanceTurn(ctx, retry.WindowID, time.Now(), time.Minute)
+				require.NoError(t, err)
+				require.Nil(t, empty)
+				require.NotEqual(t, "running", maintenanceRunByID(t, f, retry.ID).Status)
 			} else {
 				def.Definition.Description = "PostgreSQL data storage and replication"
 				revalidationPublish(t, f, topiccontract.Change{ExpectedVersion: 2, Record: def})

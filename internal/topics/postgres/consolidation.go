@@ -228,7 +228,7 @@ func (s *Store) CompleteTopicConsolidationPair(ctx context.Context, claim topic.
 				return err
 			}
 			if result.ReassessmentRequired {
-				return tx.Exec(`UPDATE topic_maintenance_work SET state='waiting',reason='membership_repair',dependencies=?::uuid[],updated_at=clock_timestamp() WHERE batch_id=?::uuid AND topic_id=?::uuid AND peer_id=?::uuid`, pq.Array(result.Dependencies), claim.ID, pair.Left.ID, pair.Right.ID).Error
+				return nil
 			}
 		} else {
 			var count int
@@ -436,6 +436,7 @@ func (s *Store) mergeTopicPair(tx *gorm.DB, fence scope, claim topic.Maintenance
 	survivor.Definition = &definition
 	loser.Retired = true
 	changes := []topic.Change{{Record: survivor, ExpectedVersion: survivor.Version}, {Record: loser, ExpectedVersion: loser.Version}}
+	var blockedMemberships []string
 	for _, id := range evidenceIDs {
 		memberships, err := assignmentMemberships(tx, fence, id)
 		if err != nil {
@@ -456,6 +457,7 @@ func (s *Store) mergeTopicPair(tx *gorm.DB, fence scope, claim topic.Maintenance
 		}
 		if sourceErr == nil && (!view.Current || acceptedVersions[id] < versions[loserID].material) {
 			result.Dependencies = append(result.Dependencies, id)
+			blockedMemberships = append(blockedMemberships, old.ID)
 			if err := refreshMaintenanceSource(tx, fence, handle, false); err != nil {
 				return result, err
 			}
@@ -505,7 +507,7 @@ func (s *Store) mergeTopicPair(tx *gorm.DB, fence scope, claim topic.Maintenance
 	if result.ReassessmentRequired {
 		result.RetiredID = ""
 		result.MovedMemberships, result.RetiredMemberships = 0, 0
-		return result, nil
+		return result, tx.Exec(`UPDATE topic_maintenance_work SET state='waiting',reason='membership_repair',dependencies=?::uuid[],updated_at=clock_timestamp() WHERE batch_id=?::uuid AND topic_id=?::uuid AND peer_id=?::uuid`, pq.Array(blockedMemberships), claim.ID, pair.Left.ID, pair.Right.ID).Error
 	}
 	placementOnly := 0
 	for _, child := range children {

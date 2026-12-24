@@ -587,8 +587,18 @@ func TestOntologyMaintenanceFinalizationAdmissionAndIsolation(t *testing.T) {
 				require.Equal(t, "lost", x.batchStatus(t))
 				require.Zero(t, maintenanceRunByID(t, x.f, x.claim.RunID).CompletedBatches)
 				healthy.assertCompletedOutcome(t)
+				afterRecovery := x.queuedSources(t)
+				if receiptMode == "reported" {
+					require.Equal(t, queued, afterRecovery)
+				} else {
+					var held int
+					require.NoError(t, x.f.admin.Raw(`SELECT count(*) FROM topic_maintenance_sources
+ WHERE team_id=?::uuid AND eligible AND status='failed' AND reason='lease_lost'
+ AND assignment_batch_id=?::uuid AND last_run_id=?::uuid`, x.f.team, x.claim.ID, x.claim.RunID).Row().Scan(&held))
+					require.Equal(t, len(x.claim.Sources), held)
+				}
 				require.ErrorIs(t, x.f.store.CompleteMaintenanceBatch(ctx, *x.claim, x.result, x.result.FailureCode, time.Now()), topic.ErrLeaseLost)
-				require.Equal(t, queued, x.queuedSources(t))
+				require.Equal(t, afterRecovery, x.queuedSources(t))
 				require.Equal(t, history, x.history(t))
 				require.Equal(t, healthyHistory, healthy.history(t))
 				require.Equal(t, calls, x.calls.Load())

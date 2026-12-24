@@ -273,6 +273,14 @@ func testReassessment(t *testing.T, fail bool) {
 	turn, err = f.store.ClaimMaintenanceTurn(topic.WithEquivalenceStage(ctx), run.WindowID, time.Now(), time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, turn)
+	if turn.TeamID != f.team {
+		require.Equal(t, other.team, turn.TeamID)
+		require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
+		turn, err = f.store.ClaimMaintenanceTurn(topic.WithEquivalenceStage(ctx), run.WindowID, time.Now(), time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, turn)
+	}
+	require.Equal(t, f.team, turn.TeamID)
 	eq, err := f.store.ClaimMaintenanceEquivalence(ctx, *turn, run.WindowID, time.Now())
 	require.NoError(t, err)
 	require.NotNil(t, eq)

@@ -254,11 +254,31 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	_, err = topicOwner.PublishAutomatic(ctx, team.String(), topic.Publication{OperationKey: "history-retire-topic", ExpectedRevision: 5, Reason: "Retain outcomes after retirement", Changes: []topic.Change{{ExpectedVersion: 1, Record: view.Record}}})
 	require.NoError(t, err)
 	child := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "transfer-apple", Label: "Transfer apple"}}
-	_, err = topicOwner.PublishManager(transferHistoryContext(ctx, first), team.String(), topic.Publication{OperationKey: "history-child", ExpectedRevision: 6, Reason: "Preserve current placement", Changes: []topic.Change{{Record: child}}})
+	priorParent := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "transfer-garden", Label: "Transfer garden"}}
+	heldChild := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "transfer-seed", Label: "Transfer seed"}}
+	failedChild := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "transfer-tree", Label: "Transfer tree"}}
+	_, err = topicOwner.PublishManager(transferHistoryContext(ctx, first), team.String(), topic.Publication{OperationKey: "history-child", ExpectedRevision: 6, Reason: "Preserve current placement", Changes: []topic.Change{{Record: child}, {Record: priorParent}, {Record: failedChild}, {Record: heldChild}}})
+	require.NoError(t, err)
+	require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+		if err := tx.Exec("UPDATE topics SET placement='placed',parent_topic_id=?,version=version+1 WHERE team_id=? AND topic_id=?", priorParent.ID, team, failedChild.ID).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status,parent_topic_id,parent_topic_version)
+ VALUES(?,?,?,?,1,'prior-placement','history-test','placed',?,1),(?,?,?,?,1,'prior-failure','history-test','failed',NULL,NULL)`,
+			team, first.TeamSharedSpaceID, first.TeamSharedSpaceGeneration, failedChild.ID, priorParent.ID, team, first.TeamSharedSpaceID, first.TeamSharedSpaceGeneration, failedChild.ID).Error
+	}))
+	priorParent.Definition.Description = "Parent changed after the failed placement"
+	beforeTransfer, err := topicOwner.PublishManager(transferHistoryContext(ctx, first), team.String(), topic.Publication{OperationKey: "history-change-prior-parent", ExpectedRevision: 7, Reason: "Invalidate the earlier failure", Changes: []topic.Change{{ExpectedVersion: 1, Record: priorParent}}})
 	require.NoError(t, err)
 	configuration, err := a.Config(ctx)
 	require.NoError(t, err)
 	require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+		if err := tx.Exec("UPDATE topics SET placement='placed',parent_topic_id=?,version=version+1 WHERE team_id=? AND topic_id=?", priorParent.ID, team, heldChild.ID).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status) VALUES(?,?,?,?,1,'after-edit','history-test','failed')", team, first.TeamSharedSpaceID, first.TeamSharedSpaceGeneration, heldChild.ID).Error; err != nil {
+			return err
+		}
 		if err := tx.Exec("UPDATE topics SET placement='placed',parent_topic_id=?,version=version+1 WHERE team_id=? AND topic_id=?", topicID, team, child.ID).Error; err != nil {
 			return err
 		}
@@ -288,6 +308,13 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	_, err = a.Service.Pause(ctx, a.Actor, job.ID, job.Review.Version)
 	require.NoError(t, err)
 	startTransferWorker(t, a.Service)
+	// Verify the full history download before waiting for staging and handoff.
+	downloaded := waitTransferPhase(t, b, job.ID, transfer.Validating)
+	require.NotNil(t, downloaded.Manifest)
+	require.NotEmpty(t, downloaded.Manifest.Parts)
+	require.Equal(t, len(downloaded.Manifest.Parts), downloaded.VerifiedParts)
+	require.Equal(t, downloaded.Manifest.Bytes, downloaded.VerifiedBytes)
+	require.False(t, downloaded.Activated)
 	prepared := waitTransferPhase(t, b, job.ID, transfer.AwaitingHandoff)
 	waitTransferPhase(t, a, job.ID, transfer.AwaitingHandoff)
 	require.False(t, prepared.Activated)
@@ -302,7 +329,18 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 		if err := tx.Raw("SELECT count(*) FROM topic_maintenance_work WHERE team_id=?", team).Row().Scan(&holds); err != nil {
 			return err
 		}
-		require.Zero(t, holds)
+		require.Equal(t, 1, holds)
+		var held bool
+		if err := tx.Raw(`SELECT historical AND next_at IS NULL AND run_id IS NULL AND attempts IS NULL AND parent_identity=concat_ws(':',?::uuid,2,false)
+ FROM topic_maintenance_work WHERE team_id=? AND topic_id=? AND stage='community'`, priorParent.ID, team, heldChild.ID).Row().Scan(&held); err != nil {
+			return err
+		}
+		require.True(t, held, "a failure after the parent edit must stay held without a source run")
+		var due bool
+		if err := tx.Raw("SELECT ready_at<=statement_timestamp() AND parent_topic_id=? AND parent_topic_version=2 FROM topic_maintenance_community_work WHERE team_id=? AND topic_id=?", priorParent.ID, team, failedChild.ID).Row().Scan(&due); err != nil {
+			return err
+		}
+		require.True(t, due, "an older failure cannot suppress a material parent edit")
 		var settled bool
 		if err := tx.Raw("SELECT ready_at IS NULL FROM topic_maintenance_community_work WHERE team_id=? AND topic_id=?", team, topicID).Row().Scan(&settled); err != nil {
 			return err
@@ -345,7 +383,7 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	}), "outcome requires distinct Topics in its active scope")
 	destination := topics.NewStore(b.App, b.RLS)
 	changed.Definition.Description = "Changed parent after transfer"
-	edit := topic.Publication{OperationKey: "history-edit-parent", ExpectedRevision: 7, Reason: "Invalidate the imported parent", Changes: []topic.Change{{ExpectedVersion: 3, Record: changed}}}
+	edit := topic.Publication{OperationKey: "history-edit-parent", ExpectedRevision: beforeTransfer.Revision, Reason: "Invalidate the imported parent", Changes: []topic.Change{{ExpectedVersion: 3, Record: changed}}}
 	manager := transferHistoryContext(ctx, first)
 	published, err := destination.PublishManager(manager, team.String(), edit)
 	require.NoError(t, err)
