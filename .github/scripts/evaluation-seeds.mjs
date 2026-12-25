@@ -7,6 +7,7 @@ import { userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { ownedResource, registryMatrix, resolveImportWorkers } from "./evaluation-policy.mjs";
 import imagePolicy from "./image-release-policy.cjs";
+import { RegistryClient } from "./oci-registry-client.cjs";
 import { seedGitHubPages, seedValidationState } from "./seed-validation.mjs";
 
 export const seedRepository = "ghcr.io/markhuangai/dense-mem-eval-postgres";
@@ -76,11 +77,27 @@ async function seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchA
 export async function resolveLocalSeedSource(github, pullNumber, checkoutRevision) {
   const { pull, actor, baseRelease, releaseRevision } = await seedBuildIdentity(github, pullNumber, checkoutRevision);
   const source = { dispatcher: actor.login, checkoutRevision, baseRelease, releaseRevision };
-  if (!pull) return { ...source, sourceRevision: releaseRevision, image: `${imagePolicy.productionImageName(repository)}:${baseRelease}` };
-  const comments = await seedGitHubPages(github, `${base}/issues/${pull.number}/comments`);
-  const preview = imagePolicy.selectLocalSeedPreview({ comments, pull, repository });
-  const { repository: imageName } = imagePolicy.validatePinnedProductionImageReference(preview.image, repository);
-  return { ...source, sourceRevision: pull.head.sha, image: `${imageName}@${preview.image.split("@")[1]}`, preview };
+  const receipts = pull ? imagePolicy.localSeedPreviewReceipts({
+    comments: await seedGitHubPages(github, `${base}/issues/${pull.number}/comments`), pull, repository,
+  }) : [];
+  if (pull && !receipts.length) throw new Error("the current-attempt preview receipt is missing");
+  // Pre-cutover previews used the production package. Never fall back to
+  // that package if a current preview has been published in the new one.
+  const previewRepo = imagePolicy.previewImageName(repository);
+  const name = receipts.some(r => r.image.startsWith(previewRepo)) ? previewRepo : imagePolicy.productionImageName(repository);
+  const registry = new RegistryClient({ image: name });
+  const tag = pull ? `test-${pull.number}` : baseRelease;
+  const digest = await registry.head(`${name}:${tag}`);
+  const image = `${name}@${digest}`;
+  if (!pull) return { ...source, sourceRevision: releaseRevision, image };
+  const labels = await registry.labels(image, "linux/amd64");
+  const matches = receipts.filter(r =>
+    String(r.run_id) === labels["io.dense-mem.preview.run-id"] &&
+    String(r.run_attempt) === labels["io.dense-mem.preview.run-attempt"]);
+  if (matches.length !== 1 || ![image, `${name}:${tag}@${digest}`].includes(matches[0].image)) {
+    throw new Error("the current-attempt preview receipt is missing, ambiguous or differs from the published image");
+  }
+  return { ...source, sourceRevision: pull.head.sha, image, preview: matches[0] };
 }
 
 export async function resolveSeedBuildSource(github, pullNumber, checkoutRevision, dispatchActor) {

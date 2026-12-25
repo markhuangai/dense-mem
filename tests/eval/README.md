@@ -21,14 +21,18 @@ compiles its Go helper in Docker from the checked-out commit.
 | `--promote-after-smoke <run-id>` | Off | With `--resume`, verify the hosted smoke and request promotion |
 
 For a PR, check out its exact head and wait for GitHub Actions to publish the
-production preview. The builder requires one matching image receipt for this
-head and current main. It pins the digest in `ghcr.io/markhuangai/dense-mem-preview`
+production preview. If a head has several publications, the builder matches
+the current tag's digest, run and attempt to one GitHub Actions receipt for
+this head and current main. It pins the digest in `ghcr.io/markhuangai/dense-mem-preview`
 and still accepts pre-cutover `dense-mem` receipts. On current main, omit
 `--pr` to use the newest reachable published release, including an RC.
 
-Local preparation requires repository-admin access. It checks the source
-and worker again on resume and before pushing dated images, without reading
-CI results. The queued publisher independently requires successful Repository
+Local preparation requires repository-admin access. On resume and before
+pushing dated images it rechecks the source and resolves the preview or
+release tag again. A changed digest stops the build even if the commit is
+unchanged. These local checks do not read CI results.
+
+The queued publisher independently requires successful Repository
 CI, CodeQL analysis, CodeQL and Production image E2E before moving a dataset
 alias. For a release worker it checks both main CI and the merged PR.
 A dated image can therefore exist while promotion is blocked.
@@ -71,12 +75,17 @@ node tests/eval/scripts/local-seeds.mjs --resume "$build_id" --promote-after-smo
 The builder checks the smoke report against the staged digests, worker, source
 and settings. The queued publisher on main verifies each candidate before moving
 its alias. The builder checks all ten tags. On interruption repeat the same
-promotion command to reconcile existing requests. Only after successful readback
-use `latest` for a separately requested full run.
+promotion command only while the checkout, worker and release remain eligible.
+If an input changes during promotion, preserve the dated images and reconcile
+any partially updated aliases before using `latest` for a full run.
 
 ### Import a fresh corpus
 
 A fresh import uses the shared empty bootstrap and processes one dataset at a time.
+If the bootstrap is missing, the local builder initializes `bootstrap-latest`
+directly after a clean restore. Use a tested source for this operation. The
+dataset publisher does not validate bootstrap initialization.
+
 When an import stops, the builder keeps its PostgreSQL volume on the local
 Docker daemon. It removes the other owned runtime resources during cleanup and
 keeps the private build receipt under `tmp/eval-seeds/`. Resume using the printed

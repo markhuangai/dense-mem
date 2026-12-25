@@ -106,20 +106,22 @@ function formatPreviewReceipt(receipt, targetUrl) {
 }
 
 function selectPreviewReceipt({ status, ...source }) {
-  return uniquePreviewReceipt(source, receipt =>
+  const matches = matchingPreviewReceipts(source, receipt =>
     String(receipt.run_id) === status.runId && String(receipt.run_attempt) === status.runAttempt
       ? status.targetUrl : null);
+  if (matches.length !== 1) throw new Error("the current-attempt preview receipt is missing or ambiguous; request a fresh preview");
+  return matches[0];
 }
 
-// A local seed build needs the published image identity, even when the
-// workflow that published it is still running other jobs.
-function selectLocalSeedPreview({ comments, pull, repository }) {
-  return uniquePreviewReceipt({ comments, pull, repository }, receipt =>
+// Multiple publications can share a head and base. The local builder
+// matches these authenticated receipts against the live preview image.
+function localSeedPreviewReceipts({ comments, pull, repository }) {
+  return matchingPreviewReceipts({ comments, pull, repository }, receipt =>
     receipt.trusted_revision === pull.base.sha
       ? `https://github.com/${repository}/actions/runs/${receipt.run_id}` : null);
 }
 
-function uniquePreviewReceipt({ comments, pull, repository }, targetFor) {
+function matchingPreviewReceipts({ comments, pull, repository }, targetFor) {
   const matches = [];
   for (const comment of comments) {
     if (comment.user?.login !== "github-actions[bot]") continue;
@@ -141,8 +143,7 @@ function uniquePreviewReceipt({ comments, pull, repository }, targetFor) {
     if (!target || String(comment.body).trim() !== formatPreviewReceipt(receipt, target)) continue;
     matches.push(receipt);
   }
-  if (matches.length !== 1) throw new Error("the current-attempt preview receipt is missing or ambiguous; request a fresh preview");
-  return matches[0];
+  return matches;
 }
 
 function normalizeLabelName(label) {
@@ -640,7 +641,7 @@ module.exports = {
 	admitValidation,
 	formatPreviewReceipt,
 	selectPreviewReceipt,
-	selectLocalSeedPreview,
+	localSeedPreviewReceipts,
   POLICY_STATUS_CONTEXT,
   PREVIEW_LABEL,
   isPreviewTag,

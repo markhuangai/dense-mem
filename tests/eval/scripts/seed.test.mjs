@@ -8,6 +8,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
+import { RegistryClient } from "../../../.github/scripts/oci-registry-client.cjs";
 import { requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { location, setup } from "./workflow.mjs";
 import { findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
@@ -304,12 +305,29 @@ function withoutCI(f) {
   return f;
 }
 
-test("local preparation and resume pin the PR worker without reading CI results", async () => {
+function workerRegistry(t) {
+  const worker = { digest: "sha256:" + "a".repeat(64), run: "100", attempt: "1", reads: [] };
+  t.mock.method(RegistryClient.prototype, "head", async function (tag) {
+    assert.ok(tag.startsWith(this.image + ":"));
+    worker.reads.push(tag);
+    return worker.digest;
+  });
+  t.mock.method(RegistryClient.prototype, "labels", async function (image, platform) {
+    assert.equal(image, this.image + "@" + worker.digest);
+    assert.equal(platform, "linux/amd64");
+    return { "io.dense-mem.preview.run-id": worker.run, "io.dense-mem.preview.run-attempt": worker.attempt };
+  });
+  return worker;
+}
+
+test("local preparation and resume pin the PR worker without reading CI results", async (t) => {
+  const worker = workerRegistry(t);
   for (const legacyPreviewReceipt of [false, true]) {
     const f = withoutCI(seedGitHubFixture({ legacyPreviewReceipt }));
     const select = expected => localSeedSource(f.github, 42, f.source, expected);
     const chosen = await select();
     const repo = f.repository + (legacyPreviewReceipt ? "" : "-preview");
+    assert.equal(worker.reads.at(-1), `ghcr.io/${repo}:test-42`);
     assert.equal(chosen.image, `ghcr.io/${repo}@${f.digest}`);
     assert.equal(chosen.sourceRevision, f.source);
     assert.equal(chosen.preview.trusted_revision, f.main);
@@ -321,7 +339,10 @@ test("local preparation and resume pin the PR worker without reading CI results"
     comments.pop();
     const changed = { ...chosen.preview, image: chosen.preview.image.replace(f.digest, "sha256:" + "e".repeat(64)) };
     comments[0] = { ...original, body: imagePolicy.formatPreviewReceipt(changed, `https://github.com/${f.repository}/actions/runs/100`) };
-    await assert.rejects(select(chosen), /source or worker changed/);
+    await assert.rejects(select(chosen), /preview receipt/);
+    comments.push(original);
+    await assert.rejects(select(), /ambiguous/);
+    comments.pop();
     comments[0] = { ...original, user: { login: "untrusted" } };
     await assert.rejects(select(), /preview receipt/);
     comments.length = 0;
@@ -329,7 +350,35 @@ test("local preparation and resume pin the PR worker without reading CI results"
   }
 });
 
-test("local preparation still rejects changes to ownership, checkout or trusted base", async () => {
+test("repeated preview publications use the live digest and producer without changing a saved worker", async (t) => {
+  const worker = workerRegistry(t);
+  const f = withoutCI(seedGitHubFixture());
+  const select = expected => localSeedSource(f.github, 42, f.source, expected);
+  const original = await select();
+  const comments = f.routes.get("issues/42/comments");
+  const republish = (run, attempt, digest) => {
+    const receipt = { ...original.preview, run_id: run, run_attempt: attempt, image: original.preview.image.replace(f.digest, digest) };
+    comments.push({ user: comments[0].user, body: imagePolicy.formatPreviewReceipt(receipt, `https://github.com/${f.repository}/actions/runs/${run}`) });
+    Object.assign(worker, { run, attempt, digest });
+    return receipt;
+  };
+  const retry = republish("100", "2", "sha256:" + "e".repeat(64));
+  assert.deepEqual((await select()).preview, retry);
+  await assert.rejects(select(original), /source or worker changed/);
+  const latest = republish("101", "1", "sha256:" + "f".repeat(64));
+  comments.reverse();
+  const saved = await select();
+  assert.deepEqual(saved.preview, latest);
+  assert.deepEqual(await select(saved), saved);
+  worker.attempt = "2";
+  await assert.rejects(select(), /preview receipt/);
+  worker.attempt = "1";
+  worker.run = "102";
+  await assert.rejects(select(), /preview receipt/);
+});
+
+test("local preparation still rejects changes to ownership, checkout or trusted base", async (t) => {
+  workerRegistry(t);
   const f = withoutCI(seedGitHubFixture());
   const select = () => localSeedSource(f.github, 42, f.source);
   await assert.rejects(localSeedSource(f.github, 42, f.main), /own current open/);
@@ -349,15 +398,20 @@ test("local preparation still rejects changes to ownership, checkout or trusted 
   await assert.rejects(select(), /preview receipt/);
 });
 
-test("local main preparation pins the reachable release without PR or CI lookups", async () => {
+test("local main preparation pins the reachable release without PR or CI lookups", async (t) => {
+  const worker = workerRegistry(t);
   const f = withoutCI(seedGitHubFixture());
   f.routes.delete("pulls/42");
   f.routes.delete("issues/42/comments");
   const select = expected => localSeedSource(f.github, undefined, f.main, expected);
   const chosen = await select();
-  assert.equal(chosen.image, `ghcr.io/${f.repository}:v2.8.1-rc.5`);
+  assert.equal(worker.reads.at(-1), `ghcr.io/${f.repository}:v2.8.1-rc.5`);
+  assert.equal(chosen.image, `ghcr.io/${f.repository}@${worker.digest}`);
   assert.equal(chosen.sourceRevision, f.main);
   assert.deepEqual(await select(chosen), chosen);
+  worker.digest = "sha256:" + "e".repeat(64);
+  await assert.rejects(select(chosen), /source or worker changed/);
+  worker.digest = f.digest;
   await assert.rejects(localSeedSource(f.github, undefined, f.source), /current main/);
   const moved = "d".repeat(40);
   f.routes.get("git/ref/tags/v2.8.1-rc.5").object.sha = moved;
@@ -367,7 +421,8 @@ test("local main preparation pins the reachable release without PR or CI lookups
   await assert.rejects(select(), /no reachable published release/);
 });
 
-test("only the queued publisher requires successful PR checks before alias promotion", async () => {
+test("only the queued publisher requires successful PR checks before alias promotion", async (t) => {
+  workerRegistry(t);
   const f = seedGitHubFixture();
   f.latest.conclusion = "failure";
   f.statuses[2].state = "failure";
