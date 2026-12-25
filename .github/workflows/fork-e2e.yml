@@ -39,6 +39,7 @@ jobs:
       approved: ${{ steps.approval.outputs.approved }}
       image: ${{ steps.approval.outputs.image }}
       source_repository: ${{ steps.approval.outputs.source_repository }}
+      postgres_matrix: ${{ steps.matrix.outputs.postgres_matrix }}
       scenario_matrix: ${{ steps.matrix.outputs.scenario_matrix }}
     steps:
       - name: Validate upstream workflow identity before checkout
@@ -106,6 +107,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          node -e 'console.log("postgres_matrix="+JSON.stringify(require("./scripts/postgres-shards.cjs").manualPlan(".", "fork", ["all"]).matrix))' >> "$GITHUB_OUTPUT"
           matrix="$(node scripts/e2e-scenario-registry.mjs --matrix all)"
           printf 'scenario_matrix=%s\n' "${matrix}" >> "${GITHUB_OUTPUT}"
 
@@ -168,8 +170,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 7
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6]
+      matrix: ${{ fromJSON(needs.authorize.outputs.postgres_matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -178,7 +179,9 @@ jobs:
     steps:
       - name: Set PostgreSQL execution deadline
         shell: bash
-        run: printf 'POSTGRES_DEADLINE=%s\n' "$(( $(date +%s) + 27 * 60 ))" >> "${GITHUB_ENV}"
+        run: |
+          printf 'PG_START_MS=%s\n' "$(date +%s%3N)" >> "$GITHUB_ENV"
+          printf 'POSTGRES_DEADLINE=%s\n' "$(( $(date +%s) + 27 * 60 ))" >> "${GITHUB_ENV}"
       - *checkout-fork
       - *checkout-acceptance-harness
       - *setup-node
@@ -190,12 +193,24 @@ jobs:
         env:
           IMAGE: ${{ needs.authorize.outputs.image }}
           SHARD: ${{ matrix.shard }}
+          EXPECTED_PLAN: ${{ matrix.hash }}
+          SOURCE: ${{ inputs.source_sha }}
+          PG_SELECTORS: '["all"]'
+          PG_LANE: fork
         run: |
           set -euo pipefail
+          export PG_PLAN_FILE="$RUNNER_TEMP/plan.json" PG_PART="source-$SHARD"
+          PG_PLAN_HASH="$(node scripts/postgres-proof.cjs manual)"
+          export PG_PLAN_HASH
+          PG_RUNNER="$(node scripts/postgres-proof.cjs runner)"
+          export PG_RUNNER
+          remaining="$((POSTGRES_DEADLINE - $(date +%s)))"
+          ((remaining > 0)) || exit 124
+          timeout --kill-after=30s "${remaining}s" docker pull "$PG_RUNNER" >/dev/null
           remaining="$((POSTGRES_DEADLINE - $(date +%s)))"
           ((remaining > 0)) || exit 124
           timeout --signal=TERM --kill-after=30s "${remaining}s" scripts/e2e-host-controller.sh precheck \
-            "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}" "${IMAGE}" "${GITHUB_WORKSPACE}" "shard:${SHARD}/7"
+            "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}" "${IMAGE}" "${GITHUB_WORKSPACE}" "plan:$PG_PART" 2>&1 | node scripts/postgres-proof.cjs collect "$RUNNER_TEMP"
 
   scenarios:
     name: Fork scenario matrix
@@ -253,9 +268,8 @@ jobs:
             const { data: run } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: context.runId });
             const registry = JSON.parse(fs.readFileSync("scripts/e2e-scenarios.json", "utf8"));
             const scenarios = registry.scenarios.map((value) => value.name);
-            const jobs = await github.paginate("GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs", {
-              ...context.repo, run_id: context.runId, attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT), per_page: 100,
-            });
+            const { attemptJobs } = require("./.github/scripts/prerelease-history.cjs");
+            const jobs = await attemptJobs(github, context.repo, context.runId, Number(process.env.GITHUB_RUN_ATTEMPT));
             policy.requireCompleteForkJobs(jobs, scenarios, { includeSigner: false });
             const receipt = policy.successReceipt(approved, run, scenarios);
             fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "fork-e2e-receipt.json"), policy.receiptBytes(receipt), { mode: 0o600 });

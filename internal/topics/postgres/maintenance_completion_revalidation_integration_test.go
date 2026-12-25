@@ -165,7 +165,7 @@ func TestOntologyMaintenanceCurrentReceiptCompletion(t *testing.T) {
 			go func() { finished <- f.store.CompleteMaintenanceBatch(ctx, *claim, result, "", time.Now().UTC()) }()
 			require.Eventually(t, func() bool {
 				var blocked bool
-				err := f.admin.Raw(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND wait_event='advisory' AND query LIKE '%pg_advisory_xact_lock(hashtextextended%' AND pid<>pg_backend_pid())`).Row().Scan(&blocked)
+				err := f.admin.Raw(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND wait_event='advisory' AND query LIKE '%pg_advisory_xact_lock(hashtextextended%' AND pid<>pg_backend_pid())`).Row().Scan(&blocked)
 				return err == nil && blocked
 			}, 3*time.Second, 10*time.Millisecond)
 			if err := f.rls.WithSystemTx(context.Background(), f.app, func(tx *gorm.DB) error {

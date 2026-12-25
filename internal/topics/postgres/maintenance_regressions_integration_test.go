@@ -146,7 +146,7 @@ func TestOntologyMaintenanceQueuedMarkerCoalescingAndConsumption(t *testing.T) {
 		<-started
 		require.Eventually(t, func() bool {
 			var blocked bool
-			err := f.admin.Raw(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%dense_mem_enqueue_topic_marker%' AND pid<>pg_backend_pid())`).Row().Scan(&blocked)
+			err := f.admin.Raw(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%dense_mem_enqueue_topic_marker%' AND pid<>pg_backend_pid())`).Row().Scan(&blocked)
 			return err == nil && blocked
 		}, 3*time.Second, 10*time.Millisecond)
 		fence := scope{TeamID: f.team, SpaceID: f.space, Generation: f.generation}

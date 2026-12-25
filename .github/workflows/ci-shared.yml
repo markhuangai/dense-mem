@@ -3,6 +3,10 @@ name: CI Shared
 on:
   workflow_call:
     inputs:
+      full-postgres:
+        description: Include the complete source prechecks in this coverage plan
+        type: boolean
+        default: false
       source-repository:
         description: "Repository containing the verified PR revision."
         required: false
@@ -22,6 +26,8 @@ on:
       passed:
         description: "True only when all mandatory repository CI jobs succeeded."
         value: ${{ jobs.result.outputs.passed }}
+      source_proof:
+        value: ${{ jobs.result.outputs.source_proof }}
 
 permissions:
   contents: read
@@ -181,6 +187,8 @@ jobs:
       actions: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      source_matrix: ${{ steps.plan.outputs.source_matrix }}
+      lane: ${{ steps.plan.outputs.lane }}
       plan_ref: ${{ steps.reference.outputs.ref }}
       bootstrap: ${{ steps.plan.outputs.bootstrap }}
       issued: ${{ steps.plan.outputs.issued }}
@@ -202,6 +210,7 @@ jobs:
         env:
           SOURCE: ${{ inputs.source-revision || github.sha }}
           SOURCE_REPOSITORY: ${{ inputs.source-repository || github.repository }}
+          FULL_POSTGRES: ${{ inputs.full-postgres }}
         with:
           script: |
             // Only the pre-migration base driver can select the original two-part gate.
@@ -219,8 +228,18 @@ jobs:
             const source = process.env.SOURCE;
             const repository = process.env.SOURCE_REPOSITORY;
             if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw Error('invalid coverage repository');
-            const root = coverageInputs(`${context.serverUrl}/${repository}.git`, source);
-            await prepare({github, context, core, root, lane: 'coverage', source});
+            // A pull_request may still consume the trusted pre-combined planner.
+            // Determine its contract before issuance. Never downgrade a missing proof.
+            const previous = context.eventName === 'pull_request' &&
+              !require('./.ci-policy/.github/scripts/postgres-matrix.cjs').profileRows;
+            const lane = process.env.FULL_POSTGRES === 'true' ? 'combined' : previous ? 'coverage' : 'instrumented';
+            if (lane === 'coverage') {
+              core.setOutput('lane', lane);
+              core.setOutput('source_matrix', JSON.stringify({include:[]}));
+            }
+            if (lane === 'combined' && repository !== context.repo.owner + '/' + context.repo.repo) throw Error('foreign PostgreSQL source');
+            const root = coverageInputs(`${context.serverUrl}/${repository}.git`, source, lane);
+            await prepare({github, context, core, root, lane, source});
       - name: Freeze PostgreSQL plan
         id: freeze
         if: steps.plan.outputs.bootstrap != 'true' && steps.plan.outputs.existing == ''
@@ -228,7 +247,7 @@ jobs:
         with:
           name: ${{ steps.plan.outputs.name }}
           path: ${{ runner.temp }}/plan.json
-          retention-days: 7
+          retention-days: 30
           if-no-files-found: error
       - name: Identify frozen plan
         id: reference
@@ -295,13 +314,21 @@ jobs:
       - name: Produce planned coverage part
         if: needs.coverage-plan.outputs.bootstrap != 'true'
         env:
-          PG_LANE: coverage
+          PG_LANE: ${{ needs.coverage-plan.outputs.lane }}
           PG_PART: ${{ matrix.part }}
           COVERAGE_OUTPUT_DIR: ${{ runner.temp }}/coverage
           PG_TEST_ROOT: ${{ github.workspace }}/.ci-source
           PG_PLAN_FILE: ${{ runner.temp }}/frozen/plan.json
           PG_PLAN_HASH: ${{ fromJSON(needs.coverage-plan.outputs.plan_ref).hash }}
-        run: .ci-policy/scripts/coverage-report.sh --planned-part "$PG_PART"
+        run: |
+          set -euo pipefail
+          if [[ "$PG_PART" == core ]]; then
+            .ci-policy/scripts/coverage-report.sh --planned-part "$PG_PART"
+          else
+            remaining="$(( PG_START_MS / 1000 + 27 * 60 - $(date +%s) ))"
+            ((remaining > 0)) || exit 124
+            timeout --signal=TERM --kill-after=30s "${remaining}s" .ci-policy/scripts/coverage-report.sh --planned-part "$PG_PART"
+          fi
       - name: Upload source-bound coverage profiles
         uses: actions/upload-artifact@v7
         with:
@@ -313,14 +340,31 @@ jobs:
         if: needs.coverage-plan.outputs.bootstrap != 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: pg-proof-coverage-${{ matrix.part }}-${{ github.run_attempt }}
+          name: pg-proof-${{ needs.coverage-plan.outputs.lane }}-${{ matrix.part }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/coverage/${{ matrix.directory }}/receipt.json
-          retention-days: 7
+          retention-days: ${{ inputs.full-postgres && 30 || 7 }}
           if-no-files-found: error
+
+  postgres-source:
+    needs: coverage-plan
+    if: inputs.full-postgres
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/postgres-source.yml
+    with:
+      lane: combined
+      matrix: ${{ needs.coverage-plan.outputs.source_matrix }}
+      plan: ${{ needs.coverage-plan.outputs.plan_ref }}
+      source: ${{ inputs.source-revision || github.sha }}
 
   coverage-proof:
     name: Resolve coverage producers
-    needs: [coverage-plan, coverage]
+    needs: [coverage-plan, coverage, postgres-source]
+    if: >-
+      always() && needs.coverage-plan.result == 'success' && needs.coverage.result == 'success' &&
+      (inputs.full-postgres && needs.postgres-source.result == 'success' ||
+       !inputs.full-postgres && needs.postgres-source.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -336,16 +380,20 @@ jobs:
         uses: actions/github-script@v9
         env:
           MATRIX: ${{ needs.coverage-plan.outputs.matrix }}
+          SOURCE_MATRIX: ${{ needs.coverage-plan.outputs.source_matrix }}
+          PG_LANE: ${{ needs.coverage-plan.outputs.lane }}
           ISSUED: ${{ needs.coverage-plan.outputs.issued }}
         with:
           script: |
             const { executions, producerAttempts } = require('./.ci-policy/.github/scripts/postgres-matrix.cjs');
             const jobs = await executions(github, context, context.runId, Number(context.runAttempt));
-            return producerAttempts({lane: 'coverage', issued: Number(process.env.ISSUED), workers: JSON.parse(process.env.MATRIX).include}, jobs);
+            return producerAttempts({lane: process.env.PG_LANE, issued: Number(process.env.ISSUED),
+              workers: [...JSON.parse(process.env.MATRIX).include, ...JSON.parse(process.env.SOURCE_MATRIX).include]}, jobs);
 
   coverage-merge:
     name: Complete Go coverage gate
     needs: [coverage-plan, coverage, coverage-proof]
+    if: always() && needs.coverage-proof.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -383,7 +431,7 @@ jobs:
           COVERAGE_ARTIFACT_DIR: ${{ github.workspace }}/coverage/artifacts
           PG_PRODUCER_ATTEMPTS: ${{ needs.coverage-proof.outputs.attempts }}
           PG_TEST_ROOT: ${{ github.workspace }}/.ci-source
-          PG_LANE: coverage
+          PG_LANE: ${{ needs.coverage-plan.outputs.lane }}
           PG_PLAN_FILE: ${{ runner.temp }}/frozen/plan.json
           PG_PLAN_HASH: ${{ fromJSON(needs.coverage-plan.outputs.plan_ref).hash }}
         run: .ci-policy/scripts/coverage-report.sh --merge-planned
@@ -419,31 +467,52 @@ jobs:
       contents: read
     outputs:
       passed: ${{ steps.result.outputs.passed }}
+      source_proof: ${{ steps.verify.outputs.source_proof }}
     steps:
       - *policy
       - name: Verify producer executions
+        id: verify
         if: needs.coverage-merge.result == 'success' && needs.coverage-plan.outputs.bootstrap != 'true'
         uses: actions/github-script@v9
         env:
           SOURCE: ${{ inputs.source-revision || github.sha }}
           PLAN_REF: ${{ needs.coverage-plan.outputs.plan_ref }}
           MERGED: ${{ needs.coverage-merge.outputs.merged }}
+          PG_LANE: ${{ needs.coverage-plan.outputs.lane }}
+          FULL_POSTGRES: ${{ inputs.full-postgres }}
         with:
           script: |
             const { loggedGate } = require('./.ci-policy/.github/scripts/workflow-events.cjs');
+            const previous = context.eventName === 'pull_request' &&
+              !require('./.ci-policy/.github/scripts/postgres-matrix.cjs').profileRows;
+            if (process.env.PG_LANE !== (process.env.FULL_POSTGRES === "true" ? "combined" : previous ? "coverage" : "instrumented")) throw Error("wrong PostgreSQL lane");
             await loggedGate({context,core,name:'coverage_proof',operation:log =>
               require('./.ci-policy/.github/scripts/postgres-matrix.cjs').verify({
-                github,context,core,log,ref:process.env.PLAN_REF,lane:'coverage',source:process.env.SOURCE,
+                github,context,core,log,ref:process.env.PLAN_REF,lane:process.env.PG_LANE,source:process.env.SOURCE,
                 merged:process.env.MERGED,write:context.eventName==='push'
               })
             });
+            if (process.env.PG_LANE === "combined") {
+              core.setOutput("source_proof", process.env.PLAN_REF);
+              if (context.eventName === "push") require("node:fs").writeFileSync(process.env.RUNNER_TEMP+"/source.json", JSON.stringify({
+                source:process.env.SOURCE,run:context.runId,attempt:Number(context.runAttempt),ref:process.env.PLAN_REF,merged:process.env.MERGED
+              }));
+            }
+      - name: Retain verified main PostgreSQL reference
+        if: github.event_name == 'push' && steps.verify.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pg-main-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source.json
+          retention-days: 30
+          if-no-files-found: error
       - name: Publish main timing hints
         id: timing
         continue-on-error: true
         if: github.event_name == 'push' && needs.coverage-merge.result == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: pg-times-coverage-${{ github.run_attempt }}
+          name: pg-times-combined-${{ github.run_attempt }}
           path: ${{ runner.temp }}/timings.json
           retention-days: 14
           if-no-files-found: warn
@@ -458,6 +527,8 @@ jobs:
           QUALITY_RESULT: ${{ needs.quality.result }}
           GO_RESULT: ${{ needs.go-tests.result }}
           PLAN_RESULT: ${{ needs.coverage-plan.result }}
+          FULL_POSTGRES: ${{ inputs.full-postgres }}
+          SOURCE_PROOF: ${{ steps.verify.outputs.source_proof }}
           COVERAGE_RESULT: ${{ needs.coverage.result }}
           COVERAGE_MERGE_RESULT: ${{ needs.coverage-merge.result }}
           PYTHON_RESULT: ${{ needs.python.result }}
@@ -469,6 +540,7 @@ jobs:
           test "${QUALITY_RESULT}" = success
           test "${GO_RESULT}" = success
           test "${PLAN_RESULT}" = success
+          if [[ "$FULL_POSTGRES" == true ]]; then test -n "$SOURCE_PROOF"; fi
           test "${COVERAGE_RESULT}" = success
           test "${COVERAGE_MERGE_RESULT}" = success
           test "${PYTHON_RESULT}" = success

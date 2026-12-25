@@ -232,11 +232,12 @@ test("repository CI aggregate rejects absent and non-successful mandatory jobs",
   const directory = await mkdtemp(join(tmpdir(), "dense-mem-ci-result-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const env = {
-    NPM_RESULT: "success", MIGRATIONS_RESULT: "success", QUALITY_RESULT: "success", PYTHON_RESULT: "success",
+    FULL_POSTGRES: "true", SOURCE_PROOF: "verified", NPM_RESULT: "success", MIGRATIONS_RESULT: "success", QUALITY_RESULT: "success", PYTHON_RESULT: "success",
     GO_RESULT: "success", PLAN_RESULT: "success", COVERAGE_RESULT: "success", COVERAGE_MERGE_RESULT: "success",
     GITHUB_OUTPUT: join(directory, "output"),
   };
   assert.equal(spawnSync("bash", ["-c", script], { env }).status, 0);
+  assert.notEqual(spawnSync("bash", ["-c", script], { env: {...env,SOURCE_PROOF:""} }).status, 0);
   assert.equal(await readFile(env.GITHUB_OUTPUT, "utf8"), "passed=true\n");
   assert.equal(workflowValue(workflowJob(workflow, "result"), "passed", {
     steps: { result: { outputs: { passed: "true" } } },
@@ -394,7 +395,7 @@ test("coverage uses only the triggering checkout on main and manual trials", asy
   const planning = shared.jobs["coverage-plan"].steps;
   assert.deepEqual(planning.filter(step=>step.uses?.startsWith("actions/checkout")).map(step=>step.with.path), [".ci-policy"]);
   const plan = planning.find(step=>step.id==="plan");
-  assert.match(plan.with.script, /coverageInputs\(.*repository.*source\)/);
+  assert.match(plan.with.script, /coverageInputs\(.*repository.*source, lane\)/);
   for (const job of ["coverage", "coverage-merge"]) {
     const sources = shared.jobs[job].steps.filter(step => step.uses?.startsWith("actions/checkout") && step.with.path === ".ci-source");
     const active = event_name => sources.filter(step => !step.if || evaluateExpression(step.if, { github: { event_name } }));
@@ -546,4 +547,30 @@ test('every trusted status writer shares a short per-head lock outside heavy wor
   }
   const fork = workflows[0].jobs['fork-production-e2e'];
   assert.doesNotMatch(fork.steps.map(step => step.with?.script || '').join('\n'), /publishOwnedStatus|createCommitStatus/);
+});
+
+test("approval joins source proof and image results while publication remains independent",async t=>{
+  const workflow=parseWorkflow(validationWorkflow);
+  assert.equal(workflow.on.workflow_call.inputs.should_run_ci.type,"string");
+  const {ci,result,"production-e2e":image}=workflow.jobs;
+  const route=(value,inputs)=>evaluateExpression(value.slice(3,-2),{github:{repository},inputs});
+  assert.equal(route(ci.with["full-postgres"],{head_repository:repository}),true);
+  assert.equal(route(ci.with["full-postgres"],{head_repository:"contributor/dense-mem"}),false);
+  assert.equal(route(image.with.run_prechecks,{should_run_ci:"true"}),false);
+  assert.equal(route(image.with.run_prechecks,{should_run_ci:"false"}),true);
+  assert.ok(result.needs.includes("ci") && result.needs.includes("production-e2e"));
+  const dir=await mkdtemp(join(tmpdir(),"validation-join-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const step=result.steps.find(s=>s.id==="result");
+  for(const [i,[change,passed]] of [
+    [{},true],[{SOURCE_PROOF:""},false],[{CI:"failure"},false],[{E2E:"failure"},false],
+    [{RUN_CI:"false",CI:"skipped",SOURCE_PROOF:""},true],
+    [{RUN_CI:"false",CI:"skipped",SOURCE_PROOF:"",E2E:"failure"},false],
+  ].entries()){
+    const output=join(dir,String(i));
+    const run=spawnSync("bash",["-c",step.run],{env:{GITHUB_OUTPUT:output,ADMISSION:"success",
+      PUBLICATION:"success",REPORT:"success",E2E:"success",CI:"success",RUN_CI:"true",SOURCE_PROOF:"verified",...change}});
+    assert.equal(run.status,0);
+    assert.equal(await readFile(output,"utf8"),"image_published=true\ne2e_passed="+passed+"\n");
+  }
 });

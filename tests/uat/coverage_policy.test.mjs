@@ -1,3 +1,4 @@
+import proof from "../../scripts/postgres-proof.cjs";
 import scheduler from "../../scripts/postgres-shards.cjs";
 import matrix from "../../.github/scripts/postgres-matrix.cjs";
 import assert from "node:assert/strict";
@@ -59,7 +60,7 @@ test("coverage reports use complete Go discovery and deduplicated profiles", asy
   const mergeJob = workflowJob(workflow, "coverage-merge");
   assert.deepEqual(mergeJob.needs, ["coverage-plan","coverage","coverage-proof"]);
   assert.equal(runStep(mergeJob, "--merge-planned").env.PG_PRODUCER_ATTEMPTS, "${{ needs.coverage-proof.outputs.attempts }}");
-  assert.equal(mergeJob.if, undefined);
+  assert.equal(mergeJob.if, "always() && needs.coverage-proof.result == 'success'");
   assert.equal(runStep(mergeJob, "scripts/coverage-report.sh --merge-planned").env.COVERAGE_ARTIFACT_DIR, "${{ github.workspace }}/coverage/artifacts");
   const uploads = actionSteps(coverageJob, "actions/upload-artifact").filter(step=>step.with.name.startsWith("go-coverage"));
   assert.equal(uploads.length, 1);
@@ -85,9 +86,10 @@ test("maintenance coverage moves to support without including measurement cohort
   assert.equal(excluded.test("TestOntologyMaintenanceCoalescingMeasurementExtra"), false);
   assert.equal(excluded.test("TestOntologyMaintenanceRevalidationDiscoveryConcurrency"), true);
   assert.equal(excluded.test("TestOntologyMaintenanceParallelSchedulerFillsAvailableSlots"), true);
-  const support = script.slice(script.indexOf("\n\telse\n\t\tDENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test"));
-  assert.match(support, /-run '\^TestOntologyMaintenance\(Parallel\|Revalidation\)\.\*\$'/);
-  assert.match(support, /-skip '\^TestOntologyMaintenanceRevalidationDiscoveryMeasurement\$'/);
+  assert.match(script, /postgres-support\.json/);
+  const support = JSON.parse(await read("scripts/postgres-support.json"));
+  assert.equal(support.parallel.run, "^TestOntologyMaintenance(Parallel|Revalidation).*$");
+  assert.equal(support.parallel.skip, "^TestOntologyMaintenanceRevalidationDiscoveryMeasurement$");
 });
 
 test("browser and proxy coverage keep only bootstrap wrappers outside the inventory", async () => {
@@ -194,7 +196,7 @@ test("Go coverage discovery keeps external tests, testless packages, and working
 test("complete Go coverage deduplicates profiles and rejects exact thresholds", (t) => {
   const fixture = mkdtempSync(join(tmpdir(), "dense-mem-coverage-runner-"));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
-  for (const file of ["coverage-report.sh","postgres-coverage.json","postgres-shards.cjs","postgres-timing-seed.json","postgres-proof.cjs"]) {
+  for (const file of ["coverage-report.sh","postgres-coverage.json","postgres-support.json","postgres-shards.cjs","postgres-timing-seed.json","postgres-proof.cjs"]) {
     writeFixture(fixture,"scripts/"+file,readFixture(join(repositoryRoot,"scripts",file)));
   }
   writeFixture(fixture, "scripts/ci-resource-report.mjs", readFixture(join(repositoryRoot, "scripts/ci-resource-report.mjs")));
@@ -388,10 +390,10 @@ function fakeGoScript() {
   ].join("\n") + "\n";
 }
 
-test("real Go coverage parts retain cross-package and testless execution and reject stale artifacts", { timeout: 120000 }, (t) => {
+test("real Go coverage parts retain cross-package and testless execution and reject stale artifacts", { timeout: 300000 }, (t) => {
   const fixture = mkdtempSync(join(tmpdir(), "dense-mem-real-coverage-"));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
-  for (const file of ["coverage-report.sh","postgres-coverage.json","postgres-shards.cjs","postgres-timing-seed.json","postgres-proof.cjs"]) {
+  for (const file of ["coverage-report.sh","postgres-coverage.json","postgres-support.json","postgres-shards.cjs","postgres-timing-seed.json","postgres-proof.cjs"]) {
     writeFixture(fixture,"scripts/"+file,readFixture(join(repositoryRoot,"scripts",file)));
   }
   writeFixture(fixture, "scripts/ci-resource-report.mjs", readFixture(join(repositoryRoot, "scripts/ci-resource-report.mjs")));
@@ -493,7 +495,7 @@ test("real Go coverage parts retain cross-package and testless execution and rej
   requirePass(coverage("--complete-part", "postgres"));
   requirePass(coverage("--merge-complete"));
   const sourceSHA=execFileSync("git",["rev-parse","HEAD"],{cwd:repositoryRoot,encoding:"utf8"}).trim();
-  const driverFiles=["postgres-coverage.json","postgres-proof.cjs","postgres-shards.cjs","postgres-timing-seed.json","coverage-report.sh"];
+  const driverFiles=["postgres-coverage.json","postgres-support.json","postgres-proof.cjs","postgres-shards.cjs","postgres-timing-seed.json","coverage-report.sh"];
   for (const name of driverFiles) renameSync(join(fixture,"scripts",name),join(fixture,name));
   const selector=join(fixture,"scripts/postgres-coverage.json");
   writeFileSync(selector,'{"packages":[]}');
@@ -526,6 +528,54 @@ test("real Go coverage parts retain cross-package and testless execution and rej
   const blocks=dir=>readFixture(join(dir,"go-complete.out")).trim().split("\n").slice(1).map(line=>line.replace(/ [1-9]\d*$/," 1")).sort();
   assert.deepEqual(blocks(planned),blocks(outputDir));
   assert.equal(readFixture(join(planned,"go-complete.txt")).split("complete total:").at(-1),readFixture(join(outputDir,"go-complete.txt")).split("complete total:").at(-1));
+  // Drive one group through the real precheck runner and transfer its stopped
+  // output locally. The other four groups use coverage-only Go batches.
+  const modern=join(fixture,"combined"), archive=join(modern,"artifacts");
+  const registrySource="internal/service/value_integration_test.go";
+  renameSync(join(fixture,"internal/service/value_test.go"),join(fixture,registrySource));
+  const id="service/TestAuditFixture";
+  writeFixture(fixture,"scripts/e2e-db-cases/service.json",JSON.stringify({version:1,capability:"service",cases:[
+    {id,package:"./internal/service",run:"^TestAuditFixture$",phase:"precheck",source:registrySource}
+  ]}));
+  const joined=scheduler.joinInventory(scheduler.readRegistry(fixture),matrix.profileRows(fixture));
+  const workers=[{part:"core",stages:[]},{part:"source-0",stages:[[id]]},
+    {part:"postgres-0",stages:[joined.filter(r=>r.coverageOnly).map(r=>r.id)]}];
+  const combined={lane:"combined",runner:scheduler.SOURCE_RUNNER,workers,rows:joined,issued:1,source:sourceSHA,run:"123",image:""};
+  const combinedEnv={...plannedEnv,PG_LANE:"combined",PG_START_MS:String(Date.now()),PG_PLAN_FILE:join(fixture,"combined.json"),
+    PG_PLAN_HASH:scheduler.digest(combined),COVERAGE_OUTPUT_DIR:modern,COVERAGE_SELECTION_LOG:join(fixture,"combined.log")};
+  writeFileSync(combinedEnv.PG_PLAN_FILE,JSON.stringify(combined));
+  const artifact=part=>join(archive,`go-coverage-${part}-123-1`);
+  for (const part of ["core","postgres-0"]) {
+    requirePass(run("bash",[coverageScript,"--planned-part",part],{cwd:fixture,env:{...combinedEnv,PG_PART:part}}));
+    cpSync(join(modern,part.split("-")[0]),artifact(part),{recursive:true});
+  }
+  const sourceDir=artifact("source-0");
+  mkdirSync(sourceDir);
+  const runnerEnv={...combinedEnv,PG_PART:"source-0",PG_RUNNER:combined.runner};
+  const runner=`set -euo pipefail
+export DENSE_MEM_PG_PROFILES="$(node "$1/scripts/postgres-proof.cjs" profiles "$3")"
+export DENSE_MEM_PG_COVERPKG="$(bash scripts/go-packages.sh --coverage | paste -sd,)"
+{ go -C "$1/cmd/e2e" run . --root "$PWD" --phase precheck --case "$3" 2>&1 &&
+  echo '{"event":"postgres_stage_cleanup","outcome":"passed"}'; } | node "$1/scripts/postgres-proof.cjs" collect "$2"
+mv postgres-profiles/*.raw "$2"
+node "$1/scripts/postgres-proof.cjs" seal "$2"`;
+  requirePass(run("bash",["-c",runner,"fixture",repositoryRoot,sourceDir,id],{cwd:fixture,env:runnerEnv}));
+  const mergeCombined=()=>run("bash",[coverageScript,"--merge-planned"],{cwd:fixture,env:{...combinedEnv,
+    PG_PRODUCER_ATTEMPTS:JSON.stringify(Object.fromEntries(workers.map(w=>[w.part,1]))),COVERAGE_ARTIFACT_DIR:archive}});
+  requirePass(mergeCombined());
+  assert.deepEqual(readFixture(combinedEnv.COVERAGE_SELECTION_LOG).trim().split("\n").sort(),Object.values(targets).flat().sort());
+  const support="core/postgres-support/go-";
+  for (const [old,part,file] of [
+    ["core/go-root-complete","core","go-root-complete"],["core/go-e2e-complete","core","go-e2e-complete"],
+    ["postgres/go-postgres-complete","postgres-0","ordinary"],[support+"evidence-only-complete","postgres-0","evidence_only"],
+    [support+"audit-complete","source-0","audit"],[support+"session-complete","postgres-0","session"],
+    [support+"postgres-parallel","postgres-0","parallel"]]) {
+    proof.compareProfiles(readFixture(join(outputDir,old+".raw")),readFixture(join(artifact(part),file+".raw")));
+  }
+  proof.compareProfiles(readFixture(join(outputDir,"go-complete.out")),readFixture(join(modern,"go-complete.out")));
+  rmSync(join(sourceDir,"audit.raw"));
+  assert.notEqual(mergeCombined().status,0);
+  renameSync(join(fixture,registrySource),join(fixture,"internal/service/value_test.go"));
   for(const name of ["identity.txt","profiles.sha256"]) {
     const file=join(artifactsDir,"go-coverage-core-123-2","postgres-support",name);
     const original=readFixture(file);
@@ -664,4 +714,40 @@ test("real Go coverage parts retain cross-package and testless execution and rej
   const exact = run("bash", ["-c", `${helpers}\nenforce_profile_threshold "$1" fixture`, "threshold", exactProfile]);
   assert.notEqual(exact.status, 0);
   assert.match(exact.stdout + exact.stderr, /9\/10 does not exceed 90%/);
+});
+
+test("profile parity rejects denominator shrinkage and lost spans despite a higher percentage",async()=>{
+  const {default:proof}=await import("../../scripts/postgres-proof.cjs");
+  const input="mode: atomic\npkg/a.go:1.1,2.2 1 1\nother/b.go:2.1,2.2 2 0\n";
+  assert.throws(()=>proof.compareProfiles(input,"mode: atomic\npkg/a.go:1.1,2.2 1 1\n"),/denominator/);
+  assert.throws(()=>proof.compareProfiles(input,input.replace("1 1\n","1 0\n").replace("2 0\n","2 1\n")),/lost coverage/);
+  proof.compareProfiles(input,input.replace("1 1\n","1 5\n"));
+});
+
+test("trusted driver executes exact ordinary and session coverage-only roots",t=>{
+  const dir=mkdtempSync(join(tmpdir(),"pg-only-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const names=["TestDecisionPreferencesDefaultAndPartialUpdates","TestRuntimeLogCollectorConcurrentStop"];
+  const rows=matrix.profileRows(repositoryRoot).filter(r=>names.includes(r.name)).map(r=>({...r,coverageOnly:true}));
+  assert.equal(rows.length,2);
+  const source=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8",cwd:repositoryRoot}).trim();
+  const part="postgres-1";
+  const plan={lane:"instrumented",run:"11",issued:1,source,image:"",rows,workers:[{part,stages:[rows.map(r=>r.id)]}]};
+  const file=join(dir,"plan.json");
+  writeFileSync(file,JSON.stringify(plan));
+  const result=spawnSync("bash",[coverageScript,"--planned-part",part],{cwd:repositoryRoot,encoding:"utf8",maxBuffer:16<<20,
+    env:{...isolatedGitEnvironment,PG_LANE:plan.lane,PG_PLAN_HASH:scheduler.digest(plan),PG_PLAN_FILE:file,
+      PG_START_MS:String(Date.now()),PG_PART:part,GITHUB_RUN_ID:plan.run,GITHUB_RUN_ATTEMPT:"1",COVERAGE_OUTPUT_DIR:dir}});
+  assert.equal(result.status,0,result.stderr);
+  const receipt=JSON.parse(readFixture(join(dir,"postgres/receipt.json")));
+  assert.deepEqual(Object.keys(receipt.times).sort(),rows.map(scheduler.key).sort());
+  for(const group of ["ordinary","session"]) assert.match(readFixture(join(dir,"postgres",group+".raw")),/^mode: atomic\n/);
+});
+
+test("only the first coverage worker accounts for zero-match selector packages",()=>{
+  const row={id:"./internal/settings/TestDecisionFixture",name:"TestDecisionFixture",package:"./internal/settings",profile:"session",coverageOnly:true};
+  const plan={rows:[row],workers:["postgres-0","postgres-1"].map(part=>({part,stages:[[row.id]]}))};
+  const batches=proof.coverageBatches(plan,"postgres-0").filter(b=>b.profile==="session");
+  assert.deepEqual(batches.filter(b=>b.filter==="^$").map(b=>b.pkg).sort(),["./internal/http","./internal/knowledge/postgres"]);
+  assert.ok(proof.coverageBatches(plan,"postgres-1").every(b=>b.ids.length));
 });

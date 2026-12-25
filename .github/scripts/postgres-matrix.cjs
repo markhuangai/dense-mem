@@ -4,14 +4,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { schedule, digest, readRegistry, validTime, TARGET } = require("../../scripts/postgres-shards.cjs");
+const { SOURCE_RUNNER, schedule, digest, readRegistry, validTime, TARGET, joinInventory, sampleKey } = require("../../scripts/postgres-shards.cjs");
 const { validateReceipt } = require("../../scripts/postgres-proof.cjs");
-const { jobsAcrossAttempts } = require("./prerelease-history.cjs");
+const { jobsThroughAttempt } = require("./prerelease-history.cjs");
 const { loggedGate } = require("./workflow-events.cjs");
 
-const environment = "linux-amd64-go1.26.12-v1";
+const environment = "linux-amd64-go1.26.12-clones-v3";
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const sourceSHA = s => /^[0-9a-f]{40}$/.test(s);
+const support = require("../../scripts/postgres-support.json");
 const policyPath = path.resolve(__dirname,"../../scripts/postgres-coverage.json");
 const files = (github,context,run_id) => github.paginate(github.rest.actions.listWorkflowRunArtifacts,
   {...context.repo,run_id,per_page:100});
@@ -34,14 +35,17 @@ function validateSample(sample,run,source,lane,attempt) {
   if (sample.environment!==environment || sample.lane!==lane || sample.run!==String(run) || sample.source!==source ||
       sample.attempt!==attempt || !sourceSHA(source) || !sample.times || Array.isArray(sample.times) ||
       !Object.keys(sample.times).length || Object.keys(sample.times).length>10000 ||
-      !Object.entries(sample.times).every(([id,t])=>/^\.\/[\w/-]{1,400}\/Test\w+$/.test(id)&&validTime(t)) ||
-      !Array.isArray(sample.overheads) || !sample.overheads.length || sample.overheads.length>10 ||
-      !sample.overheads.every(validTime)) throw Error("incompatible PostgreSQL timing sample");
+      !Object.entries(sample.times).every(([id,t])=>/^(?:(?:ordinary|evidence_only|session|audit|parallel):)?\.\/[\w/-]{1,400}\/Test\w+$/.test(id)&&validTime(t)) ||
+      !Array.isArray(sample.overheads) || !sample.overheads.length || sample.overheads.length>510 ||
+      !sample.overheads.every(validTime) ||
+      lane==="combined" && (!Array.isArray(sample.coverageOverheads) || !sample.coverageOverheads.length ||
+        sample.coverageOverheads.length>255 || !sample.coverageOverheads.every(validTime))) throw Error("incompatible PostgreSQL timing sample");
   return sample;
 }
 
 async function history({github,context,lane,log}) {
-  const coverage=lane==="coverage", event=coverage?"push":"workflow_run";
+  const coverage=lane!=="e2e", event=coverage?"push":"workflow_run";
+  if (["instrumented","precheck"].includes(lane)) lane="combined";
   const file=coverage?"ci-push.yml":"release-rc.yml";
   const repository=context.repo.owner+"/"+context.repo.repo;
   const samples=[];
@@ -74,7 +78,7 @@ async function history({github,context,lane,log}) {
         const sample=await readArtifact(github,context,found[0],"timings.json",run.id);
         reason="incompatible timing sample";
         validateSample(sample,run.id,source,lane,attempt);
-        samples.push({run:sample.run,artifact:found[0].id,times:sample.times,overheads:sample.overheads});
+        samples.push({run:sample.run,artifact:found[0].id,created:run.created_at,times:sample.times,overheads:sample.overheads,...(lane==="combined"?{coverageOverheads:sample.coverageOverheads}:{})});
       } catch (err) { warn(err.message==="artifact digest mismatch for timings.json" ? "timing digest mismatch" :
         positive(err.status) ? "HTTP "+err.status : reason,run.id,artifactName,ids); }
     }
@@ -84,7 +88,7 @@ async function history({github,context,lane,log}) {
 }
 
 // Read raw blobs without checking out candidate scripts, filters or Go module files in the planner.
-function coverageInputs(remote, source) {
+function coverageInputs(remote, source, lane) {
   if (!sourceSHA(source)) throw Error("invalid coverage source revision");
   const root = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, "coverage-inputs-"));
   const objects = path.join(root, "objects.git");
@@ -93,13 +97,18 @@ function coverageInputs(remote, source) {
     "--no-recurse-submodules", "--", remote, source], {stdio:"pipe", env:{...process.env, GIT_TERMINAL_PROMPT:"0"}});
   const fetched = execFileSync("git", ["--git-dir", objects, "rev-parse", "FETCH_HEAD^{commit}"], {encoding:"utf8"});
   if (fetched.trim() !== source) throw Error("wrong coverage revision");
-  return readCoverageTree(objects, source, root);
+  return readCoverageTree(objects, source, root, lane);
 }
 
-function readCoverageTree(objects, source, root) {
+function readCoverageTree(objects, source, root, lane) {
   const git = (...args) => execFileSync("git", ["--git-dir", objects, ...args], {maxBuffer: 8 << 20, stdio: "pipe"});
   let remaining = 32 << 20;
-  for (const dir of ["scripts", ...require(policyPath).packages.map(pkg=>pkg.slice(2))]) {
+  const packages = [...require(policyPath).packages];
+  if (lane==="combined" || lane==="instrumented") packages.push(...Object.values(support).flatMap(p=>p.packages));
+  const registry = "scripts/e2e-db-cases";
+  const dirs = ["scripts",...packages.map(pkg=>pkg.slice(2))];
+  if (lane==="combined") dirs.push(registry);
+  for (const dir of new Set(dirs)) {
     const target = path.join(root, dir);
     fs.mkdirSync(target, {recursive:true});
     const entries = git("ls-tree", "-zl", source+":"+dir).toString().split("\0");
@@ -107,7 +116,7 @@ function readCoverageTree(objects, source, root) {
       if (!entry) continue;
       const tab = entry.indexOf("\t");
       const name = entry.slice(tab+1);
-      if (dir==="scripts" ? name!=="postgres-coverage.json" : !name.endsWith("_test.go")) continue;
+      if (dir==="scripts" ? name!=="postgres-coverage.json" : dir===registry ? !name.endsWith(".json") : !name.endsWith("_test.go")) continue;
       const [mode, type, oid, size] = entry.slice(0,tab).split(/ +/);
       if (!["100644","100755"].includes(mode) || type!=="blob" || /[\/\\\uFFFD]/.test(name) ||
           Number(size) > (dir==="scripts" ? 64000 : 8 << 20) || (remaining -= Number(size)) < 0)
@@ -129,7 +138,22 @@ function coverageRows(root) {
   return rows;
 }
 
+function profileRows(root) {
+  const rows=coverageRows(root).map(row=>({...row,profile:"ordinary"}));
+  for (const [profile,policy] of Object.entries(support)) {
+    const selected=JSON.parse(execFileSync("go",["run","postgres-inventory.go","-",path.resolve(root)],{
+      cwd:__dirname,input:JSON.stringify(policy),env:{...process.env,GOWORK:"off",GO111MODULE:"off",GOTOOLCHAIN:"local"},maxBuffer:2_000_000}));
+    if (!selected.length || selected.some(r=>!/^Test\w{1,300}$/.test(r.name))) throw Error("invalid coverage group "+profile);
+    rows.push(...selected.map(row=>({...row,profile})));
+  }
+  return rows;
+}
+
 function inventoryFor(lane,root) {
+  if (lane==="combined" || lane==="instrumented") {
+    const cases=lane==="combined"?readRegistry(root,true):[];
+    return joinInventory(cases,profileRows(root));
+  }
   if (lane==="coverage") return coverageRows(root);
   const controller=path.resolve(root,"scripts/e2e-host-controller.sh");
   if (fs.realpathSync(controller)!==controller || !fs.lstatSync(controller).isFile() || fs.statSync(controller).size>500000 ||
@@ -138,18 +162,19 @@ function inventoryFor(lane,root) {
 }
 
 function jobPart(name,lane) {
+  if (["combined","precheck","instrumented"].includes(lane)) {
+    const source=/(?:^| \/ )PostgreSQL source (.+)$/.exec(name);
+    if (source && lane!=="instrumented") return source[1];
+    if (lane==="precheck") return;
+  }
   const re=lane==="e2e"?/(?:^| \/ )PostgreSQL precheck shard (.+)$/:/(?:^| \/ )Go coverage (.+)$/;
   return re.exec(name)?.[1];
 }
 
 async function executions(github,context,run,attempt) {
-  return jobsAcrossAttempts(async n=>{
-    const jobs=await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt,{...context.repo,run_id:run,attempt_number:n,per_page:100});
-    for (const job of jobs) {
-      if (job.run_id!==run || !positive(job.run_attempt) || job.run_attempt>n) throw Error("invalid job identity");
-    }
-    return jobs;
-  },attempt);
+  return jobsThroughAttempt(github,context.repo,run,attempt,undefined, (job,n)=>{
+    if (job.run_id!==run || !positive(job.run_attempt) || job.run_attempt>n) throw Error("invalid job identity");
+  });
 }
 
 function prepare({github,context,core,lane,root,source,image="",candidate=""}) {
@@ -158,8 +183,8 @@ function prepare({github,context,core,lane,root,source,image="",candidate=""}) {
     if (!sourceSHA(source) || !positive(attempt)) throw Error("invalid planning source");
     const generation=candidate?Number(JSON.parse(candidate).run_attempt):1;
     const rows=inventoryFor(lane,root);
-    const identity={environment,lane,source,run,image,generation,candidate:digest(candidate),inventory:digest(rows),
-      policy:digest([require(policyPath),fs.readFileSync(path.resolve(__dirname,"../../scripts/postgres-shards.cjs"),"utf8")])};
+    const identity={environment,lane,source,run,image,generation,candidate:digest(candidate),inventory:digest(rows.toSorted((a,b)=>a.id<b.id?-1:1)),
+      policy:digest([require(policyPath),support,fs.readFileSync(path.resolve(__dirname,"../../scripts/postgres-shards.cjs"),"utf8")])};
     const name="pg-plan-"+lane+"-"+digest(identity);
     const existing=(await files(github,context,context.runId)).filter(a=>a.name===name);
     let plan;
@@ -173,7 +198,7 @@ function prepare({github,context,core,lane,root,source,image="",candidate=""}) {
     } else {
       if (attempt>generation) {
         const prior=await executions(github,context,context.runId,attempt-1);
-        const planner=lane==="e2e"?"Authorize and resolve production image":"Plan Go coverage";
+        const planner=["e2e","precheck"].includes(lane)?"Authorize and resolve production image":"Plan Go coverage";
         if (prior.some(j=>j.run_attempt>=generation && (jobPart(j.name,lane)&&j.conclusion!=="skipped" ||
             j.name.endsWith(planner)&&j.steps?.some(s=>s.name==="Freeze PostgreSQL plan"&&s.conclusion==="success"))))
           throw Error("issued PostgreSQL plan lost, start a new validation");
@@ -184,10 +209,13 @@ function prepare({github,context,core,lane,root,source,image="",candidate=""}) {
     const bytes=JSON.stringify(plan), hash=digest(bytes);
     if (Buffer.byteLength(bytes)>4_000_000) throw Error("plan too large");
     fs.writeFileSync(path.join(process.env.RUNNER_TEMP,"plan.json"),bytes);
-    const matrix={include:plan.workers.map(({part})=>lane==="coverage"?{part,directory:part.split("-")[0]}:{shard:Number(part)})};
+    const sourceMatrix={include:plan.workers.filter(w=>w.part.startsWith("source-")).map(({part})=>({part}))};
+    core.setOutput("source_matrix",JSON.stringify(sourceMatrix));
+    core.setOutput("lane",lane);
+    const matrix={include:plan.workers.filter(w=>!w.part.startsWith("source-")).map(({part})=>lane!=="e2e"?{part,directory:part.split("-")[0]}:{shard:Number(part)})};
     for (const [k,v] of Object.entries({matrix:JSON.stringify(matrix),hash,name,count:plan.workers.length,issued:plan.issued})) core.setOutput(k,String(v));
-    log("postgres_assignment",{level:plan.peak>TARGET?"WARN":"INFO",lane,source,hash,identity,matrix,peak:plan.peak,
-      count:plan.workers.length-(lane==="coverage"?1:0),cap:plan.cap,cause:plan.cause,target:TARGET,overhead:plan.overhead,history:plan.history.map(h=>[h.run,h.artifact])});
+    log("postgres_assignment",{level:plan.peak>TARGET?"WARN":"INFO",lane,source,hash,identity,matrix,sourceMatrix,peak:plan.peak,slots:plan.slots,waves:plan.waves,finish:plan.finish,cold:plan.cold?.length,
+      count:plan.workers.filter(w=>w.part!=="core").length,cap:plan.cap,cause:plan.cause,target:TARGET,overhead:plan.overhead,history:plan.history.map(h=>[h.run,h.artifact,h.created])});
     for (const w of plan.workers) {
       for (const [stage,ids] of w.stages.entries()) {
         for (let i=0;i<ids.length;i+=40) log("postgres_estimates",{lane,hash,part:w.part,predicted:w.predicted,stage,
@@ -231,6 +259,9 @@ async function verifyResults({github,context,core,ref,lane,source,image="",candi
   if (/^[a-f0-9]{64}$/.test(hash)) fields.hash=hash;
   const artifacts=await files(github,context,run);
   const plan=await readArtifact(github,context,artifacts.find(a=>a.id===id),"plan.json",run);
+  if (["combined","instrumented","precheck"].includes(lane) &&
+      (plan.runner!==SOURCE_RUNNER || plan.inventory!==digest(plan.rows) || plan.generation!==(candidate?Number(JSON.parse(candidate).run_attempt):1)))
+    throw Error("invalid frozen source inventory");
   if (digest(plan)!==hash || plan.run!==String(run) || plan.lane!==lane || plan.source!==source ||
       plan.image!==image || plan.candidate!==digest(candidate) || plan.environment!==environment ||
       plan.workers.length!==count || !positive(plan.issued) || plan.issued>attempt ||
@@ -238,8 +269,10 @@ async function verifyResults({github,context,core,ref,lane,source,image="",candi
   Object.assign(fields,{stage:"jobs",reason:"missing or invalid producer execution",action:"rerun failed or missing producers"});
   const jobs=await executions(github,context,run,attempt);
   const attempts=producerAttempts(plan,jobs);
-  const times={},overheads=[],seals=[];
-  for (const {part,stages} of plan.workers) {
+  const times={},overheads=[],coverageOverheads=[],seals=[];
+  const covered=["coverage","combined","instrumented"].includes(lane);
+  const byID=new Map(plan.rows.map(row=>[row.id,row]));
+  for (const {part,stages,batchSetup} of plan.workers) {
     const producer=attempts[part];
     const job=jobs.find(j=>jobPart(j.name,lane)===part);
     const name=`pg-proof-${lane}-${part}-${producer}`;
@@ -252,20 +285,26 @@ async function verifyResults({github,context,core,ref,lane,source,image="",candi
     validateReceipt(plan,part,producer,receipt,hash);
     const elapsed=Date.parse(job.completed_at)-Date.parse(job.started_at);
     const queue=Date.parse(job.started_at)-Date.parse(job.created_at);
-    log("postgres_elapsed",{level:elapsed>TARGET?"WARN":"INFO",lane,part,hash,elapsed,queue,first:receipt.first});
-    if (lane==="coverage") seals.push(digest(receipt));
+    log("postgres_elapsed",{level:elapsed>TARGET?"WARN":"INFO",lane,part,hash,elapsed,queue,
+      headroom:27*60000-elapsed,first:receipt.first,runner:receipt.runner,cleanup:receipt.cleanup,
+      roots:Object.keys(receipt.times).length,required:receipt.required?.length,profiles:receipt.profiles});
+    if (covered) seals.push(digest(receipt));
     if (part==="core") continue;
-    Object.assign(times,receipt.times);
+    for (const id of stages.flat()) {
+      const row=byID.get(id);
+      times[sampleKey(row)]=receipt.times[row.package+"/"+row.name];
+    }
+    const setup=batchSetup ?? ((stages.length-1)*95000 +
+      new Set(Object.keys(receipt.times).map(k=>k.slice(0,k.lastIndexOf("/")))).size*4000);
     const cost=lane==="coverage"?Math.max(...Object.values(receipt.packages)):
-      Object.values(receipt.times).reduce((a,b)=>a+b,0) + (stages.length-1)*95000 +
-      new Set(Object.keys(receipt.times).map(k=>k.slice(0,k.lastIndexOf("/")))).size*4000;
+      Object.values(receipt.times).reduce((a,b)=>a+b,0) + setup;
     const residual=Math.max(0,elapsed-cost);
-    if (validTime(residual)) overheads.push(residual);
+    if (validTime(residual)) (lane==="combined" && part.startsWith("postgres-") ? coverageOverheads : overheads).push(residual);
   }
   Object.assign(fields,{stage:"merge",part:undefined,producer:undefined,reason:"producer set changed",action:"rerun the coverage merge"});
-  if (lane==="coverage" && digest(seals)!==merged) throw Error("merged profiles differ from latest successful producers");
+  if (covered && digest(seals)!==merged) throw Error("merged profiles differ from latest successful producers");
   if (write) {
-    const sample={environment,lane,source,run:String(run),attempt,times,overheads};
+    const sample={environment,lane,source,run:String(run),attempt,times,overheads,...(lane==="combined"?{coverageOverheads}:{})};
     try {
       validateSample(sample,run,source,lane,attempt);
       fs.writeFileSync(path.join(process.env.RUNNER_TEMP,"timings.json"),JSON.stringify(sample));
@@ -276,4 +315,4 @@ async function verifyResults({github,context,core,ref,lane,source,image="",candi
   return count;
 }
 
-module.exports={prepare,verify,executions,producerAttempts,validateSample,coverageRows,coverageInputs,readCoverageTree};
+module.exports={files,inventoryFor,profileRows,readArtifact,prepare,verify,executions,producerAttempts,validateSample,coverageRows,coverageInputs,readCoverageTree};

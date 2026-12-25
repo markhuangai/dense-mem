@@ -58,12 +58,15 @@ function assertNodeSetup(job) {
   assert.equal(String(node.with["package-manager-cache"]), "false");
 }
 
-function assertDockerSetup(job) {
+function assertDockerSetup(job, sourceOnly = false) {
   const docker = actionStep(job, "docker/setup-docker-action");
   assert.equal(String(docker.with?.rootless), "true");
   assert.equal(String(docker.with?.["set-host"]), "true");
   assert.deepEqual(JSON.parse(docker.with["daemon-config"]), { "exec-opts": ["native.cgroupdriver=cgroupfs"] });
-  runStep(job, "scripts/e2e-ci-bootstrap.sh");
+  if (sourceOnly) {
+    runStep(job,"scripts/postgres-source.sh");
+    assert.doesNotMatch(JSON.stringify(job),/CLOUDFLARE|e2e-ci-bootstrap/);
+  } else runStep(job, "scripts/e2e-ci-bootstrap.sh");
   assert.ok(!job.steps.some((step) => step.env?.DOCKER_HOST?.includes("steps.docker.outputs.sock")));
 }
 
@@ -102,10 +105,9 @@ function assertWorkflowOrchestration(workflow) {
   const database = workflowJob(workflow, "database-prechecks");
   const scenarios = workflowJob(workflow, "scenarios");
   const report = workflowJob(workflow, "report");
-  assert.equal(database.strategy.matrix, "${{ fromJSON(needs.authorize.outputs.postgres_matrix) }}");
-  assert.equal(database.strategy["max-parallel"], 10);
-  assert.equal(database["timeout-minutes"], 30);
-  assert.equal(database["runs-on"], "ubuntu-latest");
+  assert.equal(database.uses, "./.github/workflows/postgres-source.yml");
+  assert.equal(database.if, "inputs.run_prechecks");
+  assert.equal(database.with.matrix, "${{ needs.authorize.outputs.postgres_matrix }}");
   assert.deepEqual(new Set(scenarios.needs), new Set(["authorize", "prechecks"]));
   assert.doesNotMatch(JSON.stringify(scenarios), /needs\.database-prechecks/);
   assert.equal(scenarios.strategy["max-parallel"], 8);
@@ -263,13 +265,13 @@ test("production E2E runs the complete exact-source registry on hosted isolated 
   assertWorkflowOrchestration(workflow);
   const authorize = workflowJob(workflow, "authorize");
   const prechecks = workflowJob(workflow, "prechecks");
-  const database = workflowJob(workflow, "database-prechecks");
+  const database = workflowJob(await readWorkflow("postgres-source.yml"), "source");
   const scenario = workflowJob(reusable, "scenario");
   assertNodeSetup(authorize);
   for (const job of [prechecks, database, scenario]) {
     assert.equal(job["runs-on"], "ubuntu-latest");
     assertNodeSetup(job);
-    assertDockerSetup(job);
+    assertDockerSetup(job, job === database);
   }
   for (const required of ["--matrix all", "--validate-compatible", "source_revision", "authorizeDispatch"]) {
     assert.ok(jobScripts(authorize).includes(required));
@@ -309,10 +311,11 @@ test("the production aggregate requires every independent phase and manual CI tr
   const workflow = await readWorkflow("production-image-e2e.yml");
   const report = workflowJob(workflow, "report");
   const command = runStep(report, "SCENARIO_RESULT").run;
-  const passing = { AUTH_RESULT: "success", PRECHECK_RESULT: "success", DATABASE_PRECHECK_RESULT: "success", SCENARIO_RESULT: "success",
+  const passing = { AUTH_RESULT: "success", PRECHECK_RESULT: "success", DATABASE_PRECHECK_RESULT: "success", EXPECT_DATABASE: "success", SCENARIO_RESULT: "success",
     CI_TRIAL_RESULT: "success", EVENT_NAME: "workflow_dispatch", IMAGE: "fixture-image", SOURCE_REVISION: "a".repeat(40), GITHUB_STEP_SUMMARY: "/dev/null" };
   const execute = (env) => spawnSync("bash", ["-c", command], { encoding: "utf8", env: { ...process.env, ...env } });
   assert.equal(execute(passing).status, 0);
+  assert.equal(execute({...passing, EXPECT_DATABASE:"skipped", DATABASE_PRECHECK_RESULT:"skipped"}).status,0);
   for (const field of ["AUTH_RESULT", "PRECHECK_RESULT", "DATABASE_PRECHECK_RESULT", "SCENARIO_RESULT", "CI_TRIAL_RESULT"]) {
     for (const result of ["failure", "cancelled", "skipped", ""]) {
       assert.notEqual(execute({ ...passing, [field]: result }).status, 0, `${field}=${result}`);
@@ -338,7 +341,7 @@ test("the production aggregate requires every independent phase and manual CI tr
 });
 
 test("PostgreSQL deadlines include setup and leave cleanup time in every workflow", async () => {
-  for (const [file, job] of [["production-image-e2e.yml", "database-prechecks"], ["development-e2e.yml", "postgres"], ["fork-e2e.yml", "database"]]) {
+  for (const [file, job] of [["postgres-source.yml", "source"], ["development-e2e.yml", "postgres"], ["fork-e2e.yml", "database"]]) {
     const workflow = await readWorkflow(file);
     const definition = workflowJob(workflow, job);
     const deadline = runStep(definition, "27 * 60");
@@ -346,9 +349,9 @@ test("PostgreSQL deadlines include setup and leave cleanup time in every workflo
       assert.ok(definition.steps.indexOf(deadline) < definition.steps.indexOf(checkout));
     }
     assert.equal(definition["timeout-minutes"], 30);
-    const execution = runStep(definition, "scripts/e2e-host-controller.sh precheck").run;
-    assert.match(execution, /timeout --signal=TERM --kill-after=30s "\$\{remaining\}s" scripts\/e2e-host-controller\.sh precheck/);
-    const prefix = execution.slice(0, execution.indexOf("timeout --signal=TERM"));
+    const execution = runStep(definition, "timeout --signal=TERM").run;
+    assert.match(execution, /timeout --signal=TERM --kill-after=30s "\$\{remaining\}s" (?:scripts\/e2e-host-controller\.sh precheck|bash \.\.\/\.ci-policy\/scripts\/postgres-source\.sh)/);
+    const prefix = execution.slice(execution.indexOf("remaining="), execution.indexOf("timeout --signal=TERM"));
     const invoke = (seconds) => spawnSync("bash", ["-c", prefix], { env: { ...process.env, POSTGRES_DEADLINE: String(Math.floor(Date.now() / 1000) + seconds) } });
     assert.equal(invoke(60).status, 0, file);
     assert.equal(invoke(-1).status, 124, file);

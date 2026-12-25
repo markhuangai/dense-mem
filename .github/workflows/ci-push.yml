@@ -16,4 +16,5 @@ jobs:
       actions: read
     uses: ./.github/workflows/ci-shared.yml
     with:
+      full-postgres: true
       migration-base-ref: ${{ github.event.before }}

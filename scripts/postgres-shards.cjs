@@ -12,7 +12,7 @@ const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const key = row => row.package + "/" + row.name;
 const validTime = n => Number.isSafeInteger(n) && n >= 0 && n <= 1_800_000;
 
-function readRegistry(root) {
+function readRegistry(root, includeCapability=false) {
   const dir = path.resolve(root, "scripts/e2e-db-cases");
   if (fs.realpathSync(dir) !== dir) throw Error("unsafe registry directory");
   const rows = [], ids = new Set();
@@ -31,7 +31,7 @@ function readRegistry(root) {
       if (!name || item.id.length > 320 || item.run !== "^" + name + "$" || !/^\.\/[\w/-]+$/.test(item.package) ||
           !Array.isArray(subs) || subs.length > 128 || subs.some(s => !/^[\w/-]{1,256}$/.test(s)) ||
           new Set(subs).size !== subs.length) throw Error("invalid precheck identity");
-      rows.push({ id: item.id, name, package: item.package, subs });
+      rows.push({ id: item.id, name, package: item.package, subs, ...(includeCapability ? {capability:fragment.capability} : {}) });
     }
   }
   return rows;
@@ -120,6 +120,7 @@ function pack(rows, times, count, coverage, overhead) {
 }
 
 function schedule(lane, inventory, history = [], fixedSeven = false) {
+  if (["combined","instrumented","precheck","development","fork"].includes(lane)) return sourcePlan(lane,inventory,history);
   const coverage = lane === "coverage";
   const rows = inventory.toSorted((a,b)=>compare(a.id,b.id));
   if (!["coverage","e2e"].includes(lane) || !rows.length || new Set(rows.map(key)).size !== rows.length ||
@@ -147,7 +148,186 @@ function schedule(lane, inventory, history = [], fixedSeven = false) {
   return {lane, rows, times, overhead, cap:limit, cause, ...choice};
 }
 
-module.exports = { pack, schedule, readRegistry, digest, validTime, key, TARGET, measurements };
+
+// Keep legacy plan decoding separate. All newly issued plans use this packer.
+function selectCases(root, selectors) {
+  const inventory = readRegistry(root, true);
+  if (selectors.length === 1 && selectors[0] === "all") {
+    if (!measurements.every(id=>inventory.some(r=>r.id===id))) throw Error("incomplete measurement inventory");
+    return inventory;
+  }
+  const selected = new Set();
+  for (const selector of selectors) {
+    if (/^\d+$/.test(selector)) throw Error("Numbered selections retired. Use topics, an exact case ID or all.");
+    const matches = inventory.filter(r => r.capability === selector || r.id === selector);
+    if (!matches.length) throw Error("unknown PostgreSQL precheck or capability: " + selector);
+    for (const row of matches) {
+      if (selected.has(row.id)) throw Error("duplicate PostgreSQL case: " + row.id);
+      selected.add(row.id);
+    }
+  }
+  if (!selected.size) throw Error("empty PostgreSQL selection");
+  return inventory.filter(r => selected.has(r.id));
+}
+
+const separateModes = new Set([
+  // Only the coverage host has the Docker CLI for owned-container stats.
+  "./cmd/eval-runner/TestBootstrapSeedIdentityAndCredentialRejection",
+  // Both lock recovery tests assert sub-second completion.
+  "./internal/topics/postgres/TestOntologyMaintenanceFinalizationCancellationAndDiscovery",
+  "./internal/topics/postgres/TestOntologyMaintenanceRevalidationRecovery",
+]);
+
+function joinInventory(prechecks, profiles) {
+  const available = new Map(profiles.map(row => [key(row),row]));
+  if (available.size !== profiles.length) throw Error("overlapping coverage policies");
+  const rows = prechecks.map(row => {
+    const match = available.get(key(row));
+    // Instrumentation changes the workload for measurements and pacing assertions.
+    if (!match || separateModes.has(key(row)) || /Measurement|Pacing/.test(row.name)) return row;
+    available.delete(key(row));
+    return {...row, profile:match.profile};
+  });
+  return rows.concat([...available.values()].map(row => ({...row, coverageOnly:true})));
+}
+
+const sampleKey = row => (row.profile ? row.profile + ":" : "") + key(row);
+const batchKey = row => row.package + ":" + (row.profile || "plain");
+const setupCost = (row,n) => n % 40 ? 0 : (row.profile ? 9000 : 4000);
+const stageCost = 95000;
+// Official golang:1.26.12-bookworm multi-platform index.
+const SOURCE_RUNNER = "golang@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0";
+const residual = (sample,coverage) => medianOrZero((coverage ? sample.coverageOverheads : sample.overheads) || []);
+
+function assign(rows, times, count, overhead, prefix, samples) {
+  const bins = Array.from({length:count}, (_,i) => ({
+    part:prefix+i, stages:[], predicted:overhead, setup:overhead, cases:[], batches:new Map(),
+    replay:samples.map(s=>Math.max(prefix==="postgres-"?150000:109000,residual(s,prefix==="postgres-"))),
+  }));
+  const selected = measurements.filter(id => rows.some(r=>r.id===id));
+  function charge(bin, row, extra) {
+    bin.setup += extra;
+    bin.predicted += times[row.id] + extra;
+    samples.forEach((s,i) => {
+      const t = s.times[sampleKey(row)];
+      bin.replay[i] += (validTime(t) ? t : times[row.id]) + extra;
+    });
+  }
+  for (const [i,id] of selected.entries()) {
+    bins[i].stages.push([id]);
+    charge(bins[i],rows.find(r=>r.id===id),stageCost);
+  }
+  const ordered = rows.filter(r=>!selected.includes(r.id))
+    .sort((a,b)=>times[b.id]-times[a.id] || compare(a.id,b.id));
+  for (const row of ordered) {
+    let best, cost=Infinity;
+    const batch = batchKey(row);
+    for (const bin of bins) {
+      const next = Math.max(bin.predicted,...bin.replay) + setupCost(row,bin.batches.get(batch)||0);
+      if (next<cost || (next===cost && bin.batches.has(batch) && !best.batches.has(batch))) {
+        best=bin;
+        cost=next;
+      }
+    }
+    const n=best.batches.get(batch)||0;
+    charge(best,row,setupCost(row,n));
+    best.batches.set(batch,n+1);
+    best.cases.push(row.id);
+  }
+  return bins.map(({part,stages,cases,predicted,setup,replay})=>({
+    part, setup, batchSetup:setup-overhead, stages:cases.length ? [...stages,cases.sort()] : stages,
+    predicted:Math.max(predicted,...replay),
+  }));
+}
+
+function sizeJobs(rows, times, overhead, slots, prefix, history, capacity=255) {
+  if (!rows.length) return {workers:[],peak:0,waves:0,finish:0};
+  const limit = Math.min(capacity,rows.length);
+  const isolated = rows.filter(r=>measurements.includes(r.id));
+  const minimum = Math.max(1,isolated.length);
+  // Leave indivisible tests alone even if the other work could fit beside them.
+  const pinned = rows.filter(r=>times[r.id]+overhead+(measurements.includes(r.id)?stageCost:setupCost(r,0))>TARGET);
+  if (pinned.length && pinned.length<rows.length && pinned.length<limit) {
+    const rest=rows.filter(r=>!pinned.includes(r));
+    const smaller=sizeJobs(rest,times,overhead,slots,prefix,history,limit-pinned.length);
+    const workers=[...pinned.map(row=>assign([row],times,1,overhead,prefix,history)[0]),...smaller.workers];
+    const queue=Array(slots).fill(0);
+    for (const [i,w] of workers.entries()) {
+      w.part=prefix+i;
+      queue[queue.indexOf(Math.min(...queue))]+=w.predicted;
+    }
+    return {workers,peak:Math.max(...workers.map(w=>w.predicted)),finish:Math.max(...queue),waves:Math.ceil(workers.length/slots)};
+  }
+  if (limit<minimum) throw Error("insufficient capacity for PostgreSQL measurement stages");
+  const floor = Math.max(...rows.map(r=>times[r.id]+overhead+
+    (measurements.includes(r.id)?stageCost:setupCost(r,0))));
+  const total = rows.reduce((sum,r)=>sum+times[r.id],0);
+  const lower = Math.min(limit,Math.max(minimum,Math.ceil(total/Math.max(1,TARGET-overhead))));
+  let best;
+  for (let count=lower;count<=limit;count++) {
+    const workers=assign(rows,times,count,overhead,prefix,history);
+    if (workers.some(w=>!w.stages.length)) break;
+    const queue=Array(slots).fill(0);
+    for (const w of workers) queue[queue.indexOf(Math.min(...queue))]+=w.predicted;
+    const peak=Math.max(...workers.map(w=>w.predicted));
+    const finish=Math.max(...queue), cost=workers.reduce((sum,w)=>sum+w.predicted,0);
+    const fit=peak<=Math.max(TARGET,floor);
+    if (!best || fit&&!best.fit || fit===best.fit && (
+        !fit && peak<best.peak || (fit || peak===best.peak) &&
+        (finish<best.finish || finish===best.finish && cost<best.cost))) {
+      best={workers,peak,finish,cost,fit,waves:Math.ceil(count/slots)};
+    }
+    // No larger matrix can finish sooner once its setup alone erases the gain.
+    if (best.fit && (total+(count+1)*overhead)/slots>=best.finish) break;
+  }
+  if (!best) throw Error("no complete PostgreSQL matrix within platform limits");
+  return best;
+}
+
+function sourcePlan(lane, inventory, history=[]) {
+  const rows=inventory.toSorted((a,b)=>compare(a.id,b.id));
+  const source=rows.filter(r=>!r.coverageOnly), coverage=rows.filter(r=>r.coverageOnly);
+  if (!rows.length || new Set(rows.map(r=>r.id)).size!==rows.length ||
+      new Set(rows.map(r=>sampleKey(r))).size!==rows.length ||
+      (lane!=="development" && lane!=="instrumented" && !measurements.every(id=>source.some(r=>r.id===id))) ||
+      (lane==="combined" || lane==="instrumented") && !["ordinary","evidence_only","audit","session","parallel"].every(p=>rows.some(r=>r.profile===p)))
+    throw Error("incomplete PostgreSQL source or coverage inventory");
+  const times={}, cold=[];
+  const known=new Map();
+  for (const r of rows) {
+    const samples=history.map(h=>h.times[sampleKey(r)]).filter(validTime);
+    const initial=seed.milliseconds[r.id];
+    if (samples.length) times[r.id]=Math.max(1,Math.ceil(median(samples)*1.15));
+    else if (initial?.[0]===r.package) times[r.id]=Math.ceil(initial[1]*(r.profile?1.35:1.15));
+    else {cold.push(r);continue;}
+    if (!known.has(batchKey(r))) known.set(batchKey(r),[]);
+    known.get(batchKey(r)).push(times[r.id]);
+  }
+  for (const r of cold) times[r.id]=Math.max(11000,percentile(known.get(batchKey(r))||[],.9)||30000);
+  const overhead=Math.max(109000,medianOrZero(history.map(h=>residual(h,false))));
+  const coverageOverhead=Math.max(150000,medianOrZero(history.map(h=>residual(h,true))));
+  const slots=["development","fork"].includes(lane)?7:10;
+  const db=sizeJobs(source,times,overhead,slots,"source-",history);
+  const cov=sizeJobs(coverage,times,coverageOverhead,3,"postgres-",history);
+  const workers=[...db.workers,...cov.workers];
+  if (digest(workers.flatMap(w=>w.stages.flat()).sort())!==digest(rows.map(r=>r.id)))
+    throw Error("PostgreSQL assignment differs from requested inventory");
+  if (["combined","instrumented"].includes(lane)) workers.unshift({part:"core",stages:[]});
+  const peak=Math.max(db.peak,cov.peak);
+  const large=rows.filter(r=>times[r.id]+(r.coverageOnly?coverageOverhead:overhead)+(measurements.includes(r.id)?stageCost:setupCost(r,0))>TARGET);
+  return {lane,runner:SOURCE_RUNNER,rows,times,workers,peak,overhead,coverageOverhead,slots,waves:[db.waves,cov.waves],finish:Math.max(db.finish,cov.finish),
+    cap:255,cold:cold.map(r=>r.id),cause:peak<=TARGET?null:large.length?"indivisible: "+large[0].id:"capacity"};
+}
+function medianOrZero(values) { return values.length ? median(values) : 0; }
+
+function manualPlan(root, lane, selectors) {
+  if (!["fork","development"].includes(lane)) throw Error("invalid manual PostgreSQL lane");
+  const plan=sourcePlan(lane,selectCases(root,selectors));
+  const hash=digest(plan);
+  return {plan,hash,matrix:{include:plan.workers.map(({part})=>({shard:Number(part.slice(7)),hash}))}};
+}
+
+module.exports = { SOURCE_RUNNER, selectCases, manualPlan, joinInventory, sampleKey, pack, schedule, readRegistry, digest, validTime, key, TARGET, measurements };
 
 if (require.main === module) {
   const plan = schedule("e2e", readRegistry(process.argv[2]), [], true);

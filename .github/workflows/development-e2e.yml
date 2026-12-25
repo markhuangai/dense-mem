@@ -14,7 +14,7 @@ on:
         default: ""
         type: string
       postgres_shards:
-        description: "PostgreSQL shards 0,1,2,3,4,5,6, all, or blank"
+        description: "PostgreSQL tests by capability or exact case ID, all, or blank"
         required: false
         default: ""
         type: string
@@ -32,6 +32,8 @@ jobs:
       source_repository: ${{ steps.resolve.outputs.source_repository }}
       image: ${{ steps.resolve.outputs.image }}
       scenario_matrix: ${{ steps.selection.outputs.scenario_matrix }}
+      selectors: ${{ steps.selection.outputs.selectors }}
+      count: ${{ steps.selection.outputs.count }}
       postgres_matrix: ${{ steps.selection.outputs.postgres_matrix }}
       has_scenarios: ${{ steps.selection.outputs.has_scenarios }}
       has_postgres: ${{ steps.selection.outputs.has_postgres }}
@@ -44,7 +46,7 @@ jobs:
           path: .ci-policy
           sparse-checkout: |
             .github/scripts
-            scripts/e2e-scenario-registry.mjs
+            scripts
       - name: Resolve authorized immutable source
         id: resolve
         uses: actions/github-script@v9
@@ -71,7 +73,7 @@ jobs:
           ref: ${{ steps.resolve.outputs.source_revision }}
           persist-credentials: false
           path: .ci-source
-          sparse-checkout: scripts/e2e-scenarios.json
+          sparse-checkout: scripts
       - name: Resolve selected tests
         id: selection
         uses: actions/github-script@v9
@@ -83,7 +85,7 @@ jobs:
             const fs = require('node:fs');
             const policy = require('./.ci-policy/.github/scripts/development-e2e-policy.cjs');
             const registry = JSON.parse(fs.readFileSync('.ci-source/scripts/e2e-scenarios.json', 'utf8'));
-            const selected = await policy.selectDevelopmentTests(registry, process.env.SCENARIOS, process.env.POSTGRES_SHARDS);
+            const selected = await policy.selectDevelopmentTests(registry, process.env.SCENARIOS, process.env.POSTGRES_SHARDS, '.ci-source');
             for (const [key, value] of Object.entries(selected)) {
               core.setOutput(key, typeof value === 'boolean' ? String(value) : JSON.stringify(value));
             }
@@ -219,14 +221,18 @@ jobs:
     steps:
       - name: Set PostgreSQL execution deadline
         shell: bash
-        run: printf 'POSTGRES_DEADLINE=%s\n' "$(( $(date +%s) + 27 * 60 ))" >> "${GITHUB_ENV}"
+        run: |
+          printf 'PG_START_MS=%s\n' "$(date +%s%3N)" >> "$GITHUB_ENV"
+          printf 'POSTGRES_DEADLINE=%s\n' "$(( $(date +%s) + 27 * 60 ))" >> "${GITHUB_ENV}"
       - name: Checkout trusted execution policy
         uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
           path: .ci-policy
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            scripts
       - name: Authorize current PostgreSQL execution
         uses: actions/github-script@v9
         env:
@@ -239,6 +245,7 @@ jobs:
       - name: Checkout exact tested source
         uses: actions/checkout@v7
         with:
+          path: .ci-source
           repository: ${{ needs.authorize.outputs.source_repository }}
           ref: ${{ needs.authorize.outputs.source_revision }}
           persist-credentials: false
@@ -254,25 +261,29 @@ jobs:
           set-host: true
           daemon-config: |
             {"exec-opts":["native.cgroupdriver=cgroupfs"]}
-      - name: Generate temporary CI configuration
-        shell: bash
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: bash scripts/e2e-ci-bootstrap.sh
-      - name: Run selected PostgreSQL shard
+      - name: Run selected PostgreSQL tests and cleanup
+        working-directory: .ci-source
         shell: bash
         env:
           IMAGE: ${{ needs.build.outputs.image }}
+          SOURCE: ${{ needs.authorize.outputs.source_revision }}
           SHARD: ${{ matrix.shard }}
+          EXPECTED_PLAN: ${{ matrix.hash }}
+          PG_SELECTORS: ${{ needs.authorize.outputs.selectors }}
+          PG_LANE: development
         run: |
           set -euo pipefail
+          export PG_PLAN_FILE="$RUNNER_TEMP/plan.json" PG_PART="source-$SHARD"
+          PG_PLAN_HASH="$(node ../.ci-policy/scripts/postgres-proof.cjs manual)"
+          export PG_PLAN_HASH
           remaining="$((POSTGRES_DEADLINE - $(date +%s)))"
           ((remaining > 0)) || exit 124
-          timeout --signal=TERM --kill-after=30s "${remaining}s" scripts/e2e-host-controller.sh precheck \
-            "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}" "${IMAGE}" "${GITHUB_WORKSPACE}" "shard:${SHARD}/7"
+          timeout --signal=TERM --kill-after=30s "${remaining}s" bash ../.ci-policy/scripts/postgres-source.sh
 
   report:
+    permissions:
+      actions: read
+      contents: read
     name: Aggregate development test results
     needs: [authorize, build, scenarios, postgres]
     if: always()
@@ -297,17 +308,22 @@ jobs:
           SOURCE_REVISION: ${{ needs.authorize.outputs.source_revision }}
           IMAGE: ${{ needs.build.outputs.image }}
           SCENARIO_MATRIX: ${{ needs.authorize.outputs.scenario_matrix }}
+          SELECTORS: ${{ needs.authorize.outputs.selectors }}
+          COUNT: ${{ needs.authorize.outputs.count }}
           POSTGRES_MATRIX: ${{ needs.authorize.outputs.postgres_matrix }}
         with:
           script: |
             const policy = require('./.github/scripts/development-e2e-policy.cjs');
             await core.summary.addHeading('Development validation').addRaw(
               `Source: ${process.env.SOURCE_REVISION || 'unresolved'}\n\nImage: ${process.env.IMAGE || 'unpublished'}\n\n` +
-              `Scenarios: ${process.env.SCENARIO_MATRIX || 'unresolved'}\n\nPostgreSQL: ${process.env.POSTGRES_MATRIX || 'unresolved'}\n\n`
+              `Scenarios: ${process.env.SCENARIO_MATRIX || 'unresolved'}\n\nPostgreSQL: ${process.env.SELECTORS} (${process.env.COUNT} tests) ${process.env.POSTGRES_MATRIX || 'unresolved'}\n\n`
             ).addTable([
               ['Group', 'Result'], ['Authorization', process.env.AUTHORIZE], ['Build', process.env.BUILD],
               ['E2E', process.env.SCENARIOS], ['PostgreSQL', process.env.POSTGRES],
             ]).write();
+            if (process.env.HAS_POSTGRES === 'true') {
+              await policy.verifyDevelopmentPostgres(github, context, JSON.parse(process.env.POSTGRES_MATRIX).include);
+            }
             policy.assertDevelopmentResults({ authorize: process.env.AUTHORIZE, build: process.env.BUILD,
               scenarios: process.env.SCENARIOS, postgres: process.env.POSTGRES,
               hasScenarios: process.env.HAS_SCENARIOS === 'true', hasPostgres: process.env.HAS_POSTGRES === 'true' });

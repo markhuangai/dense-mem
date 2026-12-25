@@ -19,34 +19,25 @@ The registered PostgreSQL cases include vector revision and scope fences,
 Community batch eligibility and stale-item isolation, consolidation
 membership, hierarchy, and publication-bound regressions, in-batch merge
 deferral, and Community hierarchy-conflict item outcomes, including the
-failed-persistence case. They run through
-the exact-source Development E2E PostgreSQL shards, not a local database
-fallback. Migrations follow the [offline upgrade procedure](../../../adr/architecture.md#offline-upgrades).
+failed-persistence case. Hosted validation after approval must pass the complete source
+plan, `ontology_organization` and `ontology_management` on the exact revision.
+[Development](../../../scripts/README.md) is optional. Select `postgres_shards=topics`
+for earlier feedback. Migrations follow the [offline upgrade procedure](../../../adr/architecture.md#offline-upgrades).
 Interrupted backfills and concurrent index builds are resumable.
 
-`TestOntologyMaintenanceCoalescingMeasurement` and `TestOntologyMaintenanceRevalidationDiscoveryMeasurement`
-are historical regression selectors. The first measures `coalescing-markers-v4` with
-prepared assignment outcomes. The second checks incremental discovery using
-direct assignments. Neither calls a live model. Development retains seven
-workers. Production selects [the worker count](../../../.github/workflows/README.md#postgresql-scheduling)
-per run. After plan conformance, request
-the complete exact-source Development route:
+Current-schema tests clone an empty migrated template and populate fresh data
+per sample. Historical schemas and fixed roles keep dedicated servers.
+`TestOntologyMaintenanceCoalescingMeasurement` and
+`TestOntologyMaintenanceRevalidationDiscoveryMeasurement` run uninstrumented
+in separate first stages. Keep job logs, source SHA, plan, runner and image
+digests, setup and execution durations, deadline headroom and cleanup evidence.
+Reassemble Go JSON `Output` by package and test through each newline.
+Keep failed samples and record setup separately from SQL under measurement.
 
-```bash
-gh workflow run development-e2e.yml --repo markhuangai/dense-mem --ref main \
-  -f source_ref="$pushed_source_sha" -f postgres_shards=all \
-  -f scenarios=ontology_organization,ontology_management
-```
-
-Retain all seven job logs in a new ignored run directory. Decode outer Go test JSON, then concatenate `Output`
-chunks by `(Package, Test)` through each newline before parsing `ontology_discovery_*` records; Go splits long
-output into 1,024-character chunks. Verify run ID, exact tested source and image digest against the workflow
-receipt, and source/workload hashes against the tested files. Require the complete current registry exactly
-once, selected scenarios, aggregate and owned cleanup.
-
-Retain source SHA, immutable image digest, setup/test durations, deadline headroom, protocol and raw-log
-hashes, aggregate results and run-owned cleanup. Target five minutes of
-execution headroom within unchanged 27/30-minute limits.
+Neither measurement calls a live model. The coalescing fixture uses
+`coalescing-markers-v4` with prepared assignment outcomes. Incremental
+discovery uses direct assignments. Retain protocol and workload hashes
+and check the [scheduling limits](../../../.github/workflows/README.md#postgresql-scheduling).
 
 Require three discovery `measurement` records for fixtures of 1, 8 and 20
 sources, with pages limited to three. Periodic discovery must visit each

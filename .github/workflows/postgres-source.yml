@@ -1,0 +1,111 @@
+name: PostgreSQL source tests
+on:
+  workflow_call:
+    inputs:
+      source:
+        required: true
+        type: string
+      matrix:
+        required: true
+        type: string
+      plan:
+        required: true
+        type: string
+      lane:
+        required: true
+        type: string
+      image:
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  source:
+    name: PostgreSQL source ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix: ${{ fromJSON(inputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Set PostgreSQL execution deadline
+        run: |
+          printf 'PG_START_MS=%s\n' "$(date +%s%3N)" >> "$GITHUB_ENV"
+          printf 'POSTGRES_DEADLINE=%s\n' "$(( $(date +%s) + 27 * 60 ))" >> "$GITHUB_ENV"
+      - name: Checkout trusted policy
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci-policy
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            scripts
+      - name: Verify manual production administrators
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/github-script@v9
+        env:
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        with:
+          script: |
+            const { requireDispatchAdmins } = require('./.ci-policy/.github/scripts/dispatch-admin.cjs');
+            await requireDispatchAdmins(github, context, process.env.TRIGGERING_ACTOR, core);
+      - name: Checkout exact tested source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source }}
+          path: .ci-source
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: .ci-source/go.mod
+          cache: false
+      - name: Set up rootless Docker
+        uses: docker/setup-docker-action@v5
+        with:
+          rootless: true
+          set-host: true
+          daemon-config: |
+            {"exec-opts":["native.cgroupdriver=cgroupfs"]}
+      - name: Retrieve frozen plan
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ fromJSON(inputs.plan).id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/frozen
+      - name: Run assigned PostgreSQL cases
+        working-directory: .ci-source
+        env:
+          IMAGE: ${{ inputs.image }}
+          PG_PLAN_FILE: ${{ runner.temp }}/frozen/plan.json
+          PG_PLAN_HASH: ${{ fromJSON(inputs.plan).hash }}
+          PG_LANE: ${{ inputs.lane }}
+          PG_PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          remaining="$((POSTGRES_DEADLINE - $(date +%s)))"
+          ((remaining > 0)) || exit 124
+          timeout --signal=TERM --kill-after=30s "${remaining}s" bash ../.ci-policy/scripts/postgres-source.sh
+      - name: Upload instrumented results
+        if: inputs.lane == 'combined'
+        uses: actions/upload-artifact@v7
+        with:
+          name: go-coverage-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/postgres-output/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload execution receipt
+        uses: actions/upload-artifact@v7
+        with:
+          name: pg-proof-${{ inputs.lane }}-${{ matrix.part }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/postgres-output/receipt.json
+          retention-days: 30
+          if-no-files-found: error

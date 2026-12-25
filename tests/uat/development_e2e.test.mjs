@@ -89,13 +89,22 @@ test("development selections support E2E-only, PostgreSQL-only, subsets, and all
   const scenarios = await policy.selectDevelopmentTests(registry, "synchronous_write, mcp_oauth", "");
   assert.deepEqual(scenarios.scenario_matrix.include.map(({ name }) => name).sort(), ["mcp_oauth", "synchronous_write"]);
   assert.equal(scenarios.has_postgres, false);
-  const postgres = await policy.selectDevelopmentTests(registry, "", "2,0");
+  const postgres = await policy.selectDevelopmentTests(registry, "", "topics");
   assert.equal(postgres.has_scenarios, false);
-  assert.deepEqual(postgres.postgres_matrix.shard, [0, 2]);
-  assert.deepEqual((await policy.selectDevelopmentTests(registry, "", "6,5,3,4")).postgres_matrix.shard, [3, 4, 5, 6]);
+  assert.equal(postgres.count, 184);
+  assert.ok(postgres.postgres_matrix.include.length > 1);
+  const forward = await policy.selectDevelopmentTests(registry, "", "topics,transfer");
+  const reversed = await policy.selectDevelopmentTests(registry, "", "transfer,topics");
+  assert.ok(forward.count > postgres.count);
+  assert.equal(forward.count, reversed.count);
+  assert.deepEqual(forward.postgres_matrix, reversed.postgres_matrix);
+  const id = "transfer/TestTeamTransferImportedAccessDenials";
+  assert.equal((await policy.selectDevelopmentTests(registry, "", id)).count, 1);
+  for (const selection of ["0","2,0","6","transfer,"+id,"topics,,transfer","all,topics"])
+    await assert.rejects(policy.selectDevelopmentTests(registry, "", selection));
   const all = await policy.selectDevelopmentTests(registry, "all", "all");
   assert.equal(all.scenario_matrix.include.length, registry.scenarios.length);
-  assert.deepEqual(all.postgres_matrix.shard, [0, 1, 2, 3, 4, 5, 6]);
+  assert.ok(all.count > postgres.count && all.postgres_matrix.include.length > 7);
   assert.deepEqual((await policy.selectDevelopmentTests(registry, "full", "")).scenario_matrix.include.map(({ name }) => name), ["full"]);
   const extended = structuredClone(registry);
   extended.scenarios.push({ ...extended.scenarios[0], name: "new_branch_scenario" });
@@ -148,7 +157,7 @@ test("development workflow runs selected groups independently with one pinned GH
   assert.match(workflow, /max-parallel: 8/);
   assert.match(workflow, /max-parallel: 7/);
   assert.match(workflow, /source_revision: \$\{\{ needs.authorize.outputs.source_revision \}\}/);
-  assert.match(workflow, /scripts\/e2e-host-controller\.sh precheck/);
+  assert.match(workflow, /scripts\/postgres-source\.sh/);
   assert.match(workflow, /if: always\(\)/);
   assert.match(workflow, /policy.assertDevelopmentResults/);
   assert.match(workflow, /development: true/);
@@ -215,7 +224,7 @@ test("manual execution checks effective permission for every role and bounds fai
 
 test("manual jobs authorize from the workflow revision before using cached outputs or registry credentials", async () => {
   for (const [file, jobs] of [
-    ["production-image-e2e", ["prechecks", "database-prechecks"]],
+    ["production-image-e2e", ["prechecks"]], ["postgres-source", ["source"]],
     ["production-e2e-scenario", ["scenario"]],
     ["evaluation", ["registry", "datasets", "aggregate"]],
     ["refresh-evaluation-seeds", ["admit", "migrate", "publish"]],
@@ -230,7 +239,8 @@ test("manual jobs authorize from the workflow revision before using cached outpu
       const checkout = job.steps.slice(0, gate).find(s => s.uses?.startsWith("actions/checkout@"));
       assert.equal(checkout.with.ref, name === "cleanup" ? "main" : "${{ github.workflow_sha }}");
       assert.equal(checkout.with["persist-credentials"], false);
-      if (checkout.with["sparse-checkout"]) assert.match(checkout.with["sparse-checkout"], /^\.github\/scripts$/);
+      if (file === "postgres-source") assert.equal(checkout.with["sparse-checkout"].trim(), ".github/scripts\nscripts");
+      else if (checkout.with["sparse-checkout"]) assert.match(checkout.with["sparse-checkout"], /^\.github\/scripts$/);
       assert.ok(job.steps.slice(0, gate).every(s => !s.uses || /^(actions\/checkout|actions\/github-script)@/.test(s.uses)));
       assert.ok(job.steps.slice(0, gate).every(s => !JSON.stringify(s).includes("secrets.")));
       if (file.includes("evaluation")) assert.match(job.if, /github.run_attempt == 1/);
@@ -267,4 +277,35 @@ test("manual jobs authorize from the workflow revision before using cached outpu
     assert.match(condition, /github.actor == 'Z-M-Huang' && github.triggering_actor == 'Z-M-Huang'/);
     assert.equal(condition.includes("github.event_name == 'workflow_run'"), file === "staging-migration-rehearsal");
   }
+});
+
+test("Development restarts incomplete job pagination and requires current cleanup", async () => {
+  const context = { repo: { owner: "owner", repo: "repo" }, runId: 10, runAttempt: 1 };
+  const expected = Array.from({ length: 31 }, (_, shard) => ({ shard }));
+  const jobs = expected.map(({ shard }) => ({
+    name: "Development PostgreSQL shard " + shard, run_id: 10, run_attempt: 1, conclusion: "success",
+    steps: [{ name: "Run selected PostgreSQL tests and cleanup", conclusion: "success" }],
+  }));
+  let failures = 1;
+  const waits = [];
+  const github = { rest: { actions: { listJobsForWorkflowRunAttempt: "jobs" } },
+    paginate: async (endpoint, params) => {
+      assert.equal(endpoint, "jobs");
+      assert.equal(params.attempt_number, 1);
+      assert.equal(params.per_page, 30);
+      const first = jobs.slice(0, params.per_page);
+      if (failures-- > 0) throw Object.assign(new Error("page two"), { status: 502 });
+      return first.concat(jobs.slice(params.per_page));
+    } };
+  const check = () => policy.verifyDevelopmentPostgres(github, context, expected, ms => waits.push(ms));
+  await check();
+  assert.deepEqual(waits, [1000]);
+  failures = 3;
+  await assert.rejects(check(), /page two/);
+  assert.deepEqual(waits, [1000, 1000, 2000]);
+  jobs[30].run_attempt = 2;
+  await assert.rejects(check(), /missing Development/);
+  jobs[30].run_attempt = 1;
+  jobs[30].steps = [];
+  await assert.rejects(check(), /cleanup/);
 });

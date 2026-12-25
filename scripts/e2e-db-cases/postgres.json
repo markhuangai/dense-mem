@@ -3,6 +3,29 @@
   "capability": "postgres",
   "cases": [
     {
+      "id": "postgres/TestFixtureCloneIsolation",
+      "package": "./internal/storage/postgres",
+      "run": "^TestFixtureCloneIsolation$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/fixture_clone_integration_test.go",
+      "required_subtests": [
+        "roles",
+        "teams"
+      ]
+    },
+    {
+      "id": "postgres/TestFixtureCloneCleanup",
+      "package": "./internal/storage/postgres",
+      "run": "^TestFixtureCloneCleanup$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/fixture_clone_integration_test.go",
+      "required_subtests": [
+        "interrupted",
+        "release",
+        "fresh"
+      ]
+    },
+    {
       "id": "postgres/TestTopicHybridBackfillResumesAndRepairsInvalidIndex",
       "package": "./internal/storage/postgres",
       "run": "^TestTopicHybridBackfillResumesAndRepairsInvalidIndex$",

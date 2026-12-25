@@ -75,18 +75,20 @@ function selection(value) {
   return names;
 }
 
-async function selectDevelopmentTests(registry, scenarios, postgresShards) {
+async function selectDevelopmentTests(registry, scenarios, postgresShards, root = process.cwd()) {
   const { matrixFor } = await import("../../scripts/e2e-scenario-registry.mjs");
   const available = matrixFor(registry, "all").include;
   const names = selection(scenarios);
   const shards = selection(postgresShards);
   const unknown = names.filter((name) => name !== "all" && !available.some((row) => row.name === name));
   if (unknown.length) throw new Error(`unknown development scenarios: ${unknown.join(", ")}`);
-  if (shards.some((shard) => !["all", "0", "1", "2", "3", "4", "5", "6"].includes(shard))) throw new Error("PostgreSQL shards must be 0 through 6, or all");
-  if (names.length === 0 && shards.length === 0) throw new Error("select at least one E2E scenario or PostgreSQL shard");
+  const pg = shards.length ? require("../../scripts/postgres-shards.cjs").manualPlan(root, "development", shards) : null;
+  if (names.length === 0 && shards.length === 0) throw new Error("select at least one E2E scenario or PostgreSQL test");
   return {
     scenario_matrix: { include: available.filter((row) => names.includes("all") || names.includes(row.name)) },
-    postgres_matrix: { shard: shards.includes("all") ? [0, 1, 2, 3, 4, 5, 6] : shards.map(Number).sort() },
+    postgres_matrix: pg?.matrix || { include: [] },
+    selectors: shards,
+    count: pg?.plan.rows.length || 0,
     has_scenarios: names.length > 0,
     has_postgres: shards.length > 0,
   };
@@ -117,6 +119,18 @@ function assertTrustedDevelopmentRun(run, repository) {
   runTag(run.id, run.run_attempt);
 }
 
+async function verifyDevelopmentPostgres(github, context, expected, wait) {
+  const { attemptJobs } = require("./prerelease-history.cjs");
+  const attempt = Number(context.runAttempt);
+  const jobs = await attemptJobs(github, context.repo, context.runId, attempt, wait);
+  const observed = jobs.filter(job => job.name.startsWith("Development PostgreSQL shard "));
+  if (!expected.length || observed.length !== expected.length || expected.some(({ shard }) => !observed.some(job =>
+      job.run_id === context.runId && job.run_attempt === attempt &&
+      job.name === "Development PostgreSQL shard " + shard && job.conclusion === "success" &&
+      job.steps?.some(step => step.name === "Run selected PostgreSQL tests and cleanup" && step.conclusion === "success"))))
+    throw new Error("missing Development PostgreSQL execution or cleanup");
+}
+
 function assertDevelopmentResults({ authorize, build, scenarios, postgres, hasScenarios, hasPostgres }) {
   if (authorize !== "success" || build !== "success" ||
       (hasScenarios && scenarios !== "success") || (hasPostgres && postgres !== "success")) {
@@ -127,5 +141,5 @@ function assertDevelopmentResults({ authorize, build, scenarios, postgres, hasSc
 module.exports = {
   WORKFLOW_PATH, SHA_PATTERN, RUN_TAG_PATTERN, imageName, runTag,
   authorizeDevelopmentExecution, authorizeDevelopmentJob, resolveDevelopmentRequest, selectDevelopmentTests,
-  assertDevelopmentImage, assertTrustedDevelopmentRun, assertDevelopmentResults,
+  assertDevelopmentImage, assertTrustedDevelopmentRun, verifyDevelopmentPostgres, assertDevelopmentResults,
 };

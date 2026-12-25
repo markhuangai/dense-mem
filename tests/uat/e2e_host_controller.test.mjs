@@ -2112,7 +2112,7 @@ function assertHostedScenarioWorkflows(production, reusable) {
   const authorize = jobScripts(workflowJob(production, "authorize"));
   assert.match(authorize, /--matrix all/);
   assert.equal(workflowJob(production, "scenarios").strategy["max-parallel"], 8);
-  for (const id of ["prechecks", "database-prechecks"]) {
+  for (const id of ["prechecks"]) {
     const docker = actionStep(workflowJob(production, id), "docker/setup-docker-action");
     assert.equal(String(docker.with.rootless), "true");
     assert.equal(String(docker.with["set-host"]), "true");
@@ -2120,7 +2120,7 @@ function assertHostedScenarioWorkflows(production, reusable) {
   assert.ok(Object.hasOwn(production.on, "workflow_dispatch"));
   assert.match(authorize, /await authorizeDispatch\(/);
   assert.match(authorize, /image = request\.image;/);
-  runStep(workflowJob(production, "database-prechecks"), "scripts/e2e-host-controller.sh precheck");
+  assert.equal(workflowJob(production,"database-prechecks").uses,"./.github/workflows/postgres-source.yml");
   for (const [id, job] of Object.entries(production.jobs)) {
     assert.ok(!["shared-start", "shared-stop", "exclusive-cleanup"].includes(id));
     assert.notEqual(job["runs-on"], "rootless-docker");
@@ -2384,6 +2384,7 @@ env_value() { return 1; }
 fail() { echo "$*" >&2; exit 1; }
 docker() { if [[ "$1 $2" == "network ls" && "$LEAK" == 1 ]]; then echo remaining; fi; }
 run_go_source_container() { echo "$*"; return "$STATUS"; }
+CONTROLLER_DIR="$1/scripts"
 CONTRACT_VERSION=1 REPOSITORY=fixture ENV_FILE=/dev/null
 precheck 123 1 image "$1" "$2"`;
   const invoke=(selector="plan:0",extra={})=>execFileAsync("bash",["-c",script,"test",root,selector],{cwd:root,
@@ -2393,9 +2394,73 @@ precheck 123 1 image "$1" "$2"`;
   assert.deepEqual(stdout.split("\n").filter(l=>l.includes("--case")).map(l=>l.split("--timeout ")[1]),
     plan.workers[0].stages.map(ids=>"27m --total-timeout 27m --case "+ids.join(",")));
   assert.equal(stdout.match(/postgres_stage_cleanup/g)?.length,2);
-  await assert.rejects(invoke("plan:10"),/invalid planned/);
+  await assert.rejects(invoke("plan:10"),/invalid PostgreSQL plan/);
   await assert.rejects(invoke("plan:1"),/invalid PostgreSQL plan/);
   await assert.rejects(invoke("plan:0",{PG_PLAN_FILE:join(dir,"missing")}),/invalid PostgreSQL plan/);
   await assert.rejects(invoke("plan:0",{LEAK:"1"}),/network remains/);
   await assert.rejects(invoke("plan:0",{STATUS:"124"}),{code:124});
+});
+
+async function localPostgresEndpoint(env, execute = execFileAsync) {
+  let host = env.DOCKER_HOST;
+  if (!host) {
+    const context = env.DOCKER_CONTEXT ? [env.DOCKER_CONTEXT] : [];
+    const result = await execute("docker", ["context", "inspect", ...context, "--format", "{{.Endpoints.docker.Host}}"], { env });
+    host = result.stdout.trim();
+  }
+  assert.match(host, /^unix:\/\/\/[^,\s]+\.sock$/, "local PostgreSQL proof requires an absolute Unix socket");
+  return host;
+}
+
+test("local PostgreSQL proof keeps the verified Docker endpoint", async () => {
+  const env = { DOCKER_HOST: "unix:///explicit/docker.sock" };
+  for (const overrides of [env, { ...env, DOCKER_CONTEXT: "rootless" }]) {
+    assert.equal(await localPostgresEndpoint(overrides, () => assert.fail("explicit Docker host ignored")), env.DOCKER_HOST);
+  }
+  for (const context of ["rootless", ""]) {
+    const socket = context ? "unix:///run/user/1000/docker.sock" : "unix:///var/run/docker.sock";
+    const endpoint = await localPostgresEndpoint(context ? { DOCKER_CONTEXT: context } : {}, async (cmd, args) => {
+      assert.equal(cmd, "docker");
+      assert.deepEqual(args, ["context", "inspect", ...(context ? [context] : []), "--format", "{{.Endpoints.docker.Host}}"]);
+      return { stdout: socket + "\n" };
+    });
+    assert.equal(endpoint, socket);
+  }
+  await assert.rejects(localPostgresEndpoint({ DOCKER_HOST: "tcp://example.invalid:2375" }), /Unix socket/);
+});
+
+test("shared PostgreSQL proof binds one real settings invocation, its required child and atomic profile",{
+  skip:process.env.DENSE_MEM_E2E_REAL_DOCKER_TESTS!=="1",timeout:27*60_000
+},async t=>{
+  const {default:scheduler}=await import("../../scripts/postgres-shards.cjs");
+  const {default:proof}=await import("../../scripts/postgres-proof.cjs");
+  const temp=await mkdtemp(join(tmpdir(),"shared-postgres-"));
+  t.after(()=>rm(temp,{recursive:true,force:true}));
+  const source=(await run("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();
+  const id="settings/TestSettingsControlPortalRejectsUnauthorizedAndProtectedUpdates";
+  const rows=scheduler.readRegistry(root,true).sort((a,b)=>a.id<b.id?-1:1);
+  const row=rows.find(r=>r.id===id);
+  row.profile="session";
+  const part="source-0",attempt=1;
+  const plan={source,runner:scheduler.SOURCE_RUNNER,run:String(Date.now()),image:"",lane:"combined",issued:1,rows,workers:[{part,stages:[[id]]}]};
+  const file=join(temp,"plan.json"),hash=scheduler.digest(plan);
+  await writeFile(file,JSON.stringify(plan));
+  const env={...process.env,RUNNER_TEMP:temp,DOCKER_HOST:await localPostgresEndpoint(process.env),DENSE_MEM_CI_LOCAL:"1",
+    PG_PLAN_FILE:file,PG_PLAN_HASH:hash,PG_LANE:"combined",PG_PART:part,IMAGE:"",PG_START_MS:String(Date.now()),
+    GITHUB_RUN_ID:plan.run,GITHUB_RUN_ATTEMPT:"1"};
+  for (const k of ["DOCKER_CONTEXT","DENSE_MEM_CI_ENV_FILE","DATABASE_URL","POSTGRES_DSN","GH_TOKEN","GITHUB_TOKEN","CLOUDFLARE_API_TOKEN"]) delete env[k];
+  const {stdout}=await execFileAsync("bash",["scripts/postgres-source.sh"],{cwd:root,env,timeout:26*60_000,maxBuffer:32<<20});
+  const dir=join(temp,"postgres-output");
+  const receipt=JSON.parse(await readFile(join(dir,"receipt.json")));
+  const events=stdout.split("\n").filter(line=>line.startsWith("{")).map(line=>JSON.parse(line));
+  assert.equal(events.filter(e=>e.Action==="run" && e.Test===row.name).length,1);
+  assert.deepEqual(receipt.required,[scheduler.key(row)+"/recall_auth_and_validation"]);
+  proof.validateReceipt(plan,part,attempt,receipt,hash);
+  assert.throws(()=>proof.validateReceipt(plan,part,2,receipt,hash));
+  assert.throws(()=>proof.validateReceipt(plan,part,attempt,{...receipt,required:[]},hash));
+  const identity=[source,plan.run,attempt,""].join("\n");
+  assert.equal(receipt.profiles,proof.sealedProfiles(plan,part,dir,identity));
+  assert.match(await readFile(join(dir,"session.raw"),"utf8"),/^mode: atomic\n.* \d+ [1-9]\d*$/ms);
+  await rm(join(dir,"session.raw"));
+  assert.throws(()=>proof.sealedProfiles(plan,part,dir,identity),/missing/);
 });

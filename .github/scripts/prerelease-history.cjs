@@ -25,19 +25,28 @@ function oneSuccess(jobs, name) {
   return found.length === 1 && found[0].status === "completed" && found[0].conclusion === "success";
 }
 
-async function jobsThroughAttempt(github, repository, runId, attempt, wait = delay) {
-  return jobsAcrossAttempts(async number => {
-    // Large job pages can return 502. Restart only the affected attempt so
-    // partial pages never reach the publication checks.
-    const params = { ...repository, run_id: runId, attempt_number: number, per_page: 30 };
-    for (let read = 1; ; read++) {
-      try {
-        return await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, params);
-      } catch (error) {
-        if (read >= 3 || ![500, 502, 503, 504].includes(error?.status)) throw error;
-        await wait(1_000 * read);
-      }
+// Restart pagination for the affected attempt. Never combine partial reads.
+async function retryJobPages(load, wait = delay) {
+  for (let read = 1; ; read++) {
+    try {
+      return await load();
+    } catch (error) {
+      if (read >= 3 || ![500, 502, 503, 504].includes(error?.status)) throw error;
+      await wait(1_000 * read);
     }
+  }
+}
+
+async function attemptJobs(github, repository, runId, number, wait) {
+  const params = { ...repository, run_id: runId, attempt_number: number, per_page: 30 };
+  return retryJobPages(() => github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, params), wait);
+}
+
+async function jobsThroughAttempt(github, repository, runId, attempt, wait = delay, validate) {
+  return jobsAcrossAttempts(async number => {
+    const jobs = await attemptJobs(github, repository, runId, number, wait);
+    if (validate) for (const job of jobs) validate(job, number);
+    return jobs;
   }, attempt);
 }
 
@@ -190,16 +199,42 @@ function requireMainPush({ repository, upstream, source }) {
       upstream.head_repository?.full_name !== `${repository.owner}/${repository.repo}`) throw new Error("untrusted main CI trigger");
 }
 
-async function verifyMainCI({ github, repository, upstream, source }) {
+async function verifyMainCI({ github, repository, upstream, source, log = () => {}, recovering = false }) {
   requireMainPush({ repository, upstream, source });
   const { data: workflow } = await github.rest.actions.getWorkflow({ ...repository, workflow_id: "ci-push.yml" });
   const { data: latest } = await github.rest.actions.getWorkflowRun({ ...repository, run_id: upstream.id });
-  const { data: run } = await github.rest.actions.getWorkflowRunAttempt({ ...repository, run_id: upstream.id, attempt_number: latest.run_attempt });
+  const original = upstream.run_attempt;
+  if (latest.run_attempt !== original && !(recovering && Number.isSafeInteger(original) && original > 0 && latest.run_attempt > original))
+    throw Error("superseded main CI attempt");
+  const inputs = { github, repository, workflow, runId: upstream.id, source, log };
+  const current = await verifyMainAttempt(inputs, latest.run_attempt);
+  if (latest.run_attempt === original) return current;
+
+  // The reserved candidate still belongs to the triggering attempt. Revalidate both proofs.
+  const frozen = await verifyMainAttempt(inputs, original);
+  if (current.ref !== frozen.ref) throw Error("reserved main PostgreSQL plan changed");
+  log({ event: "reserved_main_ci_reverified", run: upstream.id, original, latest: latest.run_attempt, source });
+  return frozen;
+}
+
+async function verifyMainAttempt({ github, repository, workflow, runId, source, log }, attempt) {
+  const { data: run } = await github.rest.actions.getWorkflowRunAttempt({ ...repository, run_id: runId, attempt_number: attempt });
+  if (run.id !== runId || run.run_attempt !== attempt) throw Error("unexpected main CI attempt");
   if (run.workflow_id !== workflow.id || run.status !== "completed" || run.conclusion !== "success" || run.head_sha !== source) {
     throw new Error("main CI has no exact successful execution");
   }
   const jobs = await jobsThroughAttempt(github, repository, run.id, run.run_attempt);
   if (!oneSuccess(jobs, "CI / Aggregate repository CI")) throw new Error("main CI aggregate is missing or failed");
+  const aggregate = jobs.find(job => job.name === "CI / Aggregate repository CI");
+  const context = { repo: repository, runId: run.id, runAttempt: run.run_attempt };
+  const matrix = require("./postgres-matrix.cjs");
+  const artifacts = (await matrix.files(github, context, run.id)).filter(a => a.name === `pg-main-${aggregate.run_attempt}`);
+  if (artifacts.length !== 1) throw Error("missing or ambiguous main PostgreSQL proof");
+  const proof = await matrix.readArtifact(github, context, artifacts[0], "source.json", run.id);
+  if (proof.source !== source || proof.attempt !== aggregate.run_attempt || proof.run !== run.id)
+    throw Error("foreign main PostgreSQL proof");
+  await matrix.verify({ github, context, lane: "combined", source, ref: proof.ref, merged: proof.merged, log });
+  return { ...proof, artifact: artifacts[0].id, digest: artifacts[0].digest };
 }
 
 async function authorizeCandidate({ github, context, raw, variant = "production" }) {
@@ -244,7 +279,7 @@ async function verifyProductionJobs({ github, context, matrix, postgresCount, mi
   const jobs = await jobsThroughAttempt(github, context.repo, context.runId, Number(context.runAttempt));
   const prefixes = context.eventName === "workflow_run" ? ["Verify complete production candidate / "] :
     context.eventName === "pull_request_target" ? ["Run production-image E2E / ", "Validate approved PR / Run production-image E2E / "] : [""];
-  if (!Number.isInteger(postgresCount) || postgresCount < 7 || postgresCount > 10) throw Error("invalid production precheck count");
+  if (postgresCount !== 0 && (!Number.isInteger(postgresCount) || postgresCount < 7 || postgresCount > 10)) throw Error("invalid production precheck count");
   const phases = ["Authorize and resolve production image", "Rootless controller precheck",
     ...Array.from({ length: postgresCount }, (_, i) => `PostgreSQL precheck shard ${i}`)];
   if (jobs.some(job => !(Number.isSafeInteger(job.run_attempt) && job.run_attempt > 0 && job.run_attempt < minimumAttempt) &&
@@ -268,10 +303,12 @@ async function verifyProductionJobs({ github, context, matrix, postgresCount, mi
 }
 
 async function verifyPublicationFence({ github, context, core, source, tag, upstream, production, demo,
-  verifiedProduction, verifiedDemo, python, registry, postgresCount }) {
+  verifiedProduction, verifiedDemo, python, registry, sourceProof, reserved = false }) {
   const { loggedGate } = require("./workflow-events.cjs");
   return loggedGate({ context, core, name: "prerelease_publication_fence", fields: { source, tag }, operation: async log => {
-    await verifyMainCI({ github, repository: context.repo, upstream, source });
+    const current = await verifyMainCI({ github, repository: context.repo, upstream, source, log,
+      recovering: reserved && Number(context.runAttempt) > 1 });
+    if (!isDeepStrictEqual(current, sourceProof)) throw Error("main PostgreSQL proof changed");
     await verifyMainCodeQL({ github, repository: context.repo, source, log });
     const jobs = await jobsThroughAttempt(github, context.repo, context.runId, Number(context.runAttempt));
     for (const name of ["Classify release changes", "Rehearse migrations on staging data / Authorize rehearsal revision",
@@ -294,7 +331,7 @@ async function verifyPublicationFence({ github, context, core, source, tag, upst
         artifact_hash: receipt.artifact_hash, digest: receipt.digest, producer: receipt.producer_job, producer_attempt: receipt.run_attempt, outcome: "success" });
       receipts.push(receipt);
     }
-    await verifyProductionJobs({ github, context, postgresCount, matrix: JSON.stringify({ include: registry.scenarios }),
+    await verifyProductionJobs({ github, context, postgresCount: 0, matrix: JSON.stringify({ include: registry.scenarios }),
       minimumAttempt: Number(receipts[0].run_attempt), log });
     if (python.source_sha !== source || !Number.isSafeInteger(Number(python.decision_attempt)) || Number(python.decision_attempt) < 1) {
       throw new Error("Python decision does not match the candidate source");
@@ -349,5 +386,5 @@ async function verifyMainCodeQL({ github, repository, source, wait = delay, atte
 }
 
 module.exports = { releaseTargetSha, oneSuccess, isPublicationJob, publicationTag, legacyPublication, successfulPublication,
-  lastSuccessfulPrerelease, renderNotes, escapeTitle, verifyMainCI, verifyMainCodeQL, authorizeCandidate, jobsThroughAttempt, jobsAcrossAttempts,
+  lastSuccessfulPrerelease, renderNotes, escapeTitle, verifyMainCI, verifyMainCodeQL, authorizeCandidate, retryJobPages, attemptJobs, jobsThroughAttempt, jobsAcrossAttempts,
   verifyProductionJobs, verifyPublicationFence };

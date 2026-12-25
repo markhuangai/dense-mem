@@ -25,7 +25,7 @@ EOF
 planned_part=""
 case "${1:-}" in
 	--planned-part)
-		[[ "$#" == 2 && "$2" =~ ^(core|postgres-[0-2])$ && "$2" == "$PG_PART" ]] || exit 2
+		[[ "$#" == 2 && "$2" =~ ^(core|postgres-[0-9]+)$ && "$2" == "$PG_PART" ]] || exit 2
 		planned_part="$2"
 		node "$DRIVER_DIR/postgres-proof.cjs" check ;;
 	--merge-planned) [[ $# == 1 ]] || exit 2 ;;
@@ -295,8 +295,21 @@ run_complete_part() {
 		go test "${packages[@]}" -timeout=30m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${root_profile}" -count=1
 		go -C cmd/e2e test ./... -covermode=atomic -coverprofile="${e2e_profile}" -count=1
 		seal_complete_part core "${core_profiles[@]}"
-		run_complete_part postgres-support
+		if [[ "${PG_LANE:-}" != combined && "${PG_LANE:-}" != instrumented ]]; then
+			run_complete_part postgres-support
+		fi
 	elif [[ "$part" == postgres ]]; then
+		if [[ "${PG_LANE:-}" == combined || "${PG_LANE:-}" == instrumented ]]; then
+			local batches file limit pkg filter required
+			batches="$(node "$DRIVER_DIR/postgres-proof.cjs" batches)"
+			[[ -n "$batches" ]] || return 1
+			while IFS=$'\t' read -r file limit pkg filter required; do
+				DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 DENSE_MEM_REQUIRE_POSTGRES_TESTS="$required" \
+					go test -json -tags integration "$pkg" -run "$filter" -count=1 -timeout="$limit" \
+					-covermode=atomic -coverpkg="$coverpkg" -coverprofile="$directory/$file" || exit 1
+			done <<<"$batches" | node "$DRIVER_DIR/postgres-proof.cjs" collect "$directory"
+			return
+		fi
 		local ordinary_run ordinary_skip
 		local -a ordinary_packages
 		ordinary_run="$(node -p 'require(process.argv[1]).run' "$DRIVER_DIR/postgres-coverage.json")"
@@ -322,32 +335,46 @@ run_complete_part() {
 		merge_profiles "${postgres_profile}" "${ordinary_profile}"
 		seal_complete_part postgres "${postgres_profiles[@]}"
 	else
-		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test -tags integration ./internal/storage/postgres ./internal/knowledge/postgres ./internal/recall/postgres ./internal/trace/postgres ./internal/privacy/postgres ./internal/operations/postgres ./cmd/internal/migrationapp ./cmd/internal/serverapp \
-			-run '^(TestEvidenceOnlyPostgres|TestRecallAccuracy)' \
-			-count=1 -timeout=30m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${evidence_only_profile}"
-		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test -tags integration ./internal/service \
-			-run '^TestAudit' -count=1 -timeout=5m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${audit_profile}"
-		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 DENSE_MEM_REQUIRE_POSTGRES_TESTS=1 go test -tags integration ./internal/knowledge/postgres ./internal/settings ./internal/http \
-			-run '^Test(Session|Decision|EvidenceInsertPreservesDriverFailures|SettingsControlPortal|PublicBaseURLCutoverControlAndDestinationGuard|OAuthASDiscoveryAndAuthorizationCodeFlowIntegration|SSOOIDCCallbackSkipsArchivedTeamMappingIntegration|MCPConnectionCutoverHistoricalOAuthStateIntegration)' -count=1 -timeout=15m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${session_profile}"
-		DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 go test -tags integration ./internal/topics/postgres \
-			-run '^TestOntologyMaintenance(Parallel|Revalidation).*$' \
-			-skip '^TestOntologyMaintenanceRevalidationDiscoveryMeasurement$' \
-			-count=1 -timeout=30m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${parallel_profile}"
+		local rules group pattern skip limit required output
+		rules="$(node -e 'for (const [name,p] of Object.entries(require(process.argv[1]))) console.log(
+			[name,p.run,p.skip,p.timeout,Number(p.require),...p.packages].join("\t"))' "$DRIVER_DIR/postgres-support.json")"
+		while IFS=$'\t' read -r group pattern skip limit required packages_text; do
+			local -a selected
+			IFS=$'\t' read -ra selected <<<"$packages_text"
+			case "$group" in
+				evidence_only) output="$evidence_only_profile" ;;
+				session) output="$session_profile" ;;
+				audit) output="$audit_profile" ;;
+				parallel) output="$parallel_profile" ;;
+				*) return 1 ;;
+			esac
+			DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 DENSE_MEM_REQUIRE_POSTGRES_TESTS="$required" \
+				go test -tags integration "${selected[@]}" -run "$pattern" -skip "$skip" \
+				-count=1 -timeout="$limit" -covermode=atomic -coverpkg="$coverpkg" -coverprofile="$output"
+		done <<<"$rules"
 		seal_complete_part postgres-support "${postgres_support_profiles[@]}"
 	fi
 }
 
 merge_complete() {
-	local -a ordinary_profiles
+	local -a ordinary_profiles extra_profiles
 	if [[ "${1:-}" == planned ]]; then
 		local dirs directory
 		dirs="$(node "$DRIVER_DIR/postgres-proof.cjs" merge)"
 		mapfile -t selected_dirs <<<"$dirs"
-		SELECTED_CORE_DIR="${selected_dirs[0]}"
-		complete_paths
-		for directory in "${selected_dirs[@]:1}"; do
-			ordinary_profiles+=("$directory/go-postgres-complete.raw")
-		done
+		if [[ "$PG_LANE" == combined || "$PG_LANE" == instrumented ]]; then
+			((${#selected_dirs[@]} > 2)) || return 1
+			complete_paths
+			root_profile="${selected_dirs[0]}"
+			e2e_profile="${selected_dirs[1]}"
+			ordinary_profiles=("${selected_dirs[@]:2}")
+		else
+			SELECTED_CORE_DIR="${selected_dirs[0]}"
+			complete_paths
+			for directory in "${selected_dirs[@]:1}"; do
+				ordinary_profiles+=("$directory/go-postgres-complete.raw")
+			done
+		fi
 	else
 		if [[ -n "${COVERAGE_ARTIFACT_DIR:-}" ]]; then
 			select_complete_artifacts
@@ -356,8 +383,12 @@ merge_complete() {
 		verify_complete_parts
 		ordinary_profiles=("$postgres_profile")
 	fi
+	mkdir -p "$COVERAGE_DIR"
 	merge_profiles "${root_dedup_profile}" "${root_profile}"
-	merge_profiles "${postgres_dedup_profile}" "${ordinary_profiles[@]}" "${evidence_only_profile}" "${audit_profile}" "${session_profile}" "${parallel_profile}"
+	if [[ "${PG_LANE:-}" != combined && "${PG_LANE:-}" != instrumented ]]; then
+		extra_profiles=("$evidence_only_profile" "$audit_profile" "$session_profile" "$parallel_profile")
+	fi
+	merge_profiles "${postgres_dedup_profile}" "${ordinary_profiles[@]}" "${extra_profiles[@]}"
 	merge_profiles "${e2e_dedup_profile}" "${e2e_profile}"
 	merge_profiles "${merged_profile}" "${root_dedup_profile}" "${postgres_dedup_profile}" "${e2e_dedup_profile}"
 	report_total "${root_dedup_profile}" "${root_report}" "${ROOT_DIR}"

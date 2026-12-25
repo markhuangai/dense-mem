@@ -4,7 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
 func TestStartupPolicy(t *testing.T) {
@@ -51,5 +57,33 @@ func TestInvalidLogLevel(t *testing.T) {
 	container, err := Run(context.Background(), "invalid-image-must-not-be-acquired")
 	if container != nil || err == nil {
 		t.Fatalf("Run with invalid log level = (%v, %v), want configuration failure", container, err)
+	}
+}
+
+func TestFixtureDiagnostic(t *testing.T) {
+	t.Setenv("LOG_LEVEL", "info")
+	t.Setenv("DENSE_MEM_CI_PRECHECK_RUN_ID", "5821")
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	original := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = original }()
+	FixtureDiagnostic(t.Context(), "clone", "fixture_a", time.Now(), nil)
+	FixtureDiagnostic(observability.WithAuthenticationSecrets(t.Context(), "synthetic-password"), "teardown", "fixture_a", time.Now(), errors.New("database busy synthetic-password"))
+	w.Close()
+	data, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, word := range []string{"INFO", "ERROR", "clone", "teardown", "fixture_a", "5821", "action", "database busy"} {
+		if !strings.Contains(string(data), word) {
+			t.Fatalf("missing %s in %s", word, data)
+		}
+	}
+	if strings.Contains(string(data), "synthetic-password") {
+		t.Fatal("unsafe error detail")
 	}
 }

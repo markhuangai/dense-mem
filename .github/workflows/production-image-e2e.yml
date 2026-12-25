@@ -8,6 +8,9 @@ on:
       candidate:
         value: ${{ jobs.report.outputs.candidate }}
     inputs:
+      run_prechecks:
+        type: boolean
+        default: false
       image:
         description: Immutable production image reference pinned by digest
         required: true
@@ -56,7 +59,7 @@ jobs:
       source_repository: ${{ steps.resolve.outputs.source_repository }}
       source_revision: ${{ steps.resolve.outputs.source_revision }}
       plan_ref: ${{ steps.reference.outputs.ref }}
-      postgres_matrix: ${{ steps.plan.outputs.matrix }}
+      postgres_matrix: ${{ steps.plan.outputs.source_matrix }}
       scenario_matrix: ${{ steps.matrix.outputs.scenario_matrix }}
       candidate: ${{ steps.resolve.outputs.candidate }}
       migration_base_ref: ${{ steps.resolve.outputs.migration_base_ref }}
@@ -165,6 +168,7 @@ jobs:
 
       - name: Plan exact PostgreSQL prechecks
         id: plan
+        if: inputs.run_prechecks
         uses: actions/github-script@v9
         env:
           SOURCE: ${{ steps.resolve.outputs.source_revision }}
@@ -173,12 +177,12 @@ jobs:
         with:
           script: |
             await require('./.ci-policy/.github/scripts/postgres-matrix.cjs').prepare({
-              github, context, core, root: '.ci-source', lane: 'e2e', source: process.env.SOURCE,
+              github, context, core, root: '.ci-source', lane: 'precheck', source: process.env.SOURCE,
               image: process.env.IMAGE, candidate: process.env.CANDIDATE
             });
       - name: Freeze PostgreSQL plan
         id: freeze
-        if: steps.plan.outputs.existing == ''
+        if: inputs.run_prechecks && steps.plan.outputs.existing == ''
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.plan.outputs.name }}
@@ -187,6 +191,7 @@ jobs:
           if-no-files-found: error
       - name: Identify frozen plan
         id: reference
+        if: inputs.run_prechecks
         env:
           PLAN_ID: ${{ steps.plan.outputs.existing || steps.freeze.outputs.artifact-id }}
           HASH: ${{ steps.plan.outputs.hash }}
@@ -209,6 +214,7 @@ jobs:
     with:
       source-repository: ${{ github.repository }}
       source-revision: ${{ github.sha }}
+      full-postgres: true
       migration-base-ref: ${{ needs.authorize.outputs.migration_base_ref }}
 
   prechecks:
@@ -275,56 +281,15 @@ jobs:
             bash tests/uat/e2e_host_controller_real.sh
 
   database-prechecks:
-    name: PostgreSQL precheck shard ${{ matrix.shard }}
     needs: authorize
-    strategy:
-      fail-fast: false
-      max-parallel: 10
-      matrix: ${{ fromJSON(needs.authorize.outputs.postgres_matrix) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      DENSE_MEM_CI_REPOSITORY: ${{ github.repository }}
-    steps:
-      - name: Set PostgreSQL execution deadline
-        shell: bash
-        run: |
-          printf 'PG_START_MS=%s\n' "$(date +%s%3N)" >> "${GITHUB_ENV}"
-          printf 'POSTGRES_DEADLINE=%s\n' "$(( $(date +%s) + 27 * 60 ))" >> "${GITHUB_ENV}"
-      - *manual-policy
-      - *manual-admin
-      - *checkout-source
-      - *setup-node
-      - *setup-rootless-docker
-      - *bootstrap-ci
-      - name: Retrieve frozen plan
-        uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ fromJSON(needs.authorize.outputs.plan_ref).id }}
-          merge-multiple: true
-          path: ${{ runner.temp }}/frozen
-      - name: Run disposable PostgreSQL regressions
-        shell: bash
-        env:
-          IMAGE: ${{ needs.authorize.outputs.image }}
-          PG_PLAN_FILE: ${{ runner.temp }}/frozen/plan.json
-          PG_PLAN_HASH: ${{ fromJSON(needs.authorize.outputs.plan_ref).hash }}
-          PG_LANE: e2e
-          PG_PART: ${{ matrix.shard }}
-        run: |
-          set -euo pipefail
-          remaining="$((POSTGRES_DEADLINE - $(date +%s)))"
-          ((remaining > 0)) || exit 124
-          timeout --signal=TERM --kill-after=30s "${remaining}s" scripts/e2e-host-controller.sh precheck \
-            "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}" "${IMAGE}" "${GITHUB_WORKSPACE}" \
-            "plan:$PG_PART" 2>&1 | node scripts/postgres-proof.cjs collect "$RUNNER_TEMP"
-      - name: Upload execution receipt
-        uses: actions/upload-artifact@v7
-        with:
-          name: pg-proof-e2e-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/receipt.json
-          retention-days: 30
-          if-no-files-found: error
+    if: inputs.run_prechecks
+    uses: ./.github/workflows/postgres-source.yml
+    with:
+      source: ${{ needs.authorize.outputs.source_revision }}
+      lane: precheck
+      image: ${{ needs.authorize.outputs.image }}
+      matrix: ${{ needs.authorize.outputs.postgres_matrix }}
+      plan: ${{ needs.authorize.outputs.plan_ref }}
 
   scenarios:
     name: ${{ matrix.name == 'full' && 'evidence_telemetry_portal' || matrix.name }}
@@ -362,6 +327,7 @@ jobs:
         env:
           AUTH_RESULT: ${{ needs.authorize.result }}
           PRECHECK_RESULT: ${{ needs.prechecks.result }}
+          EXPECT_DATABASE: ${{ inputs.run_prechecks && 'success' || 'skipped' }}
           DATABASE_PRECHECK_RESULT: ${{ needs.database-prechecks.result }}
           SCENARIO_RESULT: ${{ needs.scenarios.result }}
           CI_TRIAL_RESULT: ${{ needs.ci-trial.result }}
@@ -384,7 +350,8 @@ jobs:
             echo "| Scenario matrix | ${SCENARIO_RESULT} |"
             echo "| Candidate repository CI (manual trials) | ${CI_TRIAL_RESULT} |"
           } >> "${GITHUB_STEP_SUMMARY}"
-          for result in "${AUTH_RESULT}" "${PRECHECK_RESULT}" "${DATABASE_PRECHECK_RESULT}" "${SCENARIO_RESULT}"; do
+          [[ "$DATABASE_PRECHECK_RESULT" == "$EXPECT_DATABASE" ]]
+          for result in "${AUTH_RESULT}" "${PRECHECK_RESULT}" "${SCENARIO_RESULT}"; do
             [[ "${result}" == "success" ]] || exit 1
           done
           if [[ "${EVENT_NAME}" == workflow_dispatch ]]; then
@@ -406,6 +373,7 @@ jobs:
           SCENARIO_MATRIX: ${{ needs.authorize.outputs.scenario_matrix }}
           SOURCE: ${{ needs.authorize.outputs.source_revision }}
           IMAGE: ${{ needs.authorize.outputs.image }}
+          SEPARATE: ${{ inputs.run_prechecks }}
           PLAN_REF: ${{ needs.authorize.outputs.plan_ref }}
           CANDIDATE: ${{ needs.authorize.outputs.candidate }}
         with:
@@ -413,26 +381,13 @@ jobs:
             const history = require('./.github/scripts/prerelease-history.cjs');
             const { loggedGate } = require('./.github/scripts/workflow-events.cjs');
             await loggedGate({ context, core, name: 'production_aggregate', operation: async log => {
-              const postgresCount = await require('./.github/scripts/postgres-matrix.cjs').verify({
-                github, context, core, log, ref: process.env.PLAN_REF, lane: 'e2e', source: process.env.SOURCE,
-                image: process.env.IMAGE, candidate: process.env.CANDIDATE, write: context.eventName === 'workflow_run'
+              if (process.env.SEPARATE === "true") await require('./.github/scripts/postgres-matrix.cjs').verify({
+                github, context, core, log, ref: process.env.PLAN_REF, lane: 'precheck', source: process.env.SOURCE,
+                image: process.env.IMAGE, candidate: process.env.CANDIDATE
               });
-              await history.verifyProductionJobs({ postgresCount,
+              await history.verifyProductionJobs({ postgresCount: 0,
               github, context, matrix: process.env.SCENARIO_MATRIX,
               minimumAttempt: process.env.CANDIDATE ? Number(JSON.parse(process.env.CANDIDATE).run_attempt) : 1, log,
               });
             } });
             core.setOutput('candidate', process.env.CANDIDATE || '');
-      - name: Publish main timing hints
-        id: timing
-        continue-on-error: true
-        if: github.event_name == 'workflow_run'
-        uses: actions/upload-artifact@v7
-        with:
-          name: pg-times-e2e-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/timings.json
-          retention-days: 14
-          if-no-files-found: warn
-      - name: Report missing timing upload
-        if: steps.timing.outcome == 'failure'
-        run: echo "::warning::Precheck timing hints unavailable for future planning"

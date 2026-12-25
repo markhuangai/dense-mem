@@ -44,7 +44,9 @@ jobs:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
           path: .ci-workflow
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            scripts
       - name: Fetch release ancestry and tags
         run: git fetch --tags origin '+refs/heads/main:refs/remotes/origin/main'
       - name: Verify combined main and resolve publication range
@@ -59,7 +61,7 @@ jobs:
               const history = require('./.ci-workflow/.github/scripts/prerelease-history.cjs');
               const source = context.payload.workflow_run.head_sha;
               const log = eventLog;
-              await history.verifyMainCI({ github, repository: context.repo, upstream: context.payload.workflow_run, source });
+              const sourceProof = await history.verifyMainCI({ log, github, repository: context.repo, upstream: context.payload.workflow_run, source });
               const { data: main } = await github.rest.repos.getBranch({ ...context.repo, branch: 'main' });
               const current = main.commit.sha === source;
               core.setOutput('is_latest_main', String(current));
@@ -84,7 +86,7 @@ jobs:
               const tag = existing[0] || execFileSync('bash', ['.ci-workflow/.github/scripts/prerelease-version.sh', 'next'], { encoding: 'utf8' }).trim();
               const body = await history.renderNotes({ github, repository: context.repo, baseline, candidate: source, tag, log });
               fs.mkdirSync(`${process.env.RUNNER_TEMP}/rc-plan`, { recursive: true });
-              fs.writeFileSync(`${process.env.RUNNER_TEMP}/rc-plan/plan.json`, JSON.stringify({ source, tag, body, baseline, upstream_run: context.payload.workflow_run.id, upstream_attempt: context.payload.workflow_run.run_attempt }));
+              fs.writeFileSync(`${process.env.RUNNER_TEMP}/rc-plan/plan.json`, JSON.stringify({ source, tag, body, baseline, sourceProof, upstream_run: context.payload.workflow_run.id, upstream_attempt: context.payload.workflow_run.run_attempt }));
               core.setOutput('tag', tag);
               log({ event: 'release_classification', source, baseline, tag, reason: 'candidate_validation_required' });
             } });
@@ -277,7 +279,6 @@ jobs:
           REHEARSAL_SOURCE: ${{ needs.staging-migration-rehearsal.outputs.revision }}
           PRODUCTION: ${{ needs.build-production.outputs.receipt }}
           DEMO: ${{ needs.build-demo.outputs.receipt }}
-          PLAN_REF: ${{ needs.verify-production.outputs.plan_ref }}
           VERIFIED_PRODUCTION: ${{ needs.verify-production.outputs.candidate }}
           VERIFIED_DEMO: ${{ needs.verify-demo.outputs.candidate }}
           PYTHON_DECISION: ${{ needs.verify-python.outputs.should_publish }}
@@ -295,13 +296,10 @@ jobs:
               const history = require('./.ci-workflow/.github/scripts/prerelease-history.cjs');
               const plan = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/rc-plan/plan.json`, 'utf8'));
               if (plan.source !== context.payload.workflow_run.head_sha || plan.source !== process.env.REHEARSAL_SOURCE) throw new Error('candidate or rehearsal source changed');
-              const candidate = JSON.parse(process.env.PRODUCTION);
-              const postgresCount = await require('./.ci-workflow/.github/scripts/postgres-matrix.cjs').verify({
-                github, context, core, log: eventLog, ref: process.env.PLAN_REF, lane: 'e2e', source: plan.source,
-                image: `ghcr.io/${process.env.GITHUB_REPOSITORY.toLowerCase()}:${candidate.tag}@${candidate.digest}`,
-                candidate: process.env.PRODUCTION
-              });
-              await history.verifyPublicationFence({ github, context, core, postgresCount, source: plan.source, tag: plan.tag,
+              execFileSync('git', ['fetch', '--tags', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
+              const existing = execFileSync('git', ['tag', '--list', plan.tag], { encoding: 'utf8' }).trim();
+              if (existing && execFileSync('git', ['rev-parse', `${plan.tag}^{commit}`], { encoding: 'utf8' }).trim() !== plan.source) throw new Error('candidate tag identifies another source');
+              await history.verifyPublicationFence({ github, context, core, sourceProof: plan.sourceProof, reserved: existing === plan.tag, source: plan.source, tag: plan.tag,
                 upstream: context.payload.workflow_run, production: process.env.PRODUCTION, demo: process.env.DEMO,
                 verifiedProduction: process.env.VERIFIED_PRODUCTION, verifiedDemo: process.env.VERIFIED_DEMO,
                 registry: JSON.parse(fs.readFileSync('scripts/e2e-scenarios.json', 'utf8')),
@@ -313,9 +311,6 @@ jobs:
                 const receipt = await history.authorizeCandidate({ github, context, raw, variant });
                 if (receipt.tag !== plan.tag) throw new Error('candidate tag changed');
               }
-              execFileSync('git', ['fetch', '--tags', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
-              const existing = execFileSync('git', ['tag', '--list', plan.tag], { encoding: 'utf8' }).trim();
-              if (existing && execFileSync('git', ['rev-parse', `${plan.tag}^{commit}`], { encoding: 'utf8' }).trim() !== plan.source) throw new Error('candidate tag identifies another source');
               const { data: main } = await github.rest.repos.getBranch({ ...context.repo, branch: 'main' });
               if (!existing && main.commit.sha !== plan.source) {
                 core.info(JSON.stringify({ event: 'release_superseded', source: plan.source, main: main.commit.sha }));

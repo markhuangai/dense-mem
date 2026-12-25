@@ -1295,7 +1295,7 @@ func testCommunityAssignmentRefresh(t *testing.T) {
 				require.Eventually(t, func() bool {
 					var blocked bool
 					err := f.admin.Raw(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-                        WHERE wait_event_type='Lock' AND query LIKE ? AND ?=ANY(pg_blocking_pids(pid)))`,
+                        WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE ? AND ?=ANY(pg_blocking_pids(pid)))`,
 						variant.waitStatement, writerPID).Row().Scan(&blocked)
 					return err == nil && blocked
 				}, 5*time.Second, 20*time.Millisecond)

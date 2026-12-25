@@ -30,6 +30,7 @@ type databaseCase struct {
 	Source           string   `json:"source"`
 	RequiredSubtests []string `json:"required_subtests,omitempty"`
 	Capability       string   `json:"-"`
+	Profile          string   `json:"-"`
 }
 
 var subtestSuffix = regexp.MustCompile(`^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$`)
@@ -169,8 +170,15 @@ func main() {
 	if *totalTimeoutFlag > 0 {
 		deadline = time.Now().Add(*totalTimeoutFlag)
 	}
-	for _, batch := range groupCases(cases) {
+	batches, err := plannedBatches(root, cases, os.Getenv("DENSE_MEM_PG_PROFILES"), os.Getenv("DENSE_MEM_PG_COVERPKG"))
+	if err != nil {
+		fatal(err)
+	}
+	for _, batch := range batches {
 		batchTimeout := *timeoutFlag
+		if batch.CoverageTimeout > 0 {
+			batchTimeout = min(batchTimeout, batch.CoverageTimeout)
+		}
 		if !deadline.IsZero() {
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
@@ -408,8 +416,11 @@ func contains(items []string, value string) bool {
 }
 
 type packageBatch struct {
-	Package string
-	Cases   []databaseCase
+	Package         string
+	Cases           []databaseCase
+	CoverageFile    string
+	CoverPackages   string
+	CoverageTimeout time.Duration
 }
 
 const maxDatabaseCasesPerBatch = 40
@@ -417,7 +428,8 @@ const maxDatabaseCasesPerBatch = 40
 func groupCases(cases []databaseCase) []packageBatch {
 	byPackage := make(map[string][]databaseCase)
 	for _, item := range cases {
-		byPackage[item.Package] = append(byPackage[item.Package], item)
+		k := item.Package + "|" + item.Profile
+		byPackage[k] = append(byPackage[k], item)
 	}
 	packages := make([]string, 0, len(byPackage))
 	for packageName := range byPackage {
@@ -433,10 +445,69 @@ func groupCases(cases []databaseCase) []packageBatch {
 			if end > len(items) {
 				end = len(items)
 			}
-			batches = append(batches, packageBatch{Package: packageName, Cases: items[start:end]})
+			batches = append(batches, packageBatch{Package: items[start].Package, Cases: items[start:end]})
 		}
 	}
 	return batches
+}
+
+// Instrument only the explicitly assigned intersection of prechecks and coverage.
+// A profile belongs to a single package batch. Timed cases retain the plain driver.
+func plannedBatches(root string, cases []databaseCase, raw, coverpkg string) ([]packageBatch, error) {
+	if raw == "" {
+		return groupCases(cases), nil
+	}
+	profiles := map[string]struct{ Group, Timeout string }{}
+	if err := json.Unmarshal([]byte(raw), &profiles); err != nil || len(profiles) == 0 || coverpkg == "" {
+		return nil, errors.New("invalid PostgreSQL profile assignment")
+	}
+	command := exec.Command("bash", "scripts/go-packages.sh", "--coverage")
+	command.Dir = root
+	output, err := command.Output()
+	if err != nil {
+		return nil, fmt.Errorf("discover container coverage packages: %w", err)
+	}
+	var names []string
+	for _, name := range strings.Fields(string(output)) {
+		if !strings.HasSuffix(name, "/cmd/server") {
+			names = append(names, name)
+		}
+	}
+	if strings.Join(names, ",") != coverpkg {
+		return nil, errors.New("container coverage packages differ from checkout")
+	}
+	if err := os.Mkdir(filepath.Join(root, "postgres-profiles"), 0700); err != nil {
+		return nil, err
+	}
+	timeouts := map[string]time.Duration{}
+	matched := 0
+	for i, c := range cases {
+		pr, ok := profiles[c.ID]
+		if !ok {
+			continue
+		}
+		duration, err := time.ParseDuration(pr.Timeout)
+		if err != nil || duration <= 0 || !regexp.MustCompile("^[a-z_]+$").MatchString(pr.Group) || c.Phase != "precheck" || (timeouts[pr.Group] != 0 && timeouts[pr.Group] != duration) {
+			return nil, errors.New("invalid coverage group or timeout")
+		}
+		cases[i].Profile = pr.Group
+		timeouts[pr.Group] = duration
+		matched++
+	}
+	if matched != len(profiles) {
+		return nil, errors.New("coverage requested an unselected case")
+	}
+	batches := groupCases(cases)
+	sequence := map[string]int{}
+	for i, b := range batches {
+		if name := b.Cases[0].Profile; name != "" {
+			batches[i].CoverageFile = filepath.Join("postgres-profiles", fmt.Sprintf("%s-%d.raw", name, sequence[name]))
+			sequence[name]++
+			batches[i].CoverPackages = coverpkg
+			batches[i].CoverageTimeout = timeouts[name]
+		}
+	}
+	return batches, nil
 }
 
 func runBatch(root string, batch packageBatch, timeout time.Duration) (resultErr error) {
@@ -460,7 +531,11 @@ func runBatch(root string, batch packageBatch, timeout time.Duration) (resultErr
 	if timeout > time.Minute {
 		testTimeout -= min(time.Minute, timeout/100)
 	}
-	command := exec.CommandContext(ctx, "go", "test", "-tags=integration", "-json", "-count=1", "-timeout", testTimeout.String(), "-run", pattern, batch.Package)
+	args := []string{"test", "-tags=integration", "-json", "-count=1", "-timeout", testTimeout.String(), "-run", pattern}
+	if batch.CoverageFile != "" {
+		args = append(args, "-covermode=atomic", "-coverpkg="+batch.CoverPackages, "-coverprofile="+batch.CoverageFile)
+	}
+	command := exec.CommandContext(ctx, "go", append(args, batch.Package)...)
 	command.Dir = root
 	command.Env = append(os.Environ(), "DENSE_MEM_E2E_DB_RUNNER=1")
 	var output strings.Builder
@@ -531,7 +606,7 @@ func reportBatch(batch packageBatch, budget time.Duration, started time.Time, ou
 		"run_id": os.Getenv("DENSE_MEM_CI_PRECHECK_RUN_ID"), "run_attempt": os.Getenv("DENSE_MEM_CI_PRECHECK_RUN_ATTEMPT"),
 		"scenario": os.Getenv("DENSE_MEM_E2E_SCENARIO"), "package": batch.Package,
 		"source_revision": os.Getenv("DENSE_MEM_E2E_COMMIT_SHA"), "image_digest": os.Getenv("DENSE_MEM_CI_PRECHECK_IMAGE_DIGEST"),
-		"cases": ids, "selected_count": len(ids), "outcome": outcome,
+		"profile": strings.TrimPrefix(batch.CoverageFile, "postgres-profiles/"), "cases": ids, "selected_count": len(ids), "outcome": outcome,
 		"elapsed_ms": time.Since(started).Milliseconds(), "budget_ms": budget.Milliseconds(),
 		"remaining_ms": max(0, (budget - time.Since(started)).Milliseconds()),
 	})

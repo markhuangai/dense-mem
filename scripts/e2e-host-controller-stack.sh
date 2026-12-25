@@ -125,6 +125,10 @@ run_go_source_container() (
   set -e
   ((pipeline_status[1] == 0)) || fail "diagnostic redaction failed for ${scenario}"
   local result_status="${pipeline_status[0]}"
+  if [[ "$result_status" == 0 && -n "${PG_STAGE_PROFILES:-}" ]]; then
+    docker cp "$container:/workspace/postgres-profiles/." - |
+      python3 "$CONTROLLER_DIR/postgres-profile-copy.py" "${PG_PROFILE_DIR:?}" || fail "PostgreSQL profile export failed"
+  fi
   trap - EXIT INT TERM
   docker rm "$container" >/dev/null
   container=""

@@ -43,19 +43,15 @@ gh workflow run development-e2e.yml --repo markhuangai/dense-mem --ref main \
   -f postgres_shards=all
 ```
 
-Select registered scenario names or `all`. PostgreSQL selections are `0` through
-`6`, comma-separated subsets, or `all`. Either group can be blank when the other
-is populated; both blank is invalid. The workflow file on `main` owns current
-inputs and authorization. A scenario named `full` is one scenario; `all` selects
-the whole registry.
+Development is optional. Select registered scenario names or `all`.
+For `postgres_shards` use `all`, a capability like `topics`, or an exact
+precheck ID like `transfer/TestTeamTransferImportedAccessDenials`. Combine
+disjoint selections with commas. Leave either group blank to run only the
+other. Numbered inputs are retired. The scenario `full` is one scenario.
 
-Development and the signed fork workflow keep seven PostgreSQL workers.
-They use the pinned estimates and exact source inventory, so a given revision
-always yields the same assignments. Inspect them with
-`node scripts/postgres-shards.cjs "$PWD"`. Each output line is one worker,
-starting at zero. A vertical bar separates isolated stages. Production can use
-different worker numbers. See [PostgreSQL scheduling](../.github/workflows/README.md#postgresql-scheduling)
-for timing and retry rules. Fixed seven-way runs can outgrow the planning target.
+The [scheduler](../.github/workflows/README.md#postgresql-scheduling) assigns
+jobs automatically. Find the failing case in `database_batch_progress` and
+its Go test events. Request that ID on a fresh dispatch to reproduce it.
 
 Retain the tested source SHA, image digest, run URL/attempt, selected cases, their
 results, and run-owned image-cleanup receipt. `mcp_transport_cancellation` uses
