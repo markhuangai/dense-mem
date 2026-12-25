@@ -63,8 +63,9 @@ takes effect on the first qualifying release after it reaches main. After image
 promotion and stable release publication, it migrates copies of all five seeds
 with that production image. It checks a fresh boot and the original data before
 publishing dated versions. The publisher verifies every dated version before
-moving the five `-latest` tags. Fresh local imports use the same queue for
-their tag updates.
+moving the five `-latest` tags. The same queue promotes verified local builds.
+With prepared seeds, refresh preserves the heading record and checks the
+migrated database against it on both boots. A mismatch blocks publication.
 [Repository evaluation guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md)
 
 ## Current Evidence Evaluation
@@ -167,6 +168,16 @@ In **Run evaluation**, choose **Use workflow from** for the evaluator source and
 
 Live runs select all five datasets by default. Select at least one. `seed_version` defaults to `latest`. Prefer a dated suffix for reproducibility because the five tags move individually. One suffix applies to every selected dataset. Use separate runs for different suffixes. Check the requested version in the aggregate and each pinned digest in its dataset report before comparing runs.
 
+If the selected workflow exposes `smoke`, use it for a separately requested
+live preflight. Choose a heading-capable image, `reader_mode=single`,
+`decision_provider=configured` and `multi_hop=true`. Each job verifies the full
+seed and both complete source files, then scores the first ten questions in
+source order. Model work has a 30-minute limit. The
+`evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison` artifacts
+cover 50 answers across all five packs. A smoke run tests the request path and
+cannot count toward a benchmark. Leave `smoke` off for the full 1,000 questions
+per dataset.
+
 Shared evaluation defaults to four answer workers. Set `answer_workers` between 4 and 10. With ten workers, at most two
 datasets score concurrently. Each dataset preserves its own numeric report for the selected readers. The aggregate keeps
 the full selected denominator when a seed, score, capture or cleanup is
@@ -189,7 +200,7 @@ For HotpotQA and 2WikiMultiHopQA, read `support.delivered` out of `support.mappe
 
 For example, in synthetic run 42, attempt 1, dataset `hotpotqa`, find question `hotpotqa:7` with `elapsed_ns=740000000`. Check the image digest, seed, runner revision and `server_settings.decision_route`. Use `correlation_sha256` to match the hash of the protected correlation ID in that job. Inspect `server_timing` for embedding, reranking and assessment durations, then follow the operation, lookup, exchange and attempt IDs in protected diagnostics. A missing timing record is unavailable. For a second question with `status=failed`, inspect the last transport attempt. If hopping was disabled, expect no target lookup. A skipped stage has no measured latency.
 
-Managed embeddings, preparation including heading generation, enabled Decision calls, generative assessment, target lookups, answer turns and retries can incur charges. Usage may be partial. Actual billing is unavailable. Keep private captures, raw text, vectors and credentials out of exported notes. For the separate [RE3 study](https://github.com/markhuangai/dense-mem/issues/1114), preserve verified findings in an issue comment with immutable run links, artifact hashes, settings, denominators and limitations before expiry. Another session can then review the findings without starting a new evaluation.
+A local seed build can incur heading generation and embedding charges. Live scoring can incur charges for managed embeddings, enabled Decision calls, generative assessment, target lookups, answer turns and retries. Usage may be partial. Actual billing is unavailable. Keep private captures, raw text, vectors and credentials out of exported notes. For the separate [RE3 study](https://github.com/markhuangai/dense-mem/issues/1114), preserve verified findings in an issue comment with immutable run links, artifact hashes, settings, denominators and limitations before expiry. Another session can then review the findings without starting a new evaluation.
 
 The scoring log records the effective Decision provider, reranking and multi-hop flags in `server_settings`. Live scoring stops if it cannot confirm the provider, read the reranking preference or verify the requested value of `multi_hop`, including off. The summary also shows expansion when observed. A configured provider alone does not establish that a request ran.
 
@@ -268,6 +279,21 @@ The current baseline describes the recorded source revisions and limitations.
 
 ## Heading coverage
 
-For a live answer run with a heading-capable preview, select the matching workflow source. The runner validates the disposable database and waits for the production Memory housekeeping job to finish. It freezes the verified links for scoring and checks their digest again afterward. An empty or incomplete build cannot measure heading retrieval.
+Select a workflow revision with prepared-seed support and a compatible
+production image. Check the workflow inputs and seed labels before relying on
+this feature. Older workflow revisions can still prepare headings during a run.
 
-Read preparation time separately from Recall latency. Public documents usually carry titles. Check untitled notes separately before generalizing. Both readers share the first Recall, so their difference cannot measure the heading effect. A saved score without source membership cannot identify which passages moved into or out of the results.
+The local builder can restore the five stable seeds, populate missing headings
+and publish new dated images after a clean boot. It preserves the original
+Evidence, source mappings and import history. For this backfill, run the
+authorized smoke against the dated suffix before requesting promotion. Verify
+that each `-latest` tag points to its tested digest before a full run.
+See the [seed builder instructions](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md#build-public-dataset-seeds).
+
+Heading-capable scoring jobs keep the historical worker blocked. They check
+all eligible decisions, skips and vector links against the pinned image record
+before scoring and recheck the digest afterward. Missing or stale coverage
+blocks scoring. Check the dated version and the worker and seed digests before
+requesting a rebuild. Topic maintenance stays off.
+
+Read verification time separately from Recall latency. Public documents usually carry titles. Check untitled notes separately before generalizing. Both readers share the first Recall, so their difference cannot measure the heading effect. A saved score without source membership cannot identify which passages moved into or out of the results.
