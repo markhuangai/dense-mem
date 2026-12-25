@@ -163,7 +163,10 @@ Automatic pull requests whose trusted base still has the old two-part driver
 use that driver for both production and merge. A missing or invalid plan on
 a scheduler-enabled base fails validation.
 
-Coverage uploads remain immutable and attempt-scoped. After the matrix passes,
+Coverage uploads remain immutable and attempt-scoped. For combined and
+instrumented plans, the core job combines duplicate Go spans before sealing
+the root profile. It retains each span's statement count and highest hit
+count. The 64 MiB limit applies to each sealed profile. After the matrix passes,
 a trusted job resolves each part's latest real successful execution. The merge
 job checks the same-run artifact directories against those attempts before
 calculating coverage. A partial or
