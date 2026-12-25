@@ -18,6 +18,22 @@ import (
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 )
 
+func TestWrapRegistryPreservesActiveCatalog(t *testing.T) {
+	active, err := registry.BuildActive(registry.Dependencies{})
+	require.NoError(t, err)
+	wrapped, err := WrapRegistry(active, demoservice.NewQuotaManager(&fakeCounterStore{}, demoservice.DefaultQuotas()))
+	require.NoError(t, err)
+	want := []string{"ingest_session", "list_evidence", "recall_memory", "remember", "retract_evidence", "submit_recall_session_feedback", "trace_memory"}
+	for _, reg := range []registry.Registry{active, wrapped} {
+		tools := reg.List()
+		require.Len(t, tools, len(want))
+		for i, tool := range tools {
+			require.Equal(t, want[i], tool.Name)
+			require.NotNil(t, tool.Invoke, tool.Name)
+		}
+	}
+}
+
 func TestWrapRegistryConsumesRememberQuotaBeforeInvoke(t *testing.T) {
 	q := demoservice.DefaultQuotas()
 	q.WriteAttempts = 1

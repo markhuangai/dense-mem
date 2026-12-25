@@ -105,37 +105,39 @@ func TestPublicInputSchemasAvoidConverterHostileComposition(t *testing.T) {
 }
 
 func TestContractCatalogMetadata(t *testing.T) {
+	want := []string{"remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory", "submit_recall_session_feedback", "list_evidence"}
+	names := ContractToolNames()
+	require.Equal(t, want, names)
 	tools := ContractTools()
-	if len(tools) != len(ContractToolNames()) {
-		t.Fatalf("tool names length mismatch")
+	require.Len(t, tools, len(want))
+	for i, tool := range tools {
+		require.Equal(t, want[i], tool.Name)
+		require.True(t, IsContractTool(tool))
+		require.Equal(t, "memory", tool.FeatureGate)
+		require.Equal(t, "active", tool.Visibility)
+		scope := "read"
+		if tool.Name == "submit_recall_session_feedback" {
+			scope = "write"
+		}
+		require.Equal(t, []string{scope}, tool.RequiredScopes)
+		require.NotEmpty(t, tool.Description)
+		require.NotEmpty(t, tool.InputSchema)
+		require.NotEmpty(t, tool.OutputSchema)
+		require.Nil(t, tool.Invoke)
+		tool.FeatureGate = "other"
+		require.False(t, IsContractTool(tool))
 	}
-	seen := map[string]struct{}{}
-	for _, tool := range tools {
-		if _, dup := seen[tool.Name]; dup {
-			t.Fatalf("duplicate contract tool name %s", tool.Name)
-		}
-		seen[tool.Name] = struct{}{}
-		if tool.FeatureGate != domain.FeatureGate || tool.Visibility != domain.ToolVisibility {
-			t.Fatalf("%s gate metadata = %q/%q", tool.Name, tool.FeatureGate, tool.Visibility)
-		}
-		if len(tool.RequiredScopes) == 0 {
-			t.Fatalf("%s has no required scopes", tool.Name)
-		}
-		if tool.Invoke != nil {
-			t.Fatalf("%s has an invoker before the gate is wired", tool.Name)
-		}
-	}
-	for _, name := range []string{
-		ToolRemember,
-		ToolIngestSession,
-		ToolRetractEvidence,
-		ToolRecallMemory,
-		ToolTraceMemory,
-	} {
-		if _, ok := seen[name]; !ok {
-			t.Fatalf("contract missing tool %s", name)
-		}
-	}
+	require.False(t, IsContractTool(Tool{Name: "unknown", FeatureGate: domain.FeatureGate}))
+
+	names[0] = "changed"
+	tools[0].RequiredScopes[0] = "changed"
+	tools[0].InputSchema["changed"] = true
+	tools[0].OutputSchema["changed"] = true
+	require.Equal(t, want, ContractToolNames())
+	fresh := ContractTools()[0]
+	require.Equal(t, []string{"read"}, fresh.RequiredScopes)
+	require.NotContains(t, fresh.InputSchema, "changed")
+	require.NotContains(t, fresh.OutputSchema, "changed")
 }
 
 func TestContractExcludesStandaloneCommunityTool(t *testing.T) {
