@@ -283,11 +283,15 @@ Select a workflow revision with prepared-seed support and a compatible
 production image. Check the workflow inputs and seed labels before relying on
 this feature. Older workflow revisions can still prepare headings during a run.
 
-The local builder can restore the five stable seeds, populate missing headings
-and publish new dated images after a clean boot. It preserves the original
-Evidence, source mappings and import history. For this backfill, run the
-authorized smoke against the dated suffix before requesting promotion. Verify
-that each `-latest` tag points to its tested digest before a full run.
+The local builder checks the source and pins the production image without
+waiting for CI. It can restore the five stable seeds, populate missing headings
+and publish new dated images after a clean boot. The queued publisher still
+requires passing checks before moving the dataset aliases.
+
+The backfill preserves the original Evidence, source mappings and import
+history. Run the authorized smoke against the dated suffix before requesting
+promotion. Verify that each `-latest` tag points to its tested digest before
+a full run.
 See the [seed builder instructions](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md#build-public-dataset-seeds).
 
 Heading-capable scoring jobs keep the historical worker blocked. They check
