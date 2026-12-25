@@ -36,6 +36,14 @@ func (s *MaintenanceService) backfillTopicEmbeddings(ctx context.Context, turn c
 	lastStart := 0
 	exchangeFailed := false
 	var accountingErr error
+	// Keep the original storage failure for maintenance. Passing its network
+	// cause to the embedding retry policy would resend the provider request.
+	accountingFailure := func(err error) error {
+		if accountingErr == nil {
+			accountingErr = maintenanceStorageError(contract.ErrAccounting, err)
+		}
+		return contract.ErrAccounting
+	}
 	defer func() {
 		finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer finishCancel()
@@ -63,23 +71,24 @@ func (s *MaintenanceService) backfillTopicEmbeddings(ctx context.Context, turn c
 		c := *claim
 		start, end := modelprovider.EmbeddingRange(call, len(ids))
 		if start < 0 || end > len(ids) || end <= start {
-			return contract.ErrAccounting
+			return accountingFailure(contract.ErrAccounting)
 		}
+		lastStart = start
 		c.Participants = ids[start:end]
 		c.RequestIdentity = modelprovider.AdmissionIdentity(call)
 		if err := repo.AdmitVectorExchange(call, c); err != nil {
-			accountingErr = maintenanceStorageError(contract.ErrAccounting, err)
-			return accountingErr
+			return accountingFailure(err)
 		}
-		lastStart = start
 		return nil
 	})
 	opCtx = modelprovider.WithEmbeddingUsage(opCtx, func(call context.Context, tokens int64) error {
-		accountingErr = maintenanceStorageError(contract.ErrAccounting, repo.RecordVectorUsage(call, *claim, tokens))
-		return accountingErr
+		if err := repo.RecordVectorUsage(call, *claim, tokens); err != nil {
+			return accountingFailure(err)
+		}
+		return nil
 	})
 	result, err := s.deps.EmbeddingExecutor.Execute(opCtx, plan)
-	exchangeFailed = err != nil && accountingErr == nil
+	exchangeFailed = err != nil
 	committed := 0
 	if accountingErr != nil {
 		err = accountingErr

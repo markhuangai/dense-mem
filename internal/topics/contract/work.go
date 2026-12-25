@@ -116,6 +116,7 @@ type WorkItem struct {
 	RetryScope     map[string]int  `json:"retry_scope,omitempty"`
 	Stage          string          `json:"stage"`
 	State          string          `json:"state"`
+	StoredState    string          `json:"stored_state,omitempty"`
 	TeamID         string          `json:"team_id"`
 	ID             string          `json:"id"`
 	Peer           string          `json:"peer,omitempty"`

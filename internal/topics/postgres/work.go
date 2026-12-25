@@ -43,45 +43,61 @@ const placementWork = ` FROM topic_maintenance_work w WHERE
  AND w.stage='community' AND w.topic_version=current.material_definition_version AND ` + sameParent
 
 func reserveWork(tx *gorm.DB, turn topic.MaintenanceTurn, c *topic.MaintenanceClaim) error {
-
-	for i, item := range c.Subjects {
-		var attempts int
-		var ready bool
-		var state string
-		err := tx.Raw(`SELECT COALESCE(w.attempts,0),w.state,
-    CASE WHEN ?<>'' THEN w.state='failed' AND w.run_id=NULLIF(?,'')::uuid
-    WHEN ? THEN w.state='waiting' ELSE COALESCE(`+workDue+`,false) END
-    FROM topic_maintenance_work w WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=? AND stage=? AND topic_id=?::uuid
-    AND peer_id IS NOT DISTINCT FROM NULLIF(?,'')::uuid AND topic_version=? AND COALESCE(peer_version,0)=?
-    AND (w.stage<>'community' OR `+sameParent+`) AND contract_id IS NOT DISTINCT FROM NULLIF(?,'')::uuid FOR UPDATE`, turn.RetryRunID, turn.RetryRunID, item.Resume, c.TeamID, c.SpaceID, c.Generation, c.Kind, item.ID, item.Peer, item.Version, item.PeerVersion, item.Contract).Row().Scan(&attempts, &state, &ready)
-		if err != nil && err != sql.ErrNoRows {
-			return err
-		}
-		if err == nil && !ready || err == sql.ErrNoRows && (turn.RetryRunID != "" || item.Resume) {
-			return topic.ErrSourceStale
-		}
-		if state == "" {
-			state = "pending"
-		}
-		c.Subjects[i].Previous = state
-		if turn.RetryRunID != "" {
-			attempts = 0
-		}
-
-		result := tx.Exec(`INSERT INTO topic_maintenance_work(team_id,shared_space_id,space_generation,stage,topic_id,topic_version,peer_id,peer_version,contract_id,state,attempts,run_id,batch_id,dispatch)
-   VALUES(?::uuid,?::uuid,?,?,?::uuid,?,NULLIF(?,'')::uuid,NULLIF(?,0),NULLIF(?,'')::uuid,'active',?,?::uuid,?::uuid,'none')
-   ON CONFLICT(team_id,shared_space_id,space_generation,stage,topic_id,peer_id) DO UPDATE SET
-   previous=CASE WHEN ? THEN to_jsonb(topic_maintenance_work)-'previous' END,
-   historical=? AND topic_maintenance_work.historical,
-   topic_version=excluded.topic_version,peer_version=excluded.peer_version,contract_id=excluded.contract_id,state='active',reason=NULL,conflict_parent=NULL,attempts=excluded.attempts,
-   run_id=excluded.run_id,batch_id=excluded.batch_id,next_at=NULL,updated_at=clock_timestamp(),dispatch='none',dependencies=CASE WHEN ? THEN topic_maintenance_work.dependencies ELSE '{}'::uuid[] END WHERE topic_maintenance_work.state<>'active'`,
-			c.TeamID, c.SpaceID, c.Generation, c.Kind, item.ID, item.Version, item.Peer, item.PeerVersion, item.Contract, attempts, c.RunID, c.ID, err == nil, err == nil, item.Resume)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return topic.ErrSourceStale
-		}
+	if len(c.Subjects) == 0 {
+		return nil
+	}
+	input, err := json.Marshal(c.Subjects)
+	if err != nil {
+		return err
+	}
+	// Lock matching holds in key order. Only an exact match can supply a
+	// retry, a resumed proposal or a snapshot for unstarted-work recovery.
+	// A live claim, even for an older version, must never be overwritten.
+	var previous pq.StringArray
+	err = tx.Raw(`WITH subjects AS (
+ SELECT n,(item->>'ID')::uuid AS id,(item->>'Version')::bigint AS version,
+ NULLIF(item->>'Peer','')::uuid AS peer,NULLIF((item->>'PeerVersion')::bigint,0) AS peer_version,
+ NULLIF(item->>'Contract','')::uuid AS contract,(item->>'Resume')::boolean AS resume
+ FROM jsonb_array_elements(?::jsonb) WITH ORDINALITY AS items(item,n)
+), holds AS MATERIALIZED (
+ SELECT s.n,w AS prior,CASE WHEN ?<>'' THEN w.state='failed' AND w.run_id=NULLIF(?,'')::uuid
+ WHEN s.resume THEN w.state='waiting' ELSE `+workDue+` END AS ready
+ FROM subjects s JOIN topic_maintenance_work w ON w.topic_id=s.id AND w.topic_version=s.version
+ AND w.peer_id IS NOT DISTINCT FROM s.peer AND w.peer_version IS NOT DISTINCT FROM s.peer_version
+ AND w.contract_id IS NOT DISTINCT FROM s.contract
+ WHERE w.team_id=?::uuid AND w.shared_space_id=?::uuid AND w.space_generation=? AND w.stage=?
+ AND (w.stage<>'community' OR `+sameParent+`)
+ ORDER BY w.topic_id,w.peer_id FOR UPDATE OF w
+), reserved AS (
+ INSERT INTO topic_maintenance_work AS work(team_id,shared_space_id,space_generation,stage,
+ topic_id,topic_version,peer_id,peer_version,contract_id,state,attempts,run_id,batch_id,dispatch,previous,historical,dependencies)
+ SELECT ?::uuid,?::uuid,?,?,s.id,s.version,s.peer,s.peer_version,s.contract,'active',
+ CASE WHEN ? THEN 0 ELSE COALESCE((h.prior).attempts,0) END,?::uuid,?::uuid,'none',
+ to_jsonb(h.prior)-'previous',COALESCE((h.prior).historical,false),
+ CASE WHEN s.resume THEN (h.prior).dependencies ELSE '{}'::uuid[] END
+ FROM subjects s LEFT JOIN holds h USING(n)
+ WHERE h.ready OR (h.n IS NULL AND NOT s.resume AND ?='')
+ ORDER BY s.id,s.peer
+ ON CONFLICT(team_id,shared_space_id,space_generation,stage,topic_id,peer_id) DO UPDATE SET
+ previous=excluded.previous,historical=excluded.historical,topic_version=excluded.topic_version,
+ peer_version=excluded.peer_version,contract_id=excluded.contract_id,state='active',reason=NULL,conflict_parent=NULL,
+ attempts=excluded.attempts,run_id=excluded.run_id,batch_id=excluded.batch_id,next_at=NULL,
+ updated_at=clock_timestamp(),dispatch='none',dependencies=excluded.dependencies
+ WHERE work.state<>'active'
+ RETURNING topic_id,peer_id,COALESCE(previous->>'state','pending') AS prior_state
+)
+ SELECT array_agg(r.prior_state ORDER BY s.n) FROM reserved r JOIN subjects s
+ ON s.id=r.topic_id AND s.peer IS NOT DISTINCT FROM r.peer_id`,
+		string(input), turn.RetryRunID, turn.RetryRunID, c.TeamID, c.SpaceID, c.Generation, c.Kind,
+		c.TeamID, c.SpaceID, c.Generation, c.Kind, turn.RetryRunID != "", c.RunID, c.ID, turn.RetryRunID).Row().Scan(&previous)
+	if err != nil {
+		return err
+	}
+	if len(previous) != len(c.Subjects) {
+		return topic.ErrSourceStale
+	}
+	for i := range c.Subjects {
+		c.Subjects[i].Previous = previous[i]
 	}
 	// Selection runs outside this transaction. Recheck the live endpoints,
 	// vector gap or outstanding pair before committing any reservation.

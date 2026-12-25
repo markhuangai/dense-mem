@@ -96,13 +96,17 @@ func upgradeSnapshot(t *testing.T, x legacyMaintenance) map[string]string {
 	return result
 }
 
-func upgradedPlacementFixture(t *testing.T, changeParent bool) *ontologyFixture {
+func upgradedPlacementFixture(t *testing.T, changeParent bool, neighbors ...topic.Record) *ontologyFixture {
 	t.Helper()
 	ctx := t.Context()
 	f := newOntologyFixtureThrough(t, false, true, 20261221141226)
 	var changes []topic.Change
 	for _, name := range []string{"linked", "unlinked", "resolved", "retired"} {
 		changes = append(changes, topic.Change{Record: testTopic(name)})
+	}
+	changes[1].Record.Definition.Description = "Citrus seedlings"
+	for _, neighbor := range neighbors {
+		changes = append(changes, topic.Change{Record: neighbor})
 	}
 	// Use the publication revision directly. ListRecords reads placement
 	// holds, which do not exist on the pre-upgrade schema.
@@ -120,7 +124,8 @@ func upgradedPlacementFixture(t *testing.T, changeParent bool) *ontologyFixture 
  batch AS (INSERT INTO topic_maintenance_batches(batch_id,run_id,window_id,team_id,shared_space_id,space_generation,lease_token,lease_until,sources,revisions,status,created_at,completed_at,batch_kind,community_topic_id)
  SELECT gen_random_uuid(),run_id,window_id,team_id,shared_space_id,space_generation,gen_random_uuid(),now(),'[]','{}','completed',now(),now(),'community',topic_id FROM topics CROSS JOIN run WHERE topic_key='linked' RETURNING batch_id,community_topic_id)
  INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,operation_id,topic_id,topic_version,input_hash,method,status,created_at)
- SELECT team_id,shared_space_id,space_generation,batch_id,topic_id,definition_version,'historical','fixture','failed',now()-interval '1 hour' FROM topics LEFT JOIN batch ON topic_id=community_topic_id;
+ SELECT team_id,shared_space_id,space_generation,batch_id,topic_id,definition_version,'historical','fixture','failed',now()-interval '1 hour' FROM topics LEFT JOIN batch ON topic_id=community_topic_id
+ WHERE topic_key IN ('linked','unlinked','resolved','retired');
  INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status)
  SELECT team_id,shared_space_id,space_generation,topic_id,definition_version,'resolved','fixture','standalone' FROM topics WHERE topic_key='resolved'`).Error)
 	if changeParent {
@@ -184,6 +189,80 @@ func TestOntologyMaintenanceUpgradePreservesHistoryAndAdmission(t *testing.T) {
  WHERE child.topic_key='unlinked' AND w.stage='community'`).Row().Scan(&held))
 		require.True(t, held, "failure after the parent edit must stay held")
 	})
+	for _, correction := range []string{"installed parent", "child without a parent"} {
+		t.Run("recover unlinked hold by correcting "+correction, func(t *testing.T) {
+			// The legacy catalog already includes a plausible rejected parent.
+			// Only the failure was retained, so its target cannot be recovered.
+			candidate, unrelated := testTopic("candidate-b"), testTopic("unrelated")
+			candidate.Definition.Description = "Citrus plants"
+			f := upgradedPlacementFixture(t, correction == "installed parent", candidate, unrelated)
+			ctx := t.Context()
+			service, _ := maintenanceServiceFixture(t, f, maintenanceSettings(t, f), nil)
+			var child, parent string
+			require.NoError(t, f.admin.Raw("SELECT topic_id FROM topics WHERE topic_key='unlinked'").Row().Scan(&child))
+			require.NoError(t, f.admin.Raw("SELECT topic_id FROM topics WHERE topic_key='resolved'").Row().Scan(&parent))
+			edit := func(id, description string) {
+				t.Helper()
+				view, err := f.store.GetRecord(ctx, f.team, id, 0)
+				require.NoError(t, err)
+				view.Record.Definition.Description = description
+				revalidationPublish(t, f, topic.Change{ExpectedVersion: view.Record.Version, Record: view.Record})
+			}
+			checkChild := func(want int) {
+				t.Helper()
+				var attempts, outcomes int
+				require.NoError(t, f.admin.Raw(`SELECT count(*),
+ (SELECT count(*) FROM community_placement_outcomes WHERE topic_id=? AND status<>'failed')
+ FROM topic_maintenance_attempts a JOIN topic_maintenance_batches b USING(batch_id)
+ WHERE b.batch_kind='community' AND NOT a.canceled_before_dispatch AND ?=ANY(a.participants)`, child, child).Row().Scan(&attempts, &outcomes))
+				require.Equal(t, want, attempts, "provider participation by this child")
+				require.Equal(t, want, outcomes)
+			}
+			checkChild(0)
+			for _, change := range []struct{ id, description string }{{}, {candidate.ID, "Citrus fruit trees"}, {unrelated.ID, "Garden tools"}} {
+				if change.id != "" {
+					edit(change.id, change.description)
+					pending, err := service.Work(ctx, "community", "", "pending", 0, 10)
+					require.NoError(t, err)
+					require.Len(t, pending.Items, 1)
+					require.Equal(t, change.id, pending.Items[0].ID)
+				}
+				drainMaintenance(t, service)
+				checkChild(0)
+				page, err := service.Work(ctx, "community", "", "failed", 0, 10)
+				require.NoError(t, err)
+				var held []string
+				for _, item := range page.Items {
+					if item.RunID == "" {
+						held = append(held, item.ID)
+						require.Empty(t, item.ConflictParent)
+						require.Empty(t, item.RetryScope)
+						require.Nil(t, item.NextAt)
+						require.Contains(t, item.Remedy, "leave the hold in place")
+					}
+				}
+				require.Equal(t, []string{child}, held)
+			}
+			want := []string{child}
+			if correction == "installed parent" {
+				edit(parent, "All plants in the garden")
+				want = append(want, parent)
+			} else {
+				edit(child, "Indoor citrus seedlings")
+			}
+			pending, err := service.Work(ctx, "community", "", "pending", 0, 10)
+			require.NoError(t, err)
+			var ids []string
+			for _, item := range pending.Items {
+				ids = append(ids, item.ID)
+				require.Empty(t, item.RunID)
+			}
+			require.ElementsMatch(t, want, ids)
+			checkChild(0)
+			drainMaintenance(t, service)
+			checkChild(1)
+		})
+	}
 	t.Run("latest placement outcome controls historical hold", func(t *testing.T) {
 		f := upgradedPlacementFixture(t, false)
 		ctx := t.Context()

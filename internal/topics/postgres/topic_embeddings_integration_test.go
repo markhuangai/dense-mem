@@ -43,6 +43,8 @@ func (s expiredVectorPublication) CompleteTopicEmbeddingBatch(ctx context.Contex
 }
 
 func TestTopicEmbeddingBackfillRevisionAndScopeFences(t *testing.T) {
+	t.Run("vector accounting", checkVectorAccounting)
+	t.Run("full vector reservation with a competing team", checkVectorReservation)
 	t.Run("publication timeout does not replay successful HTTP", func(t *testing.T) {
 		f := newOrganizationFixture(t)
 		ctx := t.Context()
