@@ -11,10 +11,10 @@ usage() {
 usage: scripts/go-packages.sh [--production|--coverage] [--tags <tags>] [--root <dir>]
 
 Print import paths for tracked and non-ignored working-tree Go directories.
-The default
-includes the historical test packages; --production limits discovery to
-runtime packages and commands. --coverage selects all first-party production
-packages, including evaluation packages, for complete source accounting.
+The default includes tests/integration even when it contains only tests;
+--production limits discovery to runtime packages and commands. --coverage
+selects all first-party production packages, including evaluation packages,
+for complete source accounting.
 --tags selects an additional Go build-tag profile without changing the default
 invocation used by CI.
 EOF
@@ -147,7 +147,9 @@ mapfile -t tracked_dirs < <(
 		if ! has_go_tag integration && integration_only_sources "${dir}"; then
 			continue
 		fi
-		if ! find "${dir}" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -print -quit 2>/dev/null | grep -q . \
+		# Keep the repository documentation checks in ordinary CI.
+		if [[ "${dir}" != tests/integration ]] \
+			&& ! find "${dir}" -maxdepth 1 -type f -name '*.go' ! -name '*_test.go' -print -quit 2>/dev/null | grep -q . \
 			&& ! has_go_tag integration; then
 			continue
 		fi
