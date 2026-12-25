@@ -56,7 +56,7 @@ func TestEvidenceOnlyPostgresRetiredRememberReceipts(t *testing.T) {
 	transcript, records := captureOntologyPublicationConsole(t, func() {
 		logger := observability.NewWithProtector(slog.LevelDebug, observability.NewCredentialProtector("retirement-credential-canary"))
 		service := rememberapp.NewService(rememberapp.Dependencies{Synchronous: rememberapp.NewSynchronousProcessor(rememberapp.ProcessorDependencies{Ledger: ledger, Logger: logger})})
-		for _, version := range []string{"dense-mem.v2.7.0", "dense-mem.v2.6.8", "dense-mem.v2.6.3", "remember_request_hash_v1"} {
+		for _, version := range []string{"dense-mem.v2.7.0", "dense-mem.v2.6.8", "dense-mem.v2.6.3", "dense-mem.v2.6.2", "remember_request_hash_v1"} {
 			for _, outcome := range []string{"completed", "rejected", "quarantined", "failed"} {
 				t.Run(version+"/"+outcome, func(t *testing.T) {
 					key, id, evidenceID := "retired-"+uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -111,7 +111,7 @@ func TestEvidenceOnlyPostgresRetiredRememberReceipts(t *testing.T) {
 		require.Equal(t, "factual_graph_removed", record["reason"])
 		require.Equal(t, "retired_contract", record["outcome"])
 	}
-	require.Equal(t, 32, retired)
+	require.Equal(t, 40, retired)
 
 }
 
