@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { configuration, resolveEvaluationImage, requireEvaluationImportSupport, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
-import { seedBuildRequest, seedBuildVersion, requireLocalVersion, resolveSeedBuildSource, requireSeedBuildValidation, seedReference, resolveSeedImage, dumpSeed, sealSeed, buildBootableSeed, publishSeed, lockLocalSeedFile, verifySeedCredentialExclusions, verifySeedFiles, hashFile, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
+import { seedBuildRequest, seedBuildVersion, requireLocalVersion, resolveLocalSeedSource, seedReference, resolveSeedImage, dumpSeed, sealSeed, buildBootableSeed, publishSeed, lockLocalSeedFile, verifySeedCredentialExclusions, verifySeedFiles, hashFile, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { setup, cleanup, diagnostics, docker, location, runBinary, seedSecrets, saveRuntimeJSON as save } from "./workflow.mjs";
 
 const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -329,12 +329,23 @@ export async function main(args, settings = process.env) {
   } finally { unlock(); }
 }
 
+export async function localSeedSource(client, pr, revision, expected) {
+  const current = await resolveLocalSeedSource(client, pr, revision);
+  if (expected && !isDeepStrictEqual(current, expected)) throw new Error("Seed build source or worker changed");
+  return current;
+}
+
 async function runSeedBuild({ id, directory, request, registryHash, rows, saved, receipt, smoke }, settings) {
   const env = localSeedEnvironment(settings, request.workers);
-  if (command("git", ["status", "--porcelain", "--untracked-files=no"])) throw new Error("Seed building requires a clean tracked checkout of the tested PR head");
-  const source = await resolveSeedBuildSource(github, request.pr, command("git", ["rev-parse", "HEAD"]));
-  const { data: workflow } = await github.request("GET " + publisher);
-  if (workflow.state !== "active" || workflow.path !== ".github/workflows/refresh-evaluation-seeds.yml") throw new Error("Seed publication requires an active main publisher");
+  const checkout = () => {
+    if (command("git", ["status", "--porcelain", "--untracked-files=no"])) throw new Error("Seed building requires a clean tracked checkout");
+    return command("git", ["rev-parse", "HEAD"]);
+  };
+  const source = await localSeedSource(github, request.pr, checkout(), saved?.source_identity);
+  if (!request.parentRelease || smoke) {
+    const { data: workflow } = await github.request("GET " + publisher);
+    if (workflow.state !== "active" || workflow.path !== ".github/workflows/refresh-evaluation-seeds.yml") throw new Error("Seed publication requires an active main publisher");
+  }
   const { data: release } = await github.request("GET " + repository + "/releases/tags/" + source.baseRelease);
   const { data: pkg } = await github.request("GET /users/markhuangai/packages/container/dense-mem-eval-postgres");
   if (pkg.visibility !== "public") throw new Error("Seed publication requires a public dense-mem-eval-postgres package");
@@ -346,8 +357,8 @@ async function runSeedBuild({ id, directory, request, registryHash, rows, saved,
   docker(["pull", "--quiet", "--platform=linux/amd64", source.image]);
   const inspected = JSON.parse(docker(["image", "inspect", source.image]))[0];
   requireEvaluationImportSupport(inspected, { skipAISecurityReview: request.skipAISecurityReview });
-  const image = resolveEvaluationImage(source.image, "markhuangai/dense-mem", inspected);
-  if (image.revision !== source.sourceRevision) throw new Error("Local seed runtime differs from the validated source revision");
+  const image = resolveEvaluationImage(source.preview?.image ?? source.image, "markhuangai/dense-mem", inspected);
+  if (image.revision !== source.sourceRevision) throw new Error("Local seed runtime differs from the selected source revision");
   if (saved && (saved.image !== image.image || saved.source_revision !== source.sourceRevision || saved.checkout_revision !== source.checkoutRevision || !saved.version.endsWith("-" + source.baseRelease))) {
     throw new Error("Seed build checkpoint source or trusted image changed");
   }
@@ -355,7 +366,7 @@ async function runSeedBuild({ id, directory, request, registryHash, rows, saved,
   requireLocalVersion(version, release);
   const parents = request.parentRelease ? await pinParents(github, request, source, version, saved, { directory, id, rows, registryHash }) : null;
   const build = { ...(parents ? { resume_version: 2, heading_parents: parents, parent_release: request.parentRelease, staged: saved?.staged ?? {} } : { resume_version: 1 }), build_id: id, registry_sha256: registryHash, pr: request.pr ?? null, image: image.image,
-    source_revision: source.sourceRevision, checkout_revision: source.checkoutRevision, version, validation: source.validation, dispatcher: source.dispatcher,
+    source_revision: source.sourceRevision, checkout_revision: source.checkoutRevision, version, source_identity: source, dispatcher: source.dispatcher,
     workers: request.workers, datasets: request.dataset, skip_ai_security_review: request.skipAISecurityReview, bootstrap_image: saved?.bootstrap_image };
   save(receipt, build);
   process.stdout.write(`Seed build receipts: ${path.relative(process.cwd(), directory)}\n`);
@@ -372,14 +383,8 @@ async function runSeedBuild({ id, directory, request, registryHash, rows, saved,
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, stop);
   const beforePublication = async () => {
     controller.signal.throwIfAborted();
-    if (parents) {
-      if (command("git", ["rev-parse", "HEAD"]) !== source.checkoutRevision ||
-          command("git", ["status", "--porcelain", "--untracked-files=no"])) throw new Error("Seed build checkout changed");
-      const current = await resolveSeedBuildSource(github, request.pr, source.checkoutRevision);
-      checkParentRelease(current, release, request.parentRelease);
-      if (current.image !== source.image || current.sourceRevision !== source.sourceRevision ||
-          !isDeepStrictEqual(current.validation, source.validation)) throw new Error("Seed build worker changed");
-    } else await requireSeedBuildValidation(github, source.validation);
+    const current = await localSeedSource(github, request.pr, checkout(), source);
+    if (parents) checkParentRelease(current, release, request.parentRelease);
     controller.signal.throwIfAborted();
   };
   const datasetEnv = (dataset, seedImage = "") => ({ ...env, EVAL_DATASET: dataset, EVAL_SEED_IMAGE: seedImage, EVAL_MODEL_DEADLINE_EPOCH: String(Math.floor(Date.now() / 1000) + 330 * 60) });
@@ -516,7 +521,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   main(process.argv.slice(2)).catch((error) => {
     process.exitCode = 1;
     const message = error.message;
-    if (/^(Public seed creation requires|Missing local seed settings:|Seed build |Seed building requires|Seed checkout |Seed PR image must be|Seed validation |Seed main CI |Seed publication |Invalid public seed dataset|Invalid Actions setting: DENSE_MEM_EVAL_|Invalid private runtime configuration|Local seed runtime differs|Evaluation requires a production image supporting locked public seed admission|Could not build the seed helper)/.test(message)) process.stderr.write(`${message}\n`);
+    if (/^(Public seed creation requires|Missing local seed settings:|Seed build |Seed building requires|Seed checkout |Seed PR image must be|the current-attempt preview receipt |Seed publication |Invalid public seed dataset|Invalid Actions setting: DENSE_MEM_EVAL_|Invalid private runtime configuration|Local seed runtime differs|Evaluation requires a production image supporting locked public seed admission|Could not build the seed helper)/.test(message)) process.stderr.write(`${message}\n`);
     else process.stderr.write("Local seed build failed; inspect protected output or private evidence. No automatic rebuild was requested.\n");
   });
 }

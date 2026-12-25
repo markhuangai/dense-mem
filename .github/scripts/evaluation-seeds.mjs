@@ -36,9 +36,10 @@ export function seedBuildRequest(registry, dataset, workers) {
   return { dataset: dataset === "all" ? allowed : [dataset], workers: resolveImportWorkers(String(workers)) };
 }
 
-export async function resolveSeedBuildSource(github, pullNumber, checkoutRevision, dispatchActor) {
+const repository = "markhuangai/dense-mem", base = `/repos/${repository}`;
+
+async function seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchActor) {
   if ((pullNumber !== undefined && (!Number.isSafeInteger(pullNumber) || pullNumber < 1)) || !/^[0-9a-f]{40}$/.test(checkoutRevision)) throw new Error("Seed source requires an exact checkout revision and a valid PR number when supplied");
-  const repository = "markhuangai/dense-mem", base = `/repos/${repository}`;
   const get = async (endpoint) => (await github.request(`GET ${base}/${endpoint}`)).data;
   const actor = dispatchActor !== undefined ? { login: dispatchActor } : (await github.request("GET /user")).data;
   await requireAdmins({ builder: actor?.login }, login => get(`collaborators/${encodeURIComponent(login)}/permission`), {
@@ -53,7 +54,8 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
     if (checkoutRevision !== main) throw new Error("Seed checkout without --pr must match current main");
   } else {
     pull = await get(`pulls/${pullNumber}`);
-    if (pull.state !== "open" || pull.draft || pull.base.ref !== "main" || pull.head.sha !== checkoutRevision || pull.head.repo?.full_name !== repository || pull.user.login.toLowerCase() !== actor.login.toLowerCase()) throw new Error("Seed checkout must match the actor's own current open same-repository PR head");
+    if (pull.number !== pullNumber || pull.state !== "open" || pull.draft || pull.base.ref !== "main" || pull.head.sha !== checkoutRevision || pull.head.repo?.full_name !== repository || pull.user.login.toLowerCase() !== actor.login.toLowerCase()) throw new Error("Seed checkout must match the actor's own current open same-repository PR head");
+    if (pull.base.sha !== main) throw new Error("Seed PR image must be based on current main");
   }
   for (const candidate of (await seedGitHubPages(github, `${base}/releases`)).filter((item) => !item.draft && release.test(item.tag_name))) {
     let object = (await get(`git/ref/tags/${candidate.tag_name}`)).object;
@@ -66,6 +68,26 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
     }
   }
   if (!baseRelease) throw new Error("Current main has no reachable published release");
+  return { main, pull, actor, baseRelease, releaseRevision };
+}
+
+// Resolve source and image identity only. The hosted publisher independently
+// checks validation for any request to move a dataset alias.
+export async function resolveLocalSeedSource(github, pullNumber, checkoutRevision) {
+  const { pull, actor, baseRelease, releaseRevision } = await seedBuildIdentity(github, pullNumber, checkoutRevision);
+  const source = { dispatcher: actor.login, checkoutRevision, baseRelease, releaseRevision };
+  if (!pull) return { ...source, sourceRevision: releaseRevision, image: `${imagePolicy.productionImageName(repository)}:${baseRelease}` };
+  const comments = await seedGitHubPages(github, `${base}/issues/${pull.number}/comments`);
+  const preview = imagePolicy.selectLocalSeedPreview({ comments, pull, repository });
+  const { repository: imageName } = imagePolicy.validatePinnedProductionImageReference(preview.image, repository);
+  return { ...source, sourceRevision: pull.head.sha, image: `${imageName}@${preview.image.split("@")[1]}`, preview };
+}
+
+export async function resolveSeedBuildSource(github, pullNumber, checkoutRevision, dispatchActor) {
+  const { main, pull: requested, actor, baseRelease, releaseRevision } = await seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchActor);
+  const get = async (endpoint) => (await github.request(`GET ${base}/${endpoint}`)).data;
+  const released = pullNumber === undefined;
+  let pull = requested;
   if (released) {
     const associated = await seedGitHubPages(github, `${base}/commits/${releaseRevision}/pulls`);
     const selected = imagePolicy.selectMergedPull(associated, releaseRevision);
@@ -83,7 +105,7 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
   if (!imagePolicy.successfulPreviewJob(jobs, "Publish trusted preview", receipt.status.runAttempt)) throw new Error("Seed building requires successful trusted preview publication");
   const comments = await seedGitHubPages(github, `${base}/issues/${pull.number}/comments`);
   const preview = imagePolicy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository });
-  if (!released && (preview.trusted_revision !== main || pull.base.sha !== main)) throw new Error("Seed PR image must be validated against current main");
+  if (!released && preview.trusted_revision !== main) throw new Error("Seed PR image must be validated against current main");
   const validation = { source_revision: sourceRevision, pull_number: pull.number, actor: pull.user.login, run_id: run.id, publisher_attempt: published.run_attempt, validation_attempt: run.run_attempt, ...(released ? { main_revision: main, release_revision: releaseRevision } : {}) };
   await requireSeedBuildValidation(github, validation);
   const validatedPreview = imagePolicy.validatePinnedProductionImageReference(preview.image, repository);

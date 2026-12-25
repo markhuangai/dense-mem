@@ -20,13 +20,18 @@ compiles its Go helper in Docker from the checked-out commit.
 | `--backfill-headings --parent-release <stable>` | Off | Prepare all five existing stable seeds and stage dated images |
 | `--promote-after-smoke <run-id>` | Off | With `--resume`, verify the hosted smoke and request promotion |
 
-For a PR, check out the exact head and wait for the trusted production preview
-image (resolved to its pinned digest in `ghcr.io/markhuangai/dense-mem-preview`,
-with transitional support for pre-cutover `dense-mem` receipts), Repository CI,
-CodeQL analysis, CodeQL and Production image E2E. On current main, omit `--pr`
-to use its published release in `ghcr.io/markhuangai/dense-mem` after main CI
-and the release's merged-PR checks pass. The builder requires repository-admin
-access and checks the source and validation again before public pushes.
+For a PR, check out its exact head and wait for GitHub Actions to publish the
+production preview. The builder requires one matching image receipt for this
+head and current main. It pins the digest in `ghcr.io/markhuangai/dense-mem-preview`
+and still accepts pre-cutover `dense-mem` receipts. On current main, omit
+`--pr` to use the newest reachable published release, including an RC.
+
+Local preparation requires repository-admin access. It checks the source
+and worker again on resume and before pushing dated images, without reading
+CI results. The queued publisher independently requires successful Repository
+CI, CodeQL analysis, CodeQL and Production image E2E before moving a dataset
+alias. For a release worker it checks both main CI and the merged PR.
+A dated image can therefore exist while promotion is blocked.
 
 ```bash
 node tests/eval/scripts/local-seeds.mjs --pr 777
@@ -35,7 +40,7 @@ node tests/eval/scripts/local-seeds.mjs --pr 777
 ### Prepare headings on existing seeds
 
 Use a stable release whose five automatic refresh images still match the five
-`-latest` tags. For example, from your validated PR checkout run the following
+`-latest` tags. For example, from your PR checkout run the following
 command with the dedicated settings below.
 
 ```bash

@@ -10,7 +10,7 @@ import test from "node:test";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { location, setup } from "./workflow.mjs";
-import { findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
+import { findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
@@ -297,7 +297,88 @@ function seedGitHubFixture({ legacyPreviewReceipt = false } = {}) {
   return { github, routes, repository, source, main, digest, pull, statuses, latest, published, checks, permission, mainCI, jobs };
 }
 
-test("local seed builds require current-head checks and a verified publisher attempt", async () => {
+function withoutCI(f) {
+  for (const key of f.routes.keys()) {
+    if (/^(actions|commits)\//.test(key)) f.routes.delete(key);
+  }
+  return f;
+}
+
+test("local preparation and resume pin the PR worker without reading CI results", async () => {
+  for (const legacyPreviewReceipt of [false, true]) {
+    const f = withoutCI(seedGitHubFixture({ legacyPreviewReceipt }));
+    const select = expected => localSeedSource(f.github, 42, f.source, expected);
+    const chosen = await select();
+    const repo = f.repository + (legacyPreviewReceipt ? "" : "-preview");
+    assert.equal(chosen.image, `ghcr.io/${repo}@${f.digest}`);
+    assert.equal(chosen.sourceRevision, f.source);
+    assert.equal(chosen.preview.trusted_revision, f.main);
+    assert.deepEqual(await select(JSON.parse(JSON.stringify(chosen))), chosen);
+    const comments = f.routes.get("issues/42/comments");
+    const [original] = comments;
+    comments.push(original);
+    await assert.rejects(select(), /ambiguous/);
+    comments.pop();
+    const changed = { ...chosen.preview, image: chosen.preview.image.replace(f.digest, "sha256:" + "e".repeat(64)) };
+    comments[0] = { ...original, body: imagePolicy.formatPreviewReceipt(changed, `https://github.com/${f.repository}/actions/runs/100`) };
+    await assert.rejects(select(chosen), /source or worker changed/);
+    comments[0] = { ...original, user: { login: "untrusted" } };
+    await assert.rejects(select(), /preview receipt/);
+    comments.length = 0;
+    await assert.rejects(select(), /preview receipt/);
+  }
+});
+
+test("local preparation still rejects changes to ownership, checkout or trusted base", async () => {
+  const f = withoutCI(seedGitHubFixture());
+  const select = () => localSeedSource(f.github, 42, f.source);
+  await assert.rejects(localSeedSource(f.github, 42, f.main), /own current open/);
+  f.permission.permission = "write";
+  await assert.rejects(select(), /repository admin/);
+  f.permission.permission = "admin";
+  for (const change of [{ state: "closed" }, { draft: true }, { user: { login: "another" } },
+    { head: { sha: f.source, repo: { full_name: "another/fork" } } }]) {
+    f.routes.set("pulls/42", { ...f.pull, ...change });
+    await assert.rejects(select(), /own current open/);
+  }
+  f.routes.set("pulls/42", f.pull);
+  f.pull.base.sha = "d".repeat(40);
+  await assert.rejects(select(), /current main/);
+  f.routes.get("branches/main").commit.sha = f.pull.base.sha;
+  f.routes.set(`compare/${f.main}...${f.pull.base.sha}`, { status: "ahead" });
+  await assert.rejects(select(), /preview receipt/);
+});
+
+test("local main preparation pins the reachable release without PR or CI lookups", async () => {
+  const f = withoutCI(seedGitHubFixture());
+  f.routes.delete("pulls/42");
+  f.routes.delete("issues/42/comments");
+  const select = expected => localSeedSource(f.github, undefined, f.main, expected);
+  const chosen = await select();
+  assert.equal(chosen.image, `ghcr.io/${f.repository}:v2.8.1-rc.5`);
+  assert.equal(chosen.sourceRevision, f.main);
+  assert.deepEqual(await select(chosen), chosen);
+  await assert.rejects(localSeedSource(f.github, undefined, f.source), /current main/);
+  const moved = "d".repeat(40);
+  f.routes.get("git/ref/tags/v2.8.1-rc.5").object.sha = moved;
+  f.routes.set(`compare/${moved}...${f.main}`, { status: "ahead" });
+  await assert.rejects(select(chosen), /source or worker changed/);
+  f.routes.set(`compare/${moved}...${f.main}`, { status: "diverged" });
+  await assert.rejects(select(), /no reachable published release/);
+});
+
+test("only the queued publisher requires successful PR checks before alias promotion", async () => {
+  const f = seedGitHubFixture();
+  f.latest.conclusion = "failure";
+  f.statuses[2].state = "failure";
+  const source = await localSeedSource(f.github, 42, f.source);
+  assert.equal(source.sourceRevision, f.source);
+  await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source, f.pull.user.login), /validation failed/);
+  f.latest.conclusion = "success";
+  await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source, f.pull.user.login), /status is missing, stale or failed/);
+});
+
+test("queued seed publication requires current-head checks and a verified publisher attempt", async () => {
   const f = seedGitHubFixture();
   const resolve = () => resolveSeedBuildSource(f.github, 42, f.source);
   const source = await resolve();
@@ -335,7 +416,7 @@ test("local seed builds require current-head checks and a verified publisher att
   await assert.rejects(requireSeedBuildValidation(f.github, source.validation), /PR head or ownership changed/);
 });
 
-test("main seed checkout selects a published release after main and merge-source validation", async () => {
+test("queued publication for a release requires main and merge-source validation", async () => {
   for (const legacyPreviewReceipt of [false, true]) {
     const f = seedGitHubFixture({ legacyPreviewReceipt });
     Object.assign(f.pull, { state: "closed", merged: true, merged_at: "2026-11-17T12:00:00Z", merge_commit_sha: f.main });
