@@ -239,6 +239,11 @@ test("provider fixture scopes faults to the active Evidence, topic or session in
   assert.equal(fixtureFault({ input: ["Current embedding input [fixture-fault:embedding-count]."] }, "embedding"), "embedding-count");
 });
 
+test("the historical heading fixture only returns a decision for the server-bound item", () => {
+  const request = structuredRequest("remember_heading_v2", { passages: ["Atlas", "Storage moved."] });
+  assert.deepEqual(fixtureChatResponse(request), { heading: { kind: "skip", text: "" } });
+});
+
 test("provider fixture emits exact current-event excerpts with original rune offsets", () => {
   const text = "🧭  Ari uses Go. [fixture-fault:embedding-malformed]";
   const result = fixtureChatResponse(structuredRequest("session_evidence_excerpts_v2", {

@@ -9,7 +9,9 @@ Each pass reserves one PostgreSQL session and selects up to 20 items.
 Up to five slots follow a separate retry cursor so inaccessible originals
 cannot occupy every retry slot indefinitely. Historical
 review can send an entire authorized original to the configured Remember model,
-even if it appears to have a title. A completed decision or skip survives
+even if it appears to have a title. The historical worker binds each request
+to one leased item and sends only its ordered passages. The model returns one
+heading choice. An echoed item ID invalidates the response. A completed decision or skip survives
 restart. Missing vectors use the saved decision. Provider calls occur outside
 transactions. Each complete item becomes searchable at commit. Inspect
 protected heading diagnostics for failed preparation and stale publication.

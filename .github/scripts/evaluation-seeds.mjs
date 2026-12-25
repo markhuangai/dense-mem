@@ -368,7 +368,7 @@ function publicationConflict(reason, alias, candidate, observed, buildID) {
 }
 
 export async function publishSeed(docker, directory, dataset, selected, env, beforePublication, resume, {
-  github, promote,
+  github, promote, stageOnly = false,
   publisherDirectory = path.join(userInfo().homedir, ".local", "state", "dense-mem", "seed-publisher"),
 } = {}) {
   const metadata = read(path.join(directory, "seed.json"));
@@ -391,13 +391,13 @@ export async function publishSeed(docker, directory, dataset, selected, env, bef
     throw conflict(error.message);
   }
   try {
-    return await publishLockedSeed(docker, directory, dataset, selected, env, beforePublication, resume, github, promote, tagged, alias, conflict);
+    return await publishLockedSeed(docker, directory, dataset, selected, env, beforePublication, resume, github, promote, tagged, alias, conflict, stageOnly);
   } finally {
     unlock();
   }
 }
 
-async function publishLockedSeed(docker, directory, dataset, selected, env, beforePublication, resume, github, promote, tagged, alias, conflict) {
+async function publishLockedSeed(docker, directory, dataset, selected, env, beforePublication, resume, github, promote, tagged, alias, conflict, stageOnly) {
   const bootable = dataset !== "bootstrap";
   if (bootable && !localImageID.test(resume?.bootableImage || "")) throw new Error("Seed publication requires a verified bootable image");
   const files = ["database.dump", "seed.json", "NOTICE.md"];
@@ -428,6 +428,9 @@ async function publishLockedSeed(docker, directory, dataset, selected, env, befo
       } finally { fs.rmSync(context, { recursive: true, force: true }); }
     }
     await beforePublication();
+    if (stageOnly && (await resolveSeedImage(alias, env) !== resume.previousLatest || await resolveSeedImage(tagged, env))) {
+      throw conflict("Seed predecessor or dated target changed before staging", await resolveSeedImage(alias, env));
+    }
     docker(["push", "--quiet", tagged], { timeout: 20 * 60_000 });
     pinned = await resolveSeedImage(tagged, env);
     if (!pinned) throw new Error("Published seed has no immutable registry digest");
@@ -447,6 +450,9 @@ async function publishLockedSeed(docker, directory, dataset, selected, env, befo
     if (!generation) throw conflict("Seed latest alias has an ambiguous dated generation", latest);
     if (generation >= selected.split("-")[0]) throw conflict("Seed latest alias already has a newer or equal generation", latest);
   }
+  // A hosted smoke must use the immutable candidate. Keep the predecessor
+  // live until the independently requested, checked promotion.
+  if (bootable && stageOnly) return pinned;
   if (!bootable) docker(["tag", aliasSource, alias]);
   await beforePublication();
   if (bootable) {

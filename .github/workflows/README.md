@@ -322,8 +322,10 @@ require repository-admin permission, and stay within the same 200-version budget
 
 ### Heading preparation during Run evaluation
 
-A live answer run on a matching heading-capable preview uses the production
-worker on the disposable restore. Follow the [measurement procedure](../../tests/eval/README.md#measuring-search-headings).
-Preparation consumes the same hosted deadline as scoring. An incomplete build
-requires a new explicit request before retrying. PR validation never dispatches
-this workflow.
+Heading-capable images require [prepared seeds](../../tests/eval/README.md#prepare-headings-on-existing-seeds).
+The local builder runs the historical worker. The stable refresh preserves
+the proof on both boots. Live jobs [verify frozen coverage](../../tests/eval/README.md#measuring-search-headings)
+without generating headings. For a separate manual preflight, `smoke=true`
+scores ten questions per selected dataset with one reader, configured Decisions
+and multi-hop enabled. It publishes separate smoke artifacts. Every run and
+retry needs an explicit request. PR validation never dispatches this workflow.

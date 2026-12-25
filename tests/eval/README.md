@@ -6,8 +6,7 @@ run on GitHub-hosted runners. Selective synthetic unit and policy checks use
 
 ## Build public dataset seeds
 
-Use the [seed-building skill](../../.agents/skills/dense-mem-build-seeds/SKILL.md)
-or run the builder from a clean tracked checkout on a Linux amd64 machine with a
+Run the builder from a clean tracked checkout on a Linux amd64 machine with a
 local Docker daemon, Node.js 24, Git, `flock` and an authenticated GitHub CLI. The builder
 compiles its Go helper in Docker from the checked-out commit.
 
@@ -18,6 +17,8 @@ compiles its Go helper in Docker from the checked-out commit.
 | `--workers` | `20` | Concurrent Remember requests per dataset, from 1–100 |
 | `--skip-ai-security-check` | Off | Skip contextual AI review for the pinned public rows in this build |
 | `--resume <build-id>` | New build | Continue a saved local build with its original settings and dated tags |
+| `--backfill-headings --parent-release <stable>` | Off | Prepare all five existing stable seeds and stage dated images |
+| `--promote-after-smoke <run-id>` | Off | With `--resume`, verify the hosted smoke and request promotion |
 
 For a PR, check out the exact head and wait for the trusted production preview
 image (resolved to its pinned digest in `ghcr.io/markhuangai/dense-mem-preview`,
@@ -31,7 +32,46 @@ access and checks the source and validation again before public pushes.
 node tests/eval/scripts/local-seeds.mjs --pr 777
 ```
 
-The builder uses the shared empty bootstrap and processes one dataset at a time.
+### Prepare headings on existing seeds
+
+Use a stable release whose five automatic refresh images still match the five
+`-latest` tags. For example, from your validated PR checkout run the following
+command with the dedicated settings below.
+
+```bash
+node tests/eval/scripts/local-seeds.mjs --pr 777 --backfill-headings --parent-release v2.9.8
+```
+
+1. The builder pins the release, all five parent digests and the worker before
+   generation. A newer eligible release, including an RC, blocks the requested
+   suffix. Keep the original dated tags intact.
+2. Each restored database keeps its Evidence, partitions and mapping. Topic
+   maintenance stays off and paused. The local worker fills missing headings and
+   vectors. An explicit skip is a decision. No Remember import, Decision API
+   key, scoring or import options apply. Use `--resume <build-id>` to resume the
+   same worker and parents. Exhausted decisions stay exhausted.
+3. A clean boot with model endpoints disabled must reproduce the import
+   fingerprints and heading proof. Each verified image is uploaded under a new
+   shared UTC timestamp and the selected release, such as
+   `popqa-20261225T120000000Z-v2.9.8`. The existing aliases remain in place.
+   Save the build ID and suffix from `seed_batch_staged`.
+4. On explicit request, run the [live smoke](#run-an-evaluation) on that PR
+   branch with `image=test-777`, all five datasets, four workers and the new
+   dated suffix. After all 50 answers pass, use its Actions run ID.
+
+```bash
+node tests/eval/scripts/local-seeds.mjs --resume "$build_id" --promote-after-smoke "$run_id"
+```
+
+The builder checks the smoke report against the staged digests, worker, source
+and settings. The queued publisher on main verifies each candidate before moving
+its alias. The builder checks all ten tags. On interruption repeat the same
+promotion command to reconcile existing requests. Only after successful readback
+use `latest` for a separately requested full run.
+
+### Import a fresh corpus
+
+A fresh import uses the shared empty bootstrap and processes one dataset at a time.
 When an import stops, the builder keeps its PostgreSQL volume on the local
 Docker daemon. It removes the other owned runtime resources during cleanup and
 keeps the private build receipt under `tmp/eval-seeds/`. Resume using the printed
@@ -102,8 +142,8 @@ Dated tags are immutable. A local build uses a UTC timestamp and the release
 associated with main, including release candidates. A PR build uses its base
 release. The builder retains a per-alias lock on the designated Linux host.
 Before switching to the new builder, finish any older direct publishers.
-The updated builder needs GitHub CLI access with Actions write permission to
-dispatch the active workflow on main. It uploads the verified dated image
+The builder needs GitHub CLI access with Actions write permission to
+dispatch the active workflow on main. A fresh import uploads the verified dated image
 and waits up to 90 minutes for the queued publisher's exact run, successful
 job and matching alias digest. Use `--resume` after an interruption. It rejoins
 a pending run. After a confirmed failure, cancellation or timeout, it checks
@@ -147,8 +187,11 @@ must preserve the complete migration history. Refresh uses the evaluation
 team credential and no model keys. It never imports the corpus or scores it.
 
 All five dated tags share the release publication time in UTC and the stable
-version, even if there were no pending migrations. Import provenance stays in
-`seed.json`. The image labels record the release and predecessor digests.
+version, even if there were no pending migrations. Refresh keeps the incoming
+`seed.json` build and import fields and records its own release and predecessor
+in image labels. On prepared seeds it preserves the original heading record
+byte for byte and checks the database against it on both boots. Incompatible
+headings block refresh and require a separately authorized preparation.
 The publisher verifies all five dated images before advancing any dataset
 alias, then checks all ten tags. Local imports use this same queue to promote
 one dataset. A stale or ambiguous predecessor blocks promotion.
@@ -220,6 +263,15 @@ latest seed for each dataset unless you specify a compatible dated
 suffixes in separate dispatches. The aggregate records the requested version
 and each available dataset’s pinned seed digest.
 The concurrency limit is `floor(20 / answer_workers)`.
+
+For a separately requested live preflight, set `smoke=true`, `reader_mode=single`,
+`decision_provider=configured` and `multi_hop=true`. Select a heading-capable
+image and prepared seeds. The runner verifies each complete corpus, the full
+1,000-question file and all heading links, then scores the first ten questions
+in source order. Recovery uses that same sample. Inspect
+`evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison`. A five-pack
+pass covers 50 answers. It cannot produce a full campaign receipt or establish
+benchmark quality. For a full run leave `smoke` off.
 
 Use a current image that supports OpenAI Decisions and the multi-hop Recall
 control API. Only configured live scoring requires the `DENSE_MEM_EVAL_DECISION_API_KEY`
@@ -363,7 +415,7 @@ Look for `eval_startup` to identify the last setup phase. While the server
 starts, readiness waits report elapsed time every 30 seconds. Live startup
 failures print protected server diagnostics in the scoring step when available.
 If capture fails, check **Preserve protected startup failure logs**.
-During historical processing, `eval_heading_progress` reports inspections,
+During local heading preparation, `eval_heading_progress` reports inspections,
 assessments, embedding batches and retries at startup, every minute and at
 the readiness boundary. Inspections include repeat visits.
 Scoring streams protected diagnostics directly to the job log, including
@@ -423,7 +475,7 @@ scoring through log flush, queue wait and HTTP timing. Current-run usage exclude
 preparation. Host latency and throughput retain their existing definitions;
 unavailable billing remains unavailable rather than an inferred monetary cost.
 
-Model work stops after 330 minutes per scoring job. Hosted jobs end after
+Model work stops after 330 minutes per full scoring job or 30 minutes per smoke job. Hosted jobs end after
 360 minutes. The runner stops the owned server before collecting terminal logs.
 A direct interrupt before cutoff makes the runner stop its owned server immediately,
 skip the maintenance drain and confirm exit before protected capture. At the
@@ -579,13 +631,23 @@ attribute it to an index or a scheduling decision.
 
 ## Measuring search headings
 
-For a live answer run on a heading-capable preview, use the corresponding
-workflow source and pinned image. The disposable PostgreSQL restore uses a
-separate restricted server login. Hold the production worker's reservation
-during seed verification, then release it for normal Memory housekeeping.
-Topics stay off. Wait for complete item decisions and verified passage vectors
-before scoring. Freeze the membership and compare the digest again at the end.
-A failed, empty or changing build cannot establish a heading measurement.
+For a heading-capable image, choose a prepared seed. Its
+`io.dense-mem.eval.headings` label binds the worker revision, digest and model,
+the immutable parent for backfills, the original import revision and release,
+source fingerprints, counts and digests of the embedding contract, active search
+generation and headings. In a local backfill, `source_revision` and `base_release` in
+`seed.json` identify the builder and its release. Read `original_import` in the
+label for the preserved corpus origin.
+
+Live scoring holds maintenance closed on the disposable restore. The runner
+checks all eligible decisions and vectors under a lock and compares the result
+with the pinned proof before and after scoring. A missing label
+(`seed_heading_proof_incompatible`), incomplete coverage, changed membership
+or historical provider work fails verification. Select the right dated seed or
+[prepare it locally](#prepare-headings-on-existing-seeds) before requesting a
+new run. For a failed build, check `eval_heading_progress.failure_reason` and
+the protected worker attempts. A scheduled retry or an active fifth attempt
+can still finish. A confirmed terminal failure ends preparation immediately.
 
 Report heading preparation separately from question latency. Title, generated
 and skipped counts describe the public seed, whose documents already include

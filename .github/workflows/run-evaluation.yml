@@ -12,6 +12,10 @@ on:
         type: choice
         default: live
         options: [live, fixtures]
+      smoke:
+        description: Live smoke only (10 questions per dataset, single reader, configured Decisions and multi-hop)
+        type: boolean
+        default: false
       reader_mode:
         description: Live readers (single+multiple requires multi_hop=false)
         type: choice
@@ -74,6 +78,7 @@ jobs:
       image: ${{ steps.image.outputs.image }}
       pr_number: ${{ steps.request.outputs.pr_number }}
       image_revision: ${{ steps.image.outputs.image_revision }}
+      heading_policy: ${{ steps.image.outputs.heading_policy }}
       answer_workers: ${{ steps.image.outputs.answer_workers }}
       source_revision: ${{ steps.request.outputs.source_revision }}
     steps:
@@ -126,7 +131,9 @@ jobs:
           const { GITHUB_REPOSITORY, GITHUB_SHA, INPUT_MODE, INPUT_ANSWER_WORKERS, REQUESTED_IMAGE } = process.env;
           const inspected = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/evaluation-image.json`))[0];
           const resolved = resolveEvaluationImage(REQUESTED_IMAGE, GITHUB_REPOSITORY, inspected);
-          const outputs = { image: resolved.image, image_revision: resolved.revision, answer_workers: resolveAnswerWorkers(INPUT_ANSWER_WORKERS) };
+          const policy = inspected.Config.Labels["io.dense-mem.heading-policy"] || "";
+          if (policy && policy !== "remember.heading.v1") throw new Error("Unsupported heading policy");
+          const outputs = { ...(policy ? { heading_policy: policy } : {}), image: resolved.image, image_revision: resolved.revision, answer_workers: resolveAnswerWorkers(INPUT_ANSWER_WORKERS) };
           for (const [key, value] of Object.entries(outputs)) fs.appendFileSync(process.env.GITHUB_OUTPUT, key + "=" + value + "\n");
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
             "Scoring: " + (INPUT_MODE === "fixtures" ? "fixtures" : "shared"),
@@ -149,6 +156,8 @@ jobs:
       source_repository: ${{ github.repository }}
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.mode }}
+      smoke: ${{ inputs.smoke }}
+      heading_policy: ${{ needs.authorize.outputs.heading_policy }}
       reader_mode: ${{ inputs.reader_mode }}
       decision_provider: ${{ inputs.decision_provider }}
       multi_hop: ${{ inputs.multi_hop }}

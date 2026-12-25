@@ -115,7 +115,7 @@ func verifyRuntimeTargets(m evalharness.Manifest, setting func(string) string, s
 	if err := validateRuntime(m, setting, server, postgres); err != nil {
 		return nil, err
 	}
-	if !needsHopControl(m) {
+	if !needsHopControl(m) && !(m.HeadingPolicy != "" && (m.Operation == "backfill-headings" || m.Operation == "verify-seed")) {
 		return nil, nil
 	}
 	volume, err := inspectVolume("densemem-eval-" + m.RunID + "-postgres")

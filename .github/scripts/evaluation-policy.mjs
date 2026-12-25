@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import imagePolicy from "./image-release-policy.cjs";
 
@@ -422,8 +423,13 @@ function verifiedInitial(report, count) {
     (!score.completed || ids.get(score.question_id).status === "validated"));
 }
 
-export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, pr,
+export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, pr, smoke = false, headingPolicy = "",
     decision_provider = "default", reader_mode = "single", multi_hop = true, live = true }) {
+  if (smoke) {
+    if (!live || reader_mode !== "single" || !multi_hop || decision_provider !== "configured" || !headingPolicy ||
+        registry.datasets.some(row => row.questions.rows !== 1000)) throw new Error("Invalid live smoke selection");
+    registry = { ...registry, datasets: registry.datasets.map(row => ({ ...row, questions: { ...row.questions, rows: 10 } })) };
+  }
   const pooled = [];
   const selected = reader_mode === "single" ? ["single"] : readers;
   const configs = new Set();
@@ -436,7 +442,7 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     if (matches.length !== 1) return unavailable(matches.length ? "duplicate reports" : "missing or timed-out dataset");
     const report = matches[0];
     const identity = report.identity;
-    if ((live && identity.decision_provider !== decision_provider) || identity.reader_mode !== reader_mode || identity.multi_hop !== multi_hop || identity.condition !== "off" || identity.run_id !== `${runID}-${id}-off` ||
+    if ((identity.smoke ?? false) !== smoke || (live && identity.decision_provider !== decision_provider) || identity.reader_mode !== reader_mode || identity.multi_hop !== multi_hop || identity.condition !== "off" || identity.run_id !== `${runID}-${id}-off` ||
         String(identity.workflow_run_id) !== String(runID) || identity.source_revision !== source ||
         identity.image !== image || identity.registry_sha256 !== registryHash ||
         identity.answer_workers !== answerWorkers || (pins && identity.seed_image !== pins[id].image)) {
@@ -445,6 +451,11 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     if (identity.recall_trial || identity.reader_policy || identity.retrieval_pass || identity.evaluation_phase !== "answers" ||
         (identity.pr_number || "") !== (pr || "") || !/^[a-f0-9]{64}$/.test(identity.prompt_sha256 || "")) {
       return unavailable("answer phase, PR or prompt identity mismatch");
+    }
+    if (live && (headingPolicy || pins?.[id]?.headings) &&
+        (!pins?.[id]?.headings || identity.heading_policy !== headingPolicy || !isDeepStrictEqual(pins[id].headings, report.headings) ||
+         report.server_usage?.heading_assessment?.attempts || report.server_usage?.heading_embedding?.attempts)) {
+      return unavailable("prepared headings missing, changed or regenerated");
     }
     if (identity.heading_policy || report.headings) {
       const proof = report.headings;
@@ -462,7 +473,8 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
       return unavailable("invalid report denominator or scoring policies");
     }
     const settings = report.server_settings;
-    const initialVerified = !live || verifiedInitial(report, questions.rows);
+    const initialVerified = !live || (verifiedInitial(report, questions.rows) &&
+      (!smoke || report.initial_recall.outcomes.every((row, i) => row.question_id === dataset.adapter + ":" + i)));
     const verified = initialVerified && (!live || (identity.scoring_policy === "public-rag-em-f1-canonical-sources-v2" &&
       settings?.decision_configured === (decision_provider !== "absent") && typeof settings.recall_reranking === "boolean" &&
       (decision_provider === "default" || settings.recall_reranking === (decision_provider === "configured")) &&
@@ -491,13 +503,12 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
         ...Object.fromEntries(["decision_configured", "recall_reranking", "multi_hop", "expansion"].map(key =>
         [key, typeof report.server_settings?.[key] === "boolean" ? report.server_settings[key] : null])) },
       timings_ms: report.timings_ms, server_usage: report.server_usage, owned_cleanup: report.owned_cleanup,
-      ...(report.headings?.policy === "remember.heading.v1" ? { headings: Object.fromEntries(
-        ["titles", "generated", "skipped", "vectors", "scans", "inspected", "assessments", "embedding_batches", "retries", "input_tokens", "output_tokens", "unknown_usage", "storage_bytes"]
-          .map(key => [key, Number.isSafeInteger(report.headings[key]) ? report.headings[key] : 0])) } : {}),
+      ...(report.headings?.policy === "remember.heading.v1" ? { headings: pins?.[id]?.headings ?? { digest: report.headings.digest, vectors: report.headings.vectors } } : {}),
       capture_failure: report.capture_failure, failure,
     };
   });
   return {
+    ...(smoke ? { smoke: true } : {}),
     ...(live ? { initial_recall: configs.size > 1 ? null : poolInitial(pooled, registry.datasets.reduce((n, d) => n + d.questions.rows, 0)) } : {}),
     decision_provider, reader_mode, multi_hop, workflow_run_id: runID, source_revision: source, image, answer_workers: answerWorkers,
     condition: "off",

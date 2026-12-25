@@ -1,3 +1,6 @@
+import { preparationLabel, preparationLabels, verifiedPreparation } from "./seed-headings.mjs";
+import { checkParentRelease } from "./heading-backfill.mjs";
+import { refreshLabels } from "./refresh-seeds.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -7,7 +10,7 @@ import test from "node:test";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { location, setup } from "./workflow.mjs";
-import { promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
+import { findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
@@ -458,4 +461,70 @@ test("main publication binds the dispatching admin separately from the release P
   assert.equal(recordDispatch(file, retry, { workflow_run_id: 74 }), 74);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)), { requestID: retry.requestID, failed: [73], id: 74 });
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+
+test("resume can rejoin exactly one queued publication after losing the dispatch response", () => {
+  const id = "b".repeat(64);
+  const run = { id: 123, display_title: "Seed publication " + id };
+  const other = { id: 100, display_title: "Seed publication " + "a".repeat(64) };
+  assert.throws(() => findPromotionRun([other], id), /ambiguous/);
+  assert.throws(() => findPromotionRun([run, other, { ...run, id: 124 }], id), /ambiguous/);
+  assert.equal(findPromotionRun([other, run], id), run.id);
+});
+
+test("prepared seed labels preserve the original import through stable migrations and reject drift", () => {
+  const policy = "remember.heading.v1";
+  const worker = { revision: "1".repeat(40), image: "ghcr.io/markhuangai/dense-mem-preview@sha256:" + "a".repeat(64), model: "dense-mem-testing" };
+  const seed = { dataset: "popqa", source_revision: worker.revision, base_release: "v2.9.8", corpus_rows: 50, registry_sha256: registryHash,
+    canonical_sha256: "b".repeat(64), mapping_sha256: "c".repeat(64), search_sha256: "d".repeat(64), embedding_model: "text-embedding-3-small", embedding_dimensions: 1536 };
+  const original = { source_revision: "3".repeat(40), base_release: "v2.9.3-rc.2" };
+  const parent = "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + "e".repeat(64);
+  const proof = { policy, digest: "f".repeat(64), titles: 10, generated: 1, skipped: 1, vectors: 22,
+    embedding_contract_sha256: "4".repeat(64), search_generation_sha256: "7".repeat(64) };
+  const labels = preparationLabels(seed, { ...proof, storage_bytes: 100, assessments: 20 }, worker, parent, original);
+  const read = (labels, change) => verifiedPreparation(labels, { ...seed, ...change }, policy);
+  const verified = read(labels);
+  assert.deepEqual(verified.proof, proof);
+  assert.equal(verified.eligible, 12);
+  assert.deepEqual(verified.original_import, original);
+  const batch = { parents: { popqa: { image: parent } } };
+  const refreshed = refreshLabels(batch, "popqa", { version: 13 }, labels[preparationLabel]);
+  assert.deepEqual(read(refreshed, { schema_version: 13 }), verified);
+  assert.deepEqual(read(preparationLabels(seed, proof, worker)).original_import, { source_revision: worker.revision, base_release: seed.base_release });
+  for (const change of [{ dataset: "nq_rear" }, { search_sha256: "0".repeat(64) }, { source_revision: original.source_revision },
+    { mapping_sha256: "" }, { canonical_sha256: "" }, { embedding_dimensions: 768 }, { corpus_rows: 11 }]) assert.throws(() => read(labels, change));
+  for (const raw of [undefined, "{", "x".repeat(4100)]) assert.throws(() => read({ [preparationLabel]: raw }), { code: "seed_heading_proof_incompatible" });
+  for (const mutate of [r => r.version++, r => r.eligible++, r => r.parent = "latest", r => r.original_import = null, r => r.worker.image = "test-42",
+    r => r.proof.input_tokens = 9, r => r.proof.vectors = 0, r => r.proof.digest = "x", r => r.proof.policy = "other", r => delete r.proof.search_generation_sha256]) {
+    const copy = structuredClone(verified);
+    mutate(copy);
+    assert.throws(() => read({ [preparationLabel]: JSON.stringify(copy) }));
+  }
+});
+
+test("local heading checkpoints pin all five stable parents independently of the PR worker", async () => {
+  const parent = "v2.9.8", id = "local-" + "b".repeat(32);
+  const args = ["--backfill-headings", "--pr", "42", "--parent-release", parent];
+  const req = localSeedRequest(args, registry);
+  assert.equal(req.workers, 0);
+  assert.deepEqual(req.dataset, registry.datasets.map(d => d.id));
+  const receipt = { resume_version: 2, parent_release: parent, build_id: id, pr: 42, datasets: req.dataset, skip_ai_security_review: false,
+    workers: 0, registry_sha256: registryHash, version: seedBuildVersion(parent),
+    heading_parents: Object.fromEntries(req.dataset.map(d => [d, { image: "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + "e".repeat(64) }])) };
+  assert.deepEqual(savedSeedRequest(receipt, id, registry, registryHash), req);
+  for (const delta of [{ resume_version: 1 }, { workers: 4 }, { parent_release: "v2.9.2" }, { heading_parents: {} }, { datasets: req.dataset.slice(1) }]) {
+    assert.throws(() => savedSeedRequest({ ...receipt, ...delta }, id, registry, registryHash));
+  }
+  assert.deepEqual(localSeedRequest(["--resume", id, "--promote-after-smoke", "50"], registry), { resume: id, smoke: "50" });
+  for (const extra of [["--workers", "4"], ["--dataset", "all"], ["--skip-ai-security-check"], ["--promote-after-smoke", "50"]]) {
+    assert.throws(() => localSeedRequest([...args, ...extra], registry));
+  }
+  const stable = { tag_name: parent, published_at: "2026-12-25T00:45:25Z" };
+  assert.equal(checkParentRelease({ baseRelease: parent }, stable, parent), "20261225T004525000Z-v2.9.8");
+  assert.throws(() => checkParentRelease({ baseRelease: "v2.9.9-rc.0" }, stable, parent));
+  assert.throws(() => checkParentRelease({ baseRelease: parent }, { ...stable, draft: true }, parent));
+  for (const change of [{ EVAL_PHASE: "answers" }, { EVAL_DECISION_PROVIDER: "configured" }, { EVAL_SMOKE: "true" }]) {
+    await assert.rejects(setup({ EVAL_LOCAL_SEED_ID: id, EVAL_LOCAL_SEED_ROOT: os.tmpdir(), EVAL_MODE: "live",
+      EVAL_DATASET: "popqa", EVAL_SEED_IMAGE: receipt.heading_parents.popqa.image, ...change }, { operation: "backfill-headings" }), /without scoring/);
+  }
 });

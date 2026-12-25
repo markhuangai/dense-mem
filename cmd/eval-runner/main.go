@@ -48,8 +48,8 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		}
 		return evalharness.FreezeIntakeProofInputs("tests/eval/datasets.json", args[1])
 	}
-	if len(args) != 2 || (args[0] != "validate" && args[0] != "prepare" && args[0] != "run" && args[0] != "bootstrap" && args[0] != "verify-seed" && args[0] != "recover") {
-		return errors.New("usage: eval-runner validate|bootstrap|prepare|verify-seed|run|recover EXECUTION_MANIFEST; workflow-internal only except local seed preparation")
+	if len(args) != 2 || (args[0] != "validate" && args[0] != "prepare" && args[0] != "run" && args[0] != "bootstrap" && args[0] != "backfill-headings" && args[0] != "verify-seed" && args[0] != "recover") {
+		return errors.New("usage: eval-runner validate|bootstrap|prepare|backfill-headings|verify-seed|run|recover EXECUTION_MANIFEST; workflow-internal only except local seed preparation")
 	}
 	if args[0] == "run" || args[0] == "recover" {
 		if err := evalharness.RequireRunner(); err != nil {
@@ -105,6 +105,10 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		facts = map[string][]evalharness.SupportFact{}
 	}
 	corpus, questions, err := evalharness.LoadDatasetWithFacts(dataset, manifest.DataDir, facts)
+	if err != nil {
+		return err
+	}
+	questions, err = manifest.ScoringQuestions(questions)
 	if err != nil {
 		return err
 	}
@@ -203,7 +207,7 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		}
 		return nil
 	}
-	if manifest.Operation == "run" {
+	if manifest.Operation == "run" || (manifest.Operation == "prepare" && manifest.HeadingPolicy != "") {
 		native.StopRuntime = func(ctx context.Context, cutoff bool) error {
 			return stopRuntime(ctx, manifest.RunID, cutoff)
 		}
@@ -224,8 +228,19 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		return errors.Join(prepareErr, native.RuntimeLogs(shutdown))
 	}
 	if args[0] == "verify-seed" {
-		_, _, _, _, err := evalharness.VerifySeed(ctx, manifest, corpus, client, native)
-		return err
+		return native.SeedHeadings(ctx, manifest, corpus)
+	}
+	if args[0] == "backfill-headings" {
+		build, cancel := context.WithCancel(ctx)
+		defer cancel()
+		finish := startResourceMonitor(build, cancel, database, manifest, capture)
+		err := native.SeedHeadings(build, manifest, corpus)
+		err = errors.Join(err, finish())
+		shutdown, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer stop()
+		// Keep the preparation error first even if drain or capture also fails.
+		err = errors.Join(err, stopRuntime(shutdown, manifest.RunID, false))
+		return errors.Join(err, runtimeLogs(shutdown, manifest.RunID, capture, native.ServerUsage, false, true))
 	}
 	transport := evalharness.AnswerTransport{URL: os.Getenv("DENSE_MEM_EVAL_VERIFIER_URL"), Key: os.Getenv("DENSE_MEM_EVAL_API_KEY"), Client: &http.Client{Timeout: 5 * time.Minute}, Capture: capture}
 	report, err := evalharness.Run(ctx, manifest, corpus, questions, client, transport, native)

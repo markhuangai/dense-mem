@@ -2,16 +2,18 @@ package evalharness
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/stretchr/testify/require"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHeadingUnitEvaluation(t *testing.T) {
 	native := &Native{}
-	lock, measurement, err := native.prepareHeadings(t.Context(), "unverified")
+	lock, measurement, err := native.acquireHeadings(t.Context(), Manifest{HeadingPolicy: "unverified", Operation: "backfill-headings"})
 	require.Error(t, err)
 	require.Nil(t, lock)
 	require.Nil(t, measurement)
@@ -22,7 +24,7 @@ func TestHeadingUnitEvaluation(t *testing.T) {
 
 func TestHeadingUnitEvaluationRecovery(t *testing.T) {
 	q, _, sources, _, _ := scoringFixture()
-	for _, state := range []string{"interrupted", "missing", "corrupt", "wrong_source", "no_vectors"} {
+	for _, state := range []string{"interrupted", "missing", "corrupt", "wrong_source", "no_vectors", "different_proof", "wrong_sample"} {
 		t.Run(state, func(t *testing.T) {
 			m := Manifest{RunID: "42-hotpotqa-off", WorkflowRunID: "42", Dataset: "hotpotqa", Condition: "off", Model: "fixture", ContextWindowTokens: 300000, HeadingPolicy: "remember.heading.v1", OutputDir: filepath.Join(t.TempDir(), "public")}
 			require.NoError(t, os.Mkdir(m.OutputDir, 0700))
@@ -30,7 +32,13 @@ func TestHeadingUnitEvaluationRecovery(t *testing.T) {
 			report.Identity.CanonicalHash = strings.Repeat("a", 64)
 			report.ImportedRows = len(sources)
 			report.Headings = &HeadingMeasurement{Policy: m.HeadingPolicy, Vectors: 2, Digest: strings.Repeat("b", 64)}
+			proof := report.Headings.Proof()
+			m.ExpectedHeadings = &proof
 			switch state {
+			case "different_proof":
+				proof.Digest = strings.Repeat("a", 64)
+			case "wrong_sample":
+				report.Identity.Smoke = true
 			case "missing":
 				report.Headings = nil
 			case "corrupt":
@@ -90,4 +98,67 @@ func TestHeadingUnitEvaluationMembership(t *testing.T) {
 	require.False(t, matchesOrdinals(report.Scores[0], q))
 	h.union.Union[0] = 2
 	require.False(t, h.union.valid(.5, true))
+}
+
+func TestHeadingUnitLocalBackfill(t *testing.T) {
+	m := Manifest{Version: 1, SeedBuildID: "local-" + strings.Repeat("a", 32), Mode: "live", Dataset: "musique", Operation: "backfill-headings",
+		Image: "ghcr.io/markhuangai/dense-mem-preview@sha256:" + strings.Repeat("b", 64), SourceRevision: strings.Repeat("c", 40), BaseRelease: "v2.9.8",
+		RegistryHash: strings.Repeat("d", 64), SeedImage: "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("f", 64),
+		HeadingPolicy: "remember.heading.v1", Model: "dense-mem-testing", EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536,
+		ContextWindowTokens: 500000, ModelDeadline: time.Now().UTC().Add(time.Hour).Truncate(time.Second), DataDir: "data", SeedDir: "seed", OutputDir: "public"}
+	m.RunID = m.DatasetRunID()
+	for key, value := range map[string]string{"GITHUB_ACTIONS": "", "EVAL_LOCAL_SEED_ID": m.SeedBuildID, "EVAL_IMAGE": m.Image,
+		"EVAL_SOURCE_REVISION": m.SourceRevision, "EVAL_SEED_IMAGE": m.SeedImage} {
+		t.Setenv(key, value)
+	}
+	file := filepath.Join(t.TempDir(), "manifest.json")
+	read := func(v Manifest) error {
+		require.NoError(t, writeJSON(file, v))
+		_, err := ReadManifest(file)
+		return err
+	}
+	require.NoError(t, read(m))
+	require.Equal(t, m.SeedImage, m.PostgresRuntimeImage())
+	m.ResumeScope = &Scope{}
+	require.NoError(t, read(m))
+	for _, mutate := range []func(*Manifest){
+		func(v *Manifest) { v.Phase = "answers" }, func(v *Manifest) { v.AnswerWorkers = 4 }, func(v *Manifest) { v.ImportWorkers = 1 },
+		func(v *Manifest) { v.SkipAISecurityReview = true }, func(v *Manifest) { v.IntakeProof = true }, func(v *Manifest) { v.DecisionProvider = "configured" },
+		func(v *Manifest) { v.HeadingPolicy = "" }, func(v *Manifest) { v.Smoke = true }, func(v *Manifest) { v.SeedImage += "0" },
+		func(v *Manifest) { v.SourceRevision = strings.Repeat("e", 40) }, func(v *Manifest) { v.Image = strings.ReplaceAll(v.Image, "bbb", "ccc") },
+	} {
+		v := m
+		mutate(&v)
+		require.Error(t, read(v))
+	}
+	m.Operation, m.ResumeScope, m.SeedImage = "verify-seed", nil, "sha256:"+strings.Repeat("a", 64)
+	require.ErrorContains(t, read(m), "frozen heading proof")
+	m.ExpectedHeadings = &HeadingMeasurement{Policy: m.HeadingPolicy, Digest: strings.Repeat("a", 64), Titles: 1, Vectors: 2,
+		Contract: strings.Repeat("b", 64), Generation: strings.Repeat("c", 64)}
+	require.NoError(t, read(m))
+	m.ExpectedHeadings.Assessments = 1
+	require.ErrorContains(t, read(m), "frozen heading proof")
+}
+
+func TestHeadingUnitSmokeRoster(t *testing.T) {
+	questions := make([]Question, 1000)
+	for i := range questions {
+		questions[i].ID = fmt.Sprintf("hotpotqa:%d", i)
+	}
+	m := Manifest{Mode: "live", ReaderMode: "single", Smoke: true}
+	for _, n := range []int{0, 10, 999} {
+		_, err := m.ScoringQuestions(questions[:n])
+		require.Error(t, err)
+	}
+	sample, err := m.ScoringQuestions(questions)
+	require.NoError(t, err)
+	require.Equal(t, questions[:10], sample)
+	require.Equal(t, 10, cap(sample))
+	report := NewReport(m, 9811, len(sample))
+	require.True(t, report.Identity.Smoke)
+	require.Equal(t, 10, report.ExpectedAnswers)
+	m.Smoke = false
+	full, err := m.ScoringQuestions(questions)
+	require.NoError(t, err)
+	require.Len(t, full, 1000)
 }

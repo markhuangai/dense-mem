@@ -1,7 +1,6 @@
 package search
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -167,13 +166,15 @@ func (s HeadingMaintenance) decide(ctx context.Context, w knowledge.HeadingWork,
 	for i, p := range item.Parts {
 		parts[i] = p.Body
 	}
-	body, err := json.Marshal(map[string]any{"item_id": item.ID, "passages": parts})
+	// One exchange is bound to one checked, leased item. Only the server
+	// knows its identity, including during complete-response regeneration.
+	body, err := json.Marshal(map[string][]string{"passages": parts})
 	if err != nil {
 		return knowledge.Heading{}, err
 	}
 	limits := s.Limits
-	req := modelprovider.StructuredRequest{Model: limits.ProviderModel, SchemaName: "remember_heading_v1", Schema: assessor.HistoricalHeadingSchema(), Temperature: modelprovider.StructuredTemperature(limits.ProviderTemperatureDisabled), MaxInputTokens: limits.MaxInputTokens, MaxOutputTokens: min(1024, limits.MaxOutputTokens),
-		Messages: []modelprovider.Message{{Role: "system", Content: assessor.HeadingPrompt + " The ordered passages are final. Return only the unchanged item_id and heading."}, {Role: "user", Content: string(body)}}}
+	req := modelprovider.StructuredRequest{Model: limits.ProviderModel, SchemaName: "remember_heading_v2", Schema: assessor.HistoricalHeadingSchema(), Temperature: modelprovider.StructuredTemperature(limits.ProviderTemperatureDisabled), MaxInputTokens: limits.MaxInputTokens, MaxOutputTokens: min(1024, limits.MaxOutputTokens),
+		Messages: []modelprovider.Message{{Role: "system", Content: assessor.HeadingPrompt + " The ordered passages are final. Return only the heading object inside the required response."}, {Role: "user", Content: string(body)}}}
 	if raw, e := json.Marshal(req); e == nil {
 		observability.LogDiagnosticBody(ctx, s.Logger, s.Protector, "heading_request", raw, modelprovider.MaxProviderDiagnosticBodyBytes, slog.String("item_id", item.ID))
 	}
@@ -197,23 +198,24 @@ func (s HeadingMaintenance) decide(ctx context.Context, w knowledge.HeadingWork,
 		Correction:    "Return a complete replacement for this item.",
 		BeforeAttempt: func(ctx context.Context, _, _ int) (context.Context, error) { return ctx, w.Check(ctx, item) },
 		Observe: func(c context.Context, a generation.Attempt) {
-			s.Logger.DebugContext(c, "heading_attempt", "item_id", item.ID, "exchange_id", a.ExchangeID, "attempt", a.Number, "input_tokens", a.EffectiveInputTokens(), "output_tokens", a.OutputTokens, "usage_reported", a.Provider.PromptTokens > 0)
+			s.Logger.DebugContext(c, "heading_attempt", "item_id", item.ID, "decision_id", item.DecisionID, "lease", item.RunID, "schema", req.SchemaName, "model", req.Model, "invalid_response", a.Validation != nil, "exchange_id", a.ExchangeID, "attempt", a.Number, "input_tokens", a.EffectiveInputTokens(), "output_tokens", a.OutputTokens, "usage_reported", a.Provider.PromptTokens > 0)
 
 		},
 		Validate: func(c context.Context, raw []byte) (knowledge.Heading, error) {
 			observability.LogDiagnosticBody(c, s.Logger, s.Protector, "heading_response", raw, modelprovider.MaxProviderDiagnosticBodyBytes, slog.String("exchange_id", observability.ExchangeScopeFromContext(c).ExchangeID), slog.String("item_id", item.ID))
-			var reply struct {
-				ID      string                 `json:"item_id"`
-				Heading assessor.HeadingChoice `json:"heading"`
+			fields, issues := jsonstrict.ValidateResponseObject(raw, "", []string{"heading"}, nil, nil)
+			if len(issues) == 0 {
+				_, issues = jsonstrict.ValidateResponseObject(fields["heading"], "heading", []string{"kind", "text"}, nil, nil)
 			}
-			if jsonstrict.Decode(bytes.NewReader(raw), &reply, int64(len(raw))+1) == nil && reply.ID == item.ID {
-				h, err := reply.Heading.Resolve(item.Original, item.Parts[0].End, len(item.Parts) > 1)
+			var choice assessor.HeadingChoice
+			if len(issues) == 0 && json.Unmarshal(fields["heading"], &choice) == nil {
+				h, err := choice.Resolve(item.Original, item.Parts[0].End, len(item.Parts) > 1)
 				if err == nil {
 					h.Model = req.Model
 					return h, nil
 				}
 			}
-			return knowledge.Heading{}, &jsonstrict.ValidationError{Stage: "remember_heading", Errors: []jsonstrict.Issue{{Field: "heading", Code: "invalid", Message: "Return the supplied item_id and a supported heading or explicit skip."}}}
+			return knowledge.Heading{}, &jsonstrict.ValidationError{Stage: "remember_heading", Errors: []jsonstrict.Issue{{Field: "heading", Code: "invalid", Message: "Return only a supported heading or explicit skip, with kind and text."}}}
 		},
 	})
 	usage := knowledge.HeadingUsage{}

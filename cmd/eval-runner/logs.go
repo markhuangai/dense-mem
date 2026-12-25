@@ -530,7 +530,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 						name = request.Text.Format.Name
 					}
 					switch name {
-					case "remember_heading_v1":
+					case "remember_heading_v1", "remember_heading_v2":
 						item.Phase = "heading_assessment"
 					case "dense_mem_semantic_partition_response":
 						item.Phase = "intake_partition"
