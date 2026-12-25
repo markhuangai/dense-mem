@@ -33,7 +33,6 @@ type lifecycleService struct {
 	port knowledgecontract.LifecyclePort
 }
 
-func New(deps Dependencies) Service { return NewLifecycleService(deps) }
 func NewLifecycleService(deps LifecycleDependencies) LifecycleService {
 	return &lifecycleService{port: deps.Port}
 }

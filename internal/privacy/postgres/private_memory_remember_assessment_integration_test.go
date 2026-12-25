@@ -6,6 +6,7 @@ import (
 	"context"
 	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
 	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
+	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	"testing"
 	"time"
 
@@ -50,8 +51,8 @@ func TestPrivateMemoryErasureCleansSynchronousAssessmentAfterAttemptOrder(t *tes
 	require.NoError(t, repo.Prepare(ctx))
 	operation, created, err := repo.RequestCredentialErasure(ctx, PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: target.ID, CredentialID: target.ID,
-		IdempotencyScopeHash: Hash("synchronous-assessment", target.ID.String()),
-		RequestHash:          Hash("erase-synchronous-assessment", target.ID.String()),
+		IdempotencyScopeHash: privacycontract.Hash("synchronous-assessment", target.ID.String()),
+		RequestHash:          privacycontract.Hash("erase-synchronous-assessment", target.ID.String()),
 		ReasonCode:           "owner_request",
 	})
 	require.NoError(t, err)

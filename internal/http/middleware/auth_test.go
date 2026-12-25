@@ -83,10 +83,6 @@ func (m *mockCredentialRepository) GetSSOOwnedCredentialByID(ctx context.Context
 	return nil, nil
 }
 
-func (m *mockCredentialRepository) GetSSOOwnedCredential(ctx context.Context, profileID, identityID uuid.UUID) (*domain.Credential, error) {
-	return nil, nil
-}
-
 func (m *mockCredentialRepository) CountByTeam(ctx context.Context, profileID uuid.UUID) (int64, error) {
 	return 0, nil
 }

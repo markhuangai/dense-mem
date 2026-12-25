@@ -19,19 +19,6 @@ func NewStore(db *gorm.DB, rls storagepostgres.RLSHelper) *Store {
 	return NewPrivateMemoryRepository(db, rls)
 }
 
-const (
-	MaximumAttempts   = privacycontract.MaximumAttempts
-	AuditMetadataJSON = privateMemoryAuditMetadataJSON
-)
-
-func RetryDelay(attemptCount int) time.Duration {
-	return privacycontract.RetryDelay(attemptCount)
-}
-
-func Hash(parts ...string) string {
-	return privacycontract.Hash(parts...)
-}
-
 func WrapError(operation string, err error) error {
 	return wrapPrivateMemoryError(operation, err)
 }

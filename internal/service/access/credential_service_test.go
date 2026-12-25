@@ -106,14 +106,6 @@ func (m *MockCredentialRepository) GetSSOOwnedCredentialByID(ctx context.Context
 	return args.Get(0).(*domain.Credential), args.Error(1)
 }
 
-func (m *MockCredentialRepository) GetSSOOwnedCredential(ctx context.Context, profileID, identityID uuid.UUID) (*domain.Credential, error) {
-	args := m.Called(ctx, profileID, identityID)
-	if args.Get(0) == nil {
-		return nil, args.Error(1)
-	}
-	return args.Get(0).(*domain.Credential), args.Error(1)
-}
-
 func (m *MockCredentialRepository) CountByTeam(ctx context.Context, profileID uuid.UUID) (int64, error) {
 	args := m.Called(ctx, profileID)
 	return args.Get(0).(int64), args.Error(1)

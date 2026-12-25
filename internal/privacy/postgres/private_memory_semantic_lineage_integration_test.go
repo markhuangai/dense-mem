@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	"testing"
 	"time"
 
@@ -72,8 +73,8 @@ func TestEvidenceOnlyPostgresPrivateErasureCleansEvidenceAndDiagnosticLineage(t 
 	repository := NewPrivateMemoryRepository(app, rls)
 	require.NoError(t, repository.Prepare(ctx))
 	operation, created, err := repository.RequestCredentialErasure(actor(target), PrivateMemoryErasureRequest{
-		TeamID: team, OwnerID: target.ID, CredentialID: target.ID, IdempotencyScopeHash: Hash("private-evidence-lineage", target.ID.String()),
-		RequestHash: Hash("erase-private-evidence-lineage", target.ID.String()), ReasonCode: "owner_request",
+		TeamID: team, OwnerID: target.ID, CredentialID: target.ID, IdempotencyScopeHash: privacycontract.Hash("private-evidence-lineage", target.ID.String()),
+		RequestHash: privacycontract.Hash("erase-private-evidence-lineage", target.ID.String()), ReasonCode: "owner_request",
 	})
 	require.NoError(t, err)
 	require.True(t, created)

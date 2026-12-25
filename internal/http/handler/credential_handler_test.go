@@ -105,10 +105,6 @@ func (s *apiKeyHandlerService) GetByIDForTeam(_ context.Context, profileID, id u
 	return s.key, s.err
 }
 
-func (s *apiKeyHandlerService) GetSSOOwnedCredential(context.Context, uuid.UUID, uuid.UUID) (*domain.Credential, error) {
-	return nil, nil
-}
-
 func (s *apiKeyHandlerService) DeleteForTeam(_ context.Context, profileID uuid.UUID, id uuid.UUID, _ *string, _ string, _ string, _ string) error {
 	s.deleteProfileID = profileID
 	s.deletedKeyID = id

@@ -7,6 +7,7 @@ import (
 	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
 	auditapp "github.com/markhuangai/dense-mem/internal/audit"
 	auditpostgres "github.com/markhuangai/dense-mem/internal/audit/postgres"
+	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	"testing"
 
 	"github.com/google/uuid"
@@ -48,8 +49,8 @@ func TestPrivateMemorySSOCredentialRevocationAuditFailureRollsBackDisable(t *tes
 
 	_, created, err := repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: target.ID,
-		IdempotencyScopeHash: Hash("audit-rollback", target.ID.String()),
-		RequestHash:          Hash("audit-rollback-request", target.ID.String()),
+		IdempotencyScopeHash: privacycontract.Hash("audit-rollback", target.ID.String()),
+		RequestHash:          privacycontract.Hash("audit-rollback-request", target.ID.String()),
 		ReasonCode:           "credential_deleted",
 		CredentialRevocationAudit: &PrivateMemoryCredentialRevocationAudit{
 			ActorRole: "member",
@@ -65,7 +66,7 @@ func TestPrivateMemorySSOCredentialRevocationAuditFailureRollsBackDisable(t *tes
 		if err := tx.Raw(`SELECT status FROM credentials WHERE id = ?`, target.ID).Row().Scan(&status); err != nil {
 			return err
 		}
-		if err := tx.Raw(`SELECT COUNT(*) FROM private_memory_erasure_operations WHERE idempotency_scope_hash = ?`, Hash("audit-rollback", target.ID.String())).Row().Scan(&operationCount); err != nil {
+		if err := tx.Raw(`SELECT COUNT(*) FROM private_memory_erasure_operations WHERE idempotency_scope_hash = ?`, privacycontract.Hash("audit-rollback", target.ID.String())).Row().Scan(&operationCount); err != nil {
 			return err
 		}
 		return tx.Raw(`
@@ -94,8 +95,8 @@ func TestPrivateMemorySSOCredentialRevocationAuditStoresProfileAndCredentialActo
 
 	operation, created, err := repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: target.ID,
-		IdempotencyScopeHash: Hash("audit-actors", target.ID.String()),
-		RequestHash:          Hash("audit-actors-request", target.ID.String()),
+		IdempotencyScopeHash: privacycontract.Hash("audit-actors", target.ID.String()),
+		RequestHash:          privacycontract.Hash("audit-actors-request", target.ID.String()),
 		ReasonCode:           "credential_deleted",
 		CredentialRevocationAudit: &PrivateMemoryCredentialRevocationAudit{
 			ActorProfileID:    stringPointer(profileID.String()),
