@@ -4,10 +4,51 @@ import type { ProviderTestResult } from "../onboarding-types";
 import { Button } from "../ui/primitives/button";
 import { OnboardingSteps, onboardingStepName, useOnboardingRead } from "../ui/onboarding";
 
-export function OnboardingPanel({ api, teamID, onOpen }: {
+const setupPreference = "denseMem.controlGuidedSetup";
+
+type OnboardingPanelProps = {
   api: ControlApi; teamID?: string;
   onOpen: (section: "sso" | "config" | "logs") => void;
-}) {
+};
+
+function readDismissed() {
+  try {
+    return localStorage.getItem(setupPreference) === "dismissed";
+  } catch {
+    return false;
+  }
+}
+
+export function OnboardingPanel(props: OnboardingPanelProps) {
+  const [dismissed, setDismissed] = useState(readDismissed);
+  const [saveFailed, setSaveFailed] = useState(false);
+
+  function toggleSetup() {
+    setDismissed(!dismissed);
+    try {
+      if (dismissed) localStorage.removeItem(setupPreference);
+      else localStorage.setItem(setupPreference, "dismissed");
+      setSaveFailed(false);
+    } catch {
+      setSaveFailed(true);
+    }
+  }
+
+  return <div role={dismissed ? undefined : "region"} aria-label={dismissed ? undefined : "Guided setup"}
+    className={dismissed ? "mb-3" : "mb-5 min-w-0 rounded-md border p-4"}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      {!dismissed && <h2 className="font-semibold">Guided setup</h2>}
+      <Button type="button" variant="ghost" size="sm" aria-expanded={!dismissed}
+        aria-label={dismissed ? undefined : "Dismiss guided setup"} onClick={toggleSetup}>
+        {dismissed ? "Show guided setup" : "Dismiss"}
+      </Button>
+    </div>
+    {saveFailed && <p className="form-meta" role="status">This browser couldn’t save your choice. Guided setup may reset when you leave this page.</p>}
+    {!dismissed && <OnboardingContent {...props} />}
+  </div>;
+}
+
+function OnboardingContent({ api, teamID, onOpen }: OnboardingPanelProps) {
   const read = useCallback((signal: AbortSignal) => api.onboarding(teamID, signal), [api, teamID]);
   const { value, failed, retry } = useOnboardingRead(read);
   const [result, setResult] = useState<ProviderTestResult>();
@@ -35,8 +76,7 @@ export function OnboardingPanel({ api, teamID, onOpen }: {
   function cancel() {
     pending.current?.abort(); pending.current = undefined; setBusy(false);
   }
-  return <section aria-label="Guided setup" className="mb-5 min-w-0 rounded-md border p-4">
-    <h2 className="font-semibold">Guided setup</h2>
+  return <>
     <p className="form-meta">Use the existing team and credential screens. This checklist cannot create or link credentials.</p>
     {value ? <>
       <p className="form-meta">Control access: {value.viewer === "sso" ? "Administrator SSO session"
@@ -69,5 +109,5 @@ export function OnboardingPanel({ api, teamID, onOpen }: {
         </li>)}</ul>
       </div>}
     </details>
-  </section>;
+  </>;
 }

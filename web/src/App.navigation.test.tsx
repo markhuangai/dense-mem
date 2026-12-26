@@ -107,6 +107,26 @@ it("keeps unsaved runtime settings while changing theme and cancelling navigatio
   expect(screen.getByLabelText("Public base URL")).toHaveValue("https://unsaved.example.com");
 });
 
+it("remembers dismissal across Control views and reads only the current team when reopened", async () => {
+  const fetchMock = mockPortalFetch({ teams: [profileA], keys: [] });
+  const setupRequests = () => fetchMock.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith("/control/api/onboarding"));
+  const user = userEvent.setup();
+  const view = render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Dismiss guided setup" }));
+  expect(setupRequests()).toEqual(["/control/api/onboarding"]);
+  view.unmount();
+
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: /Default/ }));
+  await screen.findByRole("link", { name: "Credentials" });
+  expect(screen.queryByRole("region", { name: "Guided setup" })).not.toBeInTheDocument();
+  expect(setupRequests()).toHaveLength(1);
+  await user.click(screen.getByRole("button", { name: "Show guided setup" }));
+  expect(setupRequests()).toEqual(["/control/api/onboarding", "/control/api/onboarding?team_id=" + profileA.id]);
+  await user.click(screen.getByRole("link", { name: "All teams" }));
+  expect(await screen.findByRole("region", { name: "Guided setup" })).toBeVisible();
+});
+
 it("restores collapsed navigation and closes the mobile sheet after a destination is selected", async () => {
   mockPortalFetch({ teams: [profileA], keys: [] });
   const user = userEvent.setup();
