@@ -11,4 +11,4 @@ question: "Inspect this step"
 details: ["A material edit requeues the Topic’s direct members for reassessment. Their memberships stay current until the scheduler reassesses them on its normal cadence."]
 ---
 
-Check History for the saved revision and follow the Topic in Recall to verify its direct members.
+Open **History** and select the revision with your audit reason. Check the saved definition, then follow the Topic in Recall to verify its direct members. If History fails to load, see the [manager workflow]({{ '/Topics-And-Organization/#manager-workflow' | relative_url }}).
