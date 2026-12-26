@@ -1,3 +1,4 @@
+import { preparationLabel } from "./seed-headings.mjs";
 import { guardSeedVerification } from "./heading-admission.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -23,8 +24,9 @@ export function verifyHistory(expected, observed) {
   if (!isDeepStrictEqual(expected, observed)) throw new Error("Migration history changed on the fresh boot " + JSON.stringify({ expected, observed }));
 }
 
-export function refreshLabels(batch, dataset, history) {
+export function refreshLabels(batch, dataset, history, preparation) {
   return {
+    ...(preparation === undefined ? {} : { [preparationLabel]: preparation }),
     "io.dense-mem.eval.refresh": JSON.stringify(batch),
     "io.dense-mem.eval.dataset": dataset,
     "io.dense-mem.eval.parent": batch.parents[dataset].image,
@@ -57,7 +59,8 @@ async function boot(env, image, apiKey, log, verify) {
     guardSeedVerification(docker, postgres, true);
     const after = migrationHistory(postgres);
     log("seed_verified", { image, before, after, timings_ms: { ...manifest.timings_ms, total: Date.now() - started } });
-    return await verify({ postgres, state, before, after, metadata: read(path.join(seedDirectory, "seed.json")),
+    const preparation = JSON.parse(docker(["image", "inspect", image]))[0].Config.Labels[preparationLabel];
+    return await verify({ postgres, state, before, after, preparation, metadata: read(path.join(seedDirectory, "seed.json")),
       notice: await hashFile(path.join(seedDirectory, "NOTICE.md")), seedDirectory });
   } catch (error) {
     if (fs.existsSync(paths.stateFile)) {
@@ -76,17 +79,18 @@ export async function refreshSeed(env, batch, existing, log, apiKey) {
   requireRunner(env);
   const dataset = env.EVAL_DATASET;
   const parent = batch.parents[dataset].image;
-  const source = await boot(env, parent, apiKey, log, async ({ postgres, state, before, after, metadata, notice, seedDirectory }) => {
+  const source = await boot(env, parent, apiKey, log, async ({ postgres, state, before, after, metadata, notice, seedDirectory, preparation }) => {
     if (before.version !== metadata.schema_version) throw new Error("Parent schema differs from its metadata");
-    if (existing) return { image: existing, after, before, metadata, notice };
-    const labels = refreshLabels(batch, dataset, after);
+    if (existing) return { image: existing, after, before, metadata, notice, preparation };
+    const labels = refreshLabels(batch, dataset, after, preparation);
     saveRuntimeJSON(path.join(seedDirectory, "seed.json"), { ...metadata, version: 1, schema_version: after.version });
     dumpSeed(docker, postgres, seedDirectory, { peer: true });
     await sealSeed(seedDirectory);
     const image = await buildBootableSeed(docker, postgres, seedDirectory, seedSecrets(state), labels);
-    return { image, after, before, metadata, notice };
+    return { image, after, before, metadata, notice, preparation };
   });
-  return boot(env, source.image, apiKey, log, ({ before, after, metadata, notice }) => {
+  return boot(env, source.image, apiKey, log, ({ before, after, metadata, notice, preparation }) => {
+    if (preparation !== source.preparation) throw new Error("Refreshed heading preparation differs from its parent");
     // Replaying the original parent on recovery produces new Goose timestamps.
     if (existing) verifyHistory({ ...source.after, hash: before.hash }, before);
     else verifyHistory(source.after, before);
@@ -94,10 +98,10 @@ export async function refreshSeed(env, batch, existing, log, apiKey) {
     verifyImport(source.metadata, metadata);
     if (source.notice !== notice || metadata.schema_version !== after.version) throw new Error("Refreshed notice or schema differs");
     const inspected = JSON.parse(docker(["image", "inspect", source.image]))[0];
-    for (const [key, value] of Object.entries(refreshLabels(batch, dataset, before))) {
+    for (const [key, value] of Object.entries(refreshLabels(batch, dataset, before, preparation))) {
       if (inspected.Config.Labels[key] !== value) throw new Error("Refreshed image lineage differs at " + key);
     }
-    return { dataset, batch, image: inspected.Id, existing, original: source.before, history: after };
+    return { dataset, batch, image: inspected.Id, existing, original: source.before, history: after, preparation };
   });
 }
 

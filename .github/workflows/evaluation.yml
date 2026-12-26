@@ -15,6 +15,12 @@ on:
       mode:
         required: true
         type: string
+      smoke:
+        type: boolean
+        default: false
+      heading_policy:
+        type: string
+        default: ''
       reader_mode:
         type: string
         default: single
@@ -82,6 +88,8 @@ permissions:
 env:
   EVAL_DATASET_SELECTION: ${{ inputs.dataset_selection }}
   EVAL_PHASE: answers
+  EVAL_SMOKE: ${{ inputs.smoke }}
+  EVAL_HEADING_POLICY: ${{ inputs.heading_policy }}
   EVAL_READER_MODE: ${{ inputs.reader_mode }}
   EVAL_DECISION_PROVIDER: ${{ inputs.decision_provider }}
   EVAL_MULTI_HOP: ${{ inputs.multi_hop }}
@@ -200,6 +208,7 @@ jobs:
       - name: Freeze model deadline
         run: |
           minutes=330
+          if [[ "$EVAL_SMOKE" == true ]]; then minutes=30; fi
           printf 'EVAL_MODEL_DEADLINE_EPOCH=%s\n' "$(( $(date +%s) + minutes * 60 ))" >> "${GITHUB_ENV}"
           printf 'EVAL_RUNNER_BINARY=%s/eval-runner\n' "${RUNNER_TEMP}" >> "${GITHUB_ENV}"
       - *checkout-source
@@ -259,7 +268,7 @@ jobs:
         if: always() && steps.authorization.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: evaluation-${{ matrix.dataset }}-off
+          name: evaluation-${{ inputs.smoke && 'smoke-' || '' }}${{ matrix.dataset }}-off
           path: ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-off/public/**/*.json
           retention-days: 90
           if-no-files-found: warn
@@ -302,7 +311,7 @@ jobs:
         if: always() && steps.authorization.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: evaluation-comparison
+          name: ${{ inputs.smoke && 'evaluation-smoke-comparison' || 'evaluation-comparison' }}
           path: ${{ runner.temp }}/evaluation-reports/aggregate/comparison.json
           retention-days: 90
           if-no-files-found: error

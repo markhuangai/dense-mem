@@ -48,11 +48,12 @@ type headingProvider struct {
 	rememberProcessorIntegrationAssessor
 	calls          int
 	beforeDecision func(int)
+	invalidHeading bool
 }
 
 func (p *headingProvider) Complete(ctx context.Context, r modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
 	switch r.SchemaName {
-	case "remember_heading_v1":
+	case "remember_heading_v2":
 		if err := modelprovider.NotifyAdmission(ctx); err != nil {
 			return modelprovider.StructuredResult{}, err
 		}
@@ -60,8 +61,10 @@ func (p *headingProvider) Complete(ctx context.Context, r modelprovider.Structur
 		if p.beforeDecision != nil {
 			p.beforeDecision(p.calls)
 		}
+		if p.invalidHeading {
+			return modelprovider.StructuredResult{Content: `{"item_id":"wrong","heading":{"kind":"title","text":""}}`}, nil
+		}
 		var input struct {
-			ID       string   `json:"item_id"`
 			Passages []string `json:"passages"`
 		}
 		if err := json.Unmarshal([]byte(r.Messages[1].Content), &input); err != nil {
@@ -74,7 +77,7 @@ func (p *headingProvider) Complete(ctx context.Context, r modelprovider.Structur
 		if strings.Contains(input.Passages[0], "Mixed") {
 			kind = "skip"
 		}
-		return modelprovider.StructuredResult{Content: fmt.Sprintf(`{"item_id":%q,"heading":{"kind":%q,"text":%q}}`, input.ID, kind, text)}, nil
+		return modelprovider.StructuredResult{Content: fmt.Sprintf(`{"heading":{"kind":%q,"text":%q}}`, kind, text)}, nil
 	case assessor.PartitionSchemaName:
 		reuse := strings.Contains(r.Messages[1].Content, "Reused ordinary input")
 		result, err := partitionFixtureCompleteWithCuts(r, func(i assessor.PartitionItem) []string {
@@ -643,6 +646,7 @@ func TestHeadingRestoredSeedReadiness(t *testing.T) {
 		headingStartupToFreeze(t, []string{"Atlas", "Boreal"}, 2, 0)
 	})
 	t.Run("lost_guard", headingGuardLoss)
+	t.Run("terminal_before_discovery", headingTerminalBeforeDiscovery)
 	f := newHeadingFixture(t)
 	_, err := f.service.Remember(f.ctx, headingRequest("Atlas", domain.MemorySpaceTeamShared))
 	require.NoError(t, err)
@@ -692,6 +696,10 @@ func TestHeadingRestoredSeedReadiness(t *testing.T) {
 		require.Equal(t, 1, ready.Generated)
 		require.Equal(t, 1, ready.Skipped)
 		require.Equal(t, 6, ready.Vectors)
+		f.exec(t, "UPDATE remember_headings SET vector_count=1 WHERE team_id=? AND status='skipped'")
+		_, err = evalharness.MeasureFrozenHeadings(t.Context(), conn)
+		require.ErrorContains(t, err, "vector count mismatch")
+		f.exec(t, "UPDATE remember_headings SET vector_count=0 WHERE team_id=? AND status='skipped'")
 		unlock()
 		f.exec(t, "UPDATE remember_headings SET checked_at=now()-interval '2 days' WHERE team_id=? AND status='skipped'")
 		_, err = f.worker.Run(t.Context())
@@ -703,6 +711,37 @@ func TestHeadingRestoredSeedReadiness(t *testing.T) {
 		ready.Scans++
 		ready.Inspected += 4
 		require.Equal(t, ready, again)
+		unlock()
+		native := evalharness.Native{DB: db}
+		stopped := false
+		native.StopRuntime = func(ctx context.Context, cutoff bool) error {
+			require.False(t, cutoff)
+			count, err := f.worker.Run(ctx)
+			require.NoError(t, err)
+			require.Zero(t, count)
+			stopped = true
+			return nil
+		}
+		require.NoError(t, native.FinishFreshHeadingsForTest(t.Context(), t.TempDir()))
+		require.True(t, stopped)
+		lock()
+		require.NoError(t, again.VerifyFrozenForTest(t.Context(), conn))
+		unlock()
+		// The same body from two different originals has no unique heading.
+		req := headingRequest("Pair", domain.MemorySpaceTeamShared)
+		req.Evidence = []remember.RememberEvidenceInput{
+			{Content: "Pearl\nShared passage.", SourceType: "manual"},
+			{Content: "Opal\nShared passage.", SourceType: "manual"},
+		}
+		_, err = f.service.Remember(f.ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, f.count(t, "evidence_fragments")+1, f.count(t, "evidence_occurrences"))
+		lock()
+		mixed, err := evalharness.MeasureFrozenHeadings(t.Context(), conn)
+		require.NoError(t, err)
+		require.Equal(t, 4, mixed.Titles)
+		require.Equal(t, 6, mixed.Vectors)
+		headingLinkDrift(t, f, conn, mixed)
 		f.exec(t, "UPDATE recall_heading_vectors SET input_hash=repeat('0',64) WHERE team_id=? AND partition_index=1")
 		_, err = evalharness.MeasureFrozenHeadings(t.Context(), conn)
 		require.ErrorContains(t, err, "stale or missing")
@@ -950,6 +989,9 @@ func headingBackendLoss(t *testing.T) {
 	f.historical(t)
 	replica := f.worker
 	replica.Repository = knowledgepg.NewStore(f.app, f.rls)
+	db, err := f.admin.DB()
+	require.NoError(t, err)
+	native := evalharness.Native{DB: db}
 	for n := 1; n <= 5; n++ {
 		if n > 1 {
 			f.exec(t, "UPDATE remember_headings SET retry_at=now() WHERE team_id=?")
@@ -965,9 +1007,19 @@ func headingBackendLoss(t *testing.T) {
 				require.Equal(t, "Atlas", item.Decision.Text)
 			}
 			require.NoError(t, w.Record(ctx, knowledge.HeadingUsage{Embeddings: 1, Unknown: 1}))
+			_, reason, err := native.HeadingReadinessForTest(ctx)
+			require.NoError(t, err)
+			require.Empty(t, reason, "active reservation must be allowed to finish")
 			var killed bool
 			require.NoError(t, f.admin.Raw("SELECT pg_terminate_backend(backend,5000) FROM heading_maintenance WHERE run_id=?", item.RunID).Row().Scan(&killed))
 			require.True(t, killed)
+			_, reason, err = native.HeadingReadinessForTest(ctx)
+			require.NoError(t, err)
+			if n == 5 {
+				require.Equal(t, "worker_interrupted", reason)
+			} else {
+				require.Empty(t, reason)
+			}
 			return context.Canceled
 		})
 		require.True(t, entered)
@@ -1479,7 +1531,7 @@ func headingStartupToFreeze(t *testing.T, openings []string, titles, generated i
 	require.Equal(t, 2, count)
 	r := <-result
 	require.NoError(t, r.err)
-	defer storage.DiscardAdvisoryLockConnection(r.lock)
+
 	require.Contains(t, progress.String(), `"msg":"eval_heading_progress"`)
 	require.Contains(t, progress.String(), `"inspected":2`)
 	require.Contains(t, progress.String(), `"ready":true`)
@@ -1499,4 +1551,142 @@ func headingStartupToFreeze(t *testing.T, openings []string, titles, generated i
 	again, err := evalharness.MeasureFrozenHeadings(ctx, r.lock)
 	require.NoError(t, err)
 	require.Equal(t, r.measurement, again)
+	require.NoError(t, storage.DiscardAdvisoryLockConnection(r.lock))
+	// Restore the startup guard and verify twice. Neither verification
+	// may clear discovery, change counters or admit a maintenance pass.
+	require.NoError(t, f.admin.Exec("DROP SCHEMA eval_guard CASCADE").Error)
+	require.NoError(t, f.admin.Exec(evalharness.HeadingGuardSQL).Error)
+	for i := range 3 {
+		session, err := db.Conn(ctx)
+		require.NoError(t, err)
+		_, err = session.ExecContext(ctx, "SET application_name='heading_seed_guard'; SELECT pg_advisory_lock(hashtext('dense-mem.heading.v1'))")
+		require.NoError(t, err)
+		proof := again.Proof()
+		if i == 2 {
+			proof.Digest = strings.Repeat("0", 64)
+		}
+		locked, m, err := n.VerifyHeadingsForTest(ctx, proof)
+		require.NoError(t, storage.DiscardAdvisoryLockConnection(session))
+		if i == 2 {
+			require.ErrorContains(t, err, "differ from pinned seed proof")
+			require.Nil(t, locked)
+			break
+		}
+		require.NoError(t, err)
+		require.Equal(t, again, m)
+		count, err := f.worker.Run(ctx)
+		require.NoError(t, err)
+		require.Zero(t, count)
+		require.Equal(t, 2, f.provider.calls)
+		require.NoError(t, storage.DiscardAdvisoryLockConnection(locked))
+	}
+}
+
+func headingTerminalBeforeDiscovery(t *testing.T) {
+	f := newHeadingFixture(t)
+	_, err := f.service.Remember(f.ctx, headingRequest("Atlas", domain.MemorySpaceTeamShared))
+	require.NoError(t, err)
+	db, err := f.admin.DB()
+	require.NoError(t, err)
+	n := evalharness.Native{DB: db}
+	check := func(want string) {
+		t.Helper()
+		pending, reason, err := n.HeadingReadinessForTest(t.Context())
+		require.NoError(t, err)
+		require.Positive(t, pending)
+		require.Equal(t, want, reason)
+	}
+	f.exec(t, "DELETE FROM recall_heading_vectors WHERE team_id=?")
+	f.exec(t, "UPDATE remember_headings SET kind='undecided',heading='',model='',status='failed',attempts=4,retry_at=now()-interval '1 minute',reason='assessment_failed' WHERE team_id=?")
+	check("")
+	f.provider.beforeDecision = func(int) { check("") }
+	count, err := f.worker.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.Equal(t, 1, f.provider.calls)
+	require.EqualValues(t, 2, f.count(t, "recall_heading_vectors"))
+	require.NoError(t, f.admin.Exec("UPDATE heading_maintenance SET discovered=false,started_at=now(),backend=pg_backend_pid()").Error)
+	f.exec(t, "DELETE FROM recall_heading_vectors WHERE team_id=?")
+	f.exec(t, "UPDATE remember_headings SET kind='undecided',heading='',model='',status='failed',vector_count=0,attempts=4,retry_at=now()-interval '1 minute',reason='assessment_failed' WHERE team_id=?")
+	f.provider.invalidHeading = true
+	count, err = f.worker.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.Equal(t, 4, f.provider.calls, "all three invalid replies consumed within the final reservation")
+	require.Zero(t, f.count(t, "recall_heading_vectors"))
+	require.NoError(t, f.admin.Exec("UPDATE heading_maintenance SET discovered=false").Error)
+	check("assessment_failed")
+	_, err = f.service.Remember(f.ctx, headingRequest("Later failure", domain.MemorySpaceTeamShared))
+	require.NoError(t, err)
+	f.exec(t, "UPDATE remember_headings SET status='excluded',reason='source_unavailable',checked_at=clock_timestamp() WHERE team_id=? AND heading='Later failure'")
+	require.EqualValues(t, 2, f.count(t, "remember_headings"))
+	var progress bytes.Buffer
+	n.Client = &evalharness.HTTPClient{Capture: &evalharness.Capture{RunID: "terminal", Logger: slog.New(slog.NewJSONHandler(&progress, nil))}}
+	n.StopRuntime = func(context.Context, bool) error { return errors.New("unexpected successful freeze") }
+	poll, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	require.ErrorContains(t, n.FinishFreshHeadingsForTest(poll, t.TempDir()), "heading maintenance stopped: assessment_failed")
+	require.Contains(t, progress.String(), `"failure_reason":"assessment_failed"`)
+	require.Contains(t, progress.String(), `"ready":false`)
+	f.exec(t, "UPDATE remember_headings SET status='ready',reason='' WHERE team_id=? AND heading='Later failure'")
+	f.exec(t, "UPDATE remember_headings SET attempts=1,reason='credit_balance_exhausted' WHERE team_id=? AND status='failed'")
+	check("credit_balance_exhausted")
+	f.exec(t, "UPDATE remember_headings SET retry_at=now()+interval '1 minute' WHERE team_id=?")
+	check("")
+	lease, err := db.Conn(t.Context())
+	require.NoError(t, err)
+	defer lease.Close()
+	_, err = lease.ExecContext(t.Context(), `SELECT pg_advisory_lock(hashtext('dense-mem.heading.v1'));
+ UPDATE heading_maintenance SET backend=pg_backend_pid(),started_at=clock_timestamp(),discovered=false`)
+	require.NoError(t, err)
+	f.exec(t, "UPDATE remember_headings SET attempts=5,reason='worker_interrupted',retry_at=NULL,checked_at=now()-interval '1 hour' WHERE team_id=? AND status='failed'")
+	check("worker_interrupted")
+	f.exec(t, "UPDATE remember_headings SET checked_at=clock_timestamp() WHERE team_id=? AND status='failed'")
+	check("")
+	// A stale backend ID without the owning advisory lock is terminal too.
+	_, err = lease.ExecContext(t.Context(), "SELECT pg_advisory_unlock(hashtext('dense-mem.heading.v1'))")
+	require.NoError(t, err)
+	check("worker_interrupted")
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _, err = n.HeadingReadinessForTest(canceled)
+	require.ErrorIs(t, err, context.Canceled)
+	f.exec(t, "UPDATE remember_headings SET policy_version='old' WHERE team_id=?")
+	check("")
+	f.exec(t, "UPDATE remember_headings SET policy_version='remember.heading.v1',status='excluded',reason='source_unavailable' WHERE team_id=?")
+	check("source_unavailable")
+}
+
+func headingLinkDrift(t *testing.T, f *headingFixture, lock *sql.Conn, before *evalharness.HeadingMeasurement) {
+	t.Helper()
+	ctx := t.Context()
+	admin, err := f.admin.DB()
+	require.NoError(t, err)
+	writer, err := admin.Conn(ctx)
+	require.NoError(t, err)
+	defer writer.Close()
+	exec := func(q string) {
+		t.Helper()
+		_, err := writer.ExecContext(ctx, q)
+		require.NoError(t, err)
+	}
+	exec("CREATE TEMP TABLE saved_links AS SELECT * FROM recall_heading_vectors")
+	defer exec("DROP TABLE saved_links")
+	for _, tc := range []struct{ change, reason string }{
+		{"UPDATE recall_heading_vectors SET search_index_generation_id=gen_random_uuid()", "stale or missing"},
+		{"DELETE FROM recall_heading_vectors WHERE occurrence_id=(SELECT occurrence_id FROM saved_links LIMIT 1)", "stale or missing"},
+		{`INSERT INTO recall_heading_vectors
+ SELECT h.team_id,h.source_item_id,h.owner_profile_id,h.space_id,h.space_generation,h.decision_id,
+ p.partition_index,p.occurrence_id,o.canonical_fragment_id,v.document_version,v.document_hash,v.input_hash,
+ v.embedding_contract_id,v.embedding_dimensions,v.search_index_generation_id,v.embedding
+ FROM remember_headings h JOIN remember_item_partitions p USING(team_id,source_item_id)
+ JOIN evidence_occurrences o USING(team_id,occurrence_id) CROSS JOIN saved_links v
+ WHERE h.status='skipped' AND p.partition_index=1 LIMIT 1`, "heading"},
+		{"UPDATE recall_heading_vectors SET embedding=embedding+embedding", "frozen heading membership changed"},
+	} {
+		exec(tc.change)
+		require.ErrorContains(t, before.VerifyFrozenForTest(ctx, lock), tc.reason)
+		exec("DELETE FROM recall_heading_vectors; INSERT INTO recall_heading_vectors SELECT * FROM saved_links")
+		require.NoError(t, before.VerifyFrozenForTest(ctx, lock))
+	}
 }

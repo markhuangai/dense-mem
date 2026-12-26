@@ -19,14 +19,18 @@ export function headingPolicy(labels, manifest, revision, sourcePR) {
 
 // The dated PG18 seeds admit only the bootstrap role. Restrict the new
 // login to this job's database and leave extension and cluster objects alone.
-export async function reserveHeadingStartup(docker, container, password, signal) {
+export async function reserveHeadingStartup(docker, container, password, signal, resume = false) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(password)) throw new Error("Invalid disposable role credential");
   const exec = ["exec", "--user", "postgres", container];
   const psql = ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "densemem", "-d", "densemem"];
-  docker([...exec, "sh", "-ec", 'printf "%s\\n" "host densemem eval_runtime all scram-sha-256" >> "$PGDATA/pg_hba.conf"']);
+  if (resume) {
+    // The verified checkpoint volume belongs exclusively to this stopped build.
+    // Reinstall both gates before any server can connect. Never reset decisions.
+    verifyHeadingRole(docker, container);
+  } else docker([...exec, "sh", "-ec", 'printf "%s\\n" "host densemem eval_runtime all scram-sha-256" >> "$PGDATA/pg_hba.conf"']);
   docker(["exec", "-i", "--user", "postgres", container, ...psql], { input: String.raw`
 BEGIN;
-CREATE ROLE eval_runtime LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '${password}';
+${resume ? "DROP EVENT TRIGGER IF EXISTS eval_heading_install; DROP SCHEMA IF EXISTS eval_guard CASCADE; ALTER" : "CREATE"} ROLE eval_runtime LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '${password}';
 GRANT CONNECT, CREATE, TEMPORARY ON DATABASE densemem TO eval_runtime;
 GRANT USAGE, CREATE ON SCHEMA public TO eval_runtime;
 SELECT format('ALTER %s %s OWNER TO eval_runtime', CASE relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, c.oid::regclass)
@@ -68,7 +72,7 @@ export function verifyHeadingRole(docker, container) {
 // through shutdown, then remove the disposable objects before refresh export.
 export function guardSeedVerification(docker, container, stopped = false) {
   const sql = stopped
-    ? "DROP EVENT TRIGGER eval_heading_install; DROP SCHEMA eval_guard CASCADE;"
+    ? "DROP EVENT TRIGGER IF EXISTS eval_heading_install; DROP SCHEMA eval_guard CASCADE;"
     : readFileSync(new URL("../../../internal/evalharness/heading_guard.sql", import.meta.url), "utf8")
         .replace("GRANT USAGE ON SCHEMA eval_guard TO eval_runtime;", "");
   docker(["exec", "-i", "--user", "postgres", container, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1",

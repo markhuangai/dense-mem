@@ -105,7 +105,23 @@ function formatPreviewReceipt(receipt, targetUrl) {
   return `Published test image \`${receipt.image}\` for \`${receipt.source_sha}\`.\n\n${targetUrl}/attempts/${receipt.run_attempt}\n\n<!-- dense-mem-preview-v1\n${JSON.stringify(receipt)}\n-->`;
 }
 
-function selectPreviewReceipt({ comments, pull, status, repository }) {
+function selectPreviewReceipt({ status, ...source }) {
+  const matches = matchingPreviewReceipts(source, receipt =>
+    String(receipt.run_id) === status.runId && String(receipt.run_attempt) === status.runAttempt
+      ? status.targetUrl : null);
+  if (matches.length !== 1) throw new Error("the current-attempt preview receipt is missing or ambiguous; request a fresh preview");
+  return matches[0];
+}
+
+// Multiple publications can share a head and base. The local builder
+// matches these authenticated receipts against the live preview image.
+function localSeedPreviewReceipts({ comments, pull, repository }) {
+  return matchingPreviewReceipts({ comments, pull, repository }, receipt =>
+    receipt.trusted_revision === pull.base.sha
+      ? `https://github.com/${repository}/actions/runs/${receipt.run_id}` : null);
+}
+
+function matchingPreviewReceipts({ comments, pull, repository }, targetFor) {
   const matches = [];
   for (const comment of comments) {
     if (comment.user?.login !== "github-actions[bot]") continue;
@@ -116,18 +132,18 @@ function selectPreviewReceipt({ comments, pull, status, repository }) {
     if (receipt === null || typeof receipt !== "object" || Array.isArray(receipt)) continue;
     const imageDecision = validatePinnedProductionImageReference(receipt.image, repository);
     if (receipt.version !== 1 || receipt.pr_number !== pull.number || receipt.source_sha !== pull.head.sha ||
-        String(receipt.run_id) !== status.runId || String(receipt.run_attempt) !== status.runAttempt ||
+        !/^[1-9][0-9]*$/.test(String(receipt.run_id)) || !/^[1-9][0-9]*$/.test(String(receipt.run_attempt)) ||
         !/^[0-9a-f]{40}$/.test(receipt.trusted_revision || "") || !imageDecision.valid) continue;
     const suffix = receipt.image.slice(imageDecision.repository.length);
     if (suffix.startsWith(":")) {
       const tag = suffix.slice(1, suffix.indexOf("@"));
       if (tag !== `test-${pull.number}`) continue;
     }
-    if (String(comment.body).trim() !== formatPreviewReceipt(receipt, status.targetUrl)) continue;
+    const target = targetFor(receipt);
+    if (!target || String(comment.body).trim() !== formatPreviewReceipt(receipt, target)) continue;
     matches.push(receipt);
   }
-  if (matches.length !== 1) throw new Error("the current-attempt preview receipt is missing or ambiguous; request a fresh preview");
-  return matches[0];
+  return matches;
 }
 
 function normalizeLabelName(label) {
@@ -625,6 +641,7 @@ module.exports = {
 	admitValidation,
 	formatPreviewReceipt,
 	selectPreviewReceipt,
+	localSeedPreviewReceipts,
   POLICY_STATUS_CONTEXT,
   PREVIEW_LABEL,
   isPreviewTag,
