@@ -84,6 +84,90 @@ async function addEdit(page: Page, reason: string) {
   await page.getByLabel("Audit reason").fill(reason);
 }
 
+for (const interrupt of [false, true]) {
+  test(interrupt ? "retry interrupted History after Save without resubmitting" : "open History on demand and find one saved revision after reopening", async ({ page, request }) => {
+    const team = await createTeam(request);
+    const manager = await createCredential(request, team, "manager");
+    await signIn(page, manager);
+
+    // Count requests, including interrupted ones. Only log route templates and
+    // correlation metadata. A successful service response can still be lost.
+    const calls: string[] = [];
+    const routeName = (url: string) => new URL(url).pathname.replace(/(\/publications)\/[^/]+$/, "$1/:id");
+    page.on("request", (req) => {
+      if (req.url().startsWith(topicsURL + "/")) calls.push(req.method() + " " + routeName(req.url()));
+    });
+    function count(method: string, route: string) {
+      return calls.filter((call) => call === method + " /ui/api/topics/" + route).length;
+    }
+    function record(method: string, url: string, status: number, correlation: string | undefined, interrupted = false) {
+      const route = routeName(url);
+      console.log("topic_history_request", JSON.stringify({ method, route, status, correlation, interrupted,
+        count: calls.filter((call) => call === method + " " + route).length }));
+    }
+    page.on("response", (response) => {
+      if (response.url().startsWith(topicsURL + "/")) {
+        record(response.request().method(), response.url(), response.status(), response.headers()["x-correlation-id"]);
+      }
+    });
+    await navigate(page, "Topics");
+    await expect(page.getByText("No catalog records yet.")).toBeVisible();
+    expect(calls.slice().sort()).toEqual(["GET /ui/api/topics/records", "GET /ui/api/topics/status"]);
+    await tab(page, "History").click();
+    await expect.poll(() => count("GET", "drafts")).toBe(1);
+    await expect.poll(() => count("GET", "publications")).toBe(1);
+    await expect(page.getByText("Loading topic history")).toHaveCount(0);
+    await tab(page, "Catalog").click();
+    const label = "Cedar " + randomUUID();
+    const reason = "Check saved revision " + randomUUID();
+    await page.getByRole("button", { name: "New topic", exact: true }).click();
+    await page.getByLabel("Definition key").fill("cedar");
+    await page.getByLabel("Definition label").fill(label);
+    await page.getByLabel("Definition description").fill("Topic history acceptance");
+    await addEdit(page, reason);
+    await page.getByRole("button", { name: "Keep editing" }).click();
+    await tab(page, "History").click();
+    await page.getByRole("button", { name: "Review changes" }).click();
+    expect(count("GET", "drafts")).toBe(1);
+    expect(count("GET", "publications")).toBe(1);
+    if (interrupt) {
+      await page.route((url) => url.pathname === "/ui/api/topics/publications", async (route) => {
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        const correlation = response.headers()["x-correlation-id"];
+        expect(correlation).toBeTruthy();
+        record("GET", response.url(), response.status(), correlation, true);
+        await route.abort("connectionreset");
+      }, { times: 1 });
+    }
+    const saved = await clickSave(page);
+    expect(saved.status()).toBe(200);
+    const publication: TopicPublication = (await saved.json()).data;
+    await expect(page.getByText("Topic changes saved.")).toBeVisible();
+    if (interrupt) {
+      await expect(page.getByRole("alert").filter({ hasText: "Could not load topic history" })).toBeVisible();
+      await tab(page, "Catalog").click();
+      await expect(page.getByRole("button", { name: "Edit " + label })).toBeEnabled();
+      await tab(page, "History").click();
+      await page.getByRole("button", { name: "Retry history" }).click();
+    }
+    const revision = page.getByRole("button", { name: "Revision " + publication.revision + " · manager · " + reason, exact: true });
+    await expect(revision).toBeVisible();
+    expect(count("GET", "publications")).toBe(interrupt ? 3 : 2);
+    expect(count("GET", "drafts")).toBe(interrupt ? 3 : 2);
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Edit " + label })).toBeVisible();
+    await tab(page, "History").click();
+    await revision.click();
+    await expect(page.getByLabel("Publication detail", { exact: true })).toContainText(label);
+    expect(count("POST", "edits")).toBe(1);
+    const history = await request.get(topicsURL + "/publications", { headers: authorization(manager) });
+    expect(history.status()).toBe(200);
+    const rows: TopicPublication[] = (await history.json()).data.publications;
+    expect(rows.filter((row) => row.reason === reason).map((row) => row.id)).toEqual([publication.id]);
+  });
+}
+
 test("manager saves, replays and clears a Topic parent", async ({ page, request }, testInfo) => {
   test.setTimeout(90_000);
   await page.setViewportSize(testInfo.project.name === "mobile" ? { width: 390, height: 844 } : { width: 1440, height: 1000 });

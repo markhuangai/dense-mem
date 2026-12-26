@@ -242,6 +242,12 @@ func TestOntologyManagementDraftIsolationReplayAndRLS(t *testing.T) {
 	draft := topiccontract.ManagementDraft{ID: uuid.NewString(), Version: 1, State: "open", Reason: input.Reason, Edits: input.Edits, UpdatedAt: time.Now().UTC().Truncate(time.Microsecond)}
 	seedHistoricalDraftRevision(t, f, f.owners[0], input.OperationKey, legacyManagementCreateHash, storedManagementDraft{Draft: draft, Prepared: testPublication(input.OperationKey, 0)})
 	require.NoError(t, migrator.RunUp(t.Context()))
+	page, err := service.Drafts(ctx, "", 50)
+	require.NoError(t, err)
+	require.Equal(t, []topiccontract.ManagementDraft{draft}, page.Drafts)
+	other, err := service.Drafts(f.actor(1, "manager"), "", 50)
+	require.NoError(t, err)
+	require.Empty(t, other.Drafts)
 	stored, err := managementService(f).Draft(ctx, draft.ID)
 	require.NoError(t, err)
 	require.Equal(t, draft, stored)

@@ -233,6 +233,101 @@ describe("TopicsPanel", () => {
     expect(fetcher.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
   });
 
+  it("loads history once on demand and discards hidden pages on refresh", async () => {
+    const fetcher = install([draft]);
+    const paths = () => fetcher.mock.calls.map(([url]) => new URL(url, "http://localhost").pathname.split("/").pop());
+    render(<TopicsPanel api={new UserApi("key")} session={session} />);
+    await screen.findByRole("region", { name: "Team topic coverage" });
+    expect(paths()).toEqual(["records", "status"]);
+    await selectTab("History");
+    await screen.findByText(/Storage correction/);
+    await selectTab("Catalog");
+    await selectTab("History");
+    expect(paths()).toEqual(["records", "status", "drafts", "publications"]);
+    await selectTab("Catalog");
+    await userEvent.click(screen.getByRole("button", { name: "Refresh topics" }));
+    expect(screen.queryByText(/Storage correction/)).toBeNull();
+    expect(paths().slice(4)).toEqual(["records", "status"]);
+    await selectTab("History");
+    await screen.findByText(/Storage correction/);
+    expect(paths().slice(6)).toEqual(["drafts", "publications"]);
+  });
+
+  it("refreshes visible history after Save and retries a failed read without another edit", async () => {
+    const fetcher = install();
+    const api = new UserApi("key");
+    const publication = { id: "saved", revision: 2, reason: "Saved revision", records: [], existing: false };
+    vi.spyOn(api, "topicPublications").mockResolvedValueOnce({ publications: [] })
+      .mockRejectedValueOnce(new Error("History interrupted")).mockResolvedValue({ publications: [publication] });
+    render(<TopicsPanel api={api} session={session} />);
+    await userEvent.click(await screen.findByRole("button", { name: "New topic" }));
+    fillNewTopic();
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    await selectTab("History");
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("History interrupted");
+    expect(screen.getByText("Topic changes saved.")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Retry history" }));
+    expect(await screen.findByRole("button", { name: /Saved revision/ })).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(fetcher.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
+  });
+
+  it.each(["owner", "team", "grants", "api"])("drops cached pages, detail and late results after a change of %s", async (change) => {
+    install();
+    const api = new UserApi("key");
+    const old = { id: "old", revision: 1, reason: "Old revision", existing: false, records: [] };
+    type Page = Awaited<ReturnType<UserApi["topicDrafts"]>>;
+    let resolve!: (page: Page) => void;
+    let reject!: (error: Error) => void;
+    const delayed = new Promise<Page>((ok, fail) => { resolve = ok; reject = fail; });
+    const drafts = vi.spyOn(api, "topicDrafts").mockResolvedValueOnce({ drafts: [draft], next_cursor: "old-cursor" })
+      .mockReturnValueOnce(delayed).mockResolvedValue({ drafts: [] });
+    vi.spyOn(api, "topicPublications").mockResolvedValueOnce({ publications: [old], next_revision: 1 })
+      .mockResolvedValue({ publications: [] });
+    vi.spyOn(api, "topicPublication").mockResolvedValue(old);
+    const view = render(<TopicsPanel api={api} session={session} />);
+    await selectTab("History");
+    await userEvent.click(await screen.findByRole("button", { name: /Old revision/ }));
+    await screen.findByText("Publication revision 1");
+    await userEvent.click(screen.getByRole("button", { name: "Load more previous drafts" }));
+    const next = change === "team" ? { ...session, team: { ...session.team, id: "team-b" } }
+      : change === "grants" ? { ...session, membership: { ...session.membership, grants: ["read"] } }
+      : change === "owner" ? { ...session } : session;
+    view.rerender(<TopicsPanel api={change === "api" ? new UserApi("other") : api} session={next} />);
+    expect(drafts.mock.calls[1][1]?.aborted).toBe(true);
+    await act(async () => {
+      if (change === "api" || change === "grants") reject(new Error("Old failure"));
+      else resolve({ drafts: [{ ...draft, id: "late", reason: "Late draft" }], next_cursor: "late" });
+    });
+    expect(screen.queryByText(/Old revision|Storage correction|Late draft|Publication revision 1/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Load more/ })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("invalidates detail and pagination on visible refresh even if drafts fail", async () => {
+    install();
+    const api = new UserApi("key");
+    const old = { id: "old", revision: 1, reason: "Old revision", existing: false, records: [] };
+    vi.spyOn(api, "topicDrafts").mockResolvedValueOnce({ drafts: [draft], next_cursor: "old" })
+      .mockRejectedValueOnce(new Error("Drafts unavailable")).mockResolvedValue({ drafts: [] });
+    vi.spyOn(api, "topicPublications").mockResolvedValueOnce({ publications: [old], next_revision: 1 })
+      .mockResolvedValue({ publications: [] });
+    vi.spyOn(api, "topicPublication").mockResolvedValue(old);
+    render(<TopicsPanel api={api} session={session} />);
+    await selectTab("History");
+    await userEvent.click(await screen.findByRole("button", { name: /Old revision/ }));
+    await screen.findByText("Publication revision 1");
+    await userEvent.click(screen.getByRole("button", { name: "Refresh topics" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Drafts unavailable");
+    expect(screen.queryByText(/Publication revision 1|Storage correction/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Load more/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Retry history" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
   it("shows previous drafts as read-only history to a read-only manager", async () => {
     install([draft]);
     render(<TopicsPanel api={new UserApi("key")} session={{ ...session, membership: { ...session.membership, grants: ["read"] } }} />);

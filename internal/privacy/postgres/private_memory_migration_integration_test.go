@@ -30,6 +30,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/session/extraction"
 	sessionservice "github.com/markhuangai/dense-mem/internal/session/service"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 )
 
 type privateMigrationFixture struct {
@@ -44,7 +45,7 @@ type privateMigrationFixture struct {
 
 func legacyPrivateMigrationFixture(t *testing.T) *privateMigrationFixture {
 	t.Helper()
-	dsn, cleanup := setupLedgerRepositoryDSN(t)
+	dsn, cleanup := testfixture.LedgerDSN(t, storage.GetTestDSN())
 	t.Cleanup(cleanup)
 	db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
@@ -149,7 +150,7 @@ func (f *privateMigrationFixture) applicationDB(t *testing.T) *gorm.DB {
  GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO %s;
  GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO %s;
  GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(UUID,UUID),dense_mem_lock_memory_space(UUID,UUID) TO %s`, ledgerTestRole, ledgerTestPassword, ledgerTestRole, ledgerTestRole, ledgerTestRole, ledgerTestRole)).Error)
-	app, err := gorm.Open(gormpostgres.Open(ledgerAppDSN(t, f.dsn)), &gorm.Config{})
+	app, err := gorm.Open(gormpostgres.Open(testfixture.LedgerAppDSN(t, f.dsn, ledgerTestRole, ledgerTestPassword)), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := app.DB()
 	require.NoError(t, err)

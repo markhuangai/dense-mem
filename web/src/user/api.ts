@@ -307,14 +307,14 @@ export class UserApi {
     return (await this.request<Envelope<TopicSourcePage>>(`/ui/api/topics/sources?${new URLSearchParams({ kind, cursor, q: query, limit: "50" })}`)).data;
   }
   async topicStatus(): Promise<TopicCoverage> { return (await this.request<Envelope<TopicCoverage>>("/ui/api/topics/status")).data; }
-  async topicDrafts(cursor = ""): Promise<TopicDraftPage> { return (await this.request<Envelope<TopicDraftPage>>(`/ui/api/topics/drafts?${new URLSearchParams({ cursor, limit: "50" })}`)).data; }
+  async topicDrafts(cursor = "", signal?: AbortSignal): Promise<TopicDraftPage> { return (await this.request<Envelope<TopicDraftPage>>(`/ui/api/topics/drafts?${new URLSearchParams({ cursor, limit: "50" })}`, { signal })).data; }
   async saveTopicEdits(input: SaveTopicEdits): Promise<TopicPublication> {
     return (await this.request<Envelope<TopicPublication>>("/ui/api/topics/edits", { method: "POST", body: input })).data;
   }
-  async topicPublications(after = 0): Promise<TopicPublicationPage> {
-    return (await this.request<Envelope<TopicPublicationPage>>(`/ui/api/topics/publications?after=${after}&limit=50`)).data;
+  async topicPublications(after = 0, signal?: AbortSignal): Promise<TopicPublicationPage> {
+    return (await this.request<Envelope<TopicPublicationPage>>(`/ui/api/topics/publications?after=${after}&limit=50`, { signal })).data;
   }
-  async topicPublication(id: string): Promise<TopicPublication> { return (await this.request<Envelope<TopicPublication>>(`/ui/api/topics/publications/${encodeURIComponent(id)}`)).data; }
+  async topicPublication(id: string, signal?: AbortSignal): Promise<TopicPublication> { return (await this.request<Envelope<TopicPublication>>(`/ui/api/topics/publications/${encodeURIComponent(id)}`, { signal })).data; }
   async session(): Promise<UserSession> {
     const payload = await this.request<Envelope<UserSession>>("/ui/api/session");
     return payload.data;
@@ -446,7 +446,7 @@ export class UserApi {
         csrf: this.token ? undefined : this.authMode === "api_key_session" ? portalSessionCSRF() : ssoSessionCSRF(),
       });
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401 && !this.token && (this.authMode === "sso" || this.authMode === "api_key_session")) {
+      if (!options.signal?.aborted && error instanceof ApiError && error.status === 401 && !this.token && (this.authMode === "sso" || this.authMode === "api_key_session")) {
         this.onUnauthorized?.();
       }
       throw error;
