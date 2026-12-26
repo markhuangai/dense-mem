@@ -744,23 +744,6 @@ func (r *credentialRepository) GetSSOOwnedCredentialByID(ctx context.Context, te
 	return credential, nil
 }
 
-// GetSSOOwnedCredential returns the active normal API credential owned by an
-// SSO identity for one team. It is retained for compatibility but refuses to
-// choose an arbitrary credential when ownership is no longer singleton.
-func (r *credentialRepository) GetSSOOwnedCredential(ctx context.Context, teamID, identityID uuid.UUID) (*domain.Credential, error) {
-	credentials, err := r.ListSSOOwnedCredentials(ctx, teamID, identityID)
-	if err != nil {
-		return nil, err
-	}
-	if len(credentials) > 1 {
-		return nil, fmt.Errorf("multiple sso-owned api credentials exist for team %s and identity %s", teamID, identityID)
-	}
-	if len(credentials) == 0 {
-		return nil, nil
-	}
-	return credentials[0], nil
-}
-
 func applyCredentialMemoryFields(credential *domain.Credential, memorySpaceRaw string, memorySpaceGeneration int64, teamSharedSpaceRaw string, teamSharedSpaceGeneration int64) error {
 	memorySpaceID, err := parseMemorySpaceUUID(memorySpaceRaw)
 	if err != nil {

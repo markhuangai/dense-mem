@@ -70,7 +70,6 @@ type CredentialStore interface {
 	GetRevocationTarget(context.Context, uuid.UUID, uuid.UUID) (*domain.Credential, error)
 	ListSSOOwnedCredentials(context.Context, uuid.UUID, uuid.UUID) ([]*domain.Credential, error)
 	GetSSOOwnedCredentialByID(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (*domain.Credential, error)
-	GetSSOOwnedCredential(context.Context, uuid.UUID, uuid.UUID) (*domain.Credential, error)
 	GetActiveByPrefix(context.Context, string) (*domain.Credential, error)
 	RevokeForTeam(context.Context, uuid.UUID, uuid.UUID) (int64, error)
 	DeleteForTeam(context.Context, uuid.UUID, uuid.UUID) (int64, error)

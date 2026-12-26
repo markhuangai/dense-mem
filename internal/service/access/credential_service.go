@@ -161,7 +161,6 @@ type CredentialService interface {
 	ListSSOOwnedCredentials(ctx context.Context, teamID, identityID uuid.UUID) ([]*domain.Credential, error)
 	// GetSSOOwnedCredentialByID returns one active credential only when its team, owner, and ID match.
 	GetSSOOwnedCredentialByID(ctx context.Context, teamID, identityID, credentialID uuid.UUID) (*domain.Credential, error)
-	GetSSOOwnedCredential(ctx context.Context, teamID, identityID uuid.UUID) (*domain.Credential, error)
 	// RevokeForTeam revokes the credential only when it belongs to teamID; NOT_FOUND otherwise.
 	RevokeForTeam(ctx context.Context, teamID, id uuid.UUID, actorCredentialID *string, actorRole, clientIP, correlationID string) error
 	// DeleteForTeam hard-deletes the credential only when it belongs to teamID; NOT_FOUND otherwise.
@@ -657,14 +656,6 @@ func (s *CredentialServiceImpl) RotateSSOOwnedCredential(ctx context.Context, te
 		return nil, "", err
 	}
 	return s.RotateForTeam(ctx, teamID, credentialID, req, actorCredentialID, actorRole, clientIP, correlationID)
-}
-
-func (s *CredentialServiceImpl) GetSSOOwnedCredential(ctx context.Context, teamID, identityID uuid.UUID) (*domain.Credential, error) {
-	credential, err := s.repo.GetSSOOwnedCredential(ctx, teamID, identityID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get sso-owned api credential for team: %w", err)
-	}
-	return credential, nil
 }
 
 // RevokeSSOOwnedCredential verifies the SSO owner and credential ID in the

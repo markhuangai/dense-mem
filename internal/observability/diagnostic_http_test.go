@@ -3,6 +3,8 @@ package observability
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -51,8 +53,13 @@ func TestDiagnosticHTTPClientPreservesCompleteExchanges(t *testing.T) {
 	require.NotContains(t, output.String(), secret)
 	require.NotContains(t, output.String(), "Authorization")
 	bodies := map[string]string{}
+	digests := map[string]string{}
 	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
 		var record struct {
+			RunID             string              `json:"run_id"`
+			StartedAt         time.Time           `json:"started_at"`
+			ElapsedMS         *int64              `json:"elapsed_ms"`
+			StatusCode        int                 `json:"status_code"`
 			Direction         string              `json:"direction"`
 			TeamID            string              `json:"team_id"`
 			ProviderRequestID string              `json:"provider_request_id"`
@@ -60,6 +67,11 @@ func TestDiagnosticHTTPClientPreservesCompleteExchanges(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(line, &record))
 		require.Equal(t, "team", record.TeamID)
+		require.Equal(t, "run", record.RunID)
+		require.False(t, record.StartedAt.IsZero())
+		require.NotNil(t, record.ElapsedMS)
+		require.Equal(t, http.StatusConflict, record.StatusCode)
+		digests[record.Direction] = record.Chunk.SHA256
 		require.Equal(t, "captured", record.Chunk.State)
 		if record.Direction == "response" {
 			require.Equal(t, "provider-conflict-1", record.ProviderRequestID)
@@ -68,8 +80,62 @@ func TestDiagnosticHTTPClientPreservesCompleteExchanges(t *testing.T) {
 		}
 		bodies[record.Direction] += record.Chunk.Body
 	}
+	for direction, body := range bodies {
+		digest := sha256.Sum256([]byte(body))
+		require.Equal(t, hex.EncodeToString(digest[:]), digests[direction])
+	}
 	require.Equal(t, strings.ReplaceAll(requestBody, secret, CredentialProtectionRedacted), bodies["request"])
 	require.Equal(t, strings.ReplaceAll(responseBody, secret, CredentialProtectionRedacted), bodies["response"])
+}
+
+func TestDiagnosticHTTPClientDeadlineBeforeResponse(t *testing.T) {
+	var received atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		received.Store(true)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer server.Close()
+
+	var output bytes.Buffer
+	protector := NewCredentialProtector()
+	logger := NewConsoleWithProtector(slog.LevelDebug, protector, &output)
+	client := DiagnosticHTTPClient(server.Client(), logger.ContextSlog(), protector)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	ctx = WithExchangeScope(ctx, ExchangeScope{RunID: "deadline", ExchangeID: "blocked"})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader("admitted text"))
+	require.NoError(t, err)
+	_, err = client.Do(req)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.True(t, received.Load())
+
+	var events []string
+	for _, line := range bytes.Split(bytes.TrimSpace(output.Bytes()), []byte("\n")) {
+		var record struct {
+			RunID      string              `json:"run_id"`
+			ExchangeID string              `json:"exchange_id"`
+			Direction  string              `json:"direction"`
+			State      string              `json:"transport_capture_state"`
+			Chunk      DiagnosticBodyChunk `json:"payload_chunk"`
+		}
+		require.NoError(t, json.Unmarshal(line, &record))
+		require.Equal(t, "deadline", record.RunID)
+		require.Equal(t, "blocked", record.ExchangeID)
+		events = append(events, record.Direction)
+		switch record.Direction {
+		case "request":
+			require.Equal(t, "admitted text", record.Chunk.Body)
+		case "response":
+			require.Equal(t, "no_response", record.State)
+		case "transport_error":
+			require.Contains(t, record.Chunk.Body, context.DeadlineExceeded.Error())
+		}
+	}
+	require.Equal(t, []string{"request", "response", "transport_error"}, events)
 }
 
 func TestDiagnosticHTTPClientPreservesTransportFailuresAndDebugFiltering(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -778,8 +779,15 @@ func TestSeedImportCooldownPausesEveryWorkerAndHonorsDeadline(t *testing.T) {
 }
 
 func TestMCPContractDiscoveryRejectsIncompleteAndMixedCatalogs(t *testing.T) {
-	schema := func(version string) map[string]any {
-		return map[string]any{"properties": map[string]any{"contract_version": map[string]any{"enum": []any{version}}}}
+	const retired = "dense-mem.v2.6.2"
+	schema := func(versions ...any) map[string]any {
+		return map[string]any{"properties": map[string]any{"contract_version": map[string]any{"enum": versions}}}
+	}
+	withSchema := func(output map[string]any) func([]mcpToolDefinition, int) []mcpToolDefinition {
+		return func(tools []mcpToolDefinition, index int) []mcpToolDefinition {
+			tools[index].OutputSchema = output
+			return tools
+		}
 	}
 	for _, item := range []struct {
 		name    string
@@ -787,6 +795,17 @@ func TestMCPContractDiscoveryRejectsIncompleteAndMixedCatalogs(t *testing.T) {
 		allowed bool
 	}{
 		{"production", nil, true},
+		{"missing version", withSchema(map[string]any{}), false},
+		{"retired version", withSchema(schema(retired)), false},
+		{"nullable enum", withSchema(schema(nil, domain.ContractVersion)), true},
+		{"mixed enum", withSchema(schema(domain.ContractVersion, retired)), false},
+		{"reversed enum", withSchema(schema(retired, domain.ContractVersion)), false},
+		{"retired first variant", withSchema(map[string]any{"oneOf": []any{schema(retired), schema(domain.ContractVersion)}}), false},
+		{"without optional tools", func(tools []mcpToolDefinition, _ int) []mcpToolDefinition {
+			return slices.DeleteFunc(tools, func(tool mcpToolDefinition) bool {
+				return tool.Name == registry.ToolIngestSession || tool.Name == registry.ToolSubmitRecallSessionFeedback
+			})
+		}, true},
 		{"duplicate", func(tools []mcpToolDefinition, index int) []mcpToolDefinition { return append(tools, tools[index]) }, false},
 		{"missing name", func(tools []mcpToolDefinition, index int) []mcpToolDefinition { tools[index].Name = ""; return tools }, false},
 		{"missing remember", func(tools []mcpToolDefinition, index int) []mcpToolDefinition {
@@ -816,7 +835,7 @@ func TestMCPContractDiscoveryRejectsIncompleteAndMixedCatalogs(t *testing.T) {
 			return tools
 		}, true},
 		{"mixed variants", func(tools []mcpToolDefinition, index int) []mcpToolDefinition {
-			tools[index].OutputSchema = map[string]any{"oneOf": []any{schema(domain.ContractVersion), schema("dense-mem.v0")}}
+			tools[index].OutputSchema = map[string]any{"oneOf": []any{schema(domain.ContractVersion), schema(retired)}}
 			return tools
 		}, false},
 	} {
@@ -843,14 +862,17 @@ func TestMCPContractDiscoveryRejectsIncompleteAndMixedCatalogs(t *testing.T) {
 			}))
 			defer server.Close()
 			client := &HTTPClient{BaseURL: server.URL, APIKey: "synthetic", Client: server.Client()}
-			_, err = client.ensureContract(context.Background())
 			if item.allowed {
+				_, err = client.ensureContract(t.Context())
 				require.NoError(t, err)
 				_, err = client.ensureContract(context.Background())
 				require.NoError(t, err)
 				require.EqualValues(t, 1, calls.Load(), "validated discovery is reused")
 			} else {
+				mapping, err := client.ImportCorpus(t.Context(), []CorpusItem{{SourceDocID: "source", Content: "Exact public corpus."}})
 				require.Error(t, err)
+				require.Empty(t, mapping.BySourceDocID)
+				require.EqualValues(t, 1, calls.Load(), "only discovery may run")
 			}
 		})
 	}

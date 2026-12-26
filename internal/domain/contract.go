@@ -1,10 +1,9 @@
 package domain
 
 const (
-	ContractVersion         = "dense-mem.v2.8.0"
-	PreviousContractVersion = "dense-mem.v2.6.2"
-	FeatureGate             = "memory"
-	ToolVisibility          = "active"
+	ContractVersion = "dense-mem.v2.8.0"
+	FeatureGate     = "memory"
+	ToolVisibility  = "active"
 )
 
 // ContractVersionCompatible reports versions whose terminal Remember shape

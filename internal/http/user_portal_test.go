@@ -53,9 +53,6 @@ func (r *userPortalAuthRepo) CountByTeam(context.Context, uuid.UUID) (int64, err
 func (r *userPortalAuthRepo) GetByIDForTeam(context.Context, uuid.UUID, uuid.UUID) (*domain.Credential, error) {
 	return nil, nil
 }
-func (r *userPortalAuthRepo) GetSSOOwnedCredential(context.Context, uuid.UUID, uuid.UUID) (*domain.Credential, error) {
-	return nil, nil
-}
 func (r *userPortalAuthRepo) GetActiveByPrefix(_ context.Context, prefix string) (*domain.Credential, error) {
 	if r.key != nil && r.key.KeyPrefix == prefix {
 		key := *r.key
@@ -182,14 +179,6 @@ func (s *userPortalKeySvc) GetByIDForTeam(_ context.Context, profileID, id uuid.
 		}
 	}
 	return nil, httperr.New(httperr.NOT_FOUND, "key not found")
-}
-func (s *userPortalKeySvc) GetSSOOwnedCredential(_ context.Context, profileID, identityID uuid.UUID) (*domain.Credential, error) {
-	for _, key := range s.keys {
-		if key.GetTeamID() == profileID && key.OwnerIdentityID != nil && *key.OwnerIdentityID == identityID && key.RevokedAt == nil {
-			return key, nil
-		}
-	}
-	return nil, nil
 }
 func (s *userPortalKeySvc) DeleteForTeam(_ context.Context, profileID, id uuid.UUID, _ *string, _ string, _ string, _ string) error {
 	s.deleteProfileID = profileID

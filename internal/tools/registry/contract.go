@@ -20,58 +20,34 @@ const (
 	ToolSubmitRecallSessionFeedback = "submit_recall_session_feedback"
 )
 
-var contractToolNames = []string{
-	ToolRemember,
-	ToolIngestSession,
-	ToolRetractEvidence,
-	ToolRecallMemory,
-	ToolTraceMemory,
-	ToolSubmitRecallSessionFeedback,
-	ToolListEvidence,
+var contractCatalog = [...]struct {
+	name, scope   string
+	input, output func() map[string]any
+}{
+	{ToolRemember, "read", rememberInputSchema, rememberOutputSchema},
+	{ToolIngestSession, "read", sessionInputSchema, sessionOutputSchema},
+	{ToolRetractEvidence, "read", retractEvidenceInputSchema, retractEvidenceOutputSchema},
+	{ToolRecallMemory, "read", recallMemoryInputSchema, recallMemoryOutputSchema},
+	{ToolTraceMemory, "read", traceMemoryInputSchema, traceMemoryOutputSchema},
+	{ToolSubmitRecallSessionFeedback, "write", recallFeedbackInputSchema, recallFeedbackOutputSchema},
+	{ToolListEvidence, "read", inventoryInputSchema, inventoryOutputSchema},
 }
 
-// ContractTools returns the frozen contract tool contract catalog. The returned
-// tools are metadata only until the memory feature gate wires real invokers.
+// ContractTools returns fresh metadata in contract order, without runtime invokers.
 func ContractTools() []Tool {
-	return []Tool{
-		contractTool(
-			ToolRemember,
-			contractToolDescription(ToolRemember),
-			[]string{"read"},
-			rememberInputSchema(),
-			rememberOutputSchema(),
-		),
-		contractTool(ToolIngestSession, contractToolDescription(ToolIngestSession), []string{"read"}, sessionInputSchema(), sessionOutputSchema()),
-		contractTool(
-			ToolRetractEvidence,
-			contractToolDescription(ToolRetractEvidence),
-			[]string{"read"},
-			retractEvidenceInputSchema(),
-			retractEvidenceOutputSchema(),
-		),
-		contractTool(
-			ToolRecallMemory,
-			contractToolDescription(ToolRecallMemory),
-			[]string{"read"},
-			recallMemoryInputSchema(),
-			recallMemoryOutputSchema(),
-		),
-		contractTool(
-			ToolTraceMemory,
-			contractToolDescription(ToolTraceMemory),
-			[]string{"read"},
-			traceMemoryInputSchema(),
-			traceMemoryOutputSchema(),
-		),
-		contractTool(
-			ToolSubmitRecallSessionFeedback,
-			contractToolDescription(ToolSubmitRecallSessionFeedback),
-			[]string{"write"},
-			recallFeedbackInputSchema(),
-			recallFeedbackOutputSchema(),
-		),
-		contractTool(ToolListEvidence, contractToolDescription(ToolListEvidence), []string{"read"}, inventoryInputSchema(), inventoryOutputSchema()),
+	tools := make([]Tool, len(contractCatalog))
+	for i, entry := range contractCatalog {
+		tools[i] = Tool{
+			Name:           entry.name,
+			Description:    contractToolDescription(entry.name),
+			InputSchema:    entry.input(),
+			OutputSchema:   actionableOutputSchema(entry.output()),
+			RequiredScopes: []string{entry.scope},
+			FeatureGate:    domain.FeatureGate,
+			Visibility:     domain.ToolVisibility,
+		}
 	}
+	return tools
 }
 
 func contractTools(deps Dependencies) []Tool {
@@ -98,34 +74,20 @@ func objectArray(value any) []map[string]any {
 	return out
 }
 
-func contractTool(
-	name string,
-	description string,
-	scopes []string,
-	input map[string]any,
-	output map[string]any,
-) Tool {
-	return Tool{
-		Name:           name,
-		Description:    description,
-		InputSchema:    input,
-		OutputSchema:   actionableOutputSchema(output),
-		RequiredScopes: scopes,
-		FeatureGate:    domain.FeatureGate,
-		Visibility:     domain.ToolVisibility,
-	}
-}
-
 func ContractToolNames() []string {
-	return append([]string(nil), contractToolNames...)
+	names := make([]string, len(contractCatalog))
+	for i, entry := range contractCatalog {
+		names[i] = entry.name
+	}
+	return names
 }
 
 func IsContractTool(tool Tool) bool {
 	if tool.FeatureGate != domain.FeatureGate {
 		return false
 	}
-	for _, name := range contractToolNames {
-		if tool.Name == name {
+	for _, entry := range contractCatalog {
+		if tool.Name == entry.name {
 			return true
 		}
 	}

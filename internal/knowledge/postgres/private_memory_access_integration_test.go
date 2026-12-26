@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"strings"
 	"testing"
@@ -83,7 +84,7 @@ func TestPrivateMemoryReadOnlyCommitRetractionAndLiveSharedRevocation(t *testing
 	require.False(t, created)
 	require.Equal(t, operation.ID, replay.ID)
 	now := time.Now().UTC()
-	for attempt := 0; attempt < privacy.MaximumAttempts; attempt++ {
+	for attempt := 0; attempt < privacycontract.MaximumAttempts; attempt++ {
 		erasure.SetNow(func() time.Time { return now })
 		claim, err := erasure.ClaimNext(ctx, "private-recovery", time.Minute)
 		require.NoError(t, err)

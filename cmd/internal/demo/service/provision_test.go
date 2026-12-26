@@ -88,9 +88,6 @@ func (s *provisionCredentialStub) ListSSOOwnedCredentials(context.Context, uuid.
 func (s *provisionCredentialStub) GetSSOOwnedCredentialByID(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (*domain.Credential, error) {
 	return nil, nil
 }
-func (s *provisionCredentialStub) GetSSOOwnedCredential(context.Context, uuid.UUID, uuid.UUID) (*domain.Credential, error) {
-	return nil, nil
-}
 func (s *provisionCredentialStub) RevokeForTeam(context.Context, uuid.UUID, uuid.UUID, *string, string, string, string) error {
 	return nil
 }

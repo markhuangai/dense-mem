@@ -27,7 +27,6 @@ type CredentialServiceInterface interface {
 	ListByTeam(ctx context.Context, teamID uuid.UUID, limit, offset int) ([]*domain.Credential, error)
 	CountByTeam(ctx context.Context, teamID uuid.UUID) (int64, error)
 	GetByIDForTeam(ctx context.Context, teamID, id uuid.UUID) (*domain.Credential, error)
-	GetSSOOwnedCredential(ctx context.Context, teamID, identityID uuid.UUID) (*domain.Credential, error)
 	DeleteForTeam(ctx context.Context, teamID, id uuid.UUID, actorCredentialID *string, actorRole, clientIP, correlationID string) error
 }
 

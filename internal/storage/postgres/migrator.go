@@ -560,21 +560,3 @@ func RunDown(ctx context.Context, db *gorm.DB) error {
 	}
 	return m.RunDown(ctx)
 }
-
-// RunStatus is a standalone function that displays migration status.
-func RunStatus(ctx context.Context, db *gorm.DB) error {
-	m, err := NewMigrator(db)
-	if err != nil {
-		return err
-	}
-	return m.Status(ctx)
-}
-
-// EnsureMigrationsDir creates the migrations directory if it doesn't exist.
-func EnsureMigrationsDir() error {
-	dir := "migrations/postgres"
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		return os.MkdirAll(dir, 0755)
-	}
-	return nil
-}

@@ -243,10 +243,6 @@ func (s *controlKeySvc) GetByIDForTeam(_ context.Context, profileID, id uuid.UUI
 	return nil, nil
 }
 
-func (s *controlKeySvc) GetSSOOwnedCredential(context.Context, uuid.UUID, uuid.UUID) (*domain.Credential, error) {
-	return nil, nil
-}
-
 func (s *controlKeySvc) RevokeForTeam(_ context.Context, _ uuid.UUID, id uuid.UUID, _ *string, _ string, _ string, _ string) error {
 	return nil
 }

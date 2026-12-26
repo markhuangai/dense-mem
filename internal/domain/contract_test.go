@@ -9,7 +9,7 @@ func TestContractEnums(t *testing.T) {
 	if ContractVersion != "dense-mem.v2.8.0" {
 		t.Fatalf("ContractVersion = %q", ContractVersion)
 	}
-	if !ContractVersionCompatible(ContractVersion) || ContractVersionCompatible(PreviousContractVersion) || ContractVersionCompatible("dense-mem.v2.7.0") {
+	if !ContractVersionCompatible(ContractVersion) || ContractVersionCompatible("dense-mem.v2.6.2") || ContractVersionCompatible("dense-mem.v2.7.0") {
 		t.Fatal("only the Evidence-only v2.8.0 contract is compatible")
 	}
 	for _, status := range []string{"accepted", "quarantined", "rejected", "retryable", "terminal_failure", "superseded"} {

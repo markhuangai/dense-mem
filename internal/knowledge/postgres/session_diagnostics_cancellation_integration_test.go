@@ -5,6 +5,7 @@ package postgres
 import (
 	"bytes"
 	"context"
+	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	"log/slog"
 	"testing"
 	"time"
@@ -55,7 +56,7 @@ func TestSessionCancelledDiagnosticsCannotReviveSealedOrErasedGeneration(t *test
 			if erase {
 				eraser := privacy.NewPrivateMemoryRepository(app, rls)
 				require.NoError(t, eraser.Prepare(base))
-				_, _, err := eraser.RequestControlErasure(base, uuid.MustParse(intake.Scope.SpaceID), privacy.Hash("session", staged.ID), privacy.Hash("session-erasure", staged.ID), "operator_request")
+				_, _, err := eraser.RequestControlErasure(base, uuid.MustParse(intake.Scope.SpaceID), privacycontract.Hash("session", staged.ID), privacycontract.Hash("session-erasure", staged.ID), "operator_request")
 				require.NoError(t, err)
 				claim, err := eraser.ClaimNext(base, "cancelled-session-test", time.Minute)
 				require.NoError(t, err)

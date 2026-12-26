@@ -28,13 +28,7 @@ const (
 	SubmissionErrorRequestTimeout           SubmissionErrorCode = "request_timeout"
 	SubmissionErrorRequestCancelled         SubmissionErrorCode = "request_cancelled"
 	SubmissionErrorInternalFailure          SubmissionErrorCode = "internal_failure"
-
-	// Policy rejection is a canonical v2.6.2 Remember failure. The remaining
-	// names are compatibility aliases used by correction/internal callers.
-	SubmissionErrorPolicyRejected      SubmissionErrorCode = "submission_policy_rejected"
-	SubmissionErrorAssessorInvalid     SubmissionErrorCode = SubmissionErrorProviderResponseInvalid
-	SubmissionErrorAssessorUnavailable SubmissionErrorCode = SubmissionErrorProviderUnavailable
-	SubmissionErrorProcessingFailed    SubmissionErrorCode = SubmissionErrorInternalFailure
+	SubmissionErrorPolicyRejected           SubmissionErrorCode = "submission_policy_rejected"
 )
 
 var submissionErrorCodes = []SubmissionErrorCode{
