@@ -1,0 +1,61 @@
+# traefik/traefik 43.4.0, release edge in namespace edge
+instanceLabelOverride: edge
+deployment:
+  replicas: 3
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/instance: edge
+ingressClass:
+  enabled: true
+  isDefaultClass: false
+  name: traefik
+providers:
+  kubernetesCRD:
+    enabled: false
+  kubernetesGateway:
+    enabled: false
+  kubernetesIngress:
+    enabled: true
+    namespaces: [dense]
+    strictPrefixMatching: true
+    allowExternalNameServices: false
+    crossProviderNamespaces: [""]
+accessLog:
+  enabled: false
+service:
+  spec:
+    type: LoadBalancer
+    externalTrafficPolicy: Local
+podSecurityContext:
+  sysctls:
+    - {name: net.ipv4.ip_unprivileged_port_start, value: "0"}
+ports:
+  web:
+    port: 80
+    asDefault: false
+    forwardedHeaders:
+      insecure: false
+      trustedIPs: []
+  websecure:
+    port: 443
+    asDefault: true
+    forwardedHeaders:
+      insecure: false
+      trustedIPs: []
+    http:
+      tls:
+        enabled: true
+    transport:
+      respondingTimeouts:
+        readTimeout: 600s
+        writeTimeout: 0s
+        idleTimeout: 600s

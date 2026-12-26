@@ -1,0 +1,21 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name | quote }}
+  labels:
+    release: {{ .Values.serviceMonitor.release | quote }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "dense.selector" . | nindent 6 }}
+      app.kubernetes.io/component: control
+  endpoints:
+    - port: control
+      path: /metrics
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ .Values.secrets.scrape | quote }}
+          key: token
+{{- end }}
