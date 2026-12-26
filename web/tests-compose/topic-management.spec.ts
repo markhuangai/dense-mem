@@ -168,6 +168,36 @@ for (const interrupt of [false, true]) {
   });
 }
 
+test("History withholds another team's revision until the workspace is refreshed", async ({ page, context, request }) => {
+  const first = await createCredential(request, await createTeam(request), "manager");
+  const second = await createCredential(request, await createTeam(request), "manager");
+  const reason = "Other workspace " + randomUUID();
+  await saveEdits(request, second, reason, [
+    definitionEdit({ key: "second", label: "Second workspace", description: "Workspace isolation" }),
+  ]);
+  await signIn(page, first);
+  await navigate(page, "Topics");
+  await expect(page.getByText("No catalog records yet.")).toBeVisible();
+
+  // A different tab signs in, replacing this context's shared portal cookie.
+  const replacement = await context.request.post(userURL + "/ui/api/session", {
+    headers: authorization(second), data: { remember: false },
+  });
+  expect(replacement.status()).toBe(200);
+  const reads: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().startsWith(topicsURL + "/")) reads.push(new URL(req.url()).pathname);
+  });
+  await tab(page, "History").click();
+  await expect(page.getByRole("alert").filter({ hasText: "Workspace changed. Refresh session" })).toBeVisible();
+  expect(reads).toEqual([]);
+  await expect(page.getByText(reason, { exact: false })).toHaveCount(0);
+  await page.getByRole("button", { name: "Refresh session" }).click();
+  await expect(page.getByRole("button", { name: "Edit Second workspace" })).toBeVisible();
+  await tab(page, "History").click();
+  await expect(page.getByText(reason, { exact: false })).toBeVisible();
+});
+
 test("manager saves, replays and clears a Topic parent", async ({ page, request }, testInfo) => {
   test.setTimeout(90_000);
   await page.setViewportSize(testInfo.project.name === "mobile" ? { width: 390, height: 844 } : { width: 1440, height: 1000 });

@@ -2,11 +2,15 @@ package testfixture
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
+	gormpostgres "gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 func TestLedgerExternalDatabaseRequiresExplicitOptIn(t *testing.T) {
@@ -53,4 +57,38 @@ func TestLedgerPrecheckNetworkAndOwnership(t *testing.T) {
 	require.Equal(t, "postgres-1:5432", connection.Host)
 	require.Equal(t, "/testdb", connection.Path)
 	require.Equal(t, "disable", connection.Query().Get("sslmode"))
+}
+
+// Capture only the fatal message. The real testing.T still runs all cleanup.
+type ledgerFailure struct{ testing.TB }
+
+func (ledgerFailure) Fatal(args ...any)                 { panic(fmt.Sprint(args...)) }
+func (ledgerFailure) Fatalf(format string, args ...any) { panic(fmt.Sprintf(format, args...)) }
+
+func TestLedgerStartupDoesNotPrintRawError(t *testing.T) {
+	t.Setenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS", "1")
+	t.Setenv("LOG_LEVEL", "synthetic-invalid-level")
+	defer func() {
+		message, ok := recover().(string)
+		require.True(t, ok)
+		require.Contains(t, message, "start ledger fixture postgres-")
+		require.Contains(t, message, "LOG_LEVEL")
+		require.NotContains(t, message, "synthetic-invalid-level")
+	}()
+	LedgerDSN(ledgerFailure{t}, "")
+}
+
+func TestLedgerRoleCheckFailureRunsPackageCleanup(t *testing.T) {
+	cleaned := 0
+	t.Run("closed application pool", func(t *testing.T) {
+		pool, err := sql.Open("pgx", "postgres://127.0.0.1:1/unreachable")
+		require.NoError(t, err)
+		require.NoError(t, pool.Close())
+		app, err := gorm.Open(gormpostgres.New(gormpostgres.Config{Conn: pool}), &gorm.Config{DisableAutomaticPing: true})
+		require.NoError(t, err)
+		require.PanicsWithValue(t, "inspect ledger application role failed", func() {
+			VerifyLedgerFixture(ledgerFailure{t}, app, "restricted", func() { cleaned++ })
+		})
+	})
+	require.Equal(t, 1, cleaned)
 }

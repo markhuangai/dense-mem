@@ -307,6 +307,26 @@ describe("TopicsPanel", () => {
     expect(screen.getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "true");
   });
 
+  it.each([401, 403])("drops all cached History after a page request returns %s", async (status) => {
+    const old = { id: "old", revision: 1, reason: "Old revision", existing: false, records: [] };
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.includes("/records")) return topicResponse({ records: [] });
+      if (url.includes("/status")) return topicResponse(coverage);
+      if (url.includes("cursor=older")) return new Response("{}", { status });
+      if (url.includes("/drafts")) return topicResponse({ drafts: [draft], next_cursor: "older" });
+      if (url.includes("/publications/old")) return topicResponse(old);
+      return topicResponse({ publications: [old], next_revision: 1 });
+    });
+    render(<TopicsPanel api={new UserApi("key")} session={session} />);
+    await selectTab("History");
+    await userEvent.click(await screen.findByRole("button", { name: /Old revision/ }));
+    await screen.findByText("Publication revision 1");
+    await userEvent.click(screen.getByRole("button", { name: "Load more previous drafts" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refresh session");
+    expect(screen.queryByText(/Old revision|Storage correction|Publication revision 1/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Load more|Retry history/ })).toBeNull();
+  });
+
   it("invalidates detail and pagination on visible refresh even if drafts fail", async () => {
     install();
     const api = new UserApi("key");

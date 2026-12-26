@@ -64,8 +64,7 @@ func setupLedgerRepositoryDBAtEvidenceOnlyBoundary(t testing.TB, before bool) (*
 
 	appDB, err := gorm.Open(gormpostgres.Open(testfixture.LedgerAppDSN(t, dsn, ledgerTestRole, ledgerTestPassword)), &gorm.Config{})
 	require.NoError(t, err)
-	testfixture.CheckLedgerRole(t, appDB, ledgerTestRole)
-	cleanup := func() {
+	cleanup := testfixture.VerifyLedgerFixture(t, appDB, ledgerTestRole, func() {
 		_ = rls.WithSystemTx(context.Background(), db, truncateLedgerFixtures)
 		if sqlDB, err := appDB.DB(); err == nil {
 			_ = sqlDB.Close()
@@ -81,7 +80,7 @@ func setupLedgerRepositoryDBAtEvidenceOnlyBoundary(t testing.TB, before bool) (*
 			_ = sqlDB.Close()
 		}
 		baseCleanup()
-	}
+	})
 	require.NoError(t, rls.WithSystemTx(context.Background(), db, truncateLedgerFixtures))
 	return db, appDB, rls, cleanup
 }

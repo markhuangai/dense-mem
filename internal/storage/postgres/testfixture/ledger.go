@@ -48,13 +48,15 @@ func LedgerDSN(t testing.TB, dsn string) (string, func()) {
 	containerOptions = append(containerOptions, precheckNetworkOptions(networkAlias)...)
 	container, err := Run(ctx, "pgvector/pgvector:0.8.2-pg18-trixie", containerOptions...)
 	if err != nil {
-		t.Fatalf("start Postgres test container: %v", err)
+		// Run reports startup diagnostics. Its returned error can also contain
+		// Docker headers and credentials, which must stay out of test output.
+		t.Fatalf("start ledger fixture %s failed (check LOG_LEVEL and postgres_fixture_failed)", networkAlias)
 	}
 	// The caller normally tears down after closing both pools. Also cover
 	// Fatal/Skip during setup before its cleanup function can be returned.
 	cleanup := sync.OnceFunc(func() {
 		if err := container.Terminate(ctx); err != nil {
-			t.Errorf("terminate ledger fixture %s: %v", networkAlias, err)
+			t.Errorf("terminate ledger fixture %s failed", networkAlias)
 			return
 		}
 		t.Logf("ledger fixture %s removed", networkAlias)
@@ -63,7 +65,7 @@ func LedgerDSN(t testing.TB, dsn string) (string, func()) {
 	t.Logf("ledger fixture %s container=%s", networkAlias, container.GetContainerID())
 	dsn, err = postgresContainerDSN(ctx, container, networkAlias)
 	if err != nil {
-		t.Fatalf("get Postgres test container DSN: %v", err)
+		t.Fatalf("resolve connection for ledger fixture %s failed", networkAlias)
 	}
 	return dsn, cleanup
 }
@@ -130,16 +132,21 @@ func LedgerAppDSN(t testing.TB, dsn, role, password string) string {
 	return parsed.String()
 }
 
-// CheckLedgerRole verifies the actual connection before testing row-level security.
-func CheckLedgerRole(t testing.TB, app *gorm.DB, want string) {
+// VerifyLedgerFixture registers the package's teardown before inspecting the
+// restricted connection. An external database has no container cleanup fallback.
+// Return the same once-only cleanup for callers that close the fixture early.
+func VerifyLedgerFixture(t testing.TB, app *gorm.DB, want string, cleanup func()) func() {
 	t.Helper()
+	cleanup = sync.OnceFunc(cleanup)
+	t.Cleanup(cleanup)
 	var role string
 	var superuser, bypass bool
 	if err := app.Raw("SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user").Row().Scan(&role, &superuser, &bypass); err != nil {
-		t.Fatalf("inspect ledger application role: %v", err)
+		t.Fatal("inspect ledger application role failed")
 	}
 	if role != want || superuser || bypass {
 		t.Fatal("ledger application connection requires the restricted fixture role")
 	}
 	t.Log("ledger application role NOSUPERUSER NOBYPASSRLS")
+	return cleanup
 }

@@ -1,6 +1,6 @@
 import type { UserOnboarding } from "../onboarding-types";
 import type { MemoryAccess } from "../credentialPermissions";
-import { ApiError, collectAllPages, requestJson } from "../http";
+import { ApiError, collectAllPages, readCookie, requestJson } from "../http";
 import type { TopicCoverage, TopicDraftPage, TopicKind, TopicPublication, TopicPublicationPage, TopicRecord, TopicRecordPage, TopicSourcePage, SaveTopicEdits, SourceKind } from "./topic-types";
 export { ApiError } from "../http";
 
@@ -284,17 +284,35 @@ export class OAuthConsentApi {
   }
 }
 
+// A sign-in replaces the CSRF cookie even when the team and grants are
+// identical. Keep cookie values in memory, outside the session response.
+const browserSessions = new WeakMap<UserMembership, { cookie: string; teamChange: string | null }>();
+const teamChangeKey = () => "denseMem.ssoTeamChange:" + portalBasePath();
+
 export class UserApi {
   private readonly token: string;
   private readonly authMode: UserAuthMode;
   private readonly pendingCredentialRevocations = new Map<string, string>();
   private readonly onUnauthorized?: () => void;
+  private activeSession: UserSession | null = null;
+  private sessionVersion = 0;
 
   // onUnauthorized runs when a cookie session (SSO or remembered API key) answers 401, which means it expired.
   constructor(token: string, authMode: UserAuthMode = token ? "api_key" : "anonymous", onUnauthorized?: () => void) {
     this.token = token;
     this.authMode = authMode;
     this.onUnauthorized = onUnauthorized;
+  }
+
+  // Closing a view or refreshing the same identity must not hide a real 401.
+  // Only an accepted replacement can retire the previous session's requests.
+  setActiveSession(next: UserSession | null) {
+    const previous = this.activeSession;
+    if (previous && (!next || previous.team.id !== next.team.id || previous.credential?.id !== next.credential?.id ||
+      browserSessions.get(previous.membership)?.cookie !== browserSessions.get(next.membership)?.cookie)) {
+      this.sessionVersion++;
+    }
+    this.activeSession = next;
   }
 
   async topicRecords(kind: TopicKind | "" = "", cursor = ""): Promise<TopicRecordPage> {
@@ -315,9 +333,36 @@ export class UserApi {
     return (await this.request<Envelope<TopicPublicationPage>>(`/ui/api/topics/publications?after=${after}&limit=50`, { signal })).data;
   }
   async topicPublication(id: string, signal?: AbortSignal): Promise<TopicPublication> { return (await this.request<Envelope<TopicPublication>>(`/ui/api/topics/publications/${encodeURIComponent(id)}`, { signal })).data; }
-  async session(): Promise<UserSession> {
-    const payload = await this.request<Envelope<UserSession>>("/ui/api/session");
-    return payload.data;
+  private async readSession(path: string, options: RequestOptions): Promise<UserSession> {
+    const portal = readCookie(portalSessionCSRF().cookieName);
+    const sso = readCookie(ssoSessionCSRF().cookieName);
+    const teamChange = localStorage.getItem(teamChangeKey());
+    const { data } = await this.request<Envelope<UserSession>>(path, options);
+    if (!this.token) browserSessions.set(data.membership, { cookie: data.credential ? portal : sso, teamChange });
+    return data;
+  }
+
+  session(signal?: AbortSignal): Promise<UserSession> {
+    return this.readSession("/ui/api/session", { cache: "no-store", signal });
+  }
+
+  matchesBrowserSession(expected: UserSession): boolean {
+    if (this.token) return true;
+    const original = browserSessions.get(expected.membership);
+    if (expected.credential) return original?.cookie === readCookie(portalSessionCSRF().cookieName);
+    return original?.cookie === readCookie(ssoSessionCSRF().cookieName) &&
+      original.teamChange === localStorage.getItem(teamChangeKey());
+  }
+
+  async matchesSession(expected: UserSession, signal: AbortSignal): Promise<boolean> {
+    if (this.token) return true;
+    // Another tab can change the team on the same server-side SSO session.
+    const current = await this.session(signal);
+    const { grants, role } = current.membership;
+    return this.matchesBrowserSession(expected) &&
+      current.team.id === expected.team.id && current.credential?.id === expected.credential?.id &&
+      role === expected.membership.role && grants.length === expected.membership.grants.length &&
+      grants.every((grant) => expected.membership.grants.includes(grant));
   }
 
   async onboarding(signal: AbortSignal): Promise<UserOnboarding> {
@@ -333,9 +378,11 @@ export class UserApi {
     return portalPath(`/ui/api/sso/start/${encodeURIComponent(providerId)}`);
   }
 
-  async switchSSOTeam(teamId: string): Promise<UserSession> {
-    const payload = await this.request<Envelope<UserSession>>("/ui/api/sso/team", { method: "POST", body: { team_id: teamId } });
-    return payload.data;
+  switchSSOTeam(teamId: string): Promise<UserSession> {
+    // Other tabs must detect a switch away and back even when both session
+    // snapshots name the same team. Share only an opaque change marker.
+    localStorage.setItem(teamChangeKey(), newIdempotencyKey("switch"));
+    return this.readSession("/ui/api/sso/team", { method: "POST", body: { team_id: teamId } });
   }
 
   async logoutSSO(): Promise<{ status: string }> {
@@ -433,6 +480,7 @@ export class UserApi {
   }
 
   private async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    const sessionVersion = this.sessionVersion;
     const method = options.method ?? "GET";
     try {
       return await requestJson<T>(portalPath(path), {
@@ -446,7 +494,7 @@ export class UserApi {
         csrf: this.token ? undefined : this.authMode === "api_key_session" ? portalSessionCSRF() : ssoSessionCSRF(),
       });
     } catch (error) {
-      if (!options.signal?.aborted && error instanceof ApiError && error.status === 401 && !this.token && (this.authMode === "sso" || this.authMode === "api_key_session")) {
+      if (sessionVersion === this.sessionVersion && error instanceof ApiError && error.status === 401 && !this.token && (this.authMode === "sso" || this.authMode === "api_key_session")) {
         this.onUnauthorized?.();
       }
       throw error;
