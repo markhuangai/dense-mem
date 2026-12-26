@@ -32,6 +32,28 @@ in full remote PR CI. The existing [ci-check.sh](ci-check.sh) is the expanded
 repository gate; invoking the delivery workflow does not assign it to local
 execution. Follow [repository policy](../AGENTS.md) and the approved test map.
 
+### Choosing the test layer
+
+| Behavior | Smallest useful check |
+| --- | --- |
+| Service or API decision | Exercise the real policy with controlled port results, including a failure. |
+| Portal request and response | Assert the outgoing JSON and UI state with an HTTP fixture. For a team conflict, check that the form retains the draft. |
+| Transaction or storage behavior | Select registered cases with real PostgreSQL or Redis. Include a second owner for isolation. |
+| Production wiring | Exercise the installed client or browser against a disposable production image, including the registered adverse cases. |
+
+Register Go tests enabled only by the integration tag in
+[e2e-db-cases](e2e-db-cases), including tests outside files ending in
+`_integration_test.go`. List the exact IDs before running them. An empty
+selection or missing named subtest cannot establish a pass.
+
+```bash
+go -C cmd/e2e run . --phase precheck --case postgres/TestFixtureCloneIsolation --list
+```
+
+The [hosted planner](../.github/workflows/README.md#postgresql-scheduling)
+owns coverage selection. Keep the original `go-packages.sh --coverage` input
+stable for older trusted controllers.
+
 ## Development E2E on GitHub-hosted runners
 
 Repository admins can test a pushed same-repository commit before opening a PR:

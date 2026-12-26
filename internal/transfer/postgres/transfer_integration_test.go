@@ -116,8 +116,6 @@ func newTransferDatabaseWithSearch(t *testing.T, model string, dimensions int) *
 	if network != "" {
 		options = append(options, tcnetwork.WithNetworkName([]string{alias}, network))
 	}
-	labels := map[string]string{"com.docker.compose.project": os.Getenv("DENSE_MEM_CI_PRECHECK_PROJECT"), "io.dense-mem.ci.contract": os.Getenv("DENSE_MEM_CI_PRECHECK_CONTRACT"), "io.dense-mem.ci.repository": os.Getenv("DENSE_MEM_CI_PRECHECK_REPOSITORY"), "io.dense-mem.ci.run-id": os.Getenv("DENSE_MEM_CI_PRECHECK_RUN_ID"), "io.dense-mem.ci.run-attempt": os.Getenv("DENSE_MEM_CI_PRECHECK_RUN_ATTEMPT"), "io.dense-mem.ci.phase": "precheck", "io.dense-mem.ci.scenario": "precheck", "io.dense-mem.ci.image-digest": os.Getenv("DENSE_MEM_CI_PRECHECK_IMAGE_DIGEST"), "io.dense-mem.ci.created-at": time.Now().UTC().Format(time.RFC3339)}
-	options = append(options, testcontainers.WithLabels(labels))
 	container, err := testfixture.Run(ctx, "pgvector/pgvector:0.8.2-pg18-trixie", options...)
 	require.NoError(t, err)
 	t.Cleanup(func() {

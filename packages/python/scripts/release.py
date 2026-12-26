@@ -152,15 +152,43 @@ def stamp_version(path: Path, version: str, source: str) -> None:
     path.write_text(text)
 
 
-def verify_artifacts(receipt: dict, dist: Path, complete: bool = False) -> None:
+def distribution_hashes(receipt: dict, dist: Path, complete: bool = False) -> dict[str, str]:
     names = artifact_names(receipt["version"])
     local_names = {path.name for path in dist.iterdir()}
     if complete:
         local_names -= {name + ".publish.attestation" for name in names}
     if local_names != names:
         raise ValueError("release must contain exactly the selected wheel and sdist")
+    if any((dist / name).is_symlink() or not (dist / name).is_file() for name in names):
+        raise ValueError("expected regular distribution files")
+    return {name: hashlib.sha256((dist / name).read_bytes()).hexdigest() for name in names}
+
+
+def pair_digest(receipt: dict, dist: Path, tag: str, source: str) -> str:
+    if (
+        receipt["tag"] != tag
+        or receipt["version"] != package_version(tag)
+        or receipt["source_sha"] != source
+        or not re.fullmatch("[0-9a-f]{40}", source)
+        or receipt["should_publish"] is not True
+    ):
+        raise ValueError("distribution source or release tag changed")
+    pair = [tag, source, distribution_hashes(receipt, dist)]
+    return hashlib.sha256(json.dumps(pair, sort_keys=True).encode()).hexdigest()
+
+
+def require_installs(installs: Path, expected: str) -> None:
+    environments = {f"3.{minor}-latest" for minor in range(11, 15)} | {"3.12-minimum"}
+    for name in environments:
+        proofs = list(installs.glob(name + "-*.txt"))
+        if not proofs or any(proof.read_text().strip() != expected for proof in proofs):
+            raise ValueError(f"missing or mismatched stamped install for {name}")
+
+
+def verify_artifacts(receipt: dict, dist: Path, complete: bool = False) -> None:
+    hashes = distribution_hashes(receipt, dist, complete)
+    names = set(hashes)
     deadline = time.monotonic() + PUBLICATION_WAIT_SECONDS
-    hashes = {name: hashlib.sha256((dist / name).read_bytes()).hexdigest() for name in names}
     missing: set[str] = set()
     timeout_error = None
     while True:
@@ -196,7 +224,11 @@ def verify_artifacts(receipt: dict, dist: Path, complete: bool = False) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["prepare", "checkout", "stamp", "verify", "verify-tag"])
+    parser.add_argument(
+        "command", choices=["prepare", "checkout", "stamp", "pair", "verify", "verify-tag"]
+    )
+    parser.add_argument("--expect")
+    parser.add_argument("--installs", type=Path)
     parser.add_argument("--tag")
     parser.add_argument("--workflow-ref")
     parser.add_argument("--source-sha", default="")
@@ -218,7 +250,19 @@ def main() -> None:
         print(receipt["reason"])
     else:
         receipt = json.loads(args.receipt.read_text())
-        if args.command == "checkout":
+        if args.command == "pair":
+            if not args.tag or not args.dist:
+                parser.error("pair requires --tag and --dist")
+            pair = pair_digest(receipt, args.dist, args.tag, args.source_sha)
+            if args.expect is not None and pair != args.expect:
+                raise ValueError("distribution bytes differ from the verified pair")
+            if args.installs:
+                require_installs(args.installs, pair)
+            if args.output:
+                with args.output.open("a") as output:
+                    output.write(f"pair={pair}\n")
+            print(f"Verified distribution pair {pair}")
+        elif args.command == "checkout":
             require_merged(receipt["source_sha"])
             git("switch", "--quiet", "--detach", receipt["source_sha"])
             print(f"Selected merged Python source {receipt['source_sha']}")

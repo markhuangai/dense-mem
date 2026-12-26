@@ -41,8 +41,11 @@ async function fixture(t, respond) {
 }
 
 test("caller retries one complete embedding timeout with identical arguments, key, auth and target after 500 ms", async (t) => {
-  const success = { ...failedReceipt(), submission_id: "recovered", processing_state: "completed", errors: [] };
-  const { requests, call } = await fixture(t, (attempt) => envelope(attempt === 1 ? failedReceipt() : success));
+  const timeout = failedReceipt();
+  // The Topic management fixture can receive a generic embedding reason at the phase deadline.
+  timeout.errors[0].reason_code = "remember_embedding_failed";
+  const success = { ...timeout, submission_id: "recovered", processing_state: "completed", errors: [] };
+  const { requests, call } = await fixture(t, (attempt) => envelope(attempt === 1 ? timeout : success));
   const args = argumentsFor();
   const original = JSON.stringify(args);
   const attempts = [];
@@ -80,6 +83,8 @@ test("an unexpected embedding timeout can recover to the intended provider rejec
 test("deliberate failures, incomplete or ambiguous receipts and unrelated errors remain single-attempt", async (t) => {
   const variants = [
     (value) => { value.result.structuredContent.errors[0].retryable = false; },
+    (value) => { value.result.structuredContent.errors[0].details.server_owned = false; },
+    (value) => { value.result.structuredContent.errors[0].next_action = "correct_and_resubmit"; },
     (value) => { value.result.structuredContent.errors[0].details.component = "remember.assessment"; },
     (value) => { value.result.structuredContent.errors[0].code = "embedding_response_invalid"; },
     (value) => { delete value.result.structuredContent.correlation_id; },

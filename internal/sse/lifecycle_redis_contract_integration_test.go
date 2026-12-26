@@ -5,9 +5,6 @@ package sse_test
 import (
 	"context"
 	"errors"
-	"net"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,24 +12,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/sse"
 	"github.com/markhuangai/dense-mem/internal/storage/redis"
+	"github.com/markhuangai/dense-mem/internal/testfixture/redistest"
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	tcnetwork "github.com/testcontainers/testcontainers-go/network"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
-
-type redisConcurrencyTestConfig struct {
-	addr       string
-	password   string
-	db         int
-	tlsEnabled bool
-}
-
-func (c *redisConcurrencyTestConfig) GetRedisAddr() string     { return c.addr }
-func (c *redisConcurrencyTestConfig) GetRedisPassword() string { return c.password }
-func (c *redisConcurrencyTestConfig) GetRedisDB() int          { return c.db }
-func (c *redisConcurrencyTestConfig) GetRedisTLSEnabled() bool { return c.tlsEnabled }
 
 type redisConcurrencyLimiterForTest struct {
 	client *redis.RedisClient
@@ -43,13 +26,7 @@ func (r *redisConcurrencyLimiterForTest) Acquire(ctx context.Context, teamID str
 }
 
 func TestConcurrencyLimiter_Contract_Redis(t *testing.T) {
-	redisAddr := redisContractAddress(t)
-
-	redisClient, err := redis.NewClient(t.Context(), redisConcurrencyConfig(t, redisAddr))
-	if err != nil {
-		t.Fatalf("connect to Redis: %v", err)
-	}
-	t.Cleanup(func() { require.NoError(t, redisClient.Close()) })
+	redisClient := openRedisContractClient(t)
 
 	runConcurrencyLimiterContract(t, "Redis", func(t *testing.T) sse.ConcurrencyLimiter {
 		t.Helper()
@@ -160,56 +137,10 @@ func (*redisContractWriter) Close() error              { return nil }
 
 func openRedisContractClient(t *testing.T) *redis.RedisClient {
 	t.Helper()
-	addr := redisContractAddress(t)
-	client, err := redis.NewClient(t.Context(), redisConcurrencyConfig(t, addr))
+	client, err := redis.NewClient(t.Context(), redistest.Contract(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	return client
-}
-
-func redisConcurrencyConfig(t *testing.T, addr string) *redisConcurrencyTestConfig {
-	t.Helper()
-	db, err := strconv.Atoi(strings.TrimSpace(os.Getenv("REDIS_DB")))
-	if strings.TrimSpace(os.Getenv("REDIS_DB")) == "" {
-		db = 0
-	} else {
-		require.NoError(t, err)
-	}
-	password, tlsEnabled := redisContractCredentials(t)
-	return &redisConcurrencyTestConfig{addr: addr, password: password, db: db, tlsEnabled: tlsEnabled}
-}
-
-func redisContractCredentials(t *testing.T) (string, bool) {
-	t.Helper()
-	if strings.TrimSpace(os.Getenv("REDIS_ADDR")) == "" {
-		return "", false
-	}
-	tlsEnabled := false
-	if rawTLS := strings.TrimSpace(os.Getenv("REDIS_TLS_ENABLED")); rawTLS != "" {
-		parsed, err := strconv.ParseBool(rawTLS)
-		require.NoError(t, err)
-		tlsEnabled = parsed
-	}
-	password := os.Getenv("REDIS_PASSWORD")
-	if password != "" && !tlsEnabled && !redisContractEndpointAllowsInsecureAuth(os.Getenv("REDIS_ADDR")) {
-		t.Fatal("REDIS_PASSWORD requires REDIS_TLS_ENABLED=true for external REDIS_ADDR")
-	}
-	return password, tlsEnabled
-}
-
-func redisContractEndpointAllowsInsecureAuth(addr string) bool {
-	host := strings.TrimSpace(addr)
-	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
-		host = parsedHost
-	} else {
-		host = strings.Trim(host, "[]")
-	}
-	switch strings.ToLower(strings.TrimSpace(host)) {
-	case "localhost":
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 func redisContractCounter(t *testing.T, client *redis.RedisClient, key string) int64 {
@@ -220,42 +151,4 @@ func redisContractCounter(t *testing.T, client *redis.RedisClient, key string) i
 		return 0
 	}
 	return value
-}
-
-func redisContractAddress(t *testing.T) string {
-	t.Helper()
-	if addr := strings.TrimSpace(os.Getenv("REDIS_ADDR")); addr != "" {
-		return addr
-	}
-	if os.Getenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS") != "1" {
-		t.Skip("set DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 to run the Redis stream contract")
-	}
-	ctx := context.Background()
-	networkName := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK"))
-	options := []testcontainers.ContainerCustomizer{
-		testcontainers.WithExposedPorts("6379/tcp"),
-	}
-	if networkName != "" {
-		options = append(options, testcontainers.WithWaitStrategy(
-			wait.ForLog("Ready to accept connections").WithStartupTimeout(30*time.Second),
-		))
-	} else {
-		options = append(options, testcontainers.WithWaitStrategy(
-			wait.ForListeningPort("6379/tcp").WithStartupTimeout(30*time.Second),
-		))
-	}
-	if networkName != "" {
-		options = append(options, tcnetwork.WithNetworkName([]string{"redis"}, networkName))
-	}
-	container, err := testcontainers.Run(ctx, "redis:7-alpine", options...)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, container.Terminate(context.Background())) })
-	if networkName != "" {
-		return "redis:6379"
-	}
-	host, err := container.Host(ctx)
-	require.NoError(t, err)
-	port, err := container.MappedPort(ctx, "6379/tcp")
-	require.NoError(t, err)
-	return net.JoinHostPort(host, port.Port())
 }

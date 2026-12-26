@@ -9,8 +9,40 @@ permissions:
   contents: read
 
 jobs:
+  admit:
+    name: Check latest main and migration baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      baseline: ${{ steps.main.outputs.baseline }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: main
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { loggedGate } = require('./.github/scripts/workflow-events.cjs');
+            const { migrationBaseline, requireTip } = require('./.github/scripts/ci-push.cjs');
+            await loggedGate({ context, core, name: 'main_admission', operation: async log => {
+              const baseline = await migrationBaseline({ github, context, log });
+              await requireTip({ github, context, log });
+              core.setOutput('baseline', baseline);
+            } });
+
   ci:
     name: CI
+    needs: admit
+    # GitHub orders jobs by admission. An explicit rerun must never evict a push.
+    concurrency:
+      group: ${{ github.run_attempt == '1' && 'ci-push-main' || format('ci-push-retry-{0}', github.run_id) }}
+      cancel-in-progress: true
     permissions:
       contents: read
       actions: read
@@ -18,3 +50,4 @@ jobs:
     with:
       full-postgres: true
       migration-base-ref: ${{ github.event.before }}
+      migration-history-base: ${{ needs.admit.outputs.baseline }}

@@ -37,16 +37,20 @@ func TestLedgerPrecheckNetworkAndOwnership(t *testing.T) {
 		t.Setenv("DENSE_MEM_CI_PRECHECK_"+key, key)
 	}
 	t.Setenv("DENSE_MEM_CI_PRECHECK_PROJECT", "")
-	require.Empty(t, precheckContainerLabels())
+	require.Empty(t, PrecheckLabels())
 	t.Setenv("DENSE_MEM_CI_PRECHECK_PROJECT", "fixture-project")
 	t.Setenv("DENSE_MEM_CI_PRECHECK_NETWORK", "fixture-net")
 	var req testcontainers.GenericContainerRequest
-	for _, opt := range append(precheckContainerLabels(), precheckNetworkOptions("postgres-1")...) {
+	require.NoError(t, testcontainers.WithLabels(PrecheckLabels()).Customize(&req))
+	for _, opt := range precheckNetworkOptions("postgres-1") {
 		require.NoError(t, opt.Customize(&req))
 	}
 	require.Equal(t, "fixture-project", req.Labels["com.docker.compose.project"])
 	require.Equal(t, "RUN_ID", req.Labels["io.dense-mem.ci.run-id"])
 	require.Equal(t, "precheck", req.Labels["io.dense-mem.ci.phase"])
+	require.Equal(t, "IMAGE_DIGEST", req.Labels["io.dense-mem.ci.image-digest"])
+	require.Equal(t, "CONTRACT", req.Labels["io.dense-mem.ci.contract"])
+	require.Equal(t, "REPOSITORY", req.Labels["io.dense-mem.ci.repository"])
 	require.Equal(t, []string{"postgres-1"}, req.NetworkAliases["fixture-net"])
 	_, err := postgresContainerDSN(context.Background(), nil, "")
 	require.Error(t, err)

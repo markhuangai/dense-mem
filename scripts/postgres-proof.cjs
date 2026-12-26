@@ -6,6 +6,22 @@ const { execFileSync } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { SOURCE_RUNNER, digest, validTime, key, readRegistry } = require("./postgres-shards.cjs");
 const policy = require("./postgres-coverage.json");
+const environment = "linux-amd64-go1.26.12-expanded-v1";
+const modern = plan => ["combined","instrumented"].includes(plan.lane);
+
+// Each trusted checkout computes its own digest. A missing policy is never
+// evidence that a current combined or instrumented job can run the old gate.
+function policyDigest() {
+  return digest([policy,require("./postgres-support.json"),require("./go-expanded.json"),
+    ...["postgres-shards.cjs","postgres-proof.cjs","coverage-report.sh","coverage-services.sh",
+      "go-coverage.cjs","../.github/scripts/postgres-inventory.go"]
+      .map(name=>fs.readFileSync(path.resolve(__dirname,name),"utf8"))]);
+}
+
+function requirePolicy(plan) {
+  if (modern(plan) && (plan.environment!==environment || plan.policy!==policyDigest()))
+    throw Error("incompatible expanded coverage policy");
+}
 
 function loadPlan(env = process.env) {
   const bytes = fs.readFileSync(env.PG_PLAN_FILE);
@@ -13,10 +29,12 @@ function loadPlan(env = process.env) {
   const source = execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
   if (digest(bytes) !== env.PG_PLAN_HASH || plan.source !== source || plan.run !== env.GITHUB_RUN_ID ||
       plan.lane !== env.PG_LANE || plan.image !== (env.IMAGE || "")) throw Error("wrong PostgreSQL plan, source, run or image");
+  requirePolicy(plan);
   return plan;
 }
 
 function selection(plan, part) {
+  requirePolicy(plan);
   const worker = plan.workers.find(w=>w.part===part);
   if (!worker) throw Error("unknown planned producer");
   const ids = new Set(worker.stages.flat());
@@ -33,8 +51,7 @@ function goArgs(plan, part) {
   return ["^("+rows.map(r=>r.name).join("|")+")$", ...packages];
 }
 
-const modern = plan => ["combined","instrumented"].includes(plan.lane);
-const profiles = () => ({ordinary:{...policy,timeout:"30m",require:true},...require("./postgres-support.json")});
+const profiles = () => ({storage:require("./go-expanded.json").storage,ordinary:{...policy,timeout:"30m",require:true},...require("./postgres-support.json")});
 
 // Each raw file has one profile family and one package batch. Derive its name
 // from the approved plan, never from an artifact's directory listing.
@@ -66,6 +83,7 @@ function coverageBatches(plan,part) {
   const batches=profileBatches(selection(plan,part).rows);
   if (part==="postgres-0") {
     for (const [profile,rule] of Object.entries(profiles())) {
+      if (profile==="storage") continue; // binaries own the shipped denominator
       for (const pkg of rule.packages) {
         if (plan.rows.some(row=>row.profile===profile && row.package===pkg)) continue;
         batches.push({pkg,profile,file:profile+"-"+batches.filter(b=>b.profile===profile).length+".raw",
@@ -77,7 +95,9 @@ function coverageBatches(plan,part) {
 }
 
 function plannedFiles(plan, part) {
-  if (part==="core") return ["go-root-complete.raw","go-e2e-complete.raw"];
+  requirePolicy(plan);
+  if (part==="core") return ["go-root-complete.raw","go-e2e-complete.raw",
+    "go-server.raw","go-demo-server.raw","go-server-zero.raw","go-demo-server-zero.raw"];
   return [...new Set(coverageBatches(plan,part).map(b=>b.profile+".raw"))];
 }
 
@@ -176,15 +196,16 @@ function validateReceipt(plan, part, attempt, receipt, hash) {
   const {worker,rows} = selection(plan,part);
   const expected = rows.map(key).sort();
   const actual = Object.keys(receipt.times).sort();
-  if (part.startsWith("source-")) {
+  if (part.startsWith("source-") || modern(plan) && part.startsWith("postgres-")) {
     const required=rows.flatMap(row=>(row.subs||[]).map(s=>key(row)+"/"+s)).sort();
     if (digest(receipt.required||[])!==digest(required)) throw Error("required subtest evidence differs");
-    if (plan.runner!==SOURCE_RUNNER || receipt.runner!==plan.runner)
+    if (part.startsWith("source-") && (plan.runner!==SOURCE_RUNNER || receipt.runner!==plan.runner))
       throw Error("missing pinned source test runner");
   }
   if (receipt.plan!==hash || receipt.source!==plan.source || receipt.run!==plan.run ||
       receipt.image!==plan.image || receipt.part!==part || receipt.attempt!==attempt ||
       receipt.cleanup!==worker.stages.length && (plan.lane==="e2e" || part.startsWith("source-")) ||
+      modern(plan) && part.startsWith("postgres-") && receipt.cleanup!==1 ||
       digest(expected)!==digest(actual) || !Object.values(receipt.times).every(validTime) ||
       ((modern(plan)||plan.lane==="coverage") && !/^[a-f0-9]{64}$/.test(receipt.profiles)))
     throw Error(`invalid producer evidence for ${part} attempt ${attempt}, expected ${expected.length} roots, observed ${actual.length}`);
@@ -260,7 +281,7 @@ async function collect(plan,part,lines,start=Date.now()) {
     const row=matches[0], id=key(row);
     if (!coverage && (!batch || batch.package!==row.package || !batch.cases.includes(row.id))) throw Error("Go result outside assigned batch");
     if (suffix.length) {
-      if (row.subs?.length && event.Action!=="pass") throw Error(`required subtest failed for ${id}`);
+      if (event.Action!=="pass") throw Error(`required subtest failed for ${id}`);
       const child=id+"/"+suffix.join("/");
       if (subtests.has(child)) throw Error("duplicate subtest "+child);
       if (event.Action==="pass") subtests.add(child);
@@ -278,7 +299,8 @@ async function collect(plan,part,lines,start=Date.now()) {
     if (!validTime(times[id]) || (!coverage && !passed.has(row.id)) ||
         row.subs?.some(s=>!subtests.has(id+"/"+s))) throw Error(`missing required result ${id}`);
   }
-  if (batch || (!coverage && cleanup!==worker.stages.length)) throw Error("incomplete PostgreSQL stage cleanup");
+  if (batch || (!coverage && cleanup!==worker.stages.length) ||
+      coverage && modern(plan) && cleanup!==1) throw Error("incomplete PostgreSQL stage cleanup");
   if (emitted.size!==planned.length) throw Error("missing coverage batch");
   const required=rows.flatMap(row=>(row.subs||[]).map(s=>key(row)+"/"+s)).sort();
   return {times,cleanup,first,packages,required};
@@ -324,6 +346,7 @@ async function main() {
     } else console.log(dirs.join("\n"));
     return;
   }
+  if (command==="expanded") return console.log(modern(plan) ? "yes" : "no");
   const {worker,rows}=selection(plan,part);
   if (command==="runner") {
     if (!part.startsWith("source-") || plan.runner!==SOURCE_RUNNER) throw Error("invalid source runner");
@@ -344,7 +367,7 @@ async function main() {
   }
   if (command==="select") {
     const actual=readRegistry(process.cwd()).sort((a,b)=>a.id<b.id?-1:1);
-    const wanted=plan.rows.filter(r=>!r.coverageOnly).map(({id,name,package:pkg,subs})=>({id,name,package:pkg,subs}));
+    const wanted=plan.rows.filter(r=>!r.coverageOnly || r.precheck).map(({id,name,package:pkg,subs})=>({id,name,package:pkg,subs}));
     const selected=new Set(wanted.map(r=>r.id));
     const present=plan.lane==="development"?actual.filter(r=>selected.has(r.id)):actual;
     if (part!==process.argv[3] || digest(present)!==digest(wanted)) throw Error("precheck inventory changed");
@@ -371,7 +394,7 @@ async function main() {
     elapsed_ms:Date.now()-Number(env.PG_START_MS),cleanup:result.cleanup,plan:result.plan,source:result.source,runner:result.runner}));
 }
 
-module.exports={compareProfiles,compactProfiles,coverageBatches,profileBatches,sealedProfiles,plannedFiles,selection,goArgs,validateReceipt,selectArtifacts,collect};
+module.exports={environment,policyDigest,profileBlocks,compareProfiles,compactProfiles,coverageBatches,profileBatches,sealedProfiles,plannedFiles,selection,goArgs,validateReceipt,selectArtifacts,collect};
 if(require.main===module) main().catch(error=>{
   console.error(JSON.stringify({event:"postgres_proof",level:"ERROR",part:process.env.PG_PART,hash:process.env.PG_PLAN_HASH,
     lane:process.env.PG_LANE,run_id:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,

@@ -234,6 +234,7 @@ jobs:
     needs: classify-release
     if: needs.classify-release.outputs.should_release == 'true'
     permissions:
+      actions: read
       contents: read
       id-token: write
       attestations: write
@@ -281,6 +282,10 @@ jobs:
           DEMO: ${{ needs.build-demo.outputs.receipt }}
           VERIFIED_PRODUCTION: ${{ needs.verify-production.outputs.candidate }}
           VERIFIED_DEMO: ${{ needs.verify-demo.outputs.candidate }}
+          PYTHON_PAIR: ${{ needs.verify-python.outputs.pair }}
+          PYTHON_PACKAGE: ${{ needs.verify-python.outputs.package_id }}
+          PYTHON_PACKAGE_HASH: ${{ needs.verify-python.outputs.package_hash }}
+          PYTHON_PACKAGE_ATTEMPT: ${{ needs.verify-python.outputs.package_attempt }}
           PYTHON_DECISION: ${{ needs.verify-python.outputs.should_publish }}
           PYTHON_SOURCE: ${{ needs.verify-python.outputs.source_sha }}
           PYTHON_DECISION_ATTEMPT: ${{ needs.verify-python.outputs.decision_attempt }}
@@ -304,6 +309,8 @@ jobs:
                 verifiedProduction: process.env.VERIFIED_PRODUCTION, verifiedDemo: process.env.VERIFIED_DEMO,
                 registry: JSON.parse(fs.readFileSync('scripts/e2e-scenarios.json', 'utf8')),
                 python: { should_publish: process.env.PYTHON_DECISION, source_sha: process.env.PYTHON_SOURCE,
+                  pair: process.env.PYTHON_PAIR, package_id: process.env.PYTHON_PACKAGE,
+                  package_hash: process.env.PYTHON_PACKAGE_HASH, package_attempt: process.env.PYTHON_PACKAGE_ATTEMPT,
                   decision_attempt: process.env.PYTHON_DECISION_ATTEMPT, artifact_id: process.env.PYTHON_ARTIFACT,
                   artifact_hash: process.env.PYTHON_HASH, producer_attempt: process.env.PYTHON_PRODUCER_ATTEMPT },
               });
@@ -325,6 +332,12 @@ jobs:
               if (!existing) {
                 const tag = execFileSync('bash', ['.ci-workflow/.github/scripts/prerelease-version.sh', 'next'], { encoding: 'utf8' }).trim();
                 if (tag !== plan.tag) throw new Error('candidate version allocation changed');
+                const { data: tip } = await github.rest.repos.getBranch({ ...context.repo, branch: 'main' });
+                if (tip.commit.sha !== plan.source) {
+                  core.info(JSON.stringify({ event: 'release_superseded', source: plan.source, main: tip.commit.sha }));
+                  core.setOutput('should_publish', 'false');
+                  return;
+                }
                 execFileSync('git', ['tag', plan.tag, plan.source]);
                 execFileSync('git', ['push', 'origin', `refs/tags/${plan.tag}`]);
               }
@@ -389,7 +402,7 @@ jobs:
 
   publish-python:
     name: Publish changed Python prerelease
-    needs: [prepare-prerelease, verify-python, publish-candidates]
+    needs: [classify-release, prepare-prerelease, verify-python, publish-candidates]
     if: needs.prepare-prerelease.outputs.should_publish == 'true' && needs.verify-python.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     environment: pypi
@@ -399,7 +412,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v7
@@ -410,16 +423,23 @@ jobs:
           artifact-ids: ${{ needs.verify-python.outputs.artifact_id }}
           merge-multiple: true
           path: release
-      - name: Verify real tag before publication
-        run: python release/policy.py verify-tag --receipt release/source.json
+      - name: Verify exact distribution pair and published tag
+        env:
+          SOURCE: ${{ needs.verify-python.outputs.source_sha }}
+          RELEASE_TAG: ${{ needs.classify-release.outputs.tag }}
+          PAIR: ${{ needs.verify-python.outputs.pair }}
+        run: |
+          python -I packages/python/scripts/release.py pair --receipt release/source.json --dist release/dist \
+            --tag "$RELEASE_TAG" --source-sha "$SOURCE" --expect "$PAIR"
+          python -I packages/python/scripts/release.py verify-tag --receipt release/source.json
       - name: Verify existing files immediately before publication
-        run: python release/policy.py verify --receipt release/source.json --dist release/dist
+        run: python -I packages/python/scripts/release.py verify --receipt release/source.json --dist release/dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
           packages-dir: release/dist
           skip-existing: true
       - name: Require complete matching wheel and sdist on PyPI
-        run: python release/policy.py verify --receipt release/source.json --dist release/dist --complete
+        run: python -I packages/python/scripts/release.py verify --receipt release/source.json --dist release/dist --complete
 
   complete:
     name: Publish complete prerelease ${{ needs.classify-release.outputs.tag }}

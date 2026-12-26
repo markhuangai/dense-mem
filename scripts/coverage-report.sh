@@ -23,6 +23,7 @@ EOF
 }
 
 planned_part=""
+expanded=no
 case "${1:-}" in
 	--planned-part)
 		[[ "$#" == 2 && "$2" =~ ^(core|postgres-[0-9]+)$ && "$2" == "$PG_PART" ]] || exit 2
@@ -36,6 +37,10 @@ esac
 
 if [[ ( "$1" == --complete-part || "$1" == --planned-part ) && "${DENSE_MEM_CI_RESOURCE_REPORT_ACTIVE:-0}" != 1 ]]; then
 	exec env DENSE_MEM_CI_RESOURCE_REPORT_ACTIVE=1 node "$DRIVER_DIR/ci-resource-report.mjs" "coverage-$2" --source-dir "$ROOT_DIR" -- bash "$DRIVER_DIR/coverage-report.sh" "$@"
+fi
+
+if [[ "$1" == --planned-part || "$1" == --merge-planned ]]; then
+	expanded="$(node "$DRIVER_DIR/postgres-proof.cjs" expanded)"
 fi
 
 COVERAGE_DIR="${COVERAGE_OUTPUT_DIR:-${ROOT_DIR}/coverage}"
@@ -301,7 +306,14 @@ run_complete_part() {
 	mkdir -p "${directory}"
 	rm -f -- "${directory}/identity.txt" "${directory}/profiles.sha256"
 	local -a packages cover_packages
-	mapfile -t packages < <("$DRIVER_DIR/go-packages.sh" --root "$ROOT_DIR" --coverage | grep -v '/cmd/server$')
+	local selected
+	if [[ "$expanded" == yes ]]; then
+		selected="$(node "$DRIVER_DIR/go-coverage.cjs" targets)"
+	else
+		selected="$("$DRIVER_DIR/go-packages.sh" --root "$ROOT_DIR" --coverage | grep -v '/cmd/server$')"
+	fi
+	[[ -n "$selected" ]] || return 1
+	mapfile -t packages <<<"$selected"
 	cover_packages=("${packages[@]}")
 	local coverpkg
 	coverpkg="$(IFS=,; printf '%s' "${cover_packages[*]}")"
@@ -312,6 +324,9 @@ run_complete_part() {
 			compact_root_profile
 		fi
 		go -C cmd/e2e test ./... -covermode=atomic -coverprofile="${e2e_profile}" -count=1
+		if [[ "$expanded" == yes ]]; then
+			node "$DRIVER_DIR/go-coverage.cjs" startup "$directory"
+		fi
 		seal_complete_part core "${core_profiles[@]}"
 		if [[ "${PG_LANE:-}" != combined && "${PG_LANE:-}" != instrumented ]]; then
 			run_complete_part postgres-support
@@ -321,11 +336,18 @@ run_complete_part() {
 			local batches file limit pkg filter required
 			batches="$(node "$DRIVER_DIR/postgres-proof.cjs" batches)"
 			[[ -n "$batches" ]] || return 1
-			while IFS=$'\t' read -r file limit pkg filter required; do
-				DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 DENSE_MEM_REQUIRE_POSTGRES_TESTS="$required" \
-					go test -json -tags integration "$pkg" -run "$filter" -count=1 -timeout="$limit" \
-					-covermode=atomic -coverpkg="$coverpkg" -coverprofile="$directory/$file" || exit 1
-			done <<<"$batches" | node "$DRIVER_DIR/postgres-proof.cjs" collect "$directory"
+			(
+				if [[ "$expanded" == yes ]]; then
+					source "$DRIVER_DIR/coverage-services.sh"
+					coverage_services_begin
+				fi
+				while IFS=$'\t' read -r file limit pkg filter required; do
+					[[ "$expanded" != yes ]] || required=1
+					DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 DENSE_MEM_REQUIRE_POSTGRES_TESTS="$required" \
+						go test -json -tags integration "$pkg" -run "$filter" -count=1 -timeout="$limit" \
+						-covermode=atomic -coverpkg="$coverpkg" -coverprofile="$directory/$file" || exit 1
+				done <<<"$batches"
+			) | node "$DRIVER_DIR/postgres-proof.cjs" collect "$directory"
 			return
 		fi
 		local ordinary_run ordinary_skip
@@ -385,7 +407,11 @@ merge_complete() {
 			complete_paths
 			root_profile="${selected_dirs[0]}"
 			e2e_profile="${selected_dirs[1]}"
-			ordinary_profiles=("${selected_dirs[@]:2}")
+			if [[ "$expanded" == yes ]]; then
+				ordinary_profiles=("${selected_dirs[@]:6}")
+			else
+				ordinary_profiles=("${selected_dirs[@]:2}")
+			fi
 		else
 			SELECTED_CORE_DIR="${selected_dirs[0]}"
 			complete_paths
@@ -409,6 +435,13 @@ merge_complete() {
 	merge_profiles "${postgres_dedup_profile}" "${ordinary_profiles[@]}" "${extra_profiles[@]}"
 	merge_profiles "${e2e_dedup_profile}" "${e2e_profile}"
 	merge_profiles "${merged_profile}" "${root_dedup_profile}" "${postgres_dedup_profile}" "${e2e_dedup_profile}"
+	if [[ "$expanded" == yes ]]; then
+		node "$DRIVER_DIR/go-coverage.cjs" project "$merged_profile" "$(dirname "$root_profile")"
+		report_total "$COVERAGE_DIR/go-shipped.out" "$COVERAGE_DIR/go-shipped.txt" "$ROOT_DIR"
+		read -r covered total _ <<<"$(profile_totals "$COVERAGE_DIR/go-shipped.out")"
+		(( total > 0 ))
+		printf 'Shipped Go baseline %d/%d\n' "$covered" "$total"
+	fi
 	report_total "${root_dedup_profile}" "${root_report}" "${ROOT_DIR}"
 	report_total "${postgres_dedup_profile}" "${postgres_report}" "${ROOT_DIR}"
 	report_total "${e2e_dedup_profile}" "${e2e_report}" "${ROOT_DIR}/cmd/e2e"

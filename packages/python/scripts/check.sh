@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PACKAGE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DRIVER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PACKAGE_ROOT="${DENSEMEM_PACKAGE_ROOT:-$(cd "$DRIVER/.." && pwd)}"
+PREBUILT=""
 PYTHON="${DENSEMEM_TEST_PYTHON:-python3}"
 OUTPUT="${DENSEMEM_TEST_OUTPUT:-}"
 SDK="${DENSEMEM_TEST_SDK:-latest}"
 while (($#)); do
   case "$1" in
     --python) PYTHON="$2"; shift 2 ;;
+    --prebuilt) PREBUILT="$2"; shift 2 ;;
     --output) OUTPUT="$2"; shift 2 ;;
     --sdk) SDK="$2"; shift 2 ;;
     *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
@@ -31,6 +34,10 @@ export SOURCE_DATE_EPOCH
 "$PYTHON" -m venv "$WORK/build"
 BUILD="$WORK/build/bin/python"
 "$BUILD" -m pip install -r "$PACKAGE_ROOT/requirements-dev.txt"
+if [[ -n "$PREBUILT" ]]; then
+  [[ -n "${DENSEMEM_STAMP_SOURCE:-}" && ! -e "$OUTPUT/dist" ]] || exit 2
+  cp -R "$PREBUILT" "$OUTPUT/dist"
+else
 "$BUILD" -m build --no-isolation --wheel --sdist --outdir "$OUTPUT/dist" "$PACKAGE_ROOT"
 "$BUILD" -m twine check "$OUTPUT"/dist/*
 "$BUILD" -m build --no-isolation --wheel --sdist --outdir "$WORK/repeat" "$PACKAGE_ROOT"
@@ -51,6 +58,16 @@ with tarfile.open(sdist) as archive:
 PY
 "$BUILD" -m build --no-isolation --wheel --outdir "$WORK/from-sdist" "$WORK"/sdist/*
 cmp "$OUTPUT"/dist/*.whl "$WORK"/from-sdist/*.whl
+fi
+"$BUILD" "$DRIVER/suites.py" tools "$OUTPUT"
+
+check_suite() {
+  local interpreter="$1" suite="$2"
+  "$interpreter" -m pip install 'pytest==9.1.1' 'pytest-asyncio==1.4.0' 'coverage==7.18.0'
+  "$interpreter" -m pip check
+  "$interpreter" "$DRIVER/suites.py" run "$OUTPUT" "$PACKAGE_ROOT" "$suite" "$SDK"
+}
+
 "$PYTHON" -m venv "$WORK/installed"
 INSTALLED="$WORK/installed/bin/python"
 "$INSTALLED" -m pip install 'pip==26.2.1' 'setuptools==84.1.0'
@@ -86,7 +103,6 @@ pathlib.Path(sys.argv[1], 'runtime-dependencies.txt').write_text(''.join(
 PY
 "$BUILD" -m pip_audit -r "$OUTPUT/runtime-dependencies.txt" --no-deps --disable-pip --strict --format json --output "$OUTPUT/audit.json"
 "$BUILD" -m cyclonedx_py environment "$INSTALLED" --of JSON -o "$OUTPUT/sbom.json"
-"$INSTALLED" -m pip install 'pytest==9.1.1' 'pytest-asyncio==1.4.0'
 "$BUILD" -m pip install "$(find "$OUTPUT/dist" -name '*.whl' -print -quit)[adk,langchain]"
 "$BUILD" -m pip check
 "$BUILD" - "$OUTPUT" <<'PY'
@@ -104,7 +120,7 @@ cd "$PACKAGE_ROOT"
 cp -a tests "$WORK/tests"
 cp -a scripts "$WORK/scripts"
 cd "$WORK"
-"$INSTALLED" -m pytest -c "$PACKAGE_ROOT/pyproject.toml" "$WORK/tests" -p no:cacheprovider
+check_suite "$INSTALLED" "installed"
 for extra in adk langchain; do
 "$PYTHON" -m venv "$WORK/$extra"
 EXTRA_PYTHON="$WORK/$extra/bin/python"
@@ -158,8 +174,7 @@ else
   "$BUILD" -m pip_audit -r "$OUTPUT/$extra-dependencies.txt" --no-deps --disable-pip --strict --format json --output "$OUTPUT/$extra-audit.json"
 fi
 "$BUILD" -m cyclonedx_py environment "$EXTRA_PYTHON" --of JSON -o "$OUTPUT/$extra-sbom.json"
-"$EXTRA_PYTHON" -m pip install 'pytest==9.1.1' 'pytest-asyncio==1.4.0'
-"$EXTRA_PYTHON" -m pytest -c "$PACKAGE_ROOT/pyproject.toml" "$WORK/tests" -p no:cacheprovider
+check_suite "$EXTRA_PYTHON" "$extra"
 if [[ "$extra" == langchain ]]; then
   "$EXTRA_PYTHON" -m pip install --no-deps 'langchain-core==1.5.3'
   "$EXTRA_PYTHON" - <<'PY'
@@ -192,7 +207,13 @@ pathlib.Path(sys.argv[1], 'langchain-full-installed.json').write_text(json.dumps
     'langchain-core': md.version('langchain-core'), 'mcp': md.version('mcp'),
     'installed_wheel': True,
 }, indent=2) + '\n')
+pathlib.Path(sys.argv[1], 'langchain-full-dependencies.txt').write_text(''.join(
+    f'{dist.metadata["Name"]}=={dist.version}\n' for dist in md.distributions()
+    if dist.metadata['Name'].lower() != 'densemem'
+))
 PY_FULL
-"$FULL_PYTHON" -m pip install 'pytest==9.1.1' 'pytest-asyncio==1.4.0'
-"$FULL_PYTHON" -m pytest -c "$PACKAGE_ROOT/pyproject.toml" "$WORK/tests/test_langchain.py" -p no:cacheprovider
+"$BUILD" -m pip_audit -r "$OUTPUT/langchain-full-dependencies.txt" --no-deps --disable-pip --strict --format json --output "$OUTPUT/langchain-full-audit.json"
+"$BUILD" -m cyclonedx_py environment "$FULL_PYTHON" --of JSON -o "$OUTPUT/langchain-full-sbom.json"
+check_suite "$FULL_PYTHON" "langchain-full"
+"$BUILD" "$DRIVER/suites.py" finish "$OUTPUT" "$SDK"
 printf 'densemem package checks passed: SDK=%s\n' "$SDK"

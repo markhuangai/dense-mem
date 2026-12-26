@@ -53,3 +53,29 @@ test("fork workspace rejects symlinks that would redirect trusted test files", a
   assert.throws(() => workspace.prepareForkWorkspace(harness, source), /fork symlink/);
   await assert.rejects(readFile(join(outside, "feature/feature_test.go")), { code: "ENOENT" });
 });
+
+test("fork Redis checks use the approved service fixtures and the candidate adapter", async (t) => {
+  const { harness, source, put } = await fixture(t);
+  const redis = "internal/testfixture/redistest";
+  const postgres = "internal/storage/postgres/testfixture";
+  await put(harness, redis + "/redis.go", "trusted Redis fixture");
+  await put(harness, postgres + "/container.go", "trusted container ownership");
+  await put(source, postgres + "/container.go", "older container helper");
+  await put(source, redis + "/extra.go", "candidate fixture override");
+  await put(source, "internal/storage/redis/client.go", "candidate adapter");
+  for (const directory of [harness, source]) execFileSync("git", ["-C", directory, "add", "internal"]);
+  workspace.prepareForkWorkspace(harness, source);
+  assert.equal(await readFile(join(source, redis, "redis.go"), "utf8"), "trusted Redis fixture");
+  assert.equal(await readFile(join(source, postgres, "container.go"), "utf8"), "trusted container ownership");
+  await assert.rejects(readFile(join(source, redis, "extra.go")), { code: "ENOENT" });
+  assert.equal(await readFile(join(source, "internal/storage/redis/client.go"), "utf8"), "candidate adapter");
+});
+
+test("fork workspace checks fixture parents before removing an old fixture", async (t) => {
+  const { root, harness, source, put } = await fixture(t);
+  const outside = join(root, "outside");
+  await put(outside, "redistest/keep.go", "unrelated");
+  await symlink(outside, join(source, "internal/testfixture"));
+  assert.throws(() => workspace.prepareForkWorkspace(harness, source), /fork symlink/);
+  assert.equal(await readFile(join(outside, "redistest/keep.go"), "utf8"), "unrelated");
+});

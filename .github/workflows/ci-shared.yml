@@ -22,6 +22,11 @@ on:
         required: false
         type: string
         default: origin/main
+      migration-history-base:
+        description: "Trusted main ancestor before any superseded pushes."
+        required: false
+        type: string
+        default: ""
     outputs:
       passed:
         description: "True only when all mandatory repository CI jobs succeeded."
@@ -87,6 +92,16 @@ jobs:
 
       - name: Validate PostgreSQL migration history
         run: scripts/check-postgres-migrations.sh "${{ inputs.migration-base-ref }}"
+      - name: Validate cumulative migration changes on main
+        if: github.event_name == 'push'
+        env:
+          BASELINE: ${{ inputs.migration-history-base }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          [[ "$BASELINE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          if [[ "$BEFORE" != "$BASELINE" ]]; then
+            scripts/check-postgres-migrations.sh "$BASELINE" --cumulative
+          fi
 
   quality:
     name: Repository and browser checks
@@ -156,21 +171,57 @@ jobs:
     name: Go tests and analysis
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: .ci-source
     steps:
-      - *checkout-source
-
+      - &candidate
+        name: Checkout approved PR coverage source
+        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.source-repository || github.repository }}
+          ref: ${{ inputs.source-revision }}
+          path: .ci-source
+          persist-credentials: false
+      - &trigger-source
+        name: Checkout triggering commit for main or the reviewed branch trial
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v7
+        with:
+          path: .ci-source
+          persist-credentials: false
+      - &policy
+        name: Checkout scheduling policy
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.workflow_sha }}
+          path: .ci-policy
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github/scripts
+            cmd/e2e
       - *setup-go
-
+      - *setup-node
       - name: Run Go tests
         shell: bash
         run: |
           set -euo pipefail
 
-          packages="$(scripts/go-packages.sh)"
-
-          printf '%s\n' "${packages}"
-          go test -timeout=30m ${packages}
-          go -C cmd/e2e test ./... -count=1
+          ../.ci-policy/scripts/go-packages.sh --root "$PWD" > "$RUNNER_TEMP/ordinary"
+          # Older pull_request base policies still instrument just the original inventory.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && ! -f ../.ci-policy/scripts/go-expanded.json ]]; then
+            ../.ci-policy/scripts/go-packages.sh --root "$PWD" --coverage | grep -v '/cmd/server$' > "$RUNNER_TEMP/instrumented"
+          else
+            node ../.ci-policy/scripts/go-coverage.cjs targets > "$RUNNER_TEMP/instrumented"
+          fi
+          LC_ALL=C sort -u -o "$RUNNER_TEMP/ordinary" "$RUNNER_TEMP/ordinary"
+          LC_ALL=C comm -23 "$RUNNER_TEMP/ordinary" "$RUNNER_TEMP/instrumented" > "$RUNNER_TEMP/plain"
+          mapfile -t packages < "$RUNNER_TEMP/plain"
+          if (( ${#packages[@]} )); then
+            go test -timeout=30m -count=1 "${packages[@]}"
+          fi
 
       - name: Run pinned Go static analysis
         run: scripts/static-analysis.sh
@@ -193,16 +244,7 @@ jobs:
       bootstrap: ${{ steps.plan.outputs.bootstrap }}
       issued: ${{ steps.plan.outputs.issued }}
     steps:
-      - &policy
-        name: Checkout scheduling policy
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.workflow_sha }}
-          path: .ci-policy
-          persist-credentials: false
-          sparse-checkout: |
-            scripts
-            .github/scripts
+      - *policy
       - *setup-go
       - name: Resolve ordinary coverage tests
         id: plan
@@ -267,27 +309,13 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 11
       matrix: ${{ fromJSON(needs.coverage-plan.outputs.matrix) }}
     steps:
       - name: Start coverage timing
         run: echo "PG_START_MS=$(date +%s%3N)" >> "$GITHUB_ENV"
-      - &candidate
-        name: Checkout approved PR coverage source
-        if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ inputs.source-repository || github.repository }}
-          ref: ${{ inputs.source-revision }}
-          path: .ci-source
-          persist-credentials: false
-      - &trigger-source
-        name: Checkout triggering commit for main or the reviewed branch trial
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        uses: actions/checkout@v7
-        with:
-          path: .ci-source
-          persist-credentials: false
+      - *candidate
+      - *trigger-source
       - *policy
       - *setup-go
       - *setup-node
@@ -322,13 +350,9 @@ jobs:
           PG_PLAN_HASH: ${{ fromJSON(needs.coverage-plan.outputs.plan_ref).hash }}
         run: |
           set -euo pipefail
-          if [[ "$PG_PART" == core ]]; then
-            .ci-policy/scripts/coverage-report.sh --planned-part "$PG_PART"
-          else
-            remaining="$(( PG_START_MS / 1000 + 27 * 60 - $(date +%s) ))"
-            ((remaining > 0)) || exit 124
-            timeout --signal=TERM --kill-after=30s "${remaining}s" .ci-policy/scripts/coverage-report.sh --planned-part "$PG_PART"
-          fi
+          remaining="$(( PG_START_MS / 1000 + 27 * 60 - $(date +%s) ))"
+          ((remaining > 0)) || exit 124
+          timeout --signal=TERM --kill-after=30s "${remaining}s" .ci-policy/scripts/coverage-report.sh --planned-part "$PG_PART"
       - name: Upload source-bound coverage profiles
         uses: actions/upload-artifact@v7
         with:
@@ -362,7 +386,7 @@ jobs:
     name: Resolve coverage producers
     needs: [coverage-plan, coverage, postgres-source]
     if: >-
-      always() && needs.coverage-plan.result == 'success' && needs.coverage.result == 'success' &&
+      always() && !cancelled() && needs.coverage-plan.result == 'success' && needs.coverage.result == 'success' &&
       (inputs.full-postgres && needs.postgres-source.result == 'success' ||
        !inputs.full-postgres && needs.postgres-source.result == 'skipped')
     runs-on: ubuntu-latest
@@ -393,7 +417,7 @@ jobs:
   coverage-merge:
     name: Complete Go coverage gate
     needs: [coverage-plan, coverage, coverage-proof]
-    if: always() && needs.coverage-proof.result == 'success'
+    if: always() && !cancelled() && needs.coverage-proof.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -457,10 +481,19 @@ jobs:
       - name: Validate installed Python package
         run: bash packages/python/scripts/matrix.sh "$RUNNER_TEMP/python-matrix" '${{ matrix.python }}' '${{ matrix.sdk }}'
 
+      - name: Retain verified Python suite evidence
+        if: success() && !cancelled() && github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-proof-${{ matrix.python }}-${{ matrix.sdk }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/python-matrix/${{ matrix.python }}-${{ matrix.sdk }}/proof.json
+          retention-days: 30
+          if-no-files-found: error
+
   result:
     name: Aggregate repository CI
     needs: [npm-audit, postgres-migrations, quality, go-tests, coverage-plan, coverage, coverage-merge, python]
-    if: always()
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -470,6 +503,15 @@ jobs:
       source_proof: ${{ steps.verify.outputs.source_proof }}
     steps:
       - *policy
+      - name: Confirm main before exporting results
+        if: github.event_name == 'push'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { loggedGate } = require('./.ci-policy/.github/scripts/workflow-events.cjs');
+            await loggedGate({ context, core, name: 'main_completion', operation: log =>
+              require('./.ci-policy/.github/scripts/ci-push.cjs').requireTip({ github, context, log })
+            });
       - name: Verify producer executions
         id: verify
         if: needs.coverage-merge.result == 'success' && needs.coverage-plan.outputs.bootstrap != 'true'
@@ -499,7 +541,7 @@ jobs:
               }));
             }
       - name: Retain verified main PostgreSQL reference
-        if: github.event_name == 'push' && steps.verify.outcome == 'success'
+        if: success() && !cancelled() && github.event_name == 'push' && steps.verify.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: pg-main-${{ github.run_attempt }}
@@ -509,7 +551,7 @@ jobs:
       - name: Publish main timing hints
         id: timing
         continue-on-error: true
-        if: github.event_name == 'push' && needs.coverage-merge.result == 'success'
+        if: success() && !cancelled() && github.event_name == 'push' && needs.coverage-merge.result == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: pg-times-combined-${{ github.run_attempt }}

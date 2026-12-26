@@ -33,12 +33,12 @@ func TestStartupPolicy(t *testing.T) {
 		{"no error", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := publishedPortCollision(tc.err); got != tc.retry {
-				t.Fatalf("publishedPortCollision(%v) = %t, want %t", tc.err, got, tc.retry)
+			if got := PublishedPortCollision(tc.err); got != tc.retry {
+				t.Fatalf("PublishedPortCollision(%v) = %t, want %t", tc.err, got, tc.retry)
 			}
 		})
 	}
-	if !publishedPortCollision(fmt.Errorf("run postgres: %w", rootless)) {
+	if !PublishedPortCollision(fmt.Errorf("run postgres: %w", rootless)) {
 		t.Fatal("wrapped Docker startup collision must remain retryable")
 	}
 }
@@ -85,5 +85,30 @@ func TestFixtureDiagnostic(t *testing.T) {
 	}
 	if strings.Contains(string(data), "synthetic-password") {
 		t.Fatal("unsafe error detail")
+	}
+}
+
+func TestHostedCoverageOwnership(t *testing.T) {
+	for _, key := range []string{"CONTRACT", "REPOSITORY", "IMAGE_DIGEST"} {
+		t.Setenv("DENSE_MEM_CI_PRECHECK_"+key, "")
+	}
+	t.Setenv("DENSE_MEM_CI_PRECHECK_PROJECT", "dm-cover-37-1-postgres-2")
+	t.Setenv("DENSE_MEM_CI_PRECHECK_RUN_ID", "37")
+	t.Setenv("DENSE_MEM_CI_PRECHECK_RUN_ATTEMPT", "1")
+	labels := PrecheckLabels()
+	if labels["com.docker.compose.project"] != "dm-cover-37-1-postgres-2" ||
+		labels["io.dense-mem.ci.run-id"] != "37" || labels["io.dense-mem.ci.run-attempt"] != "1" {
+		t.Fatal("coverage cleanup cannot identify the service")
+	}
+	if _, ok := labels["io.dense-mem.ci.image-digest"]; ok {
+		t.Fatal("hosted coverage should not claim a controller image")
+	}
+	for _, key := range []string{"PROJECT", "RUN_ID", "RUN_ATTEMPT"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv("DENSE_MEM_CI_PRECHECK_"+key, " ")
+			if len(PrecheckLabels()) != 0 {
+				t.Fatal("partial cleanup identity")
+			}
+		})
 	}
 }

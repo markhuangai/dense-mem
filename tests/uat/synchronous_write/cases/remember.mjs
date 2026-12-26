@@ -10,6 +10,9 @@ import { rememberWithEmbeddingRetry } from "../remember_retry.mjs";
 
 export const name = "remember";
 
+// Only the interactive scenario runs compose-evidence-conflict.spec.ts.
+export const browserConflictCount = scenario => scenario === "synchronous_write" ? 4 : 0;
+
 const repositoryRoot = fileURLToPath(new URL("../../../..", import.meta.url));
 const rememberModel = "dense-mem-synchronous-write-e2e-remember";
 
@@ -305,7 +308,8 @@ async function runEvidenceConflictCase({ rpc, expect }) {
   expect(recalled?.status === "resolved" && recalled.positions?.every((position) => position.occurrence_id && position.quote), `resolved recall must retain exact evidence provenance: ${JSON.stringify(resolvedRecall)}`);
 
   const browserFixtures = [];
-  for (let index = 0; index < 4; index += 1) {
+  const fixtureCount = browserConflictCount(process.env.DENSE_MEM_E2E_SCENARIO);
+  for (let index = 0; index < fixtureCount; index += 1) {
     const browserArgs = singleItemArguments(`evidence-conflict-browser-${index}`, "[fixture:cited-evidence-conflict]");
     browserArgs.evidence.push({ content: `The browser review fixture rejects this change ${index}. [fixture:cited-evidence-conflict]`, source_type: "manual" });
     const browser = await rememberWithKey(actor.apiKey, browserArgs);
