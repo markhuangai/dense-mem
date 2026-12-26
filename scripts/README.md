@@ -134,7 +134,8 @@ Never place credentials in inputs, PR comments, or committed files.
 - The [evaluation guide](../tests/eval/README.md) covers building public
   PostgreSQL seeds with local Docker and scoring them on GitHub-hosted runners.
 - [new-postgres-migration.sh](new-postgres-migration.sh): ordered migration
-  creation. Read the applicable migration-family guide before changing storage.
+  creation. Follow the [migration directory policy](../migrations/postgres/README.md)
+  and the applicable migration-family guide.
 - [check-postgres-migrations.sh](check-postgres-migrations.sh): deployed-migration
   immutability checks; pass the correct comparison base.
 - [static-analysis.sh](static-analysis.sh): Go static analysis and duplication

@@ -6,7 +6,7 @@ const { execFileSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
 const { SOURCE_RUNNER, schedule, digest, readRegistry, validTime, TARGET, joinInventory, sampleKey } = require("../../scripts/postgres-shards.cjs");
 const { validateReceipt } = require("../../scripts/postgres-proof.cjs");
-const { jobsThroughAttempt } = require("./prerelease-history.cjs");
+const { executions } = require("./prerelease-history.cjs");
 const { loggedGate } = require("./workflow-events.cjs");
 
 const environment = "linux-amd64-go1.26.12-clones-v3";
@@ -169,12 +169,6 @@ function jobPart(name,lane) {
   }
   const re=lane==="e2e"?/(?:^| \/ )PostgreSQL precheck shard (.+)$/:/(?:^| \/ )Go coverage (.+)$/;
   return re.exec(name)?.[1];
-}
-
-async function executions(github,context,run,attempt) {
-  return jobsThroughAttempt(github,context.repo,run,attempt,undefined, (job,n)=>{
-    if (job.run_id!==run || !positive(job.run_attempt) || job.run_attempt>n) throw Error("invalid job identity");
-  });
 }
 
 function prepare({github,context,core,lane,root,source,image="",candidate=""}) {

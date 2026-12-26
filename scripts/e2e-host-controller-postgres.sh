@@ -690,20 +690,20 @@ run_ontology_upgrade_startup_matrix() {
   ontology_backup_command createdb -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" \
     --owner=densemem_e2e_database_owner "$interrupted_database" || fail "interrupted fixture database creation failed"
   provision_postgres_runtime_role "$interrupted_database"
-  seed_ontology_upgrade_database "$source_dir" "$project" v2.9.0-dirty DENSE_MEM_E2E_ONTOLOGY_UPGRADE_VARIANT "$interrupted_database" ||
-    fail "dirty v2.9.0 and interrupted relational fixture seed failed"
-  before="$(feature_storage_fixture_fingerprints topic_revision_records)" || fail "dirty v2.9.0 source snapshot failed"
+  seed_ontology_upgrade_database "$source_dir" "$project" v2.9.0-interrupted-maintenance DENSE_MEM_E2E_ONTOLOGY_UPGRADE_VARIANT "$interrupted_database" ||
+    fail "v2.9.0 interrupted maintenance and interrupted relational fixture seed failed"
+  before="$(feature_storage_fixture_fingerprints topic_revision_records)" || fail "v2.9.0 interrupted maintenance source snapshot failed"
   start_ontology_upgrade_helpers "$source_dir" "$project"
-  ci_compose --profile verifier up -d --wait --wait-timeout 300 >/dev/null || fail "dirty v2.9.0 upgrade failed"
-  log_output="$(ci_compose logs --no-color --no-log-prefix server 2>&1)" || fail "dirty v2.9.0 stdout capture failed"
+  ci_compose --profile verifier up -d --wait --wait-timeout 300 >/dev/null || fail "v2.9.0 interrupted maintenance upgrade failed"
+  log_output="$(ci_compose logs --no-color --no-log-prefix server 2>&1)" || fail "v2.9.0 interrupted maintenance stdout capture failed"
   printf '%s\n' "$log_output" | node "$source_dir/scripts/verify-feature-storage-logs.mjs" topic-upgrade-cleanup >&2 ||
-    fail "dirty v2.9.0 cleanup log diagnosis failed"
+    fail "v2.9.0 interrupted maintenance cleanup log diagnosis failed"
   verify_postgres_runtime_migration_state
   [[ "$(feature_storage_fixture_fingerprints topic_revision_records)" == "$before" ]] ||
-    fail "dirty v2.9.0 upgrade changed Evidence or Topic history"
+    fail "v2.9.0 interrupted maintenance upgrade changed Evidence or Topic history"
   control_token="$(env_value CONTROL_PORTAL_TOKEN)" || fail "control credential unavailable for Topic usage verification"
   ci_compose exec -T -e "DENSE_MEM_CI_CONTROL_TOKEN=$control_token" synchronous-write-provider \
-    node --input-type=module - <<'NODE' >&2 || fail "dirty v2.9.0 upgrade did not expose terminal unavailable usage"
+    node --input-type=module - <<'NODE' >&2 || fail "v2.9.0 interrupted maintenance upgrade did not expose terminal unavailable usage"
 const response = await fetch('http://server:8090/control/api/topic-maintenance/status', {
   headers: { Authorization: `Bearer ${process.env.DENSE_MEM_CI_CONTROL_TOKEN}` },
   signal: AbortSignal.timeout(5000),
@@ -724,7 +724,7 @@ if (!failures.ok || page.items.length !== 1 || !page.items[0].run_id || page.ite
 process.stdout.write(JSON.stringify({ scenario: 'ontology_upgrade', unreconciled_attempts, unavailable_usage_attempts }) + '\n');
 NODE
 
-  ci_compose stop server >/dev/null || fail "dirty v2.9.0 upgrade server failed to stop"
+  ci_compose stop server >/dev/null || fail "v2.9.0 interrupted maintenance upgrade server failed to stop"
   ontology_backup_command psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" \
     -d template1 -v runtime_database="$DENSE_MEM_CI_IDENTITY_POSTGRES_DATABASE" \
     -v interrupted_database="$interrupted_database" >/dev/null <<'SQL' || fail "interrupted relational fixture switch failed"
@@ -774,5 +774,5 @@ SQL
   start_ontology_upgrade_helpers "$source_dir" "$project"
   ci_compose --profile verifier up -d --wait --wait-timeout 300 >/dev/null || fail "placement recovery failed"
   verify_postgres_runtime_migration_state
-  printf '%s\n' '{"scenario":"ontology_upgrade","v2_8_1":true,"v2_9_0_dirty":true,"pre_cutover_restore_read":true,"relational_copy_resumed":true,"history_preserved":true}' >&2
+  printf '%s\n' '{"scenario":"ontology_upgrade","v2_8_1":true,"v2_9_0_interrupted_maintenance":true,"pre_cutover_restore_read":true,"relational_copy_resumed":true,"history_preserved":true}' >&2
 }

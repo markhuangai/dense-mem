@@ -468,6 +468,100 @@ func TestOntologyMaintenanceControlInterruptionResumesSameWindow(t *testing.T) {
 }
 
 func TestOntologyMaintenanceRetryDoesNotReleaseUnselectedFailures(t *testing.T) {
+	for _, stage := range []string{"assignment", "equivalence"} {
+		t.Run(stage+" retry follows the stored count", func(t *testing.T) {
+			f := newOrganizationFixture(t)
+			ctx := t.Context()
+			a := maintenanceEvidence(t, f, "First retry source.")
+			b := maintenanceEvidence(t, f, "Second retry source.")
+			claim := f.store.ClaimMaintenanceBatch
+			success := "organized"
+			if stage == "equivalence" {
+				seedOrganizationVectors(t, f, []topiccontract.SourceHandle{a, b})
+				ctx = topiccontract.WithEquivalenceStage(ctx)
+				claim = f.store.ClaimMaintenanceEquivalence
+				success = "completed"
+			}
+			window := maintenanceWindow(t, f, maintenanceSettings(t, f))
+			revalidationDiscover(t, f, window)
+			start := func() *topiccontract.MaintenanceClaim {
+				t.Helper()
+				turn, err := f.store.ClaimMaintenanceTurn(ctx, window.ID, time.Now(), time.Minute)
+				require.NoError(t, err)
+				require.NotNil(t, turn)
+				batch, err := claim(ctx, *turn, window.ID, time.Now())
+				require.NoError(t, err)
+				require.NotNil(t, batch)
+				require.ElementsMatch(t, []topiccontract.SourceHandle{a, b}, batch.Sources)
+				return batch
+			}
+			list := func(run, state string, offset, limit int) topiccontract.WorkPage {
+				t.Helper()
+				page, err := f.store.ListTopicWork(ctx, stage, run, state, offset, limit)
+				require.NoError(t, err)
+				return page
+			}
+			checkFailed := func(run string, count int) []topiccontract.WorkItem {
+				t.Helper()
+				status, err := f.store.MaintenanceStatus(ctx, time.Now())
+				require.NoError(t, err)
+				counts := status.Counts
+				if stage == "equivalence" {
+					counts.Failed, counts.Pending = status.Equivalence.Failed, status.Equivalence.Pending
+				}
+				require.EqualValues(t, count, counts.Failed)
+				require.Zero(t, counts.Pending)
+				require.Empty(t, list("", "pending", 0, 10).Items)
+				failed := list("", "failed", 0, 10)
+				require.Len(t, failed.Items, count)
+				require.Equal(t, failed, list(run, "blocked", 0, 10))
+				for i, item := range failed.Items {
+					page := list(run, "failed", i, 1)
+					require.Equal(t, []topiccontract.WorkItem{item}, page.Items)
+					require.Equal(t, i+1 < count, page.More)
+				}
+				return failed.Items
+			}
+			initial := start()
+			require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *initial, topiccontract.OrganizationResult{}, "provider_unavailable", time.Now()))
+			for _, item := range checkFailed(initial.RunID, 2) {
+				require.Equal(t, "failed", item.State)
+				require.Empty(t, item.StoredState)
+				require.Equal(t, 2, item.RetryScope[stage])
+			}
+			retry, err := f.store.MaintenanceCommand(ctx, domain.TopicMaintenanceCommand{Action: "retry", OperationKey: uuid.NewString(), RetryRunID: initial.RunID, MaxBatches: 1}, time.Now(), nil)
+			require.NoError(t, err)
+			live := start()
+			require.Equal(t, retry.ID, live.RunID)
+			require.Empty(t, list(initial.RunID, "failed", 0, 10).Items)
+			for _, item := range checkFailed(retry.ID, 2) {
+				require.Equal(t, "none", item.Dispatch)
+			}
+			id := uuid.NewString()
+			live.Participants = []string{a.ID, b.ID}
+			require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *live, id, 1, 10, 10, time.Now()))
+			for _, item := range checkFailed(retry.ID, 2) {
+				require.Equal(t, "active", item.State)
+				require.Equal(t, "failed", item.StoredState)
+				require.Equal(t, "active_batch", item.Blocker)
+				require.Equal(t, "attempted", item.Dispatch)
+				require.Equal(t, live.ID, item.BatchID)
+				require.Equal(t, retry.ID, item.RunID)
+				require.Empty(t, item.RetryScope)
+			}
+			require.NoError(t, f.store.ReconcileMaintenanceAttempt(ctx, *live, id, topiccontract.AssessmentAttempt{Number: 1, ReportedInputTokens: 10}))
+			result := topiccontract.OrganizationResult{Current: true, Outcomes: []topiccontract.OrganizationOutcome{
+				{Source: a, Status: success}, {Source: b, Status: "failed", Reason: "request_invalid"},
+			}}
+			require.NoError(t, f.store.CompleteMaintenanceBatch(ctx, *live, result, "", time.Now()))
+			remaining := checkFailed(retry.ID, 1)[0]
+			require.Equal(t, b.ID, remaining.ID)
+			require.Equal(t, "failed", remaining.State)
+			require.Empty(t, remaining.StoredState)
+			require.Equal(t, 1, remaining.RetryScope[stage])
+			require.Empty(t, list(initial.RunID, "blocked", 0, 10).Items)
+		})
+	}
 	t.Run("a second operation cannot retry a leased failure", func(t *testing.T) {
 		f := newOrganizationFixture(t)
 		ctx := t.Context()
