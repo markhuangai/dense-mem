@@ -9,6 +9,27 @@ workflows: ["contribute","evaluate"]
 
 Follow the current module and toolchain files and browser manifests. For non-trivial changes, identify the decision owner, check for reusable code and dependencies, and cover supported success and an adverse case. [Code Ownership And Design Review]({{ '/Architecture/#code-ownership-and-design-review' | relative_url }})
 
+## Deployment reference drills
+
+The scenarios below are **proposed and unregistered**. They have no passing evidence. Use an authorized disposable environment, a cost ceiling and an owner. Record exact branch and merged main SHAs in separate runs. Review the [deployment design]({{ '/Cloud-Deployment-References/' | relative_url }}) before provisioning.
+
+| Future scenario | Prerequisites and platform-specific assertions |
+| --- | --- |
+| `helm_multi_replica` | Disposable enforcing cluster, supported external PostgreSQL with vector and pgcrypto, TLS Redis, existing Secrets, controller, actual chart and production digest. Reject missing Redis for multiple replicas, invalid endpoints, inline credentials and local overlap. Check schema, packaging, rendered objects and restricted pod admission. Use release names `null` and `true` and verify names, selectors and references remain matching strings. |
+| `gke_reference` | Dedicated project, Secret Manager and GKE identity. Verify secret denial for unrelated workloads, private Cloud SQL restore and new CA, all Memorystore roots and an owner-bound ADK session. Reject another owner and Google ID tokens. |
+| `eks_reference` | Dedicated account, private API role and scoped IRSA. Verify immediate startup isolation in strict mode, RDS snapshot/PITR restore, ElastiCache dual-token rotation, synchronization and new connections accepting only the new token after retirement. |
+| `aks_reference` | Dedicated subscription and group. Confirm NoCluster availability and private endpoint DNS. Require blocked access to Azure IMDS from application pods while the federated reader can sync runtime secrets and cannot read DBA credentials. Exercise PostgreSQL restore and Entra access tokens. Reject wrong audience, expired entitlement and inactive membership. |
+
+1. Review formatting, static security, OpenTofu validation and a private plan for identity, public exposure, retention and encryption. Check that state, output, user data, release history, diagnostics and manifests contain no operational credentials. Compare costs and quotas against the approved budget. Provision only within the authorized scope.
+2. Onboard through private Control. Exercise signed access and API-key authentication with multiple replicas. Use authenticated tool discovery, Remember, session submission and status where enabled, Recall and Trace. Verify original Evidence and owner provenance. Deny cross-team reads and mutations. Verify real model, vector and migration compatibility.
+3. Check source addresses, spoofed forwarding headers, protected metrics with valid and invalid tokens, and denial of Control administration with the scrape token. From outside, require failure for Control, metrics, probes, SCIM and transfer on every public listener. On 80 allow only a current challenge, deny application paths and stale challenges, then renew and verify the served certificate.
+4. Exercise connection loss, Redis interruption, database failover and pod and node replacement during in-flight requests and streams. With one of two pods unavailable, verify the remaining pod stays in routing. Simulate loss of capacity during drain and a refused eviction separately. Verify immediate restoration of the healthy pod to both Services and the gateway. For a successful replacement, verify withdrawal before eviction and continuous service from other healthy replicas. Require terminal success or replay the unchanged request and key after an unknown outcome. Confirm exactly one publication. Stop on ambiguous drain or local-process overlap.
+5. Exercise previous-to-current **offline** version change, interrupted migration and resume, verified isolated restore and compatible rollback before new writes. Reconcile history, receipts, RLS and search. After writes resume, demonstrate forward recovery.
+6. With telemetry off and DEBUG enabled beforehand, trigger an admitted provider failure in isolation. Collect protected console output from every affected pod before renewal. From logs alone, follow trusted team, profile, request, operation, model, settings, attempts, timings and terminal failure to the cause and corrective action. Group each request and response by attempt, join zero-based chunks in order, check count and SHA-256 of the complete protected bytes. Flag missing indices, interrupted, unavailable, truncated or mismatched captures. Check configured operational and request credentials including serialized forms, exact admitted noncredential text and content-free initial security rejection. Keep raw logs private. See [diagnostic capture](https://github.com/markhuangai/dense-mem/blob/main/internal/observability/diagnostic_capture.go).
+7. Retain sanitized commit, digest, configuration, version, timing, denial and recovery receipts. Keep secrets, raw request bodies and private infrastructure identifiers out of public reports. Obtain separate permission for [guarded retirement]({{ '/Cloud-Deployment-References/#retirement' | relative_url }}). Reconcile leftovers and costs.
+
+The Helm performance smoke and any required larger comparison remain outstanding. Each cloud needs a deterministic 1k comparison before production-suitability claims. Evaluation requires separate authorization and the supported hosted workflow. Neither documentation checks nor ordinary CI proves a live drill.
+
 ## Change Workflow
 
 ```mermaid
@@ -44,7 +65,7 @@ The repository script `./scripts/ci-check.sh` lists the expanded Python, browser
 | Retrieval quality, placement, ranking, assessment, embeddings, search documents, or performance | Functional regression tests. Support quality claims with [explicitly requested live measurements]({{ '/Evaluation/#change-gate-and-artifacts' | relative_url }}). |
 | Documentation-only changes | Source/example/link/diagram validation; no new runtime E2E scenario solely for prose. |
 
-Tagged `*_integration_test.go` files have registrations under `scripts/e2e-db-cases/`. Native capability adapters own their fixtures. Use the registered scenario or corresponding remote PostgreSQL tests; mocked method calls do not prove database guarantees.
+Register every Go test enabled only by the integration tag under `scripts/e2e-db-cases/`, regardless of the test filename. Native capability adapters own their fixtures. Use the registered scenario or corresponding remote PostgreSQL tests; mocked method calls do not prove database guarantees.
 
 ```bash
 scripts/e2e.sh synchronous_write_primitives
@@ -137,25 +158,51 @@ scripts/e2e.sh langchain_retriever
 
 The package check builds reproducible wheel/sdist artifacts, verifies installed-core/extra behavior, types, audit/SBOM, and existing tests. The Python matrix script covers supported Python versions and minimum/latest compatible MCP SDK. Use a fresh ignored output directory for retained artifacts.
 
+Release verification installs one reproducible stamped wheel in all five slim
+environments. It can reuse a passing main functional suite only when the exact
+source, normalized package contents, tests, policy, image, interpreter, tools
+and resolved dependencies match. Missing proof or changed inputs rerun the
+affected tests. Host checks, security scans, installation checks and exact
+wheel and source archive verification still run. Conflicting release identity
+or altered proof blocks publication.
+
 Runnable examples are under `packages/python/examples/`. They require the documented endpoint/token and retained operation identity. Runtime use belongs to [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}).
 
 Python publication follows the shared `vX.Y.Z` / `vX.Y.Z-rc.N` server release identity and trusted merged source. Never overwrite a published version. Workflow provenance and artifact checks remain publication gates; an implementation or fixture pass does not establish that a package has been published.
 
 ## Review And CI Phases
 
-Start the review loop when the PR opens. If review-gated CI applies, record
-`reviews_clean` on the current head before requesting full validation. Keep
-the same loop running through `automation_clean` after required hosted checks
-and finding dispositions are complete.
+The two full repository checkpoints cover the reviewed PR and the combined
+revision on `main`. With `REVIEW_GATED_CI=true`, the PR author and source
+determine when the expensive checks start.
 
-| Phase | Requirement |
-| --- | --- |
-| Review-first, when `REVIEW_GATED_CI=true` | Current-head reviewers, complete finding dispositions, CodeQL/analysis, and focused local regressions. |
-| Deferred validation | Only the exact trusted pending statuses permitted by repository policy can be deferred. Started/failed checks remain blocking. |
-| Full validation | Actual successful Repository CI, CodeQL, CodeQL analysis, Production image E2E, and all other applicable checks on the final head. |
-| After a push | Prior head/activity receipts are invalid; repeat required gates. |
+| Trigger | What runs | What it proves |
+| --- | --- | --- |
+| Owner opens or updates a PR | Reviews and CodeQL | Reviewers inspect the current change and code scanning checks for security defects. |
+| Another same-repository author opens or updates a PR | Reviews, CodeQL and ordinary CI | Policy and workflow tests, Go, browser, proxy, Python, migration history and instrumented service checks run automatically. |
+| A fork opens or updates a PR | Reviews and CodeQL, subject to GitHub approval | An admin must authorize repository CI and image tests. Fork execution stays isolated. |
+| An admin applies `deploy-test-image` to the current revision | Missing repository checks, real service cases, a trusted preview and the full production-image suite | Server startup, permissions, browser actions, MCP writes, failure recovery and cleanup work together. A new commit needs a new request. |
+| A PR merges into `main` | Fresh repository CI and CodeQL | The combined changes pass together. A newer admitted push cancels the older automatic CI job. |
+| A successful current main revision qualifies for a prerelease | Stamped image tests, migration rehearsal, disposable demo startup and package verification | The selected release files and image work with the validated source. The live demo stays unchanged. |
+| Stable promotion | Verify existing image digests and the stable Python package when applicable | The release uses the approved artifacts and checks exact publication bytes. |
 
-Owner, other-author, and fork validation paths differ. Consult the governing [repository instructions](https://github.com/markhuangai/dense-mem/blob/main/AGENTS.md) and workflows before requesting validation. Never treat skipped, missing, or pending full-matrix E2E as a pass.
+For example, a team creation test exercises service decisions and maps a
+duplicate to a conflict. A browser test checks the submitted JSON and retained
+draft on conflict. A real database test proves case-insensitive uniqueness.
+Onboarding then checks a successful request and verifies that an unauthorized
+request creates no team.
+
+Record `reviews_clean` for the current owner head before requesting validation.
+Only the exact trusted awaiting-approval statuses may be deferred. Require
+successful Repository CI, CodeQL, CodeQL analysis and Production image E2E
+on the final head for `automation_clean`. A changed head invalidates prior
+validation. Follow the [review rules](https://github.com/markhuangai/dense-mem/blob/main/AGENTS.md).
+
+For overlapping merges, migration validation checks both the immediate parent
+and the combined changes since the prior successful main revision. If GitHub
+cancels the newest run out of order, verify the SHA still equals the tip and
+use **Re-run all jobs** on its CI Push. Missing frozen evidence requires
+operator reconciliation. Never use a canceled result for a new release.
 
 Approved full validation requests enter two native queues after the trusted
 controller consumes the request for the current commit. Admission checks approval,
@@ -245,8 +292,11 @@ failed, and cancelled runs together with GHCR cleanup.
 
 For a review-gated owner PR, `deploy-test-image` starts one full PostgreSQL
 plan alongside the preview build. Eligible tests produce both a precheck
-result and atomic coverage. The gate verifies seven logical profile groups,
-the latest producing attempts and deduplicated coverage strictly above 90%.
+result and atomic coverage. CI checks the latest successful attempts and measures statement coverage
+separately for the historical Go inventory, shipped Go, web, MCP proxy and
+installed Python. The threshold for each enforced gate is strictly above 90%
+before rounding. The two new reports for shipped Go and Python are measured
+before enforcement. Unexecuted files remain in their inventories.
 The image gate also requires the preview scenarios and cleanup. After merge,
 a fresh main CI result must pass before automatic prerelease builds. Each
 candidate still runs its image checks. See [PostgreSQL scheduling](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#postgresql-scheduling).

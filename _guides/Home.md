@@ -7,6 +7,8 @@ workflows: []
 
 # Dense-Mem
 
+Planning Kubernetes? [Cloud Deployment References]({{ '/Cloud-Deployment-References/' | relative_url }}) compares the Helm, GKE, EKS and AKS source candidates and their remaining validation work.
+
 Dense-Mem stores exact Evidence with provenance and a governed lifecycle. AI clients decide when to save or retrieve memory; the server owns authorization, assessment, persistence, and retrieval.
 
 This site describes the approved Evidence-only target architecture and contract `dense-mem.v2.8.0`. [Implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}) identifies gaps between the target and inspected code. Check the connected server's authenticated `tools/list` before using tool arguments; a deployed image can lag the source.

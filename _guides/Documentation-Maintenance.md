@@ -11,6 +11,10 @@ This site holds the approved target architecture and recommended workflows. Desc
 
 The general documentation review covered the guides, lessons, walkthroughs, and source links for contract `dense-mem.v2.8.0` after the memory-pack removal. The table records later source revisions and their release status. [General review revision](https://github.com/markhuangai/dense-mem/commit/4376b27fa6c2d650645df0caff3fe1b63d7c02b6)
 
+## Deployment reference status
+
+[Cloud Deployment References]({{ '/Cloud-Deployment-References/' | relative_url }}) tracks the Helm and managed-cluster source candidates. After the application change reaches main, link the chart and cloud directory guides from that page before merging the site change. Verify the published revision separately. Keep live and performance evidence outstanding until sanitized receipts cover the required commits.
+
 ## Implementation Status
 
 | Subject | Source behavior | Availability boundary |
