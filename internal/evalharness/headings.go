@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
@@ -23,6 +24,8 @@ type HeadingMeasurement struct {
 	OutputTokens int64  `json:"output_tokens,omitempty"`
 	UnknownUsage int64  `json:"unknown_usage,omitempty"`
 	Storage      int64  `json:"storage_bytes,omitempty"`
+	Contract     string `json:"embedding_contract_sha256,omitempty"`
+	Generation   string `json:"search_generation_sha256,omitempty"`
 	Policy       string `json:"policy"`
 	Titles       int    `json:"titles"`
 	Generated    int    `json:"generated"`
@@ -46,8 +49,8 @@ const headingGuard = ` FROM pg_locks l JOIN pg_stat_activity a USING(pid)
 
 // A detached bootstrap connection holds admission across service startup.
 // Release only the unique verified holder after ordinary seed validation.
-func (n *Native) prepareHeadings(ctx context.Context, policy string) (*sql.Conn, *HeadingMeasurement, error) {
-	if policy != knowledge.HeadingPolicy {
+func (n *Native) acquireHeadings(ctx context.Context, manifest Manifest) (*sql.Conn, *HeadingMeasurement, error) {
+	if manifest.HeadingPolicy != knowledge.HeadingPolicy {
 		return nil, nil, errors.New("unsupported heading policy")
 	}
 	var verified bool
@@ -66,47 +69,81 @@ func (n *Native) prepareHeadings(ctx context.Context, policy string) (*sql.Conn,
 	if err = n.DB.QueryRowContext(ctx, "SELECT pg_terminate_backend(l.pid,5000)"+headingGuard).Scan(&released); err != nil || !released {
 		return nil, nil, errors.New("heading admission lost")
 	}
+	// Consumers keep both durable gates closed. Transferring the session
+	// lock must never reset traversal, counters or retry history.
+	if manifest.Operation != "backfill-headings" {
+		return n.freezeHeadings(ctx)
+	}
 	// Only this verified job can remove the durable gate. Terminating a lost
 	// or foreign lock holder alone can never admit background work.
-	// This singleton belongs only to the disposable restore. Start its counters
-	// and traversal at zero atomically with gate removal. Keep decisions,
-	// links and retry history intact, including any exhausted work.
-	if _, err = n.DB.ExecContext(ctx, `DROP EVENT TRIGGER eval_heading_install;
+	// Clear stale session ownership, keeping decisions, links and retry
+	// history intact. Resume the last traversal with its cumulative usage.
+	admission := `DROP EVENT TRIGGER eval_heading_install;
  DROP TRIGGER heading_admission ON public.heading_maintenance;
- UPDATE heading_maintenance SET backend=NULL,run_id=NULL,started_at=NULL,finished_at=NULL,
- cursor_team=NULL,cursor_item=NULL,retry_time=NULL,retry_team=NULL,retry_item=NULL,discovered=false,scans=0,inspected=0,assessments=0,
- embedding_batches=0,retries=0,input_tokens=0,output_tokens=0,unknown_usage=0`); err != nil {
+ UPDATE heading_maintenance SET backend=NULL,run_id=NULL,started_at=NULL,finished_at=NULL`
+	if manifest.ResumeScope == nil {
+		admission += `,cursor_team=NULL,cursor_item=NULL,retry_time=NULL,retry_team=NULL,retry_item=NULL,
+ discovered=false,scans=0,inspected=0,assessments=0,embedding_batches=0,retries=0,input_tokens=0,output_tokens=0,unknown_usage=0`
+	}
+	if _, err = n.DB.ExecContext(ctx, admission); err != nil {
 		return nil, nil, err
 	}
+	return n.waitForHeadings(ctx)
+}
+
+func (n *Native) headingReadiness(ctx context.Context) (int, string, error) {
+	pending, reason, err := n.readHeadingProgress(ctx)
+	// pg_locks is live, outside the transaction snapshot. A successful fifth
+	// publication may have committed between snapshot acquisition and the
+	// lock check. Confirm any apparent interruption against a fresh snapshot.
+	if err == nil && reason == "worker_interrupted" {
+		return n.readHeadingProgress(ctx)
+	}
+	return pending, reason, err
+}
+
+func (n *Native) readHeadingProgress(ctx context.Context) (int, string, error) {
+	tx, err := n.systemTx(ctx)
+	if err != nil {
+		return 0, "", err
+	}
+	defer tx.Rollback()
+	var pending int
+	var reason string
+	err = tx.QueryRowContext(ctx, headingReadinessSQL).Scan(&pending, &reason)
+	return pending, reason, err
+}
+
+func (n *Native) waitForHeadings(ctx context.Context) (*sql.Conn, *HeadingMeasurement, error) {
 	var nextProgress time.Time
 	for {
-		var pending, failed int
-		tx, err := n.systemTx(ctx)
+		pending, reason, err := n.headingReadiness(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		err = tx.QueryRowContext(ctx, headingReadinessSQL).Scan(&pending, &failed)
 		var progress HeadingMeasurement
 		logProgress := n.Client != nil && n.Client.Capture != nil && n.Client.Capture.Logger != nil &&
-			(time.Now().After(nextProgress) || pending == 0 || failed > 0)
-		if err == nil && logProgress {
+			(time.Now().After(nextProgress) || pending == 0 || reason != "")
+		if logProgress {
+			tx, err := n.systemTx(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
 			err = tx.QueryRowContext(ctx, `SELECT scans, inspected, assessments, embedding_batches, retries FROM heading_maintenance`).
 				Scan(&progress.Scans, &progress.Inspected, &progress.Assessments, &progress.Batches, &progress.Retries)
-		}
-		tx.Rollback()
-		if err != nil {
-			return nil, nil, err
-		}
-		if logProgress {
+			tx.Rollback()
+			if err != nil {
+				return nil, nil, err
+			}
 			capture := n.Client.Capture
 			capture.Logger.InfoContext(ctx, "eval_heading_progress", "run_id", capture.RunID,
 				"scans", progress.Scans, "inspected", progress.Inspected, "assessments", progress.Assessments,
 				"embedding_batches", progress.Batches, "retries", progress.Retries,
-				"failed", failed, "ready", pending == 0 && failed == 0)
+				"pending", pending, "failed", reason != "", "failure_reason", reason, "ready", pending == 0 && reason == "")
 			nextProgress = time.Now().Add(time.Minute)
 		}
-		if failed > 0 {
-			return nil, nil, errors.New("heading maintenance incomplete")
+		if reason != "" {
+			return nil, nil, fmt.Errorf("heading maintenance stopped: %s", reason)
 		}
 		if pending == 0 {
 			break
@@ -117,6 +154,10 @@ func (n *Native) prepareHeadings(ctx context.Context, policy string) (*sql.Conn,
 		case <-time.After(5 * time.Second):
 		}
 	}
+	return n.freezeHeadings(ctx)
+}
+
+func (n *Native) freezeHeadings(ctx context.Context) (*sql.Conn, *HeadingMeasurement, error) {
 	lock, err := n.DB.Conn(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -158,7 +199,7 @@ func MeasureFrozenHeadings(ctx context.Context, lock *sql.Conn) (*HeadingMeasure
  (SELECT count(*) FROM recall_heading_vectors)`).Scan(&held, &total); err != nil || !held || total == 0 {
 		return nil, errors.New("no frozen heading coverage")
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT i.source_item_id,i.content,i.content_hash,h.kind,h.heading,h.model,h.status,h.decision_id,
+	rows, err := tx.QueryContext(ctx, `SELECT i.source_item_id,i.content,i.content_hash,h.kind,h.heading,h.model,h.status,h.decision_id,h.vector_count,
  p.partition_index,p.span_start,p.span_end,o.content,
  o.occurrence_id<>o.canonical_fragment_id OR EXISTS(SELECT FROM evidence_occurrences x WHERE x.team_id=o.team_id AND x.canonical_fragment_id=o.canonical_fragment_id AND x.occurrence_id<>o.occurrence_id),
  COALESCE(v.input_hash,''),COALESCE(encode(sha256(convert_to(to_jsonb(v)::text,'UTF8')),'hex'),'')
@@ -180,21 +221,30 @@ func MeasureFrozenHeadings(ctx context.Context, lock *sql.Conn) (*HeadingMeasure
 	result := &HeadingMeasurement{Policy: knowledge.HeadingPolicy}
 	digest := sha256.New()
 	var current knowledge.HeadingItem
+	var expectedLinks, seenLinks int
+	validate := func() error {
+		if expectedLinks != seenLinks {
+			return errors.New("heading decision vector count mismatch")
+		}
+		return current.Validate()
+	}
 	for rows.Next() {
 		var item knowledge.HeadingItem
 		var part knowledge.HeadingPart
 		var status, vector string
-		if err = rows.Scan(&item.ID, &item.Original, &item.Hash, &item.Decision.Kind, &item.Decision.Text, &item.Decision.Model, &status, &item.DecisionID,
+		var links int
+		if err = rows.Scan(&item.ID, &item.Original, &item.Hash, &item.Decision.Kind, &item.Decision.Text, &item.Decision.Model, &status, &item.DecisionID, &links,
 			&part.Index, &part.Start, &part.End, &part.Body, &part.Reused, &part.CurrentInputHash, &vector); err != nil {
 			return nil, err
 		}
 		if current.ID != item.ID {
 			if current.ID != "" {
-				if err = current.Validate(); err != nil {
+				if err = validate(); err != nil {
 					return nil, err
 				}
 			}
 			current = item
+			expectedLinks, seenLinks = links, 0
 			if (status != "ready" && status != "skipped") || (status == "skipped") != (item.Decision.Kind == knowledge.HeadingSkip) {
 				return nil, errors.New("unfinished heading decision")
 			}
@@ -214,6 +264,7 @@ func MeasureFrozenHeadings(ctx context.Context, lock *sql.Conn) (*HeadingMeasure
 			if part.CurrentInputHash != knowledge.HeadingInputHash(text) || vector == "" {
 				return nil, errors.New("stale or missing heading link")
 			}
+			seenLinks++
 			result.Vectors++
 			fmt.Fprintln(digest, part.Index, vector)
 		} else if vector != "" {
@@ -223,12 +274,17 @@ func MeasureFrozenHeadings(ctx context.Context, lock *sql.Conn) (*HeadingMeasure
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	if err = current.Validate(); err != nil {
+	if err = validate(); err != nil {
 		return nil, err
 	}
 	if result.Vectors != total {
 		return nil, errors.New("heading vector membership mismatch")
 	}
+	var contract, generation string
+	if err = tx.QueryRowContext(ctx, "SELECT embedding_contract_id,search_index_generation_id FROM search_index_generations WHERE activation_state='active'").Scan(&contract, &generation); err != nil {
+		return nil, err
+	}
+	result.Contract, result.Generation = bytesHash([]byte(contract)), bytesHash([]byte(generation))
 	result.Digest = hex.EncodeToString(digest.Sum(nil))
 	if err = tx.QueryRowContext(ctx, `SELECT scans,inspected,assessments,embedding_batches,retries,input_tokens,output_tokens,unknown_usage,
  pg_total_relation_size('remember_headings')+pg_total_relation_size('recall_heading_vectors')
@@ -236,4 +292,97 @@ func MeasureFrozenHeadings(ctx context.Context, lock *sql.Conn) (*HeadingMeasure
 		return nil, err
 	}
 	return result, nil
+}
+
+// Keep the import frozen until the server exits. A maintenance pass between
+// measurement and pg_dump could otherwise leave an active PID in the archive.
+func (n *Native) finishFreshHeadings(ctx context.Context, outputDir string) error {
+	if n.StopRuntime == nil {
+		return errors.New("seed export requires a verified server shutdown")
+	}
+	lock, measured, err := n.waitForHeadings(ctx)
+	if err != nil {
+		return err
+	}
+	defer releaseHeadingLock(lock)
+	if err = n.StopRuntime(ctx, false); err != nil {
+		return err
+	}
+	if err = measured.verifyFrozen(ctx, lock); err != nil {
+		return err
+	}
+	return writeJSON(filepath.Join(outputDir, "heading-preparation.json"), measured)
+}
+
+func (h HeadingMeasurement) verifyFrozen(ctx context.Context, lock *sql.Conn) error {
+	observed, err := MeasureFrozenHeadings(ctx, lock)
+	if err != nil {
+		return err
+	}
+	if observed.Proof() != h.Proof() || observed.Scans != h.Scans {
+		return errors.New("frozen heading membership changed")
+	}
+	return nil
+}
+
+// Proof excludes per-cluster storage and cumulative maintenance counters.
+// Only the preparation receipt should report historical provider charges.
+func (h HeadingMeasurement) Proof() HeadingMeasurement {
+	return HeadingMeasurement{Policy: h.Policy, Titles: h.Titles, Generated: h.Generated, Skipped: h.Skipped,
+		Vectors: h.Vectors, Digest: h.Digest, Contract: h.Contract, Generation: h.Generation}
+}
+
+func (n *Native) verifyHeadings(ctx context.Context, manifest Manifest) (*sql.Conn, *HeadingMeasurement, error) {
+	if manifest.ExpectedHeadings == nil {
+		return nil, nil, errors.New("missing prepared headings, rebuild the selected seed")
+	}
+	lock, observed, err := n.acquireHeadings(ctx, manifest)
+	if err != nil {
+		return nil, nil, err
+	}
+	if observed.Proof() != *manifest.ExpectedHeadings {
+		releaseHeadingLock(lock)
+		return nil, nil, errors.New("frozen headings differ from pinned seed proof")
+	}
+	return lock, observed, nil
+}
+
+// SeedHeadings runs after ordinary seed verification. Only a local builder
+// may open the heading gate. Keep the lock through the second ordinary check.
+func (n *Native) SeedHeadings(ctx context.Context, manifest Manifest, corpus []CorpusItem) error {
+	work, cancel := context.WithDeadline(ctx, manifest.ModelDeadline)
+	defer cancel()
+	if _, _, _, _, err := VerifySeed(work, manifest, corpus, n.Client, n); err != nil {
+		return err
+	}
+	if manifest.HeadingPolicy == "" {
+		return nil
+	}
+	if manifest.Operation == "verify-seed" {
+		lock, _, err := n.verifyHeadings(work, manifest)
+		if err == nil {
+			releaseHeadingLock(lock)
+		}
+		return err
+	}
+	if manifest.Operation != "backfill-headings" || manifest.SeedBuildID == "" {
+		return errors.New("local heading preparation required")
+	}
+	if manifest.ResumeScope != nil && *manifest.ResumeScope != n.Scope {
+		return errors.New("checkpoint database scope differs from the pinned parent")
+	}
+	lock, measured, err := n.acquireHeadings(work, manifest)
+	if err != nil {
+		return err
+	}
+	defer releaseHeadingLock(lock)
+	if _, _, _, _, err = VerifySeed(work, manifest, corpus, n.Client, n); err != nil {
+		return err
+	}
+	// Hand off to the durable trigger until the builder stops the server.
+	if _, err = lock.ExecContext(work, `CREATE TRIGGER heading_admission BEFORE UPDATE ON public.heading_maintenance
+ FOR EACH STATEMENT EXECUTE FUNCTION eval_guard.deny()`); err != nil {
+		return err
+	}
+	return writeJSON(filepath.Join(manifest.OutputDir, "heading-preparation.json"), measured)
 }

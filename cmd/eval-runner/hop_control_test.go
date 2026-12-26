@@ -30,10 +30,14 @@ type hopTargetFixture struct {
 
 func hopTarget(t *testing.T, origin string) *hopTargetFixture {
 	t.Helper()
+	return runtimeTarget(t, origin, evalharness.Manifest{Mode: "live", Phase: "answers", Dataset: "hotpotqa",
+		Operation: "run", WorkflowRunID: "42", Condition: "off", Image: "pinned-image", SeedImage: "pinned-seed"})
+}
+
+func runtimeTarget(t *testing.T, origin string, m evalharness.Manifest) *hopTargetFixture {
+	t.Helper()
 	var app runtimeContainer
-	m := evalharness.Manifest{Mode: "live", Phase: "answers", Dataset: "hotpotqa", RunID: "42-hotpotqa-off",
-		Image: "pinned-image", SeedImage: "pinned-seed"}
-	m.Operation, m.WorkflowRunID, m.Condition = "run", "42", "off"
+	m.RunID = m.DatasetRunID()
 	prefix := "densemem-eval-" + m.RunID
 	token := strings.Repeat("A", 43) // synthetic 32-byte base64url workflow credential
 	env := map[string]string{"EVAL_SERVER_CONTAINER": prefix + "-server", "EVAL_MCP_URL": "http://127.0.0.1:10080",
@@ -451,4 +455,30 @@ func TestDecisionBindingBeforeControl(t *testing.T) {
 	f.app.Config.Env = append(f.app.Config.Env, "AI_DECISION_MODEL=alias")
 	_, err = f.verify()
 	require.Error(t, err)
+}
+
+func TestHeadingUnitSeedRuntimeBinding(t *testing.T) {
+	for _, operation := range []string{"backfill-headings", "verify-seed"} {
+		t.Run(operation, func(t *testing.T) {
+			m := evalharness.Manifest{Mode: "live", Dataset: "hotpotqa", Operation: operation, HeadingPolicy: "remember.heading.v1",
+				SeedBuildID: "local-" + strings.Repeat("a", 32), Image: "pinned-image", SeedImage: "pinned-seed"}
+			f := runtimeTarget(t, "http://127.0.0.1:10090", m)
+			f.app.Config.Labels["io.dense-mem.heading-policy"] = f.m.HeadingPolicy
+			f.app.Config.Labels["org.opencontainers.image.revision"] = strings.Repeat("a", 40)
+			f.env["EVAL_IMAGE_REVISION"] = strings.Repeat("a", 40)
+			f.env["EVAL_RUNTIME_PASSWORD"] = strings.Repeat("B", 42) + "A"
+			f.app.Config.Env[0] = "POSTGRES_USER=eval_runtime"
+			f.app.Config.Env[2] = "POSTGRES_PASSWORD=" + f.env["EVAL_RUNTIME_PASSWORD"]
+			target, err := f.verify()
+			require.NoError(t, err)
+			require.NoError(t, prepareHopControl(t.Context(), operation, f.m, target))
+			f.app.Config.Env[0] = "POSTGRES_USER=densemem"
+			_, err = f.verify()
+			require.Error(t, err)
+			f.app.Config.Env[0] = "POSTGRES_USER=eval_runtime"
+			f.volume.Labels = nil
+			_, err = f.verify()
+			require.Error(t, err)
+		})
+	}
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -10,13 +11,13 @@ import { promisify } from "node:util";
 import { hashFile, postgresImage, publishSeed, sealSeed, seedBuildVersion, seedReference, seedRepository, verifySeedFiles } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { RegistryClient } from "../../../.github/scripts/oci-registry-client.cjs";
 import { datasets, freezeBatch, promoteAliases } from "../../../.github/scripts/seed-refresh.mjs";
+import { pinParents } from "./heading-backfill.mjs";
 import { refreshLabels } from "./refresh-seeds.mjs";
 import { docker } from "./workflow.mjs";
 
 const exec = promisify(execFile);
 const fixturePath = fileURLToPath(import.meta.url);
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
-const workerPath = path.relative(repoRoot, fixturePath);
 const registryHash = "c".repeat(64);
 const nativeFetch = globalThis.fetch;
 const ghcr = "ghcr.io/";
@@ -66,7 +67,7 @@ async function until(predicate) {
   assert.fail("seed registry or publication barrier was not reached");
 }
 
-async function worker(address, publisherDirectory, dataset, selected, discriminator, bootableImage, predecessor, barrier = "") {
+async function worker(address, publisherDirectory, dataset, selected, discriminator, bootableImage, predecessor, barrier = "", stage = "") {
   const { github } = registryClient(address);
   globalThis.fetch = (input, options) => {
     const url = new URL(input);
@@ -85,7 +86,7 @@ async function worker(address, publisherDirectory, dataset, selected, discrimina
         await fs.writeFile(barrier, "ready");
         await until(() => fs.access(barrier + ".release").then(() => true, () => false));
       }
-    }, { runID, previousLatest: predecessor || null, bootableImage }, { github, publisherDirectory,
+    }, { runID, previousLatest: predecessor || null, bootableImage }, { github, publisherDirectory, stageOnly: stage === "stage",
       promote: item => promoteAliases(new RegistryClient({ image: address + "/" + seedRepository.slice(ghcr.length), fetchImpl: nativeFetch }), github, [item], () => {}),
     });
     process.stdout.write(JSON.stringify({ image }) + "\n");
@@ -112,7 +113,13 @@ if (process.argv[2] === "--publisher") {
       await exec("git", ["-C", repoRoot, "worktree", "add", "--quiet", "--detach", worktree, "HEAD"]);
       worktrees.push(worktree);
     }
-    const container = docker(["run", "--rm", "-d", "-p", "127.0.0.1::5000", "registry:2"]);
+    // Docker Desktop can assign different random loopback ports to the
+    // daemon and its client. Publish one explicit port for both callers.
+    const listener = createServer();
+    await new Promise((resolve, reject) => listener.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const { port } = listener.address();
+    await new Promise(resolve => listener.close(resolve));
+    const container = docker(["run", "--rm", "-d", "-p", "127.0.0.1:" + port + ":5000", "registry:2"]);
     t.after(() => docker(["stop", container]));
     const address = docker(["port", container, "5000/tcp"]);
     await until(() => nativeFetch("http://" + address + "/v2/", { signal: AbortSignal.timeout(1000) }).then(response => response.ok, () => false));
@@ -123,10 +130,10 @@ if (process.argv[2] === "--publisher") {
     process.env.REGCTL_BIN = binary;
     process.env.REGCTL_CONFIG = config;
     await exec(binary, ["registry", "set", address, "--tls", "disabled"]);
-    const client = new RegistryClient({ image: address + "/" + seedRepository.slice(ghcr.length), binary });
+    const client = new RegistryClient({ image: address + "/" + seedRepository.slice(ghcr.length), binary, fetchImpl: nativeFetch });
     const locks = path.join(directory, "publisher-state");
 
-    async function build(worktree, dataset, identity, date) {
+    async function build(worktree, dataset, identity, date, releaseTag = "v2.8.1") {
       const working = path.join(worktree, ".seed-exports", identity);
       await fs.mkdir(working, { recursive: true });
       const dump = path.join(working, "database.dump");
@@ -143,13 +150,13 @@ if (process.argv[2] === "--publisher") {
         mapping_sha256: await hashFile(mapping), canonical_sha256: "d".repeat(64), search_sha256: "e".repeat(64),
       }));
       await sealSeed(working);
-      const selected = seedBuildVersion("v2.8.1", new Date(date));
+      const selected = seedBuildVersion(releaseTag, new Date(date));
       const imageTag = address + "/" + seedReference(dataset, selected).slice(ghcr.length);
       const builtTag = address + "/test-seed:" + identity;
       let bootableImage = "";
       return {
-        selected, imageTag, builtTag,
-        publish: async (predecessor = "", barrier = "") => {
+        selected, imageTag, builtTag, working,
+        publish: async (predecessor = "", barrier = "", stage = "") => {
           if (dataset !== "bootstrap" && !bootableImage) {
             await fs.writeFile(path.join(working, "Dockerfile"),
               'FROM scratch\nLABEL io.dense-mem.eval.seed-format="postgres-v2"\nCOPY database.dump /seed/database.dump\n');
@@ -157,7 +164,7 @@ if (process.argv[2] === "--publisher") {
             bootableImage = docker(["image", "inspect", "--format", "{{.Id}}", builtTag]);
           }
           const { stdout } = await exec(process.execPath, [
-            path.join(worktree, workerPath), "--publisher", address, locks, dataset, selected, identity, bootableImage, predecessor, barrier,
+            fixturePath, "--publisher", address, locks, dataset, selected, identity, bootableImage, predecessor, barrier, stage,
           ], {
             cwd: working, timeout: 60000, env: process.env,
           });
@@ -233,15 +240,19 @@ if (process.argv[2] === "--publisher") {
         await copy(newestDigest, tag(dataset));
       }
     }
-    const release = { version, tag: "v2.9.5", run: 51 };
+    const release = { version, tag: "v2.9.5", run: 51, id: 52, source: "a".repeat(40),
+      image: "ghcr.io/markhuangai/dense-mem@sha256:" + "9".repeat(64) };
     const { batch } = await freezeBatch(github, client, release);
     const expected = [];
     for (const dataset of datasets) {
-      const labels = refreshLabels(batch, dataset, { version: 5 });
+      const labels = refreshLabels(batch, dataset, { version: 1 });
       const target = tag(dataset, version);
       const context = path.join(directory, dataset);
       await fs.mkdir(context);
-      await fs.writeFile(path.join(context, "Dockerfile"), 'FROM scratch\nLABEL io.dense-mem.eval.seed-format="postgres-v2"\nCOPY Dockerfile /seed/NOTICE.md\n');
+      const metadata = JSON.parse(await fs.readFile(path.join(newer.working, "seed.json")));
+      await fs.writeFile(path.join(context, "seed.json"), JSON.stringify({ ...metadata, dataset, version: 2 }));
+      await fs.writeFile(path.join(context, "mapping.json"), "{}");
+      await fs.writeFile(path.join(context, "Dockerfile"), 'FROM scratch\nLABEL io.dense-mem.eval.seed-format="postgres-v2"\nCOPY Dockerfile /seed/NOTICE.md\nCOPY seed.json mapping.json /seed/\n');
       docker(["build", "--quiet", "--network=none", "--platform=linux/amd64",
         ...Object.entries(labels).flatMap(([key, value]) => ["--label", key + "=" + value]), "-t", target, context]);
       localTags.push(target);
@@ -272,13 +283,71 @@ if (process.argv[2] === "--publisher") {
       assert.equal(await client.head(tag(dataset, version)), expected[index]);
       assert.equal(await client.head(tag(dataset, newer.selected)), newestDigest);
     }
-    const competing = await build(worktrees[1], "popqa", "e", "2026-12-09");
-    localTags.push(competing.builtTag, competing.imageTag);
-    const local = await competing.publish(candidates.at(-1).image);
-    assert.ok(local.image, JSON.stringify(local));
+    // Use the local backfill's actual admission path against these five
+    // independently tagged parents. Redirect only registry and GitHub I/O.
+    t.mock.method(globalThis, "fetch", (input, options) => {
+      const url = new URL(input);
+      assert.equal(url.hostname, "ghcr.io");
+      if (url.pathname === "/token") return Promise.resolve(Response.json({ token: "local-only" }));
+      return nativeFetch("http://" + address + url.pathname, options);
+    });
+    const repo = { full_name: "markhuangai/dense-mem" };
+    const run = { id: release.run, run_attempt: 2, repository: repo, head_repository: repo, head_branch: "main",
+      path: ".github/workflows/release.yml", event: "workflow_dispatch", status: "completed" };
+    const api = { async request(route) {
+      if (route.endsWith("/releases/latest")) return { data: { id: release.id, tag_name: release.tag, published_at: "2026-12-08T00:00:00Z" } };
+      if (route.endsWith("/commits/tags/" + release.tag)) return { data: { sha: release.source } };
+      if (route.endsWith("/actions/runs/51")) return { data: run };
+      if (route.endsWith("/jobs")) {
+        const name = route.endsWith("/attempts/1/jobs") ? "Promote release and demo images" :
+          "Create GitHub Release " + release.tag + " " + release.source + " " + release.image.split("@")[1];
+        return { data: { jobs: [{ name, status: "completed", conclusion: "success" }] } };
+      }
+      return github.request(route);
+    } };
+    const localDocker = (args, options) => docker(args.map(arg => arg.startsWith(seedRepository) ? arg.replace(seedRepository, client.image) : arg), options);
+    const next = seedBuildVersion(release.tag, new Date("2026-12-09"));
+    const pin = saved => pinParents(api, { parentRelease: release.tag, dataset: datasets }, { baseRelease: release.tag }, next, saved,
+      { directory, registryHash, id: "local-" + "8".repeat(32), rows: Object.fromEntries(datasets.map(d => [d, 1])), docker: localDocker });
+    const parents = await pin();
+    assert.deepEqual(datasets.map(d => parents[d].image), candidates.map(c => c.image));
+    const saved = { heading_parents: parents, staged: {} };
+    const changed = structuredClone(saved);
+    changed.heading_parents.hotpotqa.image = winner.image;
+    await assert.rejects(pin(changed), /changed for hotpotqa/);
+    const stages = [];
+    for (const [index, dataset] of datasets.entries()) {
+      const local = await build(worktrees[1], dataset, String(index + 1), "2026-12-09", release.tag);
+      localTags.push(local.builtTag, local.imageTag);
+      const previous = parents[dataset].image;
+      if (!index) {
+        assert.match((await local.publish(winner.image, "", "stage")).error, /predecessor or dated target changed/);
+        assert.equal(await inspect(dataset + "-" + next), null);
+      }
+      const staged = await local.publish(previous, "", "stage");
+      assert.ok(staged.image, JSON.stringify(staged));
+      const item = { dataset, previous, version: next, image: staged.image };
+      saved.staged[dataset] = item;
+      stages.push(item);
+    }
+    await assert.rejects(pin(), /dated tag already exists/);
+    assert.deepEqual(await aliases(), expected);
+    written = 0;
+    await assert.rejects(promoteAliases(client, github, stages, event => {
+      if (event === "seed_alias_verified" && ++written === 2) throw new Error("interrupted again");
+    }), /interrupted again/);
+    assert.deepEqual(await aliases(), expected.map((old, i) => i < 2 ? stages[i].image.split("@")[1] : old));
+    assert.deepEqual(await pin(saved), parents);
+    const conflict = structuredClone(saved);
+    conflict.staged.hotpotqa.image = winner.image;
+    await assert.rejects(pin(conflict), /staged candidate changed/);
+    await promoteAliases(client, github, stages, () => {});
+    for (const { dataset, version, image } of stages) {
+      assert.equal(await inspect(dataset + "-latest"), image.split("@")[1]);
+      assert.equal(await inspect(dataset + "-" + version), image.split("@")[1]);
+    }
     await assert.rejects(promoteAliases(client, github, candidates, () => {}), /predecessor changed/);
     await assert.rejects(freezeBatch(github, client, release), /predecessor changed/);
-    assert.equal(await inspect("popqa-latest"), local.image.split("@")[1]);
     assert.equal(await inspect("bootstrap-latest"), bootstrapDigest);
   });
 }

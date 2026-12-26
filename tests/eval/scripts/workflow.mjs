@@ -1,3 +1,4 @@
+import { verifiedPreparation } from "./seed-headings.mjs";
 import { guardSeedVerification, headingPolicy, reserveHeadingStartup } from "./heading-admission.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -235,13 +236,14 @@ export async function setup(env, options = {}) {
   const pass = env.EVAL_RETRIEVAL_PASS;
   const fixed = pass?.includes("-fixed-");
   const profile = pass?.split("-")[0];
+  const backfill = operation === "backfill-headings";
   const preparing = operation === "prepare" || operation === "bootstrap";
   const { signal, intakeProof = false, skipAISecurityReview = false, resumable = false } = options;
   const seedImage = options.seedImage ?? env.EVAL_SEED_IMAGE ?? "";
   const bootable = !preparing && !intakeProof;
   const seedOptions = { intakeProof: intakeProof && !preparing, bootable, allowLocal: fixture || operation === "verify-seed" };
   signal?.throwIfAborted();
-  if (paths.seedBuildID && (env.EVAL_MODE !== "live" || (!preparing && operation !== "verify-seed"))) throw new Error("Local runtime permits only public seed preparation and restore verification");
+  if (paths.seedBuildID && (env.EVAL_MODE !== "live" || (!preparing && !backfill && operation !== "verify-seed"))) throw new Error("Local runtime permits only public seed preparation and restore verification");
   const refreshing = !paths.seedBuildID && operation === "verify-seed" && seedImage && env.EVAL_REFRESH_IMAGE === seedImage &&
     (fixture || (env.EVAL_MODE === "live" && env.GITHUB_WORKFLOW_REF === "markhuangai/dense-mem/.github/workflows/refresh-evaluation-seeds.yml@refs/heads/main"));
   if (!paths.seedBuildID) {
@@ -250,10 +252,15 @@ export async function setup(env, options = {}) {
   }
   if (intakeProof && (!paths.seedBuildID || !options.dataDirectory || (operation !== "prepare" && operation !== "verify-seed"))) throw new Error("Intake proof requires a local seed runtime and frozen public inputs");
   if (skipAISecurityReview && (!paths.seedBuildID || operation !== "prepare" || !seedImage)) throw new Error("AI security review can only be skipped during local preparation from a public bootstrap");
-  if (resumable && (!paths.seedBuildID || operation !== "prepare" || intakeProof || !seedImage)) throw new Error("Only local public seed preparation supports checkpoints");
+  if (backfill && (!paths.seedBuildID || !seedImage || intakeProof || skipAISecurityReview || env.EVAL_PHASE || env.EVAL_SMOKE === "true" ||
+    env.EVAL_READER_MODE || env.EVAL_ANSWER_WORKERS || env.EVAL_MULTI_HOP || env.EVAL_DECISION_PROVIDER)) {
+    throw new Error("Heading backfill requires a local seed parent without scoring or import overrides");
+  }
+  if (resumable && (!paths.seedBuildID || (!backfill && operation !== "prepare") || intakeProof || !seedImage)) throw new Error("Only local public seed preparation supports checkpoints");
   if (bootable && !seedImage) throw new Error("Evaluation requires a bootable PostgreSQL seed image");
   const checkpoint = resumable && fs.existsSync(paths.checkpointFile) ? read(paths.checkpointFile) : null;
-  const configured = refreshing ? {
+  const offline = refreshing || (operation === "verify-seed" && !intakeProof && !fixture);
+  const configured = offline ? {
     model: fixture ? "fixture" : "dense-mem-testing", context: fixture ? 300_000 : 500_000,
     verifier: "https://127.0.0.1:1/v1", embedding: "https://127.0.0.1:1/v1",
   } : fixture ? { model: "fixture", context: 300_000, verifier: "", embedding: "" } : startupStep("configuration", () => configuration(env, { allowHTTPVerifier: Boolean(paths.seedBuildID) }));
@@ -288,12 +295,17 @@ export async function setup(env, options = {}) {
       if (pass) manifest.retrieval_pass = pass;
     }
   }
+  if (env.EVAL_SMOKE === "true") manifest.smoke = true;
   if (checkpoint) manifest.resume_scope = checkpoint.scope;
   if (paths.condition) manifest.condition = paths.condition;
   if (operation === "run") manifest.answer_workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
-  if (operation === "run" && !fixture && manifest.evaluation_phase === "answers") {
+  if (!fixture && !intakeProof && (backfill || operation === "verify-seed" || operation === "prepare" ||
+      (operation === "run" && manifest.evaluation_phase === "answers"))) {
     const labels = JSON.parse(docker(["image", "inspect", env.EVAL_IMAGE]))[0].Config.Labels;
-    const policy = headingPolicy(labels, manifest, env.EVAL_IMAGE_REVISION, env.EVAL_SOURCE_PR);
+    const policy = headingPolicy(labels, manifest, operation === "run" ? env.EVAL_IMAGE_REVISION : manifest.source_revision, env.EVAL_SOURCE_PR);
+    if ((operation === "run" && policy !== (env.EVAL_HEADING_POLICY || "")) || ((backfill || manifest.smoke) && !policy)) {
+      throw new EvaluationFailure("seed_heading_policy_mismatch", "Application heading policy differs from admission");
+    }
     if (manifest.bound_source && (!policy || env.EVAL_IMAGE_REVISION !== manifest.source_revision)) throw new Error("The authorized heading run requires its own preview");
     if (policy) manifest.heading_policy = policy;
   }
@@ -304,10 +316,11 @@ export async function setup(env, options = {}) {
   const apiKey = options.apiKey || (fixture ? secret() : env.DENSE_MEM_EVAL_TEAM_API_KEY);
   const controlToken = secret();
   for (const value of [password, apiKey, controlToken]) mask(value, env);
-  state.environment = { EVAL_DATABASE_PASSWORD: password, EVAL_CONTROL_TOKEN: controlToken, EVAL_API_KEY: apiKey, EVAL_SERVER_CONTAINER: `${prefix}-server`, DENSE_MEM_EVAL_API_KEY: fixture || refreshing || pass ? secret() : env.DENSE_MEM_EVAL_API_KEY, DENSE_MEM_EVAL_EMBED_API_KEY: fixture || refreshing || fixed ? secret() : env.DENSE_MEM_EVAL_EMBED_API_KEY };
+  state.environment = { EVAL_DATABASE_PASSWORD: password, EVAL_CONTROL_TOKEN: controlToken, EVAL_API_KEY: apiKey, EVAL_SERVER_CONTAINER: `${prefix}-server`, DENSE_MEM_EVAL_API_KEY: fixture || offline || pass ? secret() : env.DENSE_MEM_EVAL_API_KEY, DENSE_MEM_EVAL_EMBED_API_KEY: fixture || offline || fixed ? secret() : env.DENSE_MEM_EVAL_EMBED_API_KEY };
   for (const key of ["DENSE_MEM_EVAL_API_KEY", "DENSE_MEM_EVAL_EMBED_API_KEY"]) mask(state.environment[key], env);
   startupStep("state_write", () => save(paths.stateFile, state));
   let seed;
+  if (operation !== "run" && manifest.heading_policy) state.environment.EVAL_IMAGE_REVISION = manifest.source_revision;
   const inputSeedDir = preparing && !options.seedDirectory ? path.join(paths.directory, "bootstrap") : seedDir;
   if (manifest.seed_image) {
     const started = Date.now();
@@ -322,6 +335,16 @@ export async function setup(env, options = {}) {
     const started = Date.now();
     try {
       seed = await verifySeedFiles(inputSeedDir, preparing ? "bootstrap" : paths.dataset, manifest.registry_sha256, expectedRows, { ...seedOptions, diagnostic });
+      if (manifest.heading_policy && bootable && !backfill) {
+        const labels = JSON.parse(docker(["image", "inspect", seedImage]))[0].Config.Labels;
+        manifest.expected_headings = verifiedPreparation(labels, seed, manifest.heading_policy).proof;
+        if (operation === "run") {
+          const pin = JSON.parse(env.EVAL_PINNED_SEEDS || "{}")[paths.dataset];
+          if (pin?.image !== seedImage || !isDeepStrictEqual(pin.headings, manifest.expected_headings)) {
+            throw Object.assign(new Error("Frozen seed selection changed"), { code: "seed_heading_pin_changed" });
+          }
+        }
+      }
     } catch (error) {
       const reason = seedVerificationReason(error);
       process.stderr.write(`${JSON.stringify({ level: "ERROR", event: "eval_seed_restore_failed", ...diagnostic, reason, elapsed_ms: Date.now() - started })}\n`);
@@ -329,7 +352,7 @@ export async function setup(env, options = {}) {
     }
   }
   if ((!preparing || intakeProof || skipAISecurityReview) && !seed) throw new Error("Runner evaluation requires a verified seed");
-  const checkpointIdentity = { version: 1, run_id: paths.runID, volume: state.volume, source_revision: manifest.source_revision, image: manifest.image, registry_sha256: manifest.registry_sha256,
+  const checkpointIdentity = { ...(backfill ? { operation, version: 2, policy: manifest.heading_policy, model: manifest.model, base_release: manifest.base_release } : { version: 1 }), run_id: paths.runID, volume: state.volume, source_revision: manifest.source_revision, image: manifest.image, registry_sha256: manifest.registry_sha256,
     bootstrap_image: seedImage, scope: seed?.scope, skip_ai_security_review: skipAISecurityReview };
   if (checkpoint && !isDeepStrictEqual(checkpoint, checkpointIdentity)) throw new Error("Seed checkpoint identity differs from the pinned build and bootstrap");
   if (intakeProof) manifest.base_release = seed.base_release;
@@ -368,14 +391,14 @@ export async function setup(env, options = {}) {
     await verifySeedCredentialExclusions(docker, `${prefix}-postgres`, inputSeedDir, [password, controlToken, apiKey, state.environment.DENSE_MEM_EVAL_API_KEY, state.environment.DENSE_MEM_EVAL_EMBED_API_KEY]);
   }
   if (seed) Object.assign(state.environment, { EVAL_TEAM_ID: seed.scope.team_id, EVAL_CREDENTIAL_ID: seed.scope.credential_id });
-  if (operation === "verify-seed") guardSeedVerification(docker, prefix + "-postgres");
-  if (manifest.heading_policy) {
+  if (operation === "verify-seed" && !manifest.heading_policy) guardSeedVerification(docker, prefix + "-postgres");
+  if (manifest.heading_policy && bootable) {
     state.environment.EVAL_RUNTIME_PASSWORD = secret();
     mask(state.environment.EVAL_RUNTIME_PASSWORD, env);
     progress("heading_reservation");
-    await reserveHeadingStartup(docker, prefix + "-postgres", state.environment.EVAL_RUNTIME_PASSWORD, signal);
+    await reserveHeadingStartup(docker, prefix + "-postgres", state.environment.EVAL_RUNTIME_PASSWORD, signal, Boolean(checkpoint));
   }
-  if (refreshing) options.beforeStartup?.(prefix + "-postgres");
+  if (refreshing || backfill || operation === "verify-seed") options.beforeStartup?.(prefix + "-postgres");
   let serverVerifier = configured.verifier; let serverEmbedding = configured.embedding;
   if (!refreshing && (fixture || fixed)) {
     const mount = [];
@@ -530,6 +553,9 @@ export async function main(mode, env = process.env, signal) {
   const select = ["matrix", "pin-seeds", "run"].includes(mode) ? dispatch.liveScoringSelection : dispatch.scoringSelection;
   const controls = live ? select(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP, env.EVAL_DECISION_PROVIDER) :
     { reader_mode: "single+multiple", multi_hop: false };
+  const smoke = env.EVAL_SMOKE === "true";
+  if (smoke && (!live || controls.reader_mode !== "single" || controls.decision_provider !== "configured" ||
+      !controls.multi_hop || !env.EVAL_HEADING_POLICY)) throw new Error("Smoke requires live single-turn, configured Decisions, multi-hop and prepared headings");
   rejectRetiredSelectors(env);
   if ((env.EVAL_PHASE && env.EVAL_PHASE !== "answers") || env.EVAL_RETRIEVAL_PASS || env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {
     throw new Error("The evaluation workflow only supports current answers");
@@ -569,8 +595,10 @@ export async function main(mode, env = process.env, signal) {
         const bootable = { bootable: true };
         extractSeed(docker, image, directory, name, name, bootable);
         failure = "seed_verification_failed";
-        await verifySeedFiles(directory, id, registryHash, corpus.rows, { ...bootable, diagnostic: details });
-        images[id] = { image };
+        const seed = await verifySeedFiles(directory, id, registryHash, corpus.rows, { ...bootable, diagnostic: details });
+        const headings = env.EVAL_HEADING_POLICY ? verifiedPreparation(
+          JSON.parse(docker(["image", "inspect", image]))[0].Config.Labels, seed, env.EVAL_HEADING_POLICY).proof : undefined;
+        images[id] = { image, headings };
         process.stdout.write(`${JSON.stringify({ level: "INFO", event: "eval_seed_pinned", ...details, elapsed_ms: Date.now() - started })}\n`);
       } catch (error) {
         if (failure === "seed_verification_failed") failure = seedVerificationReason(error);
@@ -636,7 +664,7 @@ export async function main(mode, env = process.env, signal) {
     const image = env.EVAL_IMAGE;
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
     const report = aggregate({ ...registry, datasets }, reports, {
-      ...controls, live, runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
+      ...controls, live, smoke, headingPolicy: env.EVAL_HEADING_POLICY, runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
       registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers,
       pins: live ? JSON.parse(env.EVAL_PINNED_SEEDS || "{}") ?? {} : undefined,
     });
@@ -652,14 +680,14 @@ export async function main(mode, env = process.env, signal) {
       report.scoring_method = live ? "shared" : "fixtures";
     }
     if (live) report.seed_version = seedVersion;
-    report.full_public_campaign = live && datasets.length === registry.datasets.length;
+    report.full_public_campaign = live && !smoke && datasets.length === registry.datasets.length;
     console.info("evaluation_results", JSON.stringify({ run_id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
       download: env.EVAL_DOWNLOAD_OUTCOME, dataset_jobs: env.EVAL_DATASET_RESULT, complete: report.complete,
       completed: report.completed_answers, expected: report.expected_answers,
       datasets: report.datasets.map(row => ({ id: row.dataset, complete: row.complete, completed: row.completed,
         expected: row.expected, unavailable: Boolean(row.unavailable), cleanup: row.owned_cleanup })) }));
     fs.mkdirSync(path.join(root, "aggregate"), { recursive: true }); save(path.join(root, "aggregate/comparison.json"), report);
-    const heading = live ? datasets.map(({ id }) => id).join(", ") : "Synthetic fixtures";
+    const heading = live ? (smoke ? "Smoke sample · " : "") + datasets.map(({ id }) => id).join(", ") : "Synthetic fixtures";
     const markdown = evaluationSummary(report, { heading, source, image, workers });
     fs.appendFileSync(env.GITHUB_STEP_SUMMARY, markdown);
     if (!report.complete) {

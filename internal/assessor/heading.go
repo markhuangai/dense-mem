@@ -29,5 +29,5 @@ func (h HeadingChoice) Resolve(content string, firstEnd int, multiple bool) (kno
 }
 
 func HistoricalHeadingSchema() map[string]any {
-	return closedObject([]string{"item_id", "heading"}, map[string]any{"item_id": stringSchema(36, 36), "heading": HeadingSchema()})
+	return closedObject([]string{"heading"}, map[string]any{"heading": HeadingSchema()})
 }
