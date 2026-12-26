@@ -44,7 +44,7 @@ The repository script `./scripts/ci-check.sh` lists the expanded Python, browser
 | Retrieval quality, placement, ranking, assessment, embeddings, search documents, or performance | Functional regression tests. Support quality claims with [explicitly requested live measurements]({{ '/Evaluation/#change-gate-and-artifacts' | relative_url }}). |
 | Documentation-only changes | Source/example/link/diagram validation; no new runtime E2E scenario solely for prose. |
 
-Tagged `*_integration_test.go` files have registrations under `scripts/e2e-db-cases/`. Native capability adapters own their fixtures. Use the registered scenario or corresponding remote PostgreSQL tests; mocked method calls do not prove database guarantees.
+Register every Go test enabled only by the integration tag under `scripts/e2e-db-cases/`, regardless of the test filename. Native capability adapters own their fixtures. Use the registered scenario or corresponding remote PostgreSQL tests; mocked method calls do not prove database guarantees.
 
 ```bash
 scripts/e2e.sh synchronous_write_primitives
@@ -137,25 +137,51 @@ scripts/e2e.sh langchain_retriever
 
 The package check builds reproducible wheel/sdist artifacts, verifies installed-core/extra behavior, types, audit/SBOM, and existing tests. The Python matrix script covers supported Python versions and minimum/latest compatible MCP SDK. Use a fresh ignored output directory for retained artifacts.
 
+Release verification installs one reproducible stamped wheel in all five slim
+environments. It can reuse a passing main functional suite only when the exact
+source, normalized package contents, tests, policy, image, interpreter, tools
+and resolved dependencies match. Missing proof or changed inputs rerun the
+affected tests. Host checks, security scans, installation checks and exact
+wheel and source archive verification still run. Conflicting release identity
+or altered proof blocks publication.
+
 Runnable examples are under `packages/python/examples/`. They require the documented endpoint/token and retained operation identity. Runtime use belongs to [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}).
 
 Python publication follows the shared `vX.Y.Z` / `vX.Y.Z-rc.N` server release identity and trusted merged source. Never overwrite a published version. Workflow provenance and artifact checks remain publication gates; an implementation or fixture pass does not establish that a package has been published.
 
 ## Review And CI Phases
 
-Start the review loop when the PR opens. If review-gated CI applies, record
-`reviews_clean` on the current head before requesting full validation. Keep
-the same loop running through `automation_clean` after required hosted checks
-and finding dispositions are complete.
+The two full repository checkpoints cover the reviewed PR and the combined
+revision on `main`. With `REVIEW_GATED_CI=true`, the PR author and source
+determine when the expensive checks start.
 
-| Phase | Requirement |
-| --- | --- |
-| Review-first, when `REVIEW_GATED_CI=true` | Current-head reviewers, complete finding dispositions, CodeQL/analysis, and focused local regressions. |
-| Deferred validation | Only the exact trusted pending statuses permitted by repository policy can be deferred. Started/failed checks remain blocking. |
-| Full validation | Actual successful Repository CI, CodeQL, CodeQL analysis, Production image E2E, and all other applicable checks on the final head. |
-| After a push | Prior head/activity receipts are invalid; repeat required gates. |
+| Trigger | What runs | What it proves |
+| --- | --- | --- |
+| Owner opens or updates a PR | Reviews and CodeQL | Reviewers inspect the current change and code scanning checks for security defects. |
+| Another same-repository author opens or updates a PR | Reviews, CodeQL and ordinary CI | Policy and workflow tests, Go, browser, proxy, Python, migration history and instrumented service checks run automatically. |
+| A fork opens or updates a PR | Reviews and CodeQL, subject to GitHub approval | An admin must authorize repository CI and image tests. Fork execution stays isolated. |
+| An admin applies `deploy-test-image` to the current revision | Missing repository checks, real service cases, a trusted preview and the full production-image suite | Server startup, permissions, browser actions, MCP writes, failure recovery and cleanup work together. A new commit needs a new request. |
+| A PR merges into `main` | Fresh repository CI and CodeQL | The combined changes pass together. A newer admitted push cancels the older automatic CI job. |
+| A successful current main revision qualifies for a prerelease | Stamped image tests, migration rehearsal, disposable demo startup and package verification | The selected release files and image work with the validated source. The live demo stays unchanged. |
+| Stable promotion | Verify existing image digests and the stable Python package when applicable | The release uses the approved artifacts and checks exact publication bytes. |
 
-Owner, other-author, and fork validation paths differ. Consult the governing [repository instructions](https://github.com/markhuangai/dense-mem/blob/main/AGENTS.md) and workflows before requesting validation. Never treat skipped, missing, or pending full-matrix E2E as a pass.
+For example, a team creation test exercises service decisions and maps a
+duplicate to a conflict. A browser test checks the submitted JSON and retained
+draft on conflict. A real database test proves case-insensitive uniqueness.
+Onboarding then checks a successful request and verifies that an unauthorized
+request creates no team.
+
+Record `reviews_clean` for the current owner head before requesting validation.
+Only the exact trusted awaiting-approval statuses may be deferred. Require
+successful Repository CI, CodeQL, CodeQL analysis and Production image E2E
+on the final head for `automation_clean`. A changed head invalidates prior
+validation. Follow the [review rules](https://github.com/markhuangai/dense-mem/blob/main/AGENTS.md).
+
+For overlapping merges, migration validation checks both the immediate parent
+and the combined changes since the prior successful main revision. If GitHub
+cancels the newest run out of order, verify the SHA still equals the tip and
+use **Re-run all jobs** on its CI Push. Missing frozen evidence requires
+operator reconciliation. Never use a canceled result for a new release.
 
 Approved full validation requests enter two native queues after the trusted
 controller consumes the request for the current commit. Admission checks approval,
@@ -245,8 +271,11 @@ failed, and cancelled runs together with GHCR cleanup.
 
 For a review-gated owner PR, `deploy-test-image` starts one full PostgreSQL
 plan alongside the preview build. Eligible tests produce both a precheck
-result and atomic coverage. The gate verifies seven logical profile groups,
-the latest producing attempts and deduplicated coverage strictly above 90%.
+result and atomic coverage. CI checks the latest successful attempts and measures statement coverage
+separately for the historical Go inventory, shipped Go, web, MCP proxy and
+installed Python. The threshold for each enforced gate is strictly above 90%
+before rounding. The two new reports for shipped Go and Python are measured
+before enforcement. Unexecuted files remain in their inventories.
 The image gate also requires the preview scenarios and cleanup. After merge,
 a fresh main CI result must pass before automatic prerelease builds. Each
 candidate still runs its image checks. See [PostgreSQL scheduling](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#postgresql-scheduling).
