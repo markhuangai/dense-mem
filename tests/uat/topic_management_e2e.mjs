@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { rememberWithEmbeddingRetry } from "./synchronous_write/remember_retry.mjs";
 import { collectSemanticPublicationProof } from "./topic_semantic_diagnostics.mjs";
 
 const required = (name) => { assert(process.env[name], `${name} is required`); return process.env[name]; };
@@ -178,8 +179,14 @@ async function ui(path, body, key = manager, method) { return data(await request
 async function expectStatus(path, body, key, status) { assert.equal((await request(`${userURL}/ui/api/topics`, path, key, body)).status, status); }
 async function credential(team, role, scopes) { return control(`/teams/${team}/credentials`, { name: `manager-e2e-${randomUUID()}`, role, scopes, rate_limit: 300 }); }
 async function mcp(name, args, key = manager) {
-  const response = await request(userURL, "/mcp", key, { jsonrpc: "2.0", id: randomUUID(), method: "tools/call", params: { name, arguments: args } });
-  assert.equal(response.status, 200); const rpc = await response.json(); assert(!rpc.error && !rpc.result?.isError, `${name}: ${JSON.stringify(rpc.error ?? rpc.result)}`); return JSON.parse(rpc.result.content[0].text);
+  const call = async (input) => {
+    const response = await request(userURL, "/mcp", key, { jsonrpc: "2.0", id: randomUUID(), method: "tools/call", params: { name, arguments: input } });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const rpc = name === "remember" ? await rememberWithEmbeddingRetry(args, call) : await call(args);
+  assert(!rpc.error && !rpc.result?.isError, `${name}: ${JSON.stringify(rpc.error ?? rpc.result)}`);
+  return JSON.parse(rpc.result.content[0].text);
 }
 async function remember(content, key, targetSpace = "team_shared") {
   const result = await mcp("remember", { target_space: targetSpace, idempotency_key: randomUUID(), evidence: [{ content, source_type: "document", source: "ontology-manager-e2e", source_group: "ontology-manager-e2e", force_insert: true }] }, key);

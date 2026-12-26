@@ -115,9 +115,10 @@ independently. CI checks the tip again before reporting success. A canceled
 or stale run cannot authorize a new release or a no-release decision.
 
 The migration job checks the immediate previous main and the net changes since
-the nearest successful main CI ancestor. It checks release placement at
-introduction and accepts only exact approved repairs. An unrelated merge
-cannot hide an edit to deployed SQL. A corrected tree must also satisfy
+the nearest successful main CI ancestor. It checks release placement when
+each migration first reaches main and accepts only exact approved repairs.
+An unrelated merge cannot hide an edit, deletion or renumbering, even if CI
+for the original addition was canceled. A corrected tree must also satisfy
 the immediate check. If Actions history has expired, only a published
 prerelease on that first-parent history can supply the older boundary.
 Migration rehearsal separately applies the changes to disposable staging data.

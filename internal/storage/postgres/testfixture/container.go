@@ -17,6 +17,33 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 
+// PrecheckLabels binds each disposable service to one cleanup scope.
+// Hosted coverage has no controller image. Both routes require all three
+// identifiers used by coverage_services_cleanup.
+func PrecheckLabels() map[string]string {
+	value := func(key string) string {
+		return strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_" + key))
+	}
+	project, runID, attempt := value("PROJECT"), value("RUN_ID"), value("RUN_ATTEMPT")
+	if project == "" || runID == "" || attempt == "" {
+		return nil
+	}
+	labels := map[string]string{
+		"com.docker.compose.project":  project,
+		"io.dense-mem.ci.run-id":      runID,
+		"io.dense-mem.ci.run-attempt": attempt,
+		"io.dense-mem.ci.phase":       "precheck",
+		"io.dense-mem.ci.scenario":    "precheck",
+		"io.dense-mem.ci.created-at":  time.Now().UTC().Format(time.RFC3339),
+	}
+	for _, key := range []string{"CONTRACT", "REPOSITORY", "IMAGE_DIGEST"} {
+		if v := value(key); v != "" {
+			labels["io.dense-mem.ci."+strings.ToLower(strings.ReplaceAll(key, "_", "-"))] = v
+		}
+	}
+	return labels
+}
+
 // Run preserves the caller's container options and retries only published-port collisions.
 func Run(ctx context.Context, image string, options ...testcontainers.ContainerCustomizer) (*postgres.PostgresContainer, error) {
 	if err := ctx.Err(); err != nil {

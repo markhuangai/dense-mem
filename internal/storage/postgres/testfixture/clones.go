@@ -118,23 +118,6 @@ func (c *Cluster) start(ctx context.Context, migrate func(context.Context, *gorm
 	return err
 }
 
-// PrecheckLabels binds disposable services to the controller cleanup scope.
-func PrecheckLabels() map[string]string {
-	labels := map[string]string{}
-	for _, pair := range [][2]string{{"contract", "CONTRACT"}, {"repository", "REPOSITORY"}, {"run-id", "RUN_ID"}, {"run-attempt", "RUN_ATTEMPT"}, {"image-digest", "IMAGE_DIGEST"}} {
-		if value := os.Getenv("DENSE_MEM_CI_PRECHECK_" + pair[1]); value != "" {
-			labels["io.dense-mem.ci."+pair[0]] = value
-		}
-	}
-	if project := os.Getenv("DENSE_MEM_CI_PRECHECK_PROJECT"); project != "" {
-		labels["com.docker.compose.project"] = project
-		labels["io.dense-mem.ci.phase"] = "precheck"
-		labels["io.dense-mem.ci.scenario"] = "precheck"
-		labels["io.dense-mem.ci.created-at"] = time.Now().UTC().Format(time.RFC3339)
-	}
-	return labels
-}
-
 func startServer(ctx context.Context, alias string) (*postgrescontainer.PostgresContainer, string, error) {
 	options := []testcontainers.ContainerCustomizer{postgrescontainer.WithDatabase("ontology_test"), postgrescontainer.WithUsername("testuser"), postgrescontainer.WithPassword("testpass"),
 		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(time.Minute))}

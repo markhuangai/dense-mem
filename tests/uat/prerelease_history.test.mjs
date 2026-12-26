@@ -289,6 +289,54 @@ test('a canceled SQL change stays visible across an unrelated push, and a restor
   assert.equal(check(approvedMain,'--cumulative').status,0);
 });
 
+for (const action of ['deletion', 'renumbering']) {
+  test(`an unrelated third merge cannot hide ${action} of a newly merged migration`, t => {
+    const { git, commit, migrationPath, migration, approvedMain, env } = migrationFixture(t);
+    const check = (...refs) => spawnSync('bash', ['scripts/check-postgres-migrations.sh', ...refs], { encoding: 'utf8', env });
+    writeFileSync(migrationPath, migration);
+    git('add', '.');
+    const added = commit('add a migration on main');
+    assert.equal(check(approvedMain).status, 0);
+    if (action === 'renumbering') {
+      renameSync(migrationPath, migrationPath.replace(/\d{14}/, '29990101000000'));
+    } else {
+      rmSync(migrationPath);
+    }
+    git('add', '-A');
+    const removed = commit(action);
+    assert.match(check(added).stderr, /was deleted or renamed/);
+    commit('unrelated merge');
+    assert.equal(check(removed).status, 0);
+    const cumulative = check(approvedMain, '--cumulative');
+    assert.notEqual(cumulative.status, 0);
+    assert.match(cumulative.stderr, /was deleted or renamed/);
+    if (action === 'deletion') {
+      writeFileSync(migrationPath, migration);
+      git('add', '.');
+      commit('restore the original migration');
+      assert.equal(check('HEAD^').status, 0);
+      assert.equal(check(approvedMain, '--cumulative').status, 0);
+    }
+  });
+}
+
+test('cumulative history protects only the migration identity that reached main', t => {
+  const { git, commit, migrationPath, migration, approvedMain, env } = migrationFixture(t);
+  const main = git('branch', '--show-current');
+  git('switch', '-q', '-c', 'proposed-migration');
+  writeFileSync(migrationPath, migration);
+  git('add', '.');
+  commit('draft number');
+  renameSync(migrationPath, migrationPath.replace(/\d{14}/, '29990101000000'));
+  git('add', '-A');
+  commit('renumber before merging');
+  git('switch', '-q', main);
+  git('merge', '--no-ff', '--quiet', '-m', 'admit final migration', 'proposed-migration');
+  commit('unrelated merge');
+  const checked = spawnSync('bash', ['scripts/check-postgres-migrations.sh', approvedMain, '--cumulative'], { encoding: 'utf8', env });
+  assert.equal(checked.status, 0, checked.stderr);
+});
+
 test('only exact approved repair links compose across superseded pushes', t => {
   const { git, commit, migration, migrationPath, approvedMain, env } = migrationFixture(t);
   rmSync(migrationPath);
