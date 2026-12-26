@@ -9,6 +9,10 @@ workflows: ["diagnose","storage","privacy"]
 
 Establish the deployed image, effective configuration, database state, and operation IDs before acting. Source documentation does not establish which binary is deployed.
 
+## Kubernetes maintenance
+
+Follow the [pod replacement procedure]({{ '/Cloud-Deployment-References/#replace-a-pod' | relative_url }}) for one unchanged replica. Use the [offline procedure]({{ '/Cloud-Deployment-References/#change-configuration-or-version' | relative_url }}) for version changes. Stop all writers and verify a restored backup before migrations. Use [restore and incidents]({{ '/Cloud-Deployment-References/#restore-and-incidents' | relative_url }}) for managed stores, certificate renewal and credential rotation.
+
 ## Startup And Readiness
 
 The control portal exchanges the operator token for an HttpOnly browser session. A browser using a stored token from an older version must sign in again. The cookie follows the access protocol, supporting both HTTP and HTTPS; protect private HTTP traffic with the deployment's network controls. Sign-out revokes the individual session, and rotating the configured operator token invalidates sessions after each instance adopts the new token. Direct control API token headers remain supported.

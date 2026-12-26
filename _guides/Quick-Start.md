@@ -9,6 +9,10 @@ workflows: ["start"]
 
 Start one local server with a private [YAML configuration]({{ '/Configuration/#yaml-startup-configuration' | relative_url }}), connect a client and verify an Evidence workflow.
 
+## Kubernetes path
+
+Use the [cloud reference stages]({{ '/Cloud-Deployment-References/#install-in-stages' | relative_url }}) with a private cluster, real PostgreSQL and authenticated Redis. Pin chart and image separately. Start one pod with ingress disabled and bootstrap through a loopback Control tunnel. Verify readiness, identity and database state before adding replicas or exposing HTTPS. This path still needs live installation and recovery evidence.
+
 ## Local Shape
 
 ```mermaid

@@ -7,6 +7,8 @@ workflows: ["deploy"]
 
 # Public HTTPS And Redis
 
+For Kubernetes, follow [the cloud gateway and issuance stages]({{ '/Cloud-Deployment-References/#install-in-stages' | relative_url }}). Only active HTTP-01 challenges use port 80. Keep the private Control and metrics Service outside every public route. Require a TLS Redis primary with authentication before a second replica can start. Keep local coordination fenced to one isolated process.
+
 The YAML quickstart binds locally. Add a TLS ingress for public access and
 configure shared Redis coordination before starting a second server.
 
