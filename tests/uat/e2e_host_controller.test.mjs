@@ -2129,7 +2129,7 @@ function assertHostedScenarioWorkflows(production, reusable) {
   assert.equal(scenario["runs-on"], "ubuntu-latest");
   assert.equal(scenario["timeout-minutes"], "${{ inputs.timeout_minutes > 30 && 30 || inputs.timeout_minutes }}");
   const start = runStep(scenario, "scripts/e2e-host-controller.sh start");
-  assert.equal(start["timeout-minutes"], "${{ inputs.scenario == 'identity_cleanup' && 10 || 7 }}");
+  assert.equal(start["timeout-minutes"], "${{ (inputs.scenario == 'identity_cleanup' || inputs.scenario == 'ontology_upgrade') && 10 || 7 }}");
   assert.match(runStep(scenario, "27 * 60").run, /SCENARIO_DEADLINE=/);
   runStep(scenario, "scripts/e2e-host-controller.sh run");
   assert.equal(runStep(scenario, "scripts/e2e-host-controller.sh stop").if, "always() && steps.stack.outputs.project != ''");
@@ -2137,6 +2137,26 @@ function assertHostedScenarioWorkflows(production, reusable) {
   assert.match(JSON.stringify(scenario), /evidence_telemetry_portal/);
   for (const scope of [scenario, ...scenario.steps]) assert.equal(String(scope["continue-on-error"] ?? false), "false");
 }
+
+test("a failed or stalled upgrade cannot hand a project to the scenario", async (t) => {
+  const job = workflowJob(parseWorkflow(scenarioWorkflow), "scenario");
+  const start = runStep(job, "scripts/e2e-host-controller.sh start");
+  const execute = runStep(job, "scripts/e2e-host-controller.sh run");
+  const cwd = await mkdtemp(join(tmpdir(), "upgrade-setup-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  await mkdir(join(cwd, "scripts"));
+  const env = { IMAGE: "fixture@sha256:" + "a".repeat(64), GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "1",
+    PHASE: "exclusive", SCENARIO: "ontology_upgrade", GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: join(cwd, "output"), PROJECT: "" };
+  for (const [command, code] of [["exit 19", 19], ["exec sleep 20", 124]]) {
+    await writeFile(join(cwd, "scripts/e2e-host-controller.sh"), "#!/bin/bash\necho partial\n" + command, {mode: 0o755});
+    await writeFile(env.GITHUB_OUTPUT, "");
+    env.SCENARIO_DEADLINE = String(Math.floor(Date.now() / 1000) + (code === 19 ? 30 : 2));
+    await assert.rejects(run("bash", ["-c", start.run], { cwd, env, timeout: 5000 }), {code});
+    assert.equal(await readFile(env.GITHUB_OUTPUT, "utf8"), "");
+    await assert.rejects(run("bash", ["-c", execute.run], { cwd, env }), error =>
+      error.code === 1 && error.stdout.includes("setup did not produce a Compose project"));
+  }
+});
 
 test("production workflows give each hosted scenario its own stack across action upgrades", () => {
   const production = parseWorkflow(productionWorkflow);

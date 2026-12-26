@@ -157,6 +157,16 @@ fresh receipts. Missing plans or conflicting evidence block validation. Start
 a new validation if proof has expired. Production plans and receipts last 30
 days, coverage evidence seven days and timing summaries 14 days.
 
+The production aggregate reads each attempt in pages of 30 jobs. A GitHub
+500, 502, 503 or 504 restarts only that attempt from page one, with waits
+of one and two seconds. After three failed reads, use the reported run and
+attempt to investigate. Incomplete history cannot certify a shard or scenario.
+
+`ontology_upgrade` and `identity_cleanup` allow ten minutes for stack setup.
+Other scenarios allow seven. Setup still counts toward the 27-minute
+execution limit within the 30-minute job. The upgrade fixtures isolate
+the base schemas, interrupted maintenance and placement recovery.
+
 ## Coverage retries
 
 Automatic pull requests whose trusted base still has the old two-part driver

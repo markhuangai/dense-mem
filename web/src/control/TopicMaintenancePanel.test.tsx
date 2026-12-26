@@ -21,6 +21,36 @@ function fixture() {
 }
 
 describe("Topic maintenance controls", () => {
+  it.each(["assignment", "equivalence"])("shows the active retry behind a failed %s count", async (stage) => {
+    const api = fixture();
+    vi.mocked(api.getTopicMaintenanceStatus).mockResolvedValue({ ...status, equivalence: { pending: 0, completed: 0, failed: 1 } });
+    vi.mocked(api.listTopicMaintenanceRuns).mockResolvedValue({ runs: [{ ...run, retryable: false }] });
+    const list = vi.spyOn(api, "listTopicWork").mockResolvedValue({ more: false, items: [{
+      id: "source", stage, state: "active", stored_state: "failed", team_id: "team", dispatch: "attempted",
+      reason: "in_progress", blocker: "active_batch", remedy: "Wait for the current batch to finish.",
+      run_id: run.id, batch_id: "retry-batch", batch_attempts: 1, updated_at: status.observed_at,
+    }] });
+    render(<TopicMaintenancePanel api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: `Inspect 1 unresolved ${stage} items` }));
+    expect(await screen.findByText("Counted as failed until this batch finishes.")).toBeVisible();
+    expect(list).toHaveBeenCalledWith(stage, 0, "failed");
+    expect(screen.getByText(/Provider contact attempted.*Batch attempts 1/)).toBeVisible();
+    expect(screen.getByText(`Batch retry-batch · Run ${run.id}`)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Retry failed Topic work/ })).toBeNull();
+  });
+  it("shows manager recovery for an unlinked placement without offering a retry", async () => {
+    const api = fixture();
+    vi.mocked(api.getTopicMaintenanceStatus).mockResolvedValue({ ...status, communities: { placed: 0, standalone: 0, pending: 0, failed: 1 } });
+    vi.spyOn(api, "listTopicWork").mockResolvedValue({ more: false, items: [{
+      id: "child", stage: "community", state: "failed", team_id: "team", dispatch: "unknown", updated_at: status.observed_at,
+      reason: "history_unavailable", remedy: "Ask a team manager to review the child and its current parent in Topics.",
+    }] });
+    render(<TopicMaintenancePanel api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect 1 unresolved community items" }));
+    expect(await screen.findByText(/Ask a team manager/)).toBeVisible();
+    expect(screen.getByText(/Retry unavailable without a verified run/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Retry failed Topic work for run/ })).toBeNull();
+  });
   it("opens diagnostics for the failed assignment holding a merge", async () => {
     const api = fixture();
     const diagnostics = vi.fn();

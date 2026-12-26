@@ -70,7 +70,7 @@ func (s *Store) ListTopicWork(ctx context.Context, stage, run, state string, off
  SELECT u.stage,u.state,u.team_id::text,u.id,COALESCE(u.peer,''),COALESCE(u.run_id::text,''),
  COALESCE(u.batch_id::text,historical_id,''),COALESCE(u.updated_at,historical_time),COALESCE(NULLIF(u.reason,''),'history_unavailable'),
  CASE WHEN u.dispatch='unknown' AND calls.participated THEN CASE WHEN u.reason='lease_lost' THEN 'uncertain' ELSE 'attempted' END
-      WHEN u.stage IN ('assignment','equivalence') AND b.status='completed' AND b.logical_count IS NOT NULL
+      WHEN u.stage IN ('assignment','equivalence') AND (u.reason='in_progress' OR (b.status='completed' AND b.logical_count IS NOT NULL))
         AND calls.unknown=0 THEN 'none' ELSE u.dispatch END,u.attempts,u.next_at,
  COALESCE(u.dependency::text,''),COALESCE(u.dependency_run::text,''),
  CASE WHEN u.stage='topic_embedding' THEN b.vector_calls ELSE calls.total END,
@@ -132,6 +132,11 @@ func (s *Store) ListTopicWork(ctx context.Context, stage, run, state string, off
 			if otherStage {
 				i.Blocker = "another_stage_in_progress"
 			} else if i.Reason == "in_progress" {
+				// A live source keeps its place in the stored outcome's count,
+				// filter and page until this attempt publishes a new outcome.
+				if i.Stage == "assignment" || i.Stage == "equivalence" {
+					i.StoredState = i.State
+				}
 				i.State = "active"
 				i.Blocker = "active_batch"
 			} else if i.State == "pending" || i.NextAt != nil && !i.NextAt.After(observed) {

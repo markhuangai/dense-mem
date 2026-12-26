@@ -107,3 +107,19 @@ Upgrade checks the queued parent version and the material revision at the
 failed batch or outcome. Transfer uses the material revision and outcome
 timestamps because the queue and batches stay local. Both can detect a
 material change to the installed parent even when the rejected parent is unknown.
+Without a local run or a recorded candidate, only a genuine correction to
+the child or its installed parent invalidates this hold. The destination
+never reconstructs a retry from the installed edge.
+
+Assignment and equivalence counts and filters use the stored outcome. A
+live batch reports `state=active`, the original `stored_state` and its own
+run and batch IDs. A failed source remains in the failed and blocked lists
+until a new outcome is published. The active row has no retry action.
+
+Run `TestTopicEmbeddingBackfillRevisionAndScopeFences` with real PostgreSQL
+to check bounded reservation and exchange accounting. The full-batch case
+reports SQL statement counts and estimates the state lock interval from
+the first statement after the lock through transaction return. Compare
+elapsed time separately for the competing team. A storage error during
+admission or usage reporting stops the provider retry loop. A successful
+exchange with missing usage still counts as dispatched.

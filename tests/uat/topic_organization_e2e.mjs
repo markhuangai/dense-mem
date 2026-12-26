@@ -517,7 +517,25 @@ async function finalizationRecovery(key) {
     assert.equal(memberships(), 0, "failed finalization must roll back direct membership");
     postgresQuery("DROP TRIGGER topic_e2e_finalization_failure ON topic_maintenance_sources");
     const okBefore = await topicBatchMetric("assignment", "ok");
-    const retry = (await control(`/topic-maintenance/runs/${failedEvent.run_id}/retry`, { operation_key: randomUUID(), max_batches: 100 })).data;
+    let retry;
+    await fixtureMode("hold");
+    try {
+      retry = (await control(`/topic-maintenance/runs/${failedEvent.run_id}/retry`, { operation_key: randomUUID(), max_batches: 100 })).data;
+      const work = async state => (await control(`/topic-maintenance/work?stage=assignment&run=${retry.id}&state=${state}`)).data.items.find(item => item.id === id);
+      await pollFinalization(async () => {
+        const item = await work("failed");
+        if (item?.dispatch !== "attempted") return false;
+        assert.equal(item.state, "active");
+        assert.equal(item.stored_state, "failed");
+        assert.equal(item.blocker, "active_batch");
+        assert.ok(item.batch_id && item.batch_id !== failedEvent.batch_id);
+        assert.equal(item.retry_scope, undefined);
+        return true;
+      }, "live retry in the failed assignment count");
+      assert.equal(await work("pending"), undefined);
+    } finally {
+      await fixtureMode("normal");
+    }
     await pollFinalization(() => logs().some((row) => row.msg === "topic_maintenance.batch_finalized" && row.run_id === retry.id && row.committed_count > 0 && row.failed_count === 0), "successful retry diagnostics");
     await pollFinalization(() => assigned() > 0, "retried assignment publication");
     const afterRetry = (await control(`/topic-maintenance/work?stage=assignment&run=${failedEvent.run_id}`)).data;

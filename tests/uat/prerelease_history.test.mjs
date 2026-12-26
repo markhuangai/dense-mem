@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -245,16 +245,41 @@ test('release publication waits for every candidate gate and notes are created l
   runStep(python.jobs.build, 'packages/python/scripts/check.sh');
 });
 
-test('admission uses current main to reject edits to migrations added while queued', async t => {
-  const checker = readFileSync(new URL('../../scripts/check-postgres-migrations.sh', import.meta.url), 'utf8');
-  const { directory, git, commit } = fixture(t);
+function migrationFixture(t) {
+  const { directory, git, commit, env } = fixture(t);
   mkdirSync(join(directory, 'scripts'));
-  writeFileSync(join(directory, 'scripts/check-postgres-migrations.sh'), checker);
+  for (const script of ['check-postgres-migrations.sh', 'new-postgres-migration.sh', 'postgres-migration-release.sh']) {
+    copyFileSync(new URL('../../scripts/' + script, import.meta.url), join(directory, 'scripts', script));
+  }
   mkdirSync(join(directory, 'migrations/postgres/v2_8'), { recursive: true });
   const migration = '-- +goose Up\nSELECT 1;\n-- +goose Down\nSELECT 1;\n-- Lock/rewrite impact: none\n-- RLS impact: none\n-- Backfill: none\n-- Backward compatibility: yes\n-- Rollback: none\n';
   writeFileSync(join(directory, 'migrations/postgres/v2_8/20261212010000_initial.sql'), migration);
   git('add', '.'); const approvedMain = commit('main A');
-  const migrationPath = join(directory, 'migrations/postgres/v2_8/20261212020000_queued.sql');
+  const generated = execFileSync('bash', ['scripts/new-postgres-migration.sh', 'queued'], { encoding: 'utf8', env });
+  const migrationPath = generated.trim().replace(/^created /, '');
+  return { directory, git, commit, env, migration, migrationPath, approvedMain };
+}
+
+test('migration generation and history validation use one destination and a global version order', t => {
+  const { migrationPath, approvedMain, env } = migrationFixture(t);
+  const check = () => spawnSync('bash', ['scripts/check-postgres-migrations.sh', approvedMain], { encoding: 'utf8', env });
+  assert.match(migrationPath, /^migrations\/postgres\/v\d+_\d+\/\d{14}_queued\.sql$/);
+  assert.match(check().stderr, /unfinished migration/);
+  writeFileSync(migrationPath, readFileSync(migrationPath, 'utf8').replace('-- TODO: implement migration.', 'SELECT 1;'));
+  const valid = check();
+  assert.equal(valid.status, 0, valid.stderr);
+  const wrong = migrationPath.replace(/v\d+_\d+\//, 'v2_8/');
+  renameSync(migrationPath, wrong);
+  assert.match(check().stderr, /must be created under/);
+  const duplicate = migrationPath.replace(/\d{14}/, '20261212010000');
+  renameSync(wrong, duplicate);
+  assert.match(check().stderr, /duplicate migration version/);
+  renameSync(duplicate, migrationPath.replace(/\d{14}/, '20261211010000'));
+  assert.match(check().stderr, /does not advance beyond base version/);
+});
+
+test('admission uses current main to reject edits to migrations added while queued', async t => {
+  const { directory, git, commit, migration, migrationPath, approvedMain } = migrationFixture(t);
   writeFileSync(migrationPath, migration); git('add', '.'); const currentMain = commit('main B');
   writeFileSync(migrationPath, migration.replace('SELECT 1', 'SELECT 2')); git('add', '.'); const source = commit('PR edits deployed migration');
   const pull = { number: 42, state: 'open', user: { login: 'Z-M-Huang' }, base: { ref: 'main', sha: approvedMain },
@@ -328,18 +353,63 @@ test('owned status reporting preserves a newer run and terminal results on cance
   assert.equal(writes.length, 1);
 });
 
+test('production history restarts a failed later page without mixing partial jobs or rerunning earlier attempts', async () => {
+  const context = { repo: repository, runId: 100, runAttempt: 2, eventName: 'workflow_dispatch' };
+  const matrix = JSON.stringify({ include: [{ name: 'ontology_upgrade' }] });
+  const job = (name, id, attempt) => ({ ...successful(name), run_id: 100, id, run_attempt: attempt });
+  const scenario = 'ontology_upgrade / Run ontology_upgrade';
+  const original = [job('Authorize and resolve production image', 1, 1), job('Rootless controller precheck', 2, 1),
+    { ...job(scenario, 3, 1), conclusion: 'failure' }];
+  const retry = { ...job(scenario, 4, 2), steps: ['Run scenario', 'Stop scenario stack'].map(successful) };
+  const pages = [], observed = [];
+  let failures = 1;
+  const github = { rest: { actions: { listJobsForWorkflowRunAttempt: 'jobs' } },
+    paginate: async (endpoint, { run_id, attempt_number, per_page }) => {
+      assert.equal(endpoint, 'jobs');
+      assert.equal(run_id, 100);
+      assert.equal(per_page, 30);
+      pages.push([attempt_number, 1]);
+      if (attempt_number === 1) return original;
+      const jobs = Array.from({ length: per_page }, (_, i) => job('other ' + i, 10 + i, 2));
+      // A partial first page would either duplicate the retry or falsely prove it.
+      if (failures) jobs[0] = { ...retry, id: 5 };
+      pages.push([attempt_number, 2]);
+      if (failures) {
+        failures--;
+        throw Object.assign(new Error('Bad Gateway'), { status: 502 });
+      }
+      return jobs.concat(retry);
+    } };
+  const verify = () => history.verifyProductionJobs({ github, context, matrix, postgresCount: 0, log: event => observed.push(event) });
+  await verify();
+  assert.deepEqual(pages, [[1, 1], [2, 1], [2, 2], [2, 1], [2, 2]]);
+  assert.deepEqual(observed.map(event => event.observed[0].attempt), [1, 1, 2]);
+  assert.equal(observed.at(-1).observed[0].id, retry.id);
+  pages.length = observed.length = 0;
+  failures = 3;
+  await assert.rejects(verify(), /job history unavailable for run 100 attempt 2 \(HTTP 502\)/);
+  assert.deepEqual(pages, [[1, 1], [2, 1], [2, 2], [2, 1], [2, 2], [2, 1], [2, 2]]);
+  assert.deepEqual(observed, []);
+  retry.steps.pop();
+  await assert.rejects(verify(), /cleanup is missing/);
+  for (const invalid of [{ run_id: 101 }, { run_attempt: 0 }, { run_attempt: 2 }, { run_attempt: null }]) {
+    original[2] = { ...job(scenario, 3, 1), ...invalid };
+    await assert.rejects(verify(), /invalid job identity for run 100 attempt 1/);
+  }
+});
+
 test('production aggregate rejects missing, skipped, duplicate and unclean scenario executions', async () => {
   const matrix = JSON.stringify({ include: [{ name: 'full' }, { name: 'mcp_sdk_parity' }] });
   const context = { repo: repository, runId: 100, runAttempt: 1, eventName: 'workflow_run' };
   const names = ['Authorize and resolve production image', 'Rootless controller precheck',
     ...Array.from({ length: 7 }, (_, i) => `PostgreSQL precheck shard ${i}`),
     'evidence_telemetry_portal / Run evidence_telemetry_portal', 'mcp_sdk_parity / Run mcp_sdk_parity'];
-  const complete = names.map(name => ({ ...successful('Verify complete production candidate / ' + name),
+  const complete = names.map(name => ({ ...successful('Verify complete production candidate / ' + name), run_id: context.runId,
     steps: ['Run scenario', 'Stop scenario stack'].map(successful) }));
   let jobs = complete;
   const github = { rest: { actions: { listJobsForWorkflowRunAttempt: 'jobs' } }, paginate: async () => jobs };
   await history.verifyProductionJobs({ github, context, matrix, postgresCount: 7 });
-  jobs = [...complete, successful('Verify complete production candidate / PostgreSQL precheck shard 7')];
+  jobs = [...complete, { ...successful('Verify complete production candidate / PostgreSQL precheck shard 7'), run_id: context.runId }];
   await assert.rejects(history.verifyProductionJobs({github,context,matrix,postgresCount:7}), /unexpected/);
   await history.verifyProductionJobs({github,context,matrix,postgresCount:8});
   await assert.rejects(history.verifyProductionJobs({github,context,matrix,postgresCount:9}), /shard 8/);
@@ -477,7 +547,7 @@ function releaseFixture(sourceSHA = source) {
     'Verify demo startup and cleanup', 'Verify changed Python prerelease / Resolve Python release source', 'Verify changed Python prerelease / Verify Python release artifacts',
     ...['3.11', '3.12', '3.13', '3.14'].map(version => `Verify changed Python prerelease / Verify stamped Python ${version} (latest)`),
     'Verify changed Python prerelease / Verify stamped Python 3.12 (minimum)', production.producer_job, demo.producer_job,
-    ...productionNames.map(name => 'Verify complete production candidate / ' + name)].map((name, id) => ({ ...successful(name), id: id + 1,
+    ...productionNames.map(name => 'Verify complete production candidate / ' + name)].map((name, id) => ({ ...successful(name), id: id + 1, run_id: context.runId,
       steps: ['Run scenario', 'Stop scenario stack'].map(successful) }));
   const logs = [];
   const github = { rest: { actions: { getWorkflow: async () => ({ data: { id: 30 } }),
@@ -698,7 +768,7 @@ test("copied jobs cannot certify a rebuilt production candidate at either releas
   parameters.production=parameters.verifiedProduction=JSON.stringify(production);
   await assert.rejects(history.verifyPublicationFence(parameters),/predates candidate.*Rootless controller/);
   retry.find(j=>j.name===target.name).runner_id=8;
-  const obsolete = successful("Verify complete production candidate / PostgreSQL precheck shard 7");
+  const obsolete = { ...successful("Verify complete production candidate / PostgreSQL precheck shard 7"), run_id: parameters.context.runId };
   jobs.push({...obsolete,id:900});
   await history.verifyProductionJobs({...parameters,matrix,minimumAttempt:2});
   await history.verifyPublicationFence(parameters);

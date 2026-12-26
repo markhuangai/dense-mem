@@ -22,12 +22,12 @@ func TestOntologyUpgradeComposeSeed(t *testing.T) {
 	if variant == "" {
 		t.Skip("Topic upgrade seed requires its dedicated production-image scenario")
 	}
-	require.Contains(t, []string{"v2.8.1", "v2.9.0-dirty", "interrupted", "holds"}, variant)
+	require.Contains(t, []string{"v2.8.1", "v2.9.0-interrupted-maintenance", "interrupted", "holds"}, variant)
 	dsn := os.Getenv("DATABASE_URL")
 	require.NotEmpty(t, dsn)
 	seedOntologyUpgradeCompose(t, variant, dsn)
 	if interrupted := os.Getenv("DENSE_MEM_E2E_ONTOLOGY_INTERRUPTED_DATABASE"); interrupted != "" {
-		require.Equal(t, "v2.9.0-dirty", variant)
+		require.Equal(t, "v2.9.0-interrupted-maintenance", variant)
 		target, err := url.Parse(dsn)
 		require.NoError(t, err)
 		target.Path, target.RawPath = "/"+interrupted, ""
@@ -55,7 +55,7 @@ func seedOntologyUpgradeCompose(t *testing.T, variant, dsn string) {
 		require.NoError(t, migrator.RunUpTo(ctx, topicUpgradeV281))
 		return
 	}
-	if variant == "v2.9.0-dirty" {
+	if variant == "v2.9.0-interrupted-maintenance" {
 		require.NoError(t, migrator.RunUpTo(ctx, topicUpgradeV290))
 		window := seedInterruptedTopicMaintenance(t, db, topicUpgradeV290)
 		// Only the shared Evidence has an assignment failure.
