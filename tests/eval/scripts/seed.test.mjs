@@ -659,7 +659,7 @@ test("local heading checkpoints pin all five stable parents independently of the
   assert.equal(checkParentRelease({ baseRelease: parent }, stable, parent), "20261225T004525000Z-v2.9.8");
   assert.throws(() => checkParentRelease({ baseRelease: "v2.9.9-rc.0" }, stable, parent));
   assert.throws(() => checkParentRelease({ baseRelease: parent }, { ...stable, draft: true }, parent));
-  for (const change of [{ EVAL_PHASE: "answers" }, { EVAL_DECISION_PROVIDER: "configured" }, { EVAL_SMOKE: "true" }]) {
+  for (const change of [{ EVAL_PHASE: "answers" }, { EVAL_DECISION_PROVIDER: "configured" }, { EVAL_SMOKE: "true" }, { EVAL_SCORING_SET: "quick-100" }]) {
     await assert.rejects(setup({ EVAL_LOCAL_SEED_ID: id, EVAL_LOCAL_SEED_ROOT: os.tmpdir(), EVAL_MODE: "live",
       EVAL_DATASET: "popqa", EVAL_SEED_IMAGE: receipt.heading_parents.popqa.image, ...change }, { operation: "backfill-headings" }), /without scoring/);
   }

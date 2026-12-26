@@ -30,6 +30,9 @@ func RequireRunner() error {
 const (
 	readerSingle = "single"
 	readerBoth   = "single+multiple"
+	scoringFull  = "full"
+	scoringQuick = "quick-100"
+	scoringSmoke = "smoke-10"
 )
 
 func (m Manifest) MultiHopEnabled() bool {
@@ -124,7 +127,7 @@ func ReadManifest(path string) (Manifest, error) {
 	if manifest.Version != 1 {
 		return manifest, errors.New("unsupported evaluation manifest version")
 	}
-	for _, key := range []string{"EVAL_RECALL_TRIAL", "EVAL_TRIAL_STRATEGY", "EVAL_READER_POLICY", "EVAL_TRIAL_MANIFEST", "EVAL_MANIFEST_SHA256"} {
+	for _, key := range []string{"EVAL_RECALL_TRIAL", "EVAL_TRIAL_STRATEGY", "EVAL_READER_POLICY", "EVAL_TRIAL_MANIFEST", "EVAL_MANIFEST_SHA256", "EVAL_SMOKE"} {
 		if os.Getenv(key) != "" {
 			return manifest, errors.New("retired evaluation selector: " + key)
 		}
@@ -132,6 +135,7 @@ func ReadManifest(path string) (Manifest, error) {
 	if manifest.Operation == "run" && manifest.Mode == "live" && manifest.Phase == "" {
 		return manifest, errors.New("missing live evaluation phase")
 	}
+	set := os.Getenv("EVAL_SCORING_SET")
 	if manifest.Operation == "run" && manifest.Mode == "live" && manifest.Phase == "answers" {
 		provider := os.Getenv("EVAL_DECISION_PROVIDER")
 		if provider == "" {
@@ -160,12 +164,22 @@ func ReadManifest(path string) (Manifest, error) {
 		if manifest.MultiHop == nil || strconv.FormatBool(*manifest.MultiHop) != hop {
 			return manifest, errors.New("multi_hop differs from the requested scoring job")
 		}
+		if set == "" {
+			set = scoringFull
+		}
+		if manifest.ScoringSet != set || (set != scoringFull && set != scoringQuick && set != scoringSmoke) {
+			return manifest, errors.New("scoring_set differs from the requested scoring job or is invalid")
+		}
+		if set == scoringSmoke && (manifest.ReaderMode != readerSingle || manifest.DecisionProvider != "configured" ||
+			!manifest.MultiHopEnabled() || manifest.HeadingPolicy == "") {
+			return manifest, errors.New("smoke requires live single-turn answers with configured Decisions, multi-hop and prepared headings")
+		}
+		manifest.PlannedRosterSHA256 = os.Getenv("EVAL_ROSTER_SHA256")
 	} else if manifest.ReaderMode != "" || manifest.MultiHop != nil || manifest.DecisionProvider != "" {
 		return manifest, errors.New("reader_mode and multi_hop require live shared answers")
-	}
-	if manifest.Smoke != (os.Getenv("EVAL_SMOKE") == "true") || (manifest.Smoke && (manifest.Operation != "run" || manifest.Mode != "live" ||
-		manifest.Phase != "answers" || manifest.ReaderMode != readerSingle || manifest.DecisionProvider != "configured" || !manifest.MultiHopEnabled() || manifest.HeadingPolicy == "")) {
-		return manifest, errors.New("smoke requires live single-turn answers with configured Decisions, multi-hop and prepared headings")
+	} else if manifest.ScoringSet != "" || manifest.QuestionIDs != nil || os.Getenv("EVAL_ROSTER_SHA256") != "" ||
+		(set != "" && !(manifest.Mode == "fixtures" && set == scoringFull)) {
+		return manifest, errors.New("scoring sets require live shared answers")
 	}
 	if manifest.RunID == "" || !revisionPattern.MatchString(manifest.SourceRevision) || !imageValid {
 		return manifest, errors.New("execution manifest identity is invalid")

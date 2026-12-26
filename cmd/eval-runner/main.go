@@ -110,7 +110,16 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	}
 	questions, err = manifest.ScoringQuestions(questions)
 	if err != nil {
+		logger.ErrorContext(ctx, "evaluation_roster_mismatch", err, observability.String("stage", args[0]),
+			observability.String("run_id", manifest.RunID), observability.String("dataset", dataset.ID),
+			observability.String("scoring_set", manifest.ScoringSet), observability.Int("questions", len(manifest.QuestionIDs)))
 		return err
+	}
+	if manifest.ScoringSet != "" {
+		logger.InfoContext(ctx, "evaluation_roster_verified", observability.String("stage", args[0]),
+			observability.String("run_id", manifest.RunID), observability.String("dataset", dataset.ID),
+			observability.String("scoring_set", manifest.ScoringSet), observability.Int("questions", len(questions)),
+			observability.String("roster_sha256", manifest.PlannedRosterSHA256))
 	}
 	if args[0] == "recover" {
 		report, saved, err := evalharness.RecoverScores(manifest, len(corpus), questions)

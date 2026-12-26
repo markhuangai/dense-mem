@@ -71,6 +71,7 @@ func (r *Report) AssignInitial(questions []Question) error {
 
 func initialRoster(questions []Question) (*InitialMeasurements, error) {
 	m := &InitialMeasurements{Version: 1, Outcomes: make([]InitialOutcome, len(questions))}
+	ids := make([]string, len(questions))
 	seen := map[string]bool{}
 	for i, q := range questions {
 		if q.ID == "" || seen[q.ID] {
@@ -78,14 +79,16 @@ func initialRoster(questions []Question) (*InitialMeasurements, error) {
 		}
 		seen[q.ID] = true
 		m.Outcomes[i] = InitialOutcome{Ordinal: i, Question: q.ID, Status: "unissued"}
-	}
-	ids := make([]string, len(questions))
-	for i, q := range questions {
 		ids[i] = q.ID
 	}
-	b, err := json.Marshal(ids)
-	m.Roster = bytesHash(b)
+	hash, err := rosterHash(ids)
+	m.Roster = hash
 	return m, err
+}
+
+func rosterHash(ids []string) (string, error) {
+	b, err := json.Marshal(ids)
+	return bytesHash(b), err
 }
 
 // Keep this ordered projection in sync with initialAssignment in evaluation-policy.mjs.

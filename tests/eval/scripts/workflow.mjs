@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { buildBootableSeed, extractSeed, verifySeedFiles, restoreSeed, dumpSeed, sealSeed, verifySeedCredentialExclusions, seedReference, resolveSeedImage, seedVerificationReason, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
-import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, sha256, aggregate, retrievalPasses, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
+import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, scoringRoster, sha256, aggregate, retrievalPasses, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
 import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { evaluationSummary } from "./report.mjs";
@@ -213,6 +213,7 @@ function startupStep(reason, operation) {
 }
 
 function rejectRetiredSelectors(env) {
+  if (env.EVAL_SMOKE !== undefined) throw new Error("EVAL_SMOKE is retired. Use scoring_set or run seed jobs without scoring overrides.");
   if (env.EVAL_RECALL_TRIAL || env.EVAL_READER_POLICY || env.EVAL_TRIAL_STRATEGY || env.EVAL_TRIAL_MANIFEST || env.EVAL_MANIFEST_SHA256) {
     throw new Error("Evaluation measures shared answers only; historical protocols are read-only");
   }
@@ -252,7 +253,7 @@ export async function setup(env, options = {}) {
   }
   if (intakeProof && (!paths.seedBuildID || !options.dataDirectory || (operation !== "prepare" && operation !== "verify-seed"))) throw new Error("Intake proof requires a local seed runtime and frozen public inputs");
   if (skipAISecurityReview && (!paths.seedBuildID || operation !== "prepare" || !seedImage)) throw new Error("AI security review can only be skipped during local preparation from a public bootstrap");
-  if (backfill && (!paths.seedBuildID || !seedImage || intakeProof || skipAISecurityReview || env.EVAL_PHASE || env.EVAL_SMOKE === "true" ||
+  if (backfill && (!paths.seedBuildID || !seedImage || intakeProof || skipAISecurityReview || env.EVAL_PHASE || env.EVAL_SCORING_SET ||
     env.EVAL_READER_MODE || env.EVAL_ANSWER_WORKERS || env.EVAL_MULTI_HOP || env.EVAL_DECISION_PROVIDER)) {
     throw new Error("Heading backfill requires a local seed parent without scoring or import overrides");
   }
@@ -295,7 +296,10 @@ export async function setup(env, options = {}) {
       if (pass) manifest.retrieval_pass = pass;
     }
   }
-  if (env.EVAL_SMOKE === "true") manifest.smoke = true;
+  if (selection.reader_mode) {
+    manifest.scoring_set = dispatch.scoringSet(env.EVAL_SCORING_SET, true, selection);
+    manifest.question_ids = scoringRoster(dataset, manifest.scoring_set).question_ids;
+  }
   if (checkpoint) manifest.resume_scope = checkpoint.scope;
   if (paths.condition) manifest.condition = paths.condition;
   if (operation === "run") manifest.answer_workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
@@ -303,7 +307,7 @@ export async function setup(env, options = {}) {
       (operation === "run" && manifest.evaluation_phase === "answers"))) {
     const labels = JSON.parse(docker(["image", "inspect", env.EVAL_IMAGE]))[0].Config.Labels;
     const policy = headingPolicy(labels, manifest, operation === "run" ? env.EVAL_IMAGE_REVISION : manifest.source_revision, env.EVAL_SOURCE_PR);
-    if ((operation === "run" && policy !== (env.EVAL_HEADING_POLICY || "")) || ((backfill || manifest.smoke) && !policy)) {
+    if ((operation === "run" && policy !== (env.EVAL_HEADING_POLICY || "")) || ((backfill || manifest.scoring_set === "smoke-10") && !policy)) {
       throw new EvaluationFailure("seed_heading_policy_mismatch", "Application heading policy differs from admission");
     }
     if (manifest.bound_source && (!policy || env.EVAL_IMAGE_REVISION !== manifest.source_revision)) throw new Error("The authorized heading run requires its own preview");
@@ -553,9 +557,8 @@ export async function main(mode, env = process.env, signal) {
   const select = ["matrix", "pin-seeds", "run"].includes(mode) ? dispatch.liveScoringSelection : dispatch.scoringSelection;
   const controls = live ? select(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP, env.EVAL_DECISION_PROVIDER) :
     { reader_mode: "single+multiple", multi_hop: false };
-  const smoke = env.EVAL_SMOKE === "true";
-  if (smoke && (!live || controls.reader_mode !== "single" || controls.decision_provider !== "configured" ||
-      !controls.multi_hop || !env.EVAL_HEADING_POLICY)) throw new Error("Smoke requires live single-turn, configured Decisions, multi-hop and prepared headings");
+  const scoringSet = dispatch.scoringSet(env.EVAL_SCORING_SET, live, controls);
+  if (scoringSet === "smoke-10" && !env.EVAL_HEADING_POLICY) throw new Error("Smoke requires prepared headings");
   rejectRetiredSelectors(env);
   if ((env.EVAL_PHASE && env.EVAL_PHASE !== "answers") || env.EVAL_RETRIEVAL_PASS || env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {
     throw new Error("The evaluation workflow only supports current answers");
@@ -565,7 +568,9 @@ export async function main(mode, env = process.env, signal) {
   if (mode === "matrix") {
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
     const datasets = evaluationDatasets(read(registryPath), selection);
-    const matrix = { include: datasets.map(({ id }) => ({ dataset: id })) };
+    const matrix = { include: datasets.map(dataset => ({
+      dataset: dataset.id, roster_sha256: live ? scoringRoster(dataset, scoringSet).roster_sha256 : undefined,
+    })) };
     const maxParallel = Math.floor(20 / workers);
     fs.appendFileSync(env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\nanswer_workers=${workers}\nmax_parallel=${maxParallel}\n`);
     if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `Answer workers per job: ${workers}. Concurrent jobs: up to ${maxParallel}.\n`);
@@ -664,7 +669,7 @@ export async function main(mode, env = process.env, signal) {
     const image = env.EVAL_IMAGE;
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
     const report = aggregate({ ...registry, datasets }, reports, {
-      ...controls, live, smoke, headingPolicy: env.EVAL_HEADING_POLICY, runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
+      ...controls, live, scoring_set: scoringSet, headingPolicy: env.EVAL_HEADING_POLICY, runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
       registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers,
       pins: live ? JSON.parse(env.EVAL_PINNED_SEEDS || "{}") ?? {} : undefined,
     });
@@ -680,14 +685,14 @@ export async function main(mode, env = process.env, signal) {
       report.scoring_method = live ? "shared" : "fixtures";
     }
     if (live) report.seed_version = seedVersion;
-    report.full_public_campaign = live && !smoke && datasets.length === registry.datasets.length;
+    report.full_public_campaign = live && scoringSet === "full" && datasets.length === registry.datasets.length;
     console.info("evaluation_results", JSON.stringify({ run_id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
       download: env.EVAL_DOWNLOAD_OUTCOME, dataset_jobs: env.EVAL_DATASET_RESULT, complete: report.complete,
-      completed: report.completed_answers, expected: report.expected_answers,
+      scoring_set: report.scoring_set, completed: report.completed_answers, expected: report.expected_answers,
       datasets: report.datasets.map(row => ({ id: row.dataset, complete: row.complete, completed: row.completed,
         expected: row.expected, unavailable: Boolean(row.unavailable), cleanup: row.owned_cleanup })) }));
     fs.mkdirSync(path.join(root, "aggregate"), { recursive: true }); save(path.join(root, "aggregate/comparison.json"), report);
-    const heading = live ? (smoke ? "Smoke sample · " : "") + datasets.map(({ id }) => id).join(", ") : "Synthetic fixtures";
+    const heading = live ? datasets.map(({ id }) => id).join(", ") : "Synthetic fixtures";
     const markdown = evaluationSummary(report, { heading, source, image, workers });
     fs.appendFileSync(env.GITHUB_STEP_SUMMARY, markdown);
     if (!report.complete) {

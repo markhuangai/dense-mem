@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import imagePolicy from "./image-release-policy.cjs";
+import dispatch from "./evaluation-dispatch.cjs";
 
 export function resolveEvaluationImage(reference, repository, inspected) {
   const decision = imagePolicy.validateProductionImageReference(reference, repository);
@@ -106,6 +107,26 @@ export function evaluationDatasets(registry, selection = "") {
   return selected;
 }
 
+function sourceQuestionIDs(dataset) {
+  return Array.from({ length: dataset.questions.rows }, (_, i) => `${dataset.adapter}:${i}`);
+}
+
+// Rank original IDs only. Never shuffle by image, seed tag, run or worker.
+export function scoringRoster(dataset, set) {
+  if (set !== "full" && dataset.questions.rows !== 1000) throw new Error("Sampling requires a complete public pack");
+  let ids = sourceQuestionIDs(dataset);
+  if (set === "quick-100") {
+    ids = ids.map((id, index) => ({ id, index, rank: sha256("dense-mem-quick-v1\n" + id) }))
+      .sort((a, b) => a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : a.index - b.index)
+      .slice(0, 100).map(row => row.id);
+  } else if (set === "smoke-10") {
+    ids = ids.slice(0, 10);
+  } else if (set !== "full") {
+    throw new Error("Invalid scoring_set");
+  }
+  return { question_ids: ids, roster_sha256: goJSONHash(ids) };
+}
+
 export function ownedResource(resource, runID) {
   if (resource?.Labels?.["io.dense-mem.eval.run"] !== runID) throw new Error("Cleanup ownership differs from this dataset job");
   return true;
@@ -174,7 +195,8 @@ function initialHopMetrics(rows, ids) {
   const seen = new Set();
   const hops = [0, 1].map(() => ({ attempted: 0, measured: 0, recall: [0, 0, 0] }));
   for (const row of rows) {
-    if (!ids.has(row?.question_id) || seen.has(row.question_id) || typeof row.disabled !== "boolean" ||
+    if (!ids.has(row?.question_id) || seen.has(row.question_id)) return null;
+    if (typeof row.disabled !== "boolean" ||
         ![0, 1, 2].includes(row.attempted) || (row.disabled && row.attempted) ||
         !Array.isArray(row.recall) || row.recall.length !== 2) return {};
     seen.add(row.question_id);
@@ -218,9 +240,9 @@ function sharedReaderMetrics(rows, completed, expected) {
   };
 }
 
-function sourceMetrics(dataset, report, pass = "", trialCells = null, selected = readers) {
+function sourceMetrics(dataset, report, pass = "", trialCells = null, selected = readers, questionIDs = sourceQuestionIDs(dataset)) {
   const split = trialCells !== null;
-  const expected = dataset.questions.rows;
+  const expected = questionIDs.length;
   const { workflow_run_id: run, scoring_policy: scorer } = report.identity;
   const scope = {
     run: /^[1-9][0-9]{0,19}$/.test(String(run)) ? String(run) : undefined,
@@ -236,7 +258,7 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null, selected =
   if (!Array.isArray(rows) || !scope.scorer || Boolean(pass) !== scorer.startsWith("initial-")) return unavailable("unsupported_format");
   const axes = pass ? [pass] : selected;
   const groups = new Map(axes.map(axis => [axis, new Map()]));
-  const ids = new Set(Array.from({ length: expected }, (_, i) => `${dataset.adapter}:${i}`));
+  const ids = new Set(questionIDs);
   for (const row of rows) {
     const group = groups.get(pass || row?.policy);
     if (!group || !ids.has(row?.question_id) || (!pass && row.condition !== "off")) return unavailable("invalid_identity");
@@ -284,7 +306,9 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null, selected =
     if (headings) result.membership = { measured, missing: expected - measured, expected,
       union_recall: measured ? unions / expected : null, returned_recall: measured ? returned / expected : null };
     result.incomplete_questions = incomplete;
-    Object.assign(result, initialHopMetrics(report.initial_hops, ids));
+    const hops = initialHopMetrics(report.initial_hops, ids);
+    if (!hops) return unavailable("invalid_hop_identity");
+    Object.assign(result, hops);
   }
   if (split) {
     const pairs = { wins: 0, losses: 0, ties: 0, unpaired: expected };
@@ -395,10 +419,9 @@ export function initialAssignment(report) {
   return ordinal => sha256(header + ":" + ordinal);
 }
 
-function verifiedInitial(report, count) {
+function verifiedInitial(report) {
   const initial = report.initial_recall;
-  if (initial?.version !== 1 || !/^[a-f0-9]{64}$/.test(initial.roster_sha256) ||
-      !Array.isArray(initial.outcomes) || initial.outcomes.length !== count) return false;
+  if (initial.version !== 1) return false;
   const ids = new Map();
   if (report.identity.job !== "datasets" || report.identity.run_attempt !== 1) return false;
   const assignment = initialAssignment(report);
@@ -417,31 +440,33 @@ function verifiedInitial(report, count) {
         !Number.isSafeInteger(row.support?.mapped) || row.support.mapped < 1 || row.support.delivered < 0 ||
         row.support.delivered > row.support.mapped || (!row.hits && row.support.delivered))) return false;
   }
-  const roster = goJSONHash([...ids.keys()]);
-  return initial.roster_sha256 === roster && Array.isArray(report.scores) && report.scores.every(score =>
-    /^[a-f0-9]{64}$/.test(score.initial_sha256) && ids.get(score.question_id)?.initial_sha256 === score.initial_sha256 &&
+  return Array.isArray(report.scores) && report.scores.every(score =>
+    isHash(score?.initial_sha256) && ids.get(score.question_id)?.initial_sha256 === score.initial_sha256 &&
     (!score.completed || ids.get(score.question_id).status === "validated"));
 }
 
-export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, pr, smoke = false, headingPolicy = "",
+export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, pr, scoring_set = "full", headingPolicy = "",
     decision_provider = "default", reader_mode = "single", multi_hop = true, live = true }) {
-  if (smoke) {
-    if (!live || reader_mode !== "single" || !multi_hop || decision_provider !== "configured" || !headingPolicy ||
-        registry.datasets.some(row => row.questions.rows !== 1000)) throw new Error("Invalid live smoke selection");
-    registry = { ...registry, datasets: registry.datasets.map(row => ({ ...row, questions: { ...row.questions, rows: 10 } })) };
-  }
+  dispatch.scoringSet(scoring_set, live, { reader_mode, multi_hop, decision_provider });
+  const smoke = scoring_set === "smoke-10";
+  if (smoke && !headingPolicy) throw new Error("Smoke requires prepared headings");
   const pooled = [];
   const selected = reader_mode === "single" ? ["single"] : readers;
   const configs = new Set();
   const datasets = registry.datasets.map(dataset => {
-    const { id, questions, corpus } = dataset;
-    const expected = questions.rows * selected.length;
-    const unavailable = (reason) => ({ dataset: id, expected, completed: null, complete: false, unavailable: reason });
+    const { id, corpus } = dataset;
+    const { question_ids, roster_sha256 } = scoringRoster(dataset, scoring_set);
+    const expected = question_ids.length * selected.length;
+    const plan = { dataset: id, expected, expected_questions: question_ids.length, roster_sha256 };
+    const unavailable = (reason) => ({ ...plan, completed: null, complete: false, unavailable: reason });
     if (pins && !pins[id]?.image) return unavailable(pins[id]?.failure || "seed pin missing");
     const matches = reports.filter((report) => report.identity?.dataset === id);
     if (matches.length !== 1) return unavailable(matches.length ? "duplicate reports" : "missing or timed-out dataset");
     const report = matches[0];
     const identity = report.identity;
+    if (live && (identity.scoring_set !== scoring_set || identity.selection_version !== 1)) {
+      return unavailable("scoring set or selection version differs from plan");
+    }
     if ((identity.smoke ?? false) !== smoke || (live && identity.decision_provider !== decision_provider) || identity.reader_mode !== reader_mode || identity.multi_hop !== multi_hop || identity.condition !== "off" || identity.run_id !== `${runID}-${id}-off` ||
         String(identity.workflow_run_id) !== String(runID) || identity.source_revision !== source ||
         identity.image !== image || identity.registry_sha256 !== registryHash ||
@@ -468,13 +493,22 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     if (report.expected_answers !== expected || report.corpus_rows !== corpus.rows ||
         !Array.isArray(matrix) || matrix.length !== selected.length ||
         !selected.every((policy) => matrix.some((axis) => axis?.policy === policy && axis.condition === "off" &&
-          axis.expected === questions.rows && Number.isSafeInteger(axis.completed) && axis.completed >= 0 && axis.completed <= axis.expected)) ||
+          axis.expected === question_ids.length && Number.isSafeInteger(axis.completed) && axis.completed >= 0 && axis.completed <= axis.expected)) ||
         report.completed_answers !== matrix.reduce((sum, axis) => sum + axis.completed, 0)) {
       return unavailable("invalid report denominator or scoring policies");
     }
     const settings = report.server_settings;
-    const initialVerified = !live || (verifiedInitial(report, questions.rows) &&
-      (!smoke || report.initial_recall.outcomes.every((row, i) => row.question_id === dataset.adapter + ":" + i)));
+    const initial = report.initial_recall?.outcomes;
+    const declared = report.initial_recall?.roster_sha256;
+    if (live && (!Array.isArray(initial) || initial.length !== question_ids.length ||
+        declared !== roster_sha256 || initial.some((row, i) => row?.question_id !== question_ids[i]))) {
+      console.warn("evaluation_roster_mismatch", JSON.stringify({ stage: "aggregate", run_id: runID, dataset: id, scoring_set,
+        expected: question_ids.length, observed: Array.isArray(initial) ? initial.length : null, expected_sha256: roster_sha256,
+        declared_sha256: isHash(declared) ? declared : null,
+        observed_sha256: Array.isArray(initial) ? goJSONHash(initial.map(row => row?.question_id)) : null }));
+      return unavailable("initial question roster differs from plan");
+    }
+    const initialVerified = !live || verifiedInitial(report);
     const verified = initialVerified && (!live || (identity.scoring_policy === "public-rag-em-f1-canonical-sources-v2" &&
       settings?.decision_configured === (decision_provider !== "absent") && typeof settings.recall_reranking === "boolean" &&
       (decision_provider === "default" || settings.recall_reranking === (decision_provider === "configured")) &&
@@ -483,7 +517,7 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
       report.owned_cleanup === true && report.restored_rows === corpus.rows &&
       /^[a-f0-9]{64}$/.test(identity.canonical_sha256 || "");
     const scored = report.completed_answers === expected;
-    const metrics = sourceMetrics(dataset, report, "", null, selected);
+    const metrics = sourceMetrics(dataset, report, "", null, selected, question_ids);
     const complete = report.complete === true && !report.failure && verified && scored && metrics.incomplete_questions === 0;
     let failure = report.failure || "";
     if (!complete && !failure) {
@@ -492,13 +526,12 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
       else if (metrics.incomplete_questions !== 0) failure = "missing or inconsistent current answer rows";
       else failure = "terminal report incomplete";
     }
-    const initial = report.initial_recall?.outcomes;
     if (live && initialVerified && typeof settings?.recall_reranking === "boolean" && settings?.decision_configured === (decision_provider !== "absent") && settings.multi_hop === multi_hop &&
         settings.decision_route === (decision_provider === "absent" ? "absent" : "openai/gpt-6-luna") &&
         (decision_provider === "default" || settings.recall_reranking === (decision_provider === "configured"))) pooled.push(...initial);
     configs.add(JSON.stringify([settings?.decision_configured, settings?.recall_reranking, identity.model, identity.embedding_model, identity.embedding_dimensions, identity.context_window_tokens, identity.scoring_policy, identity.prompt_sha256]));
     return {
-      dataset: id, expected, completed: report.completed_answers, complete, identity, matrix, source_metrics: metrics,
+      ...plan, completed: report.completed_answers, complete, identity, matrix, source_metrics: metrics,
       server_settings: { decision_route: ["absent", "openai/gpt-6-luna"].includes(settings?.decision_route) ? settings.decision_route : null,
         ...Object.fromEntries(["decision_configured", "recall_reranking", "multi_hop", "expansion"].map(key =>
         [key, typeof report.server_settings?.[key] === "boolean" ? report.server_settings[key] : null])) },
@@ -507,9 +540,11 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
       capture_failure: report.capture_failure, failure,
     };
   });
+  const expected_questions = datasets.reduce((n, row) => n + row.expected_questions, 0);
   return {
     ...(smoke ? { smoke: true } : {}),
-    ...(live ? { initial_recall: configs.size > 1 ? null : poolInitial(pooled, registry.datasets.reduce((n, d) => n + d.questions.rows, 0)) } : {}),
+    ...(live ? { scoring_set, selection_version: 1, expected_questions,
+      initial_recall: configs.size > 1 ? null : poolInitial(pooled, expected_questions) } : {}),
     decision_provider, reader_mode, multi_hop, workflow_run_id: runID, source_revision: source, image, answer_workers: answerWorkers,
     condition: "off",
     complete: datasets.every((row) => row.complete) && configs.size === 1,
