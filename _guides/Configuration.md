@@ -138,7 +138,9 @@ Missing required startup settings still stop the server. With valid startup inpu
 
 ### Check Provider Compatibility
 
-In builds with guided setup, open the private Control portal: **All teams → Guided setup → Check provider compatibility → Test providers**. Opening or refreshing either checklist makes no model request. The button explicitly calls the authenticated `POST /control/api/onboarding/provider-test` with the empty JSON object `{}`; Control browser sessions retain their normal CSRF protection. It does not accept user input or a proposed provider address. Each test, including a retest, can use provider quota.
+In builds with guided setup, open **All teams** in the private Control portal. If the checklist is hidden, select [**Show guided setup**]({{ '/Portals-And-API-Keys/#guided-setup-by-role' | relative_url }}). Under **Guided setup**, open **Check provider compatibility** and select **Test providers**.
+
+Opening or refreshing either checklist makes no model request. **Test providers** calls the authenticated `POST /control/api/onboarding/provider-test` with the empty JSON object `{}`. Control browser sessions retain their normal CSRF protection. The test does not accept user input or a proposed provider address. Each test, including a retest, can use provider quota.
 
 The test sends a fixed synthetic item through the effective structured chat and security review, semantic assessment, then the active embedding contract. It checks the complete structured response and actual vector, not simply HTTP success. It writes no memory. The first failed stage stops the run: later stages are *untested*, not failed. A completed result identifies that run and time; it is not a persistent ready flag and does not verify optional typed Decisions or a client.
 
