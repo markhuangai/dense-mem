@@ -96,7 +96,11 @@ flowchart LR
 
 Select **New topic** or edit an existing Topic. Set its label, description, aliases, and optional parent. Add the changes, enter a reason, and select **Save**. The portal sends the bounded list to `POST /ui/api/topics/edits` with an operation key and the expected version of each record. Changes take effect when the save completes. The scheduler can revisit affected memberships on its normal cadence.
 
-On a 409, refresh the records and review the current values before applying changes again. The original owner can inspect a migrated draft in **History**. Authorized exact replays of previously committed legacy commands still return their recorded results.
+On a 409, refresh the records and review the current values before applying changes again.
+
+Open **History** to load publication revisions and your own previous drafts. Select a revision to inspect the change. Only the original owner can inspect a migrated draft. Authorized exact replays of previously committed legacy commands still return their recorded results.
+
+On builds with on-demand History, you can browse the catalog while History is unavailable. If you see **Topic changes saved** followed by a History error, the edit has already been published. Choose **Retry history** to reload the records without saving again.
 
 See [Portals And API Keys]({{ '/Portals-And-API-Keys/' | relative_url }}) for access and [Telemetry]({{ '/Telemetry/' | relative_url }}) for diagnostics.
 
