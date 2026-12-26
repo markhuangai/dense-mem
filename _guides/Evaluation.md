@@ -12,20 +12,31 @@ image against selected PostgreSQL seeds. It uses the current answer
 instructions and the supported MCP Recall and Trace tools. Compare saved
 reports separately. An evaluation has no effect on CI or merge readiness.
 
-These controls are proposed for the updated workflow source. Check the inputs
-on the branch you select. A published image alone does not update the workflow.
+## Choose one Recall setup
 
-The [manual workflow](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/run-evaluation.yml) accepts a single image tag from `main` or your open, non-draft PR branch in this repository targeting `main`. A published image is available for evaluation while PR checks are running, failed or absent. Only a separate explicit request authorizes a run.
+For each explicitly requested run or retry, start a fresh [manual dispatch](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/run-evaluation.yml) on GitHub-hosted runners. **Re-run jobs** is rejected. Both the dispatching and triggering users must be repository administrators.
 
-Each selected dataset runs once. Live scoring defaults to configured Decisions and
-`single` with `multi_hop: true`. With multi-hop enabled, the workflow rejects
-`single+multiple` before starting a dataset. To run both readers, set
-`multi_hop: false`.
+**Use workflow from** selects the workflow and runner code. Choose `main` or the current head of your own open, non-draft PR in this repository targeting `main`. The separate `image` input selects the runtime. A published preview can be evaluated while PR checks are running, failed or absent. Verify deployment separately.
+
+| Input | Default | What to select |
+| --- | --- | --- |
+| `image` | Required | One compatible Linux amd64 production image with verified source metadata. See [supported references](#image-boundary-and-tool-surface). |
+| `mode` | `live` | Use `fixtures` for synthetic checks with both readers, hopping off and no live providers. |
+| `reader_mode` | `single` | `single+multiple` adds a multi-turn reader. Live scoring rejects it when `multi_hop=true`, even with `decision_provider=absent`. |
+| `decision_provider` | `default` | Use the configured provider and saved reranking preference, require reranking with `configured`, or omit the Decision credential with `absent`. |
+| `multi_hop` | `true` | Allow up to two additional server lookups per Recall. Choose `false` to disable them. |
+| `seed_version` | `latest` | One common suffix for the selected seeds. Use a compatible dated suffix to reproduce a run. |
+| `answer_workers` | Blank, meaning 4 | Use 4–10 per dataset. Values outside that range fail validation. |
+| `run_hotpotqa`, `run_musique`, `run_2wikimultihopqa`, `run_nq_rear`, `run_popqa` | Each `true` | Select each live dataset independently. Selecting none is rejected. |
+
+Each selected live dataset runs once. An incompatible seed leaves that dataset incomplete. Other verified datasets can finish. The workflow does not try another setup or compare past runs.
 
 | Live `reader_mode` | What the reader can do | Answers per 1,000 questions | All five datasets |
 | --- | --- | ---: | ---: |
 | `single` | Answer from the initial Recall | 1,000 | 5,000 |
 | `single+multiple` | Also score a separate reader that can request more Evidence | 2,000 | 10,000 |
+
+For example, to measure only HotpotQA, select an available preview such as `image=test-777`, set `mode=live` and `reader_mode=single`, leave `run_hotpotqa=true` and clear the other four dataset boxes. Choose **one** of the following input pairs. All four use managed embeddings.
 
 | Example | `decision_provider` | `multi_hop` | Initial Recall |
 | --- | --- | --- | --- |
@@ -34,9 +45,9 @@ Each selected dataset runs once. Live scoring defaults to configured Decisions a
 | C | `configured` | `false` | Hybrid retrieval and Decision reranking |
 | D | `configured` | `true` | Decision reranking and Decision hop assessment |
 
-Choose one row per request. All four use managed embeddings. Explicit C and D require effective reranking on. The default selection (`default`) uses the configured provider and honors the saved reranking preference. Turning off reranking leaves Decision hop assessment available. Select `absent` to omit the Decision credential and use generation for hops. The runner verifies the selected route and hop setting before preparation and checks them again at scoring.
+For B, removing the Decision credential selects generative hop assessment. Simply switching off **Recall reranking** disables the ranking step only. With `default` and hopping enabled, the configured Decision provider can still assess whether another lookup would help. Explicit C and D fail if the saved preference disables reranking.
 
-Both the dispatching and triggering users must be repository administrators. Each run and each retry needs its own explicit authorization and a fresh dispatch. Choose a current image exposing both Decision and multi-hop Recall controls. Check deployed availability separately from the workflow branch and published image. For configured Decisions, set the `DENSE_MEM_EVAL_DECISION_API_KEY` Actions secret explicitly. It may share a value with the embedding or generation key. The disposable server uses `gpt-6-luna` for Decisions. **Service settings → Model decisions → Recall reranking** defaults on with a configured provider. A saved off preference takes precedence.
+Choose an image exposing both Decision and multi-hop Recall controls. For `default` and `configured` live runs, set the `DENSE_MEM_EVAL_DECISION_API_KEY` Actions secret explicitly. A missing or invalid key fails with `decision_api_key`. The disposable server uses `gpt-6-luna` for Decisions. **Service settings → Model decisions → Recall reranking** defaults on with a configured provider. The runner checks the effective route and hop setting before preparation and again at scoring.
 
 The runner saves `multi_hop` on each disposable live server and reads it back
 before scoring. With it on, even one client call can trigger extra server
@@ -52,7 +63,7 @@ Production defaults to off. Synthetic fixtures continue to exercise both readers
 The hosted runner uses a digest-pinned Dense-Mem production image. On either supported branch,
 bare PR preview tags (`test-<PR>`) in **Run evaluation**
 resolve to `ghcr.io/markhuangai/dense-mem-preview`, while release and prerelease
-tags resolve to `ghcr.io/markhuangai/dense-mem`. Each dataset
+tags resolve to `ghcr.io/markhuangai/dense-mem`. A full GHCR reference can specify a tag or digest in either package. Each dataset
 job boots its own pinned PostgreSQL seed in fresh writable storage. The runner
 verifies authenticated scope, source mappings, canonical Evidence, and search
 state before and after scoring. Topic organization stays disabled and drained during the
@@ -198,7 +209,18 @@ The study target is p95 strictly below 500 ms. Pool individual validated returns
 
 For HotpotQA and 2WikiMultiHopQA, read `support.delivered` out of `support.mapped`. Each distinct labeled sentence needs gap-free coverage in actual top-ten passages from its source. A sentence can cross partition boundaries. Zero is a measured miss. Null marks unavailable labels, ambiguous mappings or missing observations. Read the aggregate distribution and timely nondegraded counts with any and all support separately from source hits, answer exact match, F1 and citations.
 
-For example, in synthetic run 42, attempt 1, dataset `hotpotqa`, find question `hotpotqa:7` with `elapsed_ns=740000000`. Check the image digest, seed, runner revision and `server_settings.decision_route`. Use `correlation_sha256` to match the hash of the protected correlation ID in that job. Inspect `server_timing` for embedding, reranking and assessment durations, then follow the operation, lookup, exchange and attempt IDs in protected diagnostics. A missing timing record is unavailable. For a second question with `status=failed`, inspect the last transport attempt. If hopping was disabled, expect no target lookup. A skipped stage has no measured latency.
+### Trace a slow or failed question
+
+Use the dataset artifact from the exact run and attempt. For these synthetic examples, open run 42, attempt 1, `evaluation-hotpotqa-off`. Check the runner revision and pinned image and seed digests. This run uses setup B. Confirm `decision_route=absent`, `recall_reranking=false` and `multi_hop=true` under `server_settings` in `scores.json`. Select each row by `question_id` in `initial_recall.outcomes`.
+
+| Observation | Follow the evidence |
+| --- | --- |
+| Slow return for `hotpotqa:7` | With `status=validated`, `elapsed_ns=740000000` means 740 ms. Compare `server_timing` fields `embedding_http_us`, `assessment_http_us` and `backoff_us` in microseconds. For a caller retry, match the question, `call_index=0` and `attempt` to the protected `memory_retry_wait` event’s `actual_wait_ms`. |
+| Failed stage for `hotpotqa:8` | A validated response can have `degraded=true`. In `transport[].evidence.stages[]`, look for `stage=hop_assessment`, `route=generation` and `failed=true`. Follow `lookup`, provider `attempt`, `operation_sha256` and `exchange_sha256`. Check whether `hop_finished` reports `assessment_unavailable`. |
+| Skipped work for `hotpotqa:9` | The `rerank_policy` route `provider_absent` explains why no Decision rerank ran. A `hop_finished` reason of `sufficient` with zero attempted lookups means the initial passages were enough. The skipped lookup has no measured latency. |
+| Failed request for `hotpotqa:10` | With `status=failed`, inspect each `transport[]` entry’s `attempt`, `http_status` when available, `retry` flag and `correlation_sha256`. Check the final error in protected diagnostics. Keep this question in the assigned denominator. |
+
+Match the attempt’s correlation hash to the hash of the correlation ID in authorized protected diagnostics for that job. Use the operation and exchange hashes to separate repeated calls. If `evidence.omitted` is positive, the stage list is partial. Missing timing, missing evidence or expired captures leave a gap. An absent stage alone cannot prove that the server skipped it.
 
 A local seed build can incur heading generation and embedding charges. Live scoring can incur charges for managed embeddings, enabled Decision calls, generative assessment, target lookups, answer turns and retries. Usage may be partial. Actual billing is unavailable. Keep private captures, raw text, vectors and credentials out of exported notes. For the separate [RE3 study](https://github.com/markhuangai/dense-mem/issues/1114), preserve verified findings in an issue comment with immutable run links, artifact hashes, settings, denominators and limitations before expiry. Another session can then review the findings without starting a new evaluation.
 

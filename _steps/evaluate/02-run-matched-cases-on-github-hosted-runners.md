@@ -11,8 +11,8 @@ question: "Inspect this step"
 details: ["Use four to ten workers per dataset. The default is four."]
 ---
 
-Dispatch **Run evaluation** only on explicit request. From `main` or your PR branch, select a preview, prerelease or release image. Each dataset gets one job. Keep `reader_mode` at `single` for one answer per question. Set `multi_hop` to false before choosing `single+multiple` to score both answers from the same initial Recall. CI and E2E run separately.
+For each explicitly authorized run or retry, start a fresh **Run evaluation** dispatch. Both actors must be administrators. Select the workflow from `main` or your own open, non-draft PR branch in the same repository targeting `main`. Select the runtime image separately. Choose at least one live dataset. All five start selected.
 
-For live scoring, use an image with OpenAI Decisions and multi-hop Recall support. Check `server_settings` in the scoring log. The `multi_hop` input defaults to true and requires `single` for live runs. Set it to false to disable extra server lookups on the disposable server. Choose one [Recall setup]({{ '/Evaluation/#evaluation' | relative_url }}). The default honors saved reranking. Use `absent` for hybrid retrieval with optional generative hops or `configured` to require Decision reranking. Every retry requires separate authorization.
+Choose one [Recall setup]({{ '/Evaluation/#choose-one-recall-setup' | relative_url }}) and check `server_settings` in the scoring log. Keep `reader_mode=single` with `multi_hop=true`. To score both readers from one shared initial Recall, set `multi_hop=false` and `reader_mode=single+multiple`. Turning off reranking alone still allows Decision hop assessment.
 
 If a live preflight was requested, set `smoke=true` with one reader, configured Decisions and multi-hop enabled. Each selected job verifies the complete [heading coverage]({{ '/Evaluation/#heading-coverage' | relative_url }}) and scores the first ten questions. Keep `smoke` off for a full run.
