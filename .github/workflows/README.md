@@ -102,9 +102,32 @@ The Go job runs evaluation packages through normal package discovery. The
 repository and browser job runs offline policy tests with `--policy-only`.
 Neither starts a live or fixture evaluation.
 
-All five Python matrix jobs run the full package suite. The `python_client`
-scenario also runs it on Ubuntu Noble. The [Python test guide](../../packages/python/README.md)
-describes the separate server checks for each adapter.
+The five slim Python jobs run full package tests. The `python_client`
+scenario also runs them on Ubuntu Noble. The [Python test guide](../../packages/python/README.md#development-and-release)
+describes the separate server checks and release verification.
+
+## Overlapping merges
+
+Each push to `main` verifies the current tip before entering the automatic
+`ci-push-main` group. A newer admitted push cancels the previous repository
+CI job. CodeQL, PR validation, release queues and explicit retries run
+independently. CI checks the tip again before reporting success. A canceled
+or stale run cannot authorize a new release or a no-release decision.
+
+The migration job checks the immediate previous main and the net changes since
+the nearest successful main CI ancestor. It checks release placement at
+introduction and accepts only exact approved repairs. An unrelated merge
+cannot hide an edit to deployed SQL. A corrected tree must also satisfy
+the immediate check. If Actions history has expired, only a published
+prerelease on that first-parent history can supply the older boundary.
+Migration rehearsal separately applies the changes to disposable staging data.
+
+GitHub can admit jobs out of order. Inspect `main_superseded` for the current
+SHA, run URL and state. If that tip was canceled, confirm it still matches
+`main`, then select **Re-run all jobs** on that exact CI Push. Explicit retries
+use their own run ID. A lost frozen plan, ambiguous baseline or conflicting
+proof requires operator reconciliation. For an already reserved tag, use
+the original release recovery procedure above.
 
 ## PostgreSQL scheduling
 
@@ -124,15 +147,30 @@ data and joins [prechecks](../../scripts/e2e-db-cases) to the
 Eligible roots emit both real test results and atomic coverage. Measurements,
 pacing and lock recovery checks retain separate modes. The bootstrap seed
 test keeps its instrumented run on the host so the resource monitor can use
-the Docker CLI to sample its PostgreSQL container. Coverage merges seven logical
-groups across the selected producers and must exceed 90% before rounding.
+the Docker CLI to sample its PostgreSQL container.
+
+Both the combined and split paths use the same instrumented host workers.
+The trusted planner checks every integration-only Go root against the registry
+using the test runner. The [expanded policy](../../scripts/go-expanded.json)
+also selects adapter tests and identifies cases owned by the production image.
+Host workers use mapped ports, require every named subtest and verify teardown
+before reporting success. Separate rootless workers retain the remaining
+plain prechecks. Their receipts contribute to completion without adding hits.
+
+The core job runs ordinary packages shared with coverage once. The ordinary
+Go job runs the remainder. The historical Go inventory, web and MCP proxy
+must each exceed 90% before rounding. During measurement, CI also reports
+shipped Go and installed Python separately. The Go report checks the files
+linked into both server binaries on Linux amd64 and arm64, including startup
+and unexecuted adapter statements. The two new reports must independently
+clear the same strict threshold before this migration can merge.
 
 [Development](../../scripts/README.md) accepts names or `all`. The scheduler
 packs the longest cases first, accounts for 40-case package batches and fresh
 measurement stages, and targets 22 minutes including setup. Execution stops
 at 27 minutes from before setup, leaving cleanup within the 30-minute job.
-Concurrency limits are ten source jobs, four coverage jobs and seven workers
-for Development or forks. Job counts can exceed concurrency. Compare queue
+The planner budgets ten source jobs and ten instrumented PostgreSQL jobs
+plus core. Development and fork prechecks allow seven workers. Job counts can exceed concurrency. Compare queue
 waves and end-to-end wait as well as the slowest job.
 
 Only successful main CI pushes train the source estimates.
@@ -248,8 +286,12 @@ The automatic workflow reuses the exact successful main CI result, requires
 processed CodeQL analyses, and tests one release-stamped production candidate.
 The controller, upstream PostgreSQL proof, candidate scenario matrix and cleanup
 must pass. Migration rehearsal, demo startup and Python verification overlap.
-The five stamped Python combinations run in parallel, preserving packaging,
-reproducibility, vulnerability, attestation and publication checks.
+After a reproducible build, five Python jobs install the same stamped
+distribution pair in parallel. Only matching successful main functional
+tests can be reused. The [Python release checks](../../packages/python/README.md#development-and-release)
+still verify the actual package, dependencies, attestations and PyPI contents.
+The demo check starts and stops a disposable candidate. It leaves the live
+demo unchanged.
 
 Production and demo OCI layouts remain same-run Actions artifacts until all
 gates pass. They are accessible to repository readers and contain no credentials.

@@ -17,8 +17,9 @@ import (
 )
 
 type selector struct {
-	Packages  []string
-	Run, Skip string
+	Packages        []string
+	Run, Skip       string
+	IntegrationOnly bool
 }
 type root struct {
 	ID      string `json:"id"`
@@ -86,6 +87,15 @@ func inventory() error {
 			}
 			if !ok {
 				continue
+			}
+			if policy.IntegrationOnly {
+				ordinary, err := build.Default.MatchFile(dir, name)
+				if err != nil {
+					return err
+				}
+				if ordinary {
+					continue
+				}
 			}
 			info, err := file.Info()
 			if err != nil || info.Size() > 8<<20 {

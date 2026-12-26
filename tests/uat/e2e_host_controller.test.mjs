@@ -2462,7 +2462,8 @@ test("shared PostgreSQL proof binds one real settings invocation, its required c
   const row=rows.find(r=>r.id===id);
   row.profile="session";
   const part="source-0",attempt=1;
-  const plan={source,runner:scheduler.SOURCE_RUNNER,run:String(Date.now()),image:"",lane:"combined",issued:1,rows,workers:[{part,stages:[[id]]}]};
+  const plan={source,runner:scheduler.SOURCE_RUNNER,run:String(Date.now()),image:"",lane:"combined",
+    environment:proof.environment,policy:proof.policyDigest(),issued:1,rows,workers:[{part,stages:[[id]]}]};
   const file=join(temp,"plan.json"),hash=scheduler.digest(plan);
   await writeFile(file,JSON.stringify(plan));
   const env={...process.env,RUNNER_TEMP:temp,DOCKER_HOST:await localPostgresEndpoint(process.env),DENSE_MEM_CI_LOCAL:"1",

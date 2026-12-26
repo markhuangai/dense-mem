@@ -30,6 +30,10 @@ test("desktop first boot repairs its provider and executes eight actual copies",
     const before = await readiness(request);
     await test.step("first_boot_no_teams_or_provider_dispatch", async () => {
       const hitBefore = await counts(request);
+      const denied = await request.post(control + "/teams", { data: { name: "Unauthorized team", description: "must not persist" } });
+      expect(denied.status()).toBe(401);
+      publicEvidence.push(await denied.text());
+      expect(await getData(request, "/teams", managedHeaders)).toHaveLength(0);
       await signIntoControl(page);
       const guide = page.getByRole("region", { name: "Guided setup" });
       await expect(guide.locator("[data-step=team]")).toHaveAttribute("data-state", "missing");

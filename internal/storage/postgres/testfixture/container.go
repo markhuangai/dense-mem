@@ -36,6 +36,9 @@ func Run(ctx context.Context, image string, options ...testcontainers.ContainerC
 		observability.String("image", image),
 		observability.String("network", os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK")),
 	).(observability.ContextLogProvider)
+	if labels := PrecheckLabels(); len(labels) > 0 {
+		options = append(options, testcontainers.WithLabels(labels))
+	}
 	const maxAttempts = 4
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -51,7 +54,7 @@ func Run(ctx context.Context, image string, options ...testcontainers.ContainerC
 				observability.Int("elapsed_ms", int(time.Since(started).Milliseconds())))
 			return container, nil
 		}
-		retry := publishedPortCollision(startupErr)
+		retry := PublishedPortCollision(startupErr)
 		lastErr = fmt.Errorf("postgres startup attempt=%d elapsed=%s: %w", attempt, time.Since(started), startupErr)
 		containerID := ""
 		if container != nil {
@@ -94,7 +97,8 @@ func Run(ctx context.Context, image string, options ...testcontainers.ContainerC
 	return nil, lastErr
 }
 
-func publishedPortCollision(err error) bool {
+// PublishedPortCollision recognizes retryable Docker host port allocation failures.
+func PublishedPortCollision(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}

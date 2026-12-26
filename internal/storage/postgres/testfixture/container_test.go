@@ -33,12 +33,12 @@ func TestStartupPolicy(t *testing.T) {
 		{"no error", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := publishedPortCollision(tc.err); got != tc.retry {
-				t.Fatalf("publishedPortCollision(%v) = %t, want %t", tc.err, got, tc.retry)
+			if got := PublishedPortCollision(tc.err); got != tc.retry {
+				t.Fatalf("PublishedPortCollision(%v) = %t, want %t", tc.err, got, tc.retry)
 			}
 		})
 	}
-	if !publishedPortCollision(fmt.Errorf("run postgres: %w", rootless)) {
+	if !PublishedPortCollision(fmt.Errorf("run postgres: %w", rootless)) {
 		t.Fatal("wrapped Docker startup collision must remain retryable")
 	}
 }

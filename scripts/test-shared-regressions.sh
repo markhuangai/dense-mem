@@ -5,8 +5,11 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 node --test \
   tests/eval/scripts/fixture-provider.test.mjs \
   tests/uat/postgres_sharding.test.mjs \
+  tests/uat/go_shipped.test.mjs \
   tests/uat/coverage_policy.test.mjs \
   tests/uat/ci_resource_report.test.mjs \
+  tests/uat/ci_push.test.mjs \
+  tests/uat/python_evidence.test.mjs \
   tests/uat/prerelease_history.test.mjs \
   tests/uat/onboarding-diagnostics.test.mjs \
   tests/uat/decision_providers/deployment.test.mjs \

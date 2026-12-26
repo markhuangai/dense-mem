@@ -323,7 +323,11 @@ are release gates. Package releases and documentation publication run independen
 Run packages/python/scripts/check.sh for lint/type/async tests, installed-wheel
 checks, reproducible wheel/sdist builds, vulnerability scanning and SBOM. Run
 packages/python/scripts/matrix.sh with a new output directory for the Python
-version matrix. Each matrix job runs the full package checks.
+version matrix. Each CI job runs the full package checks. The slim matrix covers
+Python 3.11 through 3.14 with the latest SDK and 3.12 with minimum dependencies.
+Coverage combines executed statements across the installed core, ADK, LangChain
+and full LangChain environments by wheel path. Modules that no test imports
+remain in the total. CI reports this baseline separately from Go and JavaScript.
 
 Run `scripts/e2e.sh` with `python_client`, `google_adk_memory` or
 `langchain_retriever` for the corresponding real server checks. Each scenario
@@ -348,12 +352,24 @@ console logs. Other findings, skipped dependencies and scanner failures remain
 blocking, and enforcement resumes automatically at expiry. Remove an exception
 sooner when compatible dependencies support its patched version.
 
-The server prerelease and stable-release workflows call publish-python to build
-and verify artifacts with five parallel version and SDK jobs, then upload through their own
-top-level publishing jobs. Manual recovery uploads directly from publish-python;
-the reusable invocation never uploads to PyPI. Only tags whose exact source belongs
-to merged main are eligible. Each verification job checks out the trusted workflow
-revision, then selects the exact receipt source after rechecking its main ancestry.
+The prerelease and stable workflows call `publish-python.yml`. An unprivileged
+job builds a stamped wheel and source archive, repeats the build, rebuilds the
+wheel from source and runs the host suite. All five slim jobs install the same
+wheel. Each checks the exact pair before and after installation. Attestation
+requires five matching installation receipts for that build. Publishers run
+the verification script from the trusted workflow revision and check the tag,
+source, filenames and hashes before uploading. The calling release workflow
+owns PyPI upload. Manual recovery publishes directly from `publish-python.yml`.
+
+A release can reuse a functional suite from a successful CI Push for the exact
+source. The latest real job attempt must match the interpreter, image, OS,
+tools, resolved dependencies, test inputs, policy and distribution contents.
+Only verified version and source stamps may differ. Missing or expired evidence
+and changed inputs run the affected suite again. Conflicting identity or
+altered proof blocks publication. Installation, metadata, extras, audits,
+software bills of materials and PyPI verification always run on the selected
+release files. Host checks have no matching slim proof and run in full.
+
 Automatic RC verification may stamp a proposed
 version before its tag exists. Upload requires that the immutable real tag
 resolve to the exact verified source. PR branches cannot publish. Python shares the server release version: v2.6.6-rc.10

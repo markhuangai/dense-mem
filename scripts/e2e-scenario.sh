@@ -287,7 +287,8 @@ case "$SCENARIO" in
   mcp_sdk_transport) run_node_case tests/uat/mcp_sdk_transport_e2e.mjs ;;
   security_runtime) run_node_case tests/uat/security_runtime_e2e.mjs ;;
   infrastructure_credentials) run_node_case tests/uat/infrastructure_credentials_e2e.mjs ;;
-  operation_logging|operation_logging_browser) run_node_case tests/uat/operation_logging_e2e.mjs ;;
+  operation_logging_browser) [[ "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == 1 ]] || fail "browser outage checks require Playwright" ;;
+  operation_logging) run_node_case tests/uat/operation_logging_e2e.mjs ;;
   enterprise_exports) run_node_case tests/uat/enterprise_exports_e2e.mjs ;;
   submission_terminal_errors) run_node_case tests/uat/submission_terminal_errors_e2e.mjs ;;
   security_intake) run_node_case tests/uat/security_intake_mcp_e2e.mjs ;;

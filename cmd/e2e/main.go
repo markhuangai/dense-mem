@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"io"
@@ -104,7 +105,26 @@ func validateDatabaseCaseBaseline(baseline []databaseCaseBaseline, current []dat
 	return nil
 }
 
-var testDeclarationName = regexp.MustCompile(`^Test[A-Za-z0-9_]*$`)
+var testDeclarationName = regexp.MustCompile("^Test($|[^\\p{Ll}])")
+
+// Match the signatures accepted by go test. TestMain(*testing.M) is a harness.
+func integrationRoot(fn *ast.FuncDecl) bool {
+	if fn.Recv != nil || !testDeclarationName.MatchString(fn.Name.Name) ||
+		fn.Type.TypeParams != nil || fn.Type.Results.NumFields() != 0 || fn.Type.Params.NumFields() != 1 {
+		return false
+	}
+	ptr, ok := fn.Type.Params.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	switch name := ptr.X.(type) {
+	case *ast.Ident:
+		return name.Name == "T"
+	case *ast.SelectorExpr:
+		return name.Sel.Name == "T"
+	}
+	return false
+}
 
 func main() {
 	rootFlag := flag.String("root", "", "repository root; defaults to the parent of this module")
@@ -244,7 +264,7 @@ func loadCases(root, phase, capabilityValue, scenarioValue, caseValue string) ([
 		}
 		for _, item := range fragment.Cases {
 			item.Capability = capability
-			if item.ID == "" || item.Package == "" || item.Run == "" || item.Source == "" {
+			if item.ID == "" || item.Package == "" || item.Run == "" || !filepath.IsLocal(item.Source) {
 				return nil, fmt.Errorf("database case %s has incomplete identity", item.ID)
 			}
 			if item.Phase != "precheck" && item.Phase != "scenario" {
@@ -324,6 +344,9 @@ func reconcileCaseRegistry(root string, cases []databaseCase) error {
 		registered[key] = item
 	}
 
+	ordinary := build.Default
+	tagged := ordinary
+	tagged.BuildTags = []string{"integration"}
 	declared := make(map[string]bool, len(registered))
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -343,7 +366,7 @@ func reconcileCaseRegistry(root string, cases []databaseCase) error {
 			}
 			return nil
 		}
-		if !strings.HasSuffix(entry.Name(), "_integration_test.go") {
+		if !strings.HasSuffix(entry.Name(), "_test.go") {
 			return nil
 		}
 		relative, err := filepath.Rel(root, path)
@@ -351,21 +374,28 @@ func reconcileCaseRegistry(root string, cases []databaseCase) error {
 			return err
 		}
 		source := filepath.ToSlash(relative)
-		contents, err := os.ReadFile(path)
+		withTag, err := tagged.MatchFile(filepath.Dir(path), entry.Name())
 		if err != nil {
 			return fmt.Errorf("read integration test source %s: %w", source, err)
 		}
-		if !strings.HasPrefix(string(contents), "//go:build integration") {
-			return fmt.Errorf("integration test source %s must use the integration build tag", source)
+		withoutTag, err := ordinary.MatchFile(filepath.Dir(path), entry.Name())
+		if err != nil {
+			return err
+		}
+		if !withTag || withoutTag {
+			if strings.HasSuffix(entry.Name(), "_integration_test.go") && withoutTag {
+				return fmt.Errorf("integration test source %s must use the integration build tag", source)
+			}
+			return nil
 		}
 		packageName := "./" + filepath.ToSlash(filepath.Dir(relative))
-		parsed, err := parser.ParseFile(token.NewFileSet(), source, contents, parser.SkipObjectResolution)
+		parsed, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 		if err != nil {
 			return fmt.Errorf("parse integration test source: %w", err)
 		}
 		for _, declaration := range parsed.Decls {
 			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || function.Recv != nil || !testDeclarationName.MatchString(function.Name.Name) {
+			if !ok || !integrationRoot(function) {
 				continue
 			}
 			name := function.Name.Name
@@ -566,8 +596,10 @@ func runBatch(root string, batch packageBatch, timeout time.Duration) (resultErr
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("read database batch %s output: %w", batch.Package, err)
 	}
+	expected := make(map[string]bool)
 	for _, item := range batch.Cases {
 		name := testName(item.Run)
+		expected[name] = true
 		action, ok := result[name]
 		if !ok {
 			return fmt.Errorf("required database case %s did not execute", item.ID)
@@ -575,11 +607,9 @@ func runBatch(root string, batch packageBatch, timeout time.Duration) (resultErr
 		if action != "pass" {
 			return fmt.Errorf("required database case %s ended with %s", item.ID, action)
 		}
-		if len(item.RequiredSubtests) > 0 {
-			for sub, action := range result {
-				if strings.HasPrefix(sub, name+"/") && action != "pass" {
-					return fmt.Errorf("database subtest %s ended with %s", sub, action)
-				}
+		for sub, action := range result {
+			if strings.HasPrefix(sub, name+"/") && action != "pass" {
+				return fmt.Errorf("database subtest %s ended with %s", sub, action)
 			}
 		}
 		for _, suffix := range item.RequiredSubtests {
@@ -587,6 +617,12 @@ func runBatch(root string, batch packageBatch, timeout time.Duration) (resultErr
 			if outcome := result[sub]; outcome != "pass" {
 				return fmt.Errorf("required database subtest %s did not pass: %s", sub, outcome)
 			}
+		}
+	}
+	for name := range result {
+		parent, _, _ := strings.Cut(name, "/")
+		if !expected[parent] {
+			return fmt.Errorf("unexpected database case %s", name)
 		}
 	}
 	return nil

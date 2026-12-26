@@ -91,7 +91,9 @@ test("development selections support E2E-only, PostgreSQL-only, subsets, and all
   assert.equal(scenarios.has_postgres, false);
   const postgres = await policy.selectDevelopmentTests(registry, "", "topics");
   assert.equal(postgres.has_scenarios, false);
-  assert.equal(postgres.count, 184);
+  assert.equal(postgres.count, 185);
+  const witness = "repository/TestOrganizationDiagnosticCoverageWitnessResultProtection";
+  assert.equal((await policy.selectDevelopmentTests(registry, "", witness)).count, 1);
   assert.ok(postgres.postgres_matrix.include.length > 1);
   const forward = await policy.selectDevelopmentTests(registry, "", "topics,transfer");
   const reversed = await policy.selectDevelopmentTests(registry, "", "transfer,topics");

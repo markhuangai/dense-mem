@@ -290,7 +290,8 @@ function sourcePlan(lane, inventory, history=[]) {
   if (!rows.length || new Set(rows.map(r=>r.id)).size!==rows.length ||
       new Set(rows.map(r=>sampleKey(r))).size!==rows.length ||
       (lane!=="development" && lane!=="instrumented" && !measurements.every(id=>source.some(r=>r.id===id))) ||
-      (lane==="combined" || lane==="instrumented") && !["ordinary","evidence_only","audit","session","parallel"].every(p=>rows.some(r=>r.profile===p)))
+      (lane==="combined" || lane==="instrumented") && (source.some(r=>r.profile) ||
+        !["ordinary","evidence_only","audit","session","parallel","storage"].every(p=>coverage.some(r=>r.profile===p))))
     throw Error("incomplete PostgreSQL source or coverage inventory");
   const times={}, cold=[];
   const known=new Map();
@@ -308,7 +309,7 @@ function sourcePlan(lane, inventory, history=[]) {
   const coverageOverhead=Math.max(150000,medianOrZero(history.map(h=>residual(h,true))));
   const slots=["development","fork"].includes(lane)?7:10;
   const db=sizeJobs(source,times,overhead,slots,"source-",history);
-  const cov=sizeJobs(coverage,times,coverageOverhead,3,"postgres-",history);
+  const cov=sizeJobs(coverage,times,coverageOverhead,10,"postgres-",history);
   const workers=[...db.workers,...cov.workers];
   if (digest(workers.flatMap(w=>w.stages.flat()).sort())!==digest(rows.map(r=>r.id)))
     throw Error("PostgreSQL assignment differs from requested inventory");

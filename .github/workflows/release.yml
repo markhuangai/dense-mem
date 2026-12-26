@@ -383,6 +383,7 @@ jobs:
       - create-github-release
     if: github.ref == 'refs/heads/main'
     permissions:
+      actions: read
       contents: read
       id-token: write
       attestations: write
@@ -401,6 +402,11 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -409,13 +415,22 @@ jobs:
           artifact-ids: ${{ needs.verify-python.outputs.artifact_id }}
           merge-multiple: true
           path: release
+      - name: Verify exact distribution pair and published tag
+        env:
+          SOURCE: ${{ needs.verify-python.outputs.source_sha }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PAIR: ${{ needs.verify-python.outputs.pair }}
+        run: |
+          python -I packages/python/scripts/release.py pair --receipt release/source.json --dist release/dist \
+            --tag "$RELEASE_TAG" --source-sha "$SOURCE" --expect "$PAIR"
+          python -I packages/python/scripts/release.py verify-tag --receipt release/source.json
       - name: Verify existing files immediately before publication
-        run: python release/policy.py verify --receipt release/source.json --dist release/dist
+        run: python -I packages/python/scripts/release.py verify --receipt release/source.json --dist release/dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
           packages-dir: release/dist
           skip-existing: true
       - name: Require complete matching wheel and sdist on PyPI
         run: |
-          python release/policy.py verify --receipt release/source.json \
+          python -I packages/python/scripts/release.py verify --receipt release/source.json \
             --dist release/dist --complete

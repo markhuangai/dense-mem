@@ -133,6 +133,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	capture := f.native.Client.Capture
 	capture.Protector = evalharness.NewRunnerCredentialProtector(key, config.Password)
 	options := []testcontainers.ContainerCustomizer{
+		testcontainers.WithLabels(testfixture.PrecheckLabels()),
 		testcontainers.WithEntrypoint("sleep"), testcontainers.WithCmd("300"),
 		testcontainers.WithEnv(map[string]string{"PGHOST": config.Host, "PGPORT": fmt.Sprint(config.Port), "PGDATABASE": config.Database, "PGUSER": config.User, "PGPASSWORD": config.Password}),
 		testcontainers.WithWaitStrategy(wait.ForExec([]string{"true"}).WithStartupTimeout(time.Minute)),

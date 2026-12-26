@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
+import pgMatrix from '../../.github/scripts/postgres-matrix.cjs';
 import scheduler from '../../scripts/postgres-shards.cjs';
 import history from '../../.github/scripts/prerelease-history.cjs';
+import { fixture } from './release_fixture.mjs';
 import cleanup from '../../.github/scripts/pr-image-cleanup.cjs';
 import policy from '../../.github/scripts/image-release-policy.cjs';
 import { readWorkflow, runStep, workflowJob } from './workflow_helpers.mjs';
@@ -19,21 +20,6 @@ const run = { id: 100, run_attempt: 1, status: 'completed', conclusion: 'success
   path: '.github/workflows/release-rc.yml', event: 'workflow_run', head_branch: 'main',
   head_sha: 'b'.repeat(40), display_title: `Release prerelease: ${source}`,
   repository: { full_name: fullName }, head_repository: { full_name: fullName } };
-
-function fixture(t) {
-  const directory = mkdtempSync(join(tmpdir(), 'dense-mem-history-'));
-  const prior = process.cwd();
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
-  Object.assign(env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' });
-  const git = (...args) => execFileSync('git', args, { cwd: directory, encoding: 'utf8', env }).trim();
-  git('init', '--quiet');
-  git('config', 'user.email', 'history-test@example.invalid');
-  git('config', 'user.name', 'History Test');
-  process.chdir(directory);
-  t.after(() => { process.chdir(prior); rmSync(directory, { recursive: true, force: true }); });
-  const commit = title => { git('commit', '--quiet', '--allow-empty', '-m', title); return git('rev-parse', 'HEAD'); };
-  return { directory, git, commit, env };
-}
 
 test('history uses the trusted triggering SHA and excludes stale workflow head identity', () => {
   assert.equal(history.releaseTargetSha(run), source);
@@ -214,6 +200,14 @@ test('main security gate requires every processed language and has a bounded wai
   const github = { rest: { actions: { listWorkflowRuns: 'runs', listJobsForWorkflowRunAttempt: 'jobs' }, codeScanning: { listRecentAnalyses: 'analyses' } },
     paginate: async endpoint => endpoint === 'runs' ? [{ id: 2, run_attempt: 1, status: 'completed', conclusion: 'success', head_sha: source, path: '.github/workflows/codeql.yml' }] : endpoint === 'jobs' ? jobs : records };
   await history.verifyMainCodeQL({ github, repository, source, attempts: 2, wait: async () => waits++ });
+  const completed = github.paginate;
+  let state = 'in_progress';
+  github.paginate = async endpoint => endpoint === 'runs' && state !== 'success'
+    ? [{ id: 2, status: state === 'failure' ? 'completed' : state, conclusion: state }] : completed(endpoint);
+  await history.verifyMainCodeQL({ github, repository, source, attempts: 2, wait: async () => { state='success'; } });
+  state = 'failure';
+  await assert.rejects(history.verifyMainCodeQL({ github, repository, source, attempts: 1 }), /CodeQL failed/);
+  github.paginate = completed;
   records = analyses.slice(1);
   await assert.rejects(history.verifyMainCodeQL({ github, repository, source, attempts: 2, wait: async () => waits++ }), /15 minutes/);
   assert.equal(waits, 1);
@@ -242,7 +236,7 @@ test('release publication waits for every candidate gate and notes are created l
   assert.deepEqual(python.jobs.matrix.strategy.matrix.include, [{ python: '3.12', sdk: 'minimum' }]);
   assert.ok(python.jobs.build.needs.includes('matrix'));
   assert.match(python.jobs.build.if, /needs\.matrix\.result == 'success'/);
-  runStep(python.jobs.build, 'packages/python/scripts/check.sh');
+  runStep(python.jobs.package, 'driver/check.sh');
 });
 
 function migrationFixture(t) {
@@ -276,6 +270,62 @@ test('migration generation and history validation use one destination and a glob
   assert.match(check().stderr, /duplicate migration version/);
   renameSync(duplicate, migrationPath.replace(/\d{14}/, '20261211010000'));
   assert.match(check().stderr, /does not advance beyond base version/);
+});
+
+test('a canceled SQL change stays visible across an unrelated push, and a restored tip is not poisoned', t => {
+  const { git, commit, migration, migrationPath, approvedMain, env } = migrationFixture(t);
+  rmSync(migrationPath);
+  const sql = 'migrations/postgres/v2_8/20261212010000_initial.sql';
+  const check = (...refs) => spawnSync('bash', ['scripts/check-postgres-migrations.sh', ...refs], {encoding:'utf8',env});
+  writeFileSync(sql, migration.replace('SELECT 1','SELECT 2'));
+  git('add',sql); const canceled = commit('edit previously deployed SQL');
+  commit('unrelated merge');
+  assert.equal(check(canceled).status, 0);
+  assert.match(check(approvedMain,'--cumulative').stderr, /was modified/);
+  writeFileSync(sql, migration);
+  git('add',sql); const restored = commit('restore original bytes');
+  commit('next valid merge');
+  assert.equal(check(restored).status,0);
+  assert.equal(check(approvedMain,'--cumulative').status,0);
+});
+
+test('only exact approved repair links compose across superseded pushes', t => {
+  const { git, commit, migration, migrationPath, approvedMain, env } = migrationFixture(t);
+  rmSync(migrationPath);
+  const sql = 'migrations/postgres/v2_8/20261212010000_initial.sql';
+  const script = 'scripts/check-postgres-migrations.sh';
+  const check = (...refs) => spawnSync('bash', [script, ...refs], {encoding:'utf8',env});
+  const hashes = [1, 2, 3].map(n => execFileSync('sha256sum', {input:migration.replace('SELECT 1','SELECT '+n)}).toString().split(' ')[0]);
+  let validator = readFileSync(script,'utf8').replace('20261110010000','20261212010000');
+  for (const [i,name] of ['ONTOLOGY_LOOKUP_REPAIR','PROGRESS'].entries()) {
+    for (const [j,end] of ['BASE','CURRENT'].entries()) {
+      const key = 'KNOWN_'+name+'_'+end+'_SHA=';
+      validator = validator.replace(new RegExp(key+'".*"'),key+'"'+hashes[i+j]+'"');
+    }
+    writeFileSync(script,validator);
+    writeFileSync(sql,migration.replace('SELECT 1','SELECT '+(i+2)));
+    git('add','.'); commit('approved repair '+i);
+    assert.equal(check('HEAD^').status,0);
+  }
+  assert.match(check(approvedMain).stderr,/was modified/);
+  assert.equal(check(approvedMain,'--cumulative').status,0);
+  writeFileSync(sql,migration.replace('SELECT 1','SELECT 4'));
+  assert.match(check(approvedMain,'--cumulative').stderr,/was modified/);
+});
+
+test('cumulative validation uses data at introduction and rejects a later hidden edit', t => {
+  const { git, commit, migrationPath, migration, approvedMain, env } = migrationFixture(t);
+  const check = () => spawnSync('bash',['scripts/check-postgres-migrations.sh',approvedMain,'--cumulative'],{encoding:'utf8',env});
+  writeFileSync(migrationPath,migration);
+  git('add','.'); commit('first unvalidated addition');
+  writeFileSync('scripts/postgres-migration-release.sh','readonly CURRENT_RELEASE="v2_10"\n');
+  git('add','.'); commit('new release line');
+  const valid = check();
+  assert.equal(valid.status,0,valid.stderr);
+  writeFileSync(migrationPath,migration.replace('SELECT 1','SELECT 2'));
+  git('add','.'); commit('edit new migration');
+  commit('unrelated merge');
+  assert.match(check().stderr,/modified after introduction/);
 });
 
 test('admission uses current main to reject edits to migrations added while queued', async t => {
@@ -500,17 +550,17 @@ sys.stdout.buffer.write(b.getvalue())`,file],{input:JSON.stringify(value)});
     artifacts.push(artifact);
     return artifact;
   }
-  const rows = [...measurements, 'ordinary','session','audit','parallel','evidence_only'].map((id,i) => ({
-    id, name:'Test'+i, package:'./fixture', ...(i>=2?{profile:id}:{})
+  const rows = [...measurements, 'ordinary','session','audit','parallel','evidence_only','storage'].map((id,i) => ({
+    id, name:'Test'+i, package:'./fixture', ...(i>=2?{profile:id,coverageOnly:true}:{})
   }));
-  const plan = {...schedule('combined',rows),history:[],issued:1,environment:'linux-amd64-go1.26.12-clones-v3',
+  const plan = {...schedule('combined',rows),history:[],issued:1,environment:pgMatrix.environment,policy:pgMatrix.policyDigest(),
     run:'10',image:'',source,candidate:digest('')};
   plan.inventory=digest(plan.rows);
   plan.generation=1;
   const hash=digest(plan), id=upload('pg-plan-combined-'+hash,'plan.json',plan).id;
   const seals=[];
   for(const {part,stages} of plan.workers) {
-    const name=part==='core'?'Go coverage core':'PostgreSQL source '+part;
+    const name=part.startsWith('source-')?'PostgreSQL source '+part:'Go coverage '+part;
     jobs.push(successful('CI / '+name));
     const receipt={part,attempt:1,plan:hash,source,image:'',run:'10',profiles:digest(part),
       runner:plan.runner,cleanup:stages.length,
@@ -518,7 +568,8 @@ sys.stdout.buffer.write(b.getvalue())`,file],{input:JSON.stringify(value)});
     upload('pg-proof-combined-'+part+'-1','receipt.json',receipt);
     seals.push(digest(receipt));
   }
-  jobs.push(successful('CI / Aggregate repository CI'));
+  jobs.push(successful('Check latest main and migration baseline'), successful('CI / PostgreSQL migration history'),
+    {...successful('CI / Aggregate repository CI'),steps:[successful('Confirm main before exporting results')]});
   const value={source,run:10,attempt:1,merged:digest(seals),ref:JSON.stringify({hash,id,count:plan.workers.length})};
   const main=upload('pg-main-1','source.json',value);
   return {upload,archives,artifacts,jobs:jobs.map((j,i)=>({...j,id:i+1000,run_id:10})),proof:{...value,artifact:main.id,digest:main.digest}};
@@ -537,14 +588,19 @@ function releaseFixture(sourceSHA = source) {
     digest: `sha256:${String(id).repeat(64).slice(0, 64)}`, artifact_id: id, artifact_hash: `sha256:${'a'.repeat(63)}${id === 11 ? '1' : '2'}`,
     platforms: ['amd64', 'arm64'].map((architecture, index) => ({ platform: `linux/${architecture}`, child: `sha256:${String(index + 1).repeat(64)}`, config: `sha256:${String(index + 3).repeat(64)}` })) });
   const production = receipt('production', 11), demo = receipt('demo', 12);
-  const python = { source_sha: source, should_publish: 'true', decision_attempt: '1', artifact_id: '13', artifact_hash: `sha256:${'b'.repeat(64)}`, producer_attempt: '1' };
+  const python = { package_id: '14', package_hash: 'sha256:'+'c'.repeat(64), package_attempt: '1', pair: 'd'.repeat(64),
+    source_sha: source, should_publish: 'true', decision_attempt: '1', artifact_id: '13', artifact_hash: `sha256:${'b'.repeat(64)}`, producer_attempt: '1' };
   const artifacts = [production, demo].map(value => ({ id: value.artifact_id, name: `rc-${value.variant}-${source}-1`, digest: value.artifact_hash, workflow_run: { id: 100 }, expired: false }));
   artifacts.push({ id: 13, name: 'python-release-1', digest: python.artifact_hash, workflow_run: { id: 100 }, expired: false });
+  artifacts.push({ id: 14, name: 'python-package-1', digest: python.package_hash, workflow_run: { id: 100 }, expired: false });
+  for (const name of ['3.11-latest','3.12-latest','3.13-latest','3.14-latest','3.12-minimum'])
+    artifacts.push({id:artifacts.length+11,name:'python-install-14-'+python.pair+'-'+name+'-1',workflow_run:{id:100}});
   const evidence=mainEvidence(source);
   const productionNames = ['Authorize and resolve production image', 'Rootless controller precheck',
     'evidence_telemetry_portal / Run evidence_telemetry_portal', 'mcp_sdk_parity / Run mcp_sdk_parity', 'Aggregate production E2E results'];
   const jobs = ['Classify release changes', 'Rehearse migrations on staging data / Authorize rehearsal revision', 'Rehearse migrations on staging data / Rehearse migrations on staging data',
     'Verify demo startup and cleanup', 'Verify changed Python prerelease / Resolve Python release source', 'Verify changed Python prerelease / Verify Python release artifacts',
+    'Verify changed Python prerelease / Build stamped Python distributions',
     ...['3.11', '3.12', '3.13', '3.14'].map(version => `Verify changed Python prerelease / Verify stamped Python ${version} (latest)`),
     'Verify changed Python prerelease / Verify stamped Python 3.12 (minimum)', production.producer_job, demo.producer_job,
     ...productionNames.map(name => 'Verify complete production candidate / ' + name)].map((name, id) => ({ ...successful(name), id: id + 1, run_id: context.runId,
@@ -591,6 +647,18 @@ test('publication fence rechecks upstream CI, producer identity, test attempts a
   fixture.parameters.python.artifact_hash = `sha256:${'0'.repeat(64)}`;
   await assert.rejects(history.verifyPublicationFence(fixture.parameters), /distribution artifact/);
   fixture.parameters.python.artifact_hash = fixture.artifacts.find(value => value.id === 13).digest;
+  const stamp = fixture.artifacts.find(a=>a.name.endsWith('3.12-minimum-1'));
+  stamp.expired = true;
+  await assert.rejects(history.verifyPublicationFence(fixture.parameters),/missing or ambiguous Python/);
+  stamp.expired = false;
+  for(const change of [{pair:'d'.repeat(63)+'a'},{package_attempt:'2'},{package_id:'15'},{package_hash:'sha256:'+'b'.repeat(64)}]) {
+    const python = {...fixture.parameters.python,...change};
+    await assert.rejects(history.verifyPublicationFence({...fixture.parameters,python}),/Python/);
+  }
+  const aggregate=fixture.evidence.jobs.find(job=>job.name==='CI / Aggregate repository CI');
+  aggregate.steps[0].conclusion='skipped';
+  await assert.rejects(history.verifyPublicationFence(fixture.parameters),/completion proof/);
+  aggregate.steps[0].conclusion='success';
   fixture.parameters.python.should_publish = 'false';
   await history.verifyPublicationFence(fixture.parameters);
   assert.ok(fixture.logs.some(value => value.event === 'production_job_evidence' && value.observed[0]?.cleanup === 'success'));
@@ -737,16 +805,15 @@ test('candidate source selection uses merged local history and rejects an unmerg
 
 test('Python matrix and artifact build select receipt-owned merged source before stamping', async () => {
   const workflow = await readWorkflow('publish-python.yml');
-  for (const name of ['matrix', 'build']) {
+  for (const name of ['matrix', 'package']) {
     const job = workflow.jobs[name];
     const checkout = job.steps.find(step => step.uses?.startsWith('actions/checkout'));
     assert.equal(checkout.with.ref, '${{ github.workflow_sha }}');
     assert.equal(checkout.with['fetch-depth'], 0);
     assert.equal(checkout.with['persist-credentials'], false);
-    const select = runStep(job, 'policy.py" checkout --receipt');
-    const stamp = runStep(job, 'policy.py" stamp --receipt');
+    const select = runStep(job, 'release.py" checkout --receipt');
+    const stamp = runStep(job, 'release.py" stamp --receipt');
     assert.ok(job.steps.indexOf(select) < job.steps.indexOf(stamp));
-    if (name === 'build') assert.equal(select.if, "needs.source.outputs.should_publish == 'true'");
   }
   assert.equal(workflow.on.workflow_call.outputs.source_sha.value, '${{ jobs.source.outputs.source_sha }}');
 });
@@ -802,7 +869,7 @@ test("only a reserved release retry can revalidate the original and a newer CI P
   const paginate = github.paginate;
   github.paginate = async (endpoint, args) => {
     if (endpoint === 'jobs' && args.attempt_number === 2) {
-      if (args.run_id === ci.id) return [{ ...successful('CI / Aggregate repository CI'), id: 2000, run_id: ci.id, run_attempt: 2 }];
+      if (args.run_id === ci.id) return [{ ...successful('CI / Aggregate repository CI'), steps:[successful('Confirm main before exporting results')], id: 2000, run_id: ci.id, run_attempt: 2 }];
       if (args.run_id === parameters.context.runId) return [];
     }
     return paginate(endpoint, args);

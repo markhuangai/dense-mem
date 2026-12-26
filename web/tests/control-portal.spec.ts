@@ -285,11 +285,29 @@ test("team creation flow", async ({ page }) => {
   await openPortal(page);
 
   await page.getByRole("button", { name: "New team" }).click();
-  await page.getByLabel("Name").first().fill("Work Team");
-  await page.getByLabel("Description").first().fill("for work");
+  await page.getByLabel("Name").first().fill(" Work Team ");
+  await page.getByLabel("Description").first().fill(" for work ");
+  const submitted = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/control/api/teams"));
   await page.getByRole("button", { name: /^Create$/ }).click();
-
+  expect((await submitted).postDataJSON()).toEqual({ name: "Work Team", description: "for work" });
   await expect(page.getByRole("heading", { name: "Work Team" })).toBeVisible();
+});
+
+test("team creation keeps the draft on conflict", async ({ page }) => {
+  await mockApi(page, { teams: [team], keys: [] });
+  await openPortal(page);
+  await page.route("**/control/api/teams", (route) => route.request().method() !== "POST"
+    ? route.fallback()
+    : route.fulfill({ status: 409, json: { code: "conflict", reason_code: "team_name_conflict", message: "Team name already exists." } }));
+  await page.getByRole("button", { name: "New team" }).click();
+  const dialog = page.getByRole("dialog", { name: "Create team" });
+  await dialog.getByLabel("Name", { exact: true }).fill("default");
+  await dialog.getByLabel("Description").fill("still editing");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Team name already exists.");
+  await expect(dialog.getByLabel("Name", { exact: true })).toHaveValue("default");
+  await expect(dialog.getByLabel("Description")).toHaveValue("still editing");
+  await expect(dialog.getByRole("button", { name: "Create", exact: true })).toBeEnabled();
 });
 
 test("API key creation shows plaintext once", async ({ page }) => {

@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "storage": {
+    "packages": [
+      "./cmd/internal/demo/postgres",
+      "./internal/access/postgres",
+      "./internal/conflict/postgres",
+      "./internal/knowledge/postgres",
+      "./internal/operations/postgres",
+      "./internal/privacy/postgres",
+      "./internal/recall/postgres",
+      "./internal/storage/postgres",
+      "./internal/storage/redis",
+      "./internal/topics/postgres",
+      "./internal/trace/postgres",
+      "./internal/transfer/postgres"
+    ],
+    "run": "^Test($|[^a-z])",
+    "skip": "^TestMain$",
+    "integrationOnly": true,
+    "timeout": "27m",
+    "require": true
+  },
+  "imageOwned": [
+    "./internal/knowledge/postgres/TestComposeRememberPrimitives",
+    "./internal/storage/postgres/TestIdentityCleanupComposeSeed",
+    "./internal/storage/postgres/TestIdentityCleanupDisablesCredentialDeletedDuringBridgeWindow",
+    "./internal/storage/postgres/TestIdentityCleanupLockContentionRollsBackAndCanRetry",
+    "./internal/storage/postgres/TestIdentityCleanupMismatchRollsBackAndLeavesBridge",
+    "./internal/storage/postgres/TestIdentityCleanupReconcilesBridgeWriteBeforeDrop",
+    "./internal/storage/postgres/TestIdentityCleanupUpgradesPopulatedPreBridgeDatabase"
+  ],
+  "standalone": "Measurement|Pacing|Lock|Timing|Deadline|Timeout|Contention|Cancellation|Scheduler|RevalidationRecovery"
+}

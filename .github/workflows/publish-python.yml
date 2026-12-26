@@ -13,6 +13,14 @@ on:
         value: ${{ jobs.build.outputs.artifact_id }}
       artifact_hash:
         value: ${{ jobs.build.outputs.artifact_hash }}
+      package_id:
+        value: ${{ jobs.package.outputs.artifact_id }}
+      package_hash:
+        value: ${{ jobs.package.outputs.artifact_hash }}
+      package_attempt:
+        value: ${{ jobs.package.outputs.attempt }}
+      pair:
+        value: ${{ jobs.build.outputs.pair }}
       producer_attempt:
         value: ${{ jobs.build.outputs.producer_attempt }}
     inputs:
@@ -51,7 +59,7 @@ jobs:
       should_publish: ${{ steps.source.outputs.should_publish }}
       source_sha: ${{ steps.source.outputs.source_sha }}
       attempt: ${{ github.run_attempt }}
-      artifact: python-source-${{ github.run_attempt }}
+      artifact_id: ${{ steps.receipt.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -70,23 +78,116 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/python-source"
-          cp packages/python/scripts/release.py "$RUNNER_TEMP/python-source/policy.py"
           options=()
           [[ "$CANDIDATE" != true ]] || options+=(--candidate)
-          python "$RUNNER_TEMP/python-source/policy.py" prepare --tag "$RELEASE_TAG"             --workflow-ref "$GITHUB_REF" --source-sha "$SOURCE_SHA" "${options[@]}"             --receipt "$RUNNER_TEMP/python-source/source.json" --output "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
+          python -I packages/python/scripts/release.py prepare --tag "$RELEASE_TAG" \
+            --workflow-ref "$GITHUB_REF" --source-sha "$SOURCE_SHA" "${options[@]}" \
+            --receipt "$RUNNER_TEMP/python-source/source.json" --output "$GITHUB_OUTPUT"
+      - id: receipt
+        uses: actions/upload-artifact@v7
         with:
           name: python-source-${{ github.run_attempt }}
           path: ${{ runner.temp }}/python-source
           if-no-files-found: error
           retention-days: 7
 
-  matrix:
-    name: Verify stamped Python ${{ matrix.python }} (${{ matrix.sdk }})
+  evidence:
+    name: Find equivalent main Python suites
     needs: source
     if: needs.source.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      proofs: ${{ steps.lookup.outputs.result }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            .github/scripts
+      - id: lookup
+        uses: actions/github-script@v9
+        env:
+          SOURCE: ${{ needs.source.outputs.source_sha }}
+        with:
+          script: |
+            const { loggedGate } = require('./.github/scripts/workflow-events.cjs');
+            return loggedGate({ context, core, name: 'python_suite_evidence', operation: log =>
+              require('./.github/scripts/python-evidence.cjs').lookup({ github, context, source: process.env.SOURCE, log })
+            });
+
+  package:
+    name: Build stamped Python distributions
+    needs: source
+    if: needs.source.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env: &selection
+      RELEASE_TAG: ${{ inputs.tag }}
+      DENSEMEM_STAMP_SOURCE: ${{ needs.source.outputs.source_sha }}
+      DENSEMEM_PACKAGE_ROOT: ${{ github.workspace }}/packages/python
+    outputs:
+      pair: ${{ steps.bytes.outputs.pair }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_hash: sha256:${{ steps.upload.outputs.artifact-digest }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - &trusted-checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - &setup
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - &receipt
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.source.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/python-source
+      - &select
+        name: Select verified merged source
+        run: |
+          cp -R packages/python/scripts "$RUNNER_TEMP/driver"
+          python -I "$RUNNER_TEMP/driver/release.py" checkout --receipt "$RUNNER_TEMP/python-source/source.json"
+      - &stamp
+        name: Stamp exact verified package
+        run: python -I "$RUNNER_TEMP/driver/release.py" stamp --receipt "$RUNNER_TEMP/python-source/source.json"
+      - name: Build reproducible distributions and run host checks
+        run: |
+          bash "$RUNNER_TEMP/driver/check.sh" --output "$RUNNER_TEMP/python-release"
+          cp "$RUNNER_TEMP/python-source/source.json" "$RUNNER_TEMP/python-release/"
+      - name: Identify the exact wheel and sdist
+        id: bytes
+        run: |
+          python -I "$RUNNER_TEMP/driver/release.py" pair --receipt "$RUNNER_TEMP/python-release/source.json" \
+            --tag "$RELEASE_TAG" --source-sha "$DENSEMEM_STAMP_SOURCE" --dist "$RUNNER_TEMP/python-release/dist" --output "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-package-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/python-release
+          if-no-files-found: error
+          retention-days: 7
+
+  matrix:
+    name: Verify stamped Python ${{ matrix.python }} (${{ matrix.sdk }})
+    needs: [source, package, evidence]
+    if: needs.source.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -95,39 +196,55 @@ jobs:
         include:
           - python: '3.12'
             sdk: minimum
+    env: *selection
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.workflow_sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
+      - *trusted-checkout
+      - *setup
+      - *receipt
+      - *select
+      - *stamp
       - uses: actions/download-artifact@v8
+        with: &distributions
+          artifact-ids: ${{ needs.package.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/python-release
+      - name: Validate and install the selected distributions
+        env:
+          PAIR: ${{ needs.package.outputs.pair }}
+          DENSEMEM_TEST_DIST: ${{ runner.temp }}/python-release/dist
+          DENSEMEM_SUITE_PROOF: ${{ toJSON(fromJSON(needs.evidence.outputs.proofs)[format('{0}-{1}', matrix.python, matrix.sdk)]) }}
+        run: |
+          python -I "$RUNNER_TEMP/driver/release.py" pair --receipt "$RUNNER_TEMP/python-release/source.json" \
+            --tag "$RELEASE_TAG" --source-sha "$DENSEMEM_STAMP_SOURCE" --dist "$DENSEMEM_TEST_DIST" --expect "$PAIR"
+          bash "$RUNNER_TEMP/driver/matrix.sh" "$RUNNER_TEMP/python-matrix" '${{ matrix.python }}' '${{ matrix.sdk }}'
+          python -I "$RUNNER_TEMP/driver/release.py" pair --receipt "$RUNNER_TEMP/python-release/source.json" \
+            --tag "$RELEASE_TAG" --source-sha "$DENSEMEM_STAMP_SOURCE" --expect "$PAIR" \
+            --dist "$RUNNER_TEMP/python-matrix/${{ matrix.python }}-${{ matrix.sdk }}/dist"
+          printf '%s\n' "$PAIR" > "$RUNNER_TEMP/${{ matrix.python }}-${{ matrix.sdk }}-${{ github.run_attempt }}.txt"
+      - name: Record tested distribution pair
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ needs.source.outputs.artifact }}
-          path: ${{ runner.temp }}/python-source
-      - name: Select verified merged source
-        run: python "$RUNNER_TEMP/python-source/policy.py" checkout --receipt "$RUNNER_TEMP/python-source/source.json"
-      - name: Stamp exact verified package
-        run: python "$RUNNER_TEMP/python-source/policy.py" stamp --receipt "$RUNNER_TEMP/python-source/source.json"
-      - name: Check Python version and SDK combination
-        run: bash packages/python/scripts/matrix.sh "$RUNNER_TEMP/python-matrix" '${{ matrix.python }}' '${{ matrix.sdk }}'
+          name: python-install-${{ needs.package.outputs.artifact_id }}-${{ needs.package.outputs.pair }}-${{ matrix.python }}-${{ matrix.sdk }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ matrix.python }}-${{ matrix.sdk }}-${{ github.run_attempt }}.txt
+          if-no-files-found: error
+          retention-days: 7
 
   build:
     name: Verify Python release artifacts
-    needs: [source, matrix]
+    needs: [source, package, evidence, matrix]
     if: >-
       always() && !cancelled() && needs.source.result == 'success' &&
-      (needs.source.outputs.should_publish == 'false' || needs.matrix.result == 'success')
+      (needs.source.outputs.should_publish == 'false' ||
+       (needs.source.outputs.should_publish == 'true' && needs.package.result == 'success' &&
+        needs.evidence.result == 'success' && needs.matrix.result == 'success'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     outputs:
       should_publish: ${{ needs.source.outputs.should_publish }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       artifact_hash: sha256:${{ steps.upload.outputs.artifact-digest }}
       producer_attempt: ${{ github.run_attempt }}
+      pair: ${{ needs.package.outputs.pair }}
     permissions:
       contents: read
       id-token: write
@@ -140,7 +257,6 @@ jobs:
         if: needs.source.outputs.should_publish == 'true'
         with:
           ref: ${{ github.workflow_sha }}
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v7
         if: needs.source.outputs.should_publish == 'true'
@@ -148,23 +264,25 @@ jobs:
           python-version: '3.12'
       - uses: actions/download-artifact@v8
         if: needs.source.outputs.should_publish == 'true'
+        with: *distributions
+      - uses: actions/download-artifact@v8
+        if: needs.source.outputs.should_publish == 'true'
         with:
-          name: ${{ needs.source.outputs.artifact }}
-          path: ${{ runner.temp }}/python-source
-      - name: Select verified merged source
+          pattern: python-install-${{ needs.package.outputs.artifact_id }}-${{ needs.package.outputs.pair }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/installs
+      - name: Verify the five installations and immutable PyPI files
         if: needs.source.outputs.should_publish == 'true'
-        run: python "$RUNNER_TEMP/python-source/policy.py" checkout --receipt "$RUNNER_TEMP/python-source/source.json"
-      - name: Stamp shared release version and source metadata
-        if: needs.source.outputs.should_publish == 'true'
-        run: python "$RUNNER_TEMP/python-source/policy.py" stamp --receipt "$RUNNER_TEMP/python-source/source.json"
-      - name: Build reproducible release artifacts and SBOM
-        if: needs.source.outputs.should_publish == 'true'
+        env:
+          PAIR: ${{ needs.package.outputs.pair }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          SOURCE: ${{ needs.source.outputs.source_sha }}
         run: |
-          bash packages/python/scripts/check.sh --output "$RUNNER_TEMP/python-release"
-          cp "$RUNNER_TEMP/python-source/"* "$RUNNER_TEMP/python-release/"
-      - name: Verify immutable files before allowing publication retries
-        if: needs.source.outputs.should_publish == 'true'
-        run: python "$RUNNER_TEMP/python-release/policy.py" verify --receipt "$RUNNER_TEMP/python-release/source.json" --dist "$RUNNER_TEMP/python-release/dist"
+          python -I packages/python/scripts/release.py pair --receipt "$RUNNER_TEMP/python-release/source.json" \
+            --tag "$RELEASE_TAG" --source-sha "$SOURCE" --dist "$RUNNER_TEMP/python-release/dist" \
+            --expect "$PAIR" --installs "$RUNNER_TEMP/installs"
+          python -I packages/python/scripts/release.py verify --receipt "$RUNNER_TEMP/python-release/source.json" \
+            --dist "$RUNNER_TEMP/python-release/dist"
       - name: Attest distributions
         if: needs.source.outputs.should_publish == 'true'
         uses: actions/attest-build-provenance@v4
@@ -182,7 +300,7 @@ jobs:
 
   publish:
     name: Publish manually through PyPI trusted publisher
-    needs: build
+    needs: [source, build]
     if: >-
       github.workflow_ref == format('{0}/.github/workflows/publish-python.yml@refs/heads/main', github.repository) &&
       needs.build.outputs.should_publish == 'true'
@@ -194,7 +312,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v7
@@ -205,15 +323,22 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
           merge-multiple: true
           path: release
-      - name: Verify real tag before publication
-        run: python release/policy.py verify-tag --receipt release/source.json
+      - name: Verify exact distribution pair and published tag
+        env:
+          SOURCE: ${{ needs.source.outputs.source_sha }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          PAIR: ${{ needs.build.outputs.pair }}
+        run: |
+          python -I packages/python/scripts/release.py pair --receipt release/source.json --dist release/dist \
+            --tag "$RELEASE_TAG" --source-sha "$SOURCE" --expect "$PAIR"
+          python -I packages/python/scripts/release.py verify-tag --receipt release/source.json
       - name: Verify existing files immediately before publication
-        run: python release/policy.py verify --receipt release/source.json --dist release/dist
+        run: python -I packages/python/scripts/release.py verify --receipt release/source.json --dist release/dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
           packages-dir: release/dist
           skip-existing: true
       - name: Require complete matching wheel and sdist on PyPI
         run: |
-          python release/policy.py verify --receipt release/source.json \
+          python -I packages/python/scripts/release.py verify --receipt release/source.json \
             --dist release/dist --complete
