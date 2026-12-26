@@ -4,7 +4,7 @@ import { Label } from "../ui/primitives/label";
 import { Input } from "../ui/primitives/input";
 import { Checkbox } from "../ui/primitives/checkbox";
 import { NativeSelect, NativeSelectOption } from "../ui/primitives/native-select";
-import { FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   KeyRound,
@@ -347,6 +347,8 @@ function UserPortal({
 }) {
   const api = useMemo(() => new UserApi(token, authMode === "none" ? "anonymous" : authMode, onSessionExpired), [token, authMode, onSessionExpired]);
   const [session, setSession] = useState<UserSession | null>(initialSession);
+  useLayoutEffect(() => api.setActiveSession(session), [api, session]);
+  useLayoutEffect(() => () => api.setActiveSession(null), [api]);
   const skipInitialLoad = useRef(initialSession !== null);
   const { parameters, navigate, transition } = usePortalNavigation();
   const requestedTab = parameters.get("section");

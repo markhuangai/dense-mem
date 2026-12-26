@@ -19,6 +19,7 @@ export type JsonRequestOptions = {
   token?: string;
   credentials?: RequestCredentials;
   cache?: RequestCache;
+  validateHeaders?: (headers: Headers) => void;
   csrf?: {
     cookieName: string;
     headerName: string;
@@ -74,6 +75,7 @@ export async function requestJson<T>(url: string, options: JsonRequestOptions = 
       guidance("reason_code"), guidance("next_action"), guidance("remediation"));
   }
 
+  options.validateHeaders?.(response.headers);
   return payload as T;
 }
 
@@ -108,7 +110,7 @@ export function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
-function readCookie(name: string): string {
+export function readCookie(name: string): string {
   const prefix = `${name}=`;
   return document.cookie
     .split(";")

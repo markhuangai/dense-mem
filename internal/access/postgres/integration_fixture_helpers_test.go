@@ -5,19 +5,12 @@ package postgres
 import (
 	"context"
 	"fmt"
-	"net/url"
-	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	tcnetwork "github.com/testcontainers/testcontainers-go/network"
-	"github.com/testcontainers/testcontainers-go/wait"
 	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
@@ -32,7 +25,7 @@ const (
 
 func setupLedgerRepositoryDB(t testing.TB) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
 	t.Helper()
-	dsn, baseCleanup := setupLedgerRepositoryDSN(t)
+	dsn, baseCleanup := testfixture.LedgerDSN(t, storagepostgres.GetTestDSN())
 	db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	migrator, err := storagepostgres.NewMigrator(db)
@@ -58,9 +51,9 @@ func setupLedgerRepositoryDB(t testing.TB) (*gorm.DB, *gorm.DB, *storagepostgres
 		`, ledgerTestRole, ledgerTestPassword)).Error
 	}))
 
-	appDB, err := gorm.Open(gormpostgres.Open(ledgerAppDSN(t, dsn)), &gorm.Config{})
+	appDB, err := gorm.Open(gormpostgres.Open(testfixture.LedgerAppDSN(t, dsn, ledgerTestRole, ledgerTestPassword)), &gorm.Config{})
 	require.NoError(t, err)
-	cleanup := func() {
+	cleanup := testfixture.VerifyLedgerFixture(t, appDB, ledgerTestRole, func() {
 		_ = rls.WithSystemTx(context.Background(), db, truncateLedgerFixtures)
 		if sqlDB, err := appDB.DB(); err == nil {
 			_ = sqlDB.Close()
@@ -76,111 +69,9 @@ func setupLedgerRepositoryDB(t testing.TB) (*gorm.DB, *gorm.DB, *storagepostgres
 			_ = sqlDB.Close()
 		}
 		baseCleanup()
-	}
+	})
 	require.NoError(t, rls.WithSystemTx(context.Background(), db, truncateLedgerFixtures))
 	return db, appDB, rls, cleanup
-}
-func setupLedgerRepositoryDSN(t testing.TB) (string, func()) {
-	t.Helper()
-	if dsn := storagepostgres.GetTestDSN(); dsn != "" {
-		if os.Getenv("DENSE_MEM_ALLOW_DESTRUCTIVE_POSTGRES_TESTS") != "1" {
-			t.Skip("set DENSE_MEM_ALLOW_DESTRUCTIVE_POSTGRES_TESTS=1 to run destructive ledger PostgreSQL integration tests against DATABASE_URL")
-		}
-		return dsn, func() {}
-	}
-	if os.Getenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS") != "1" {
-		t.Skip("set DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 to run disposable ledger PostgreSQL integration tests")
-	}
-
-	ctx := context.Background()
-	networkAlias := "postgres-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-	containerOptions := []testcontainers.ContainerCustomizer{
-		tcpostgres.WithDatabase("testdb"),
-		tcpostgres.WithUsername("testuser"),
-		tcpostgres.WithPassword("testpass"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(30 * time.Second),
-		),
-	}
-	containerOptions = append(containerOptions, precheckContainerLabels()...)
-	containerOptions = append(containerOptions, precheckNetworkOptions(networkAlias)...)
-	container, err := runLedgerPostgresContainer(ctx, containerOptions...)
-	if err != nil {
-		t.Fatalf("start Postgres test container: %v", err)
-	}
-	dsn, err := postgresContainerDSN(ctx, container, networkAlias)
-	if err != nil {
-		_ = container.Terminate(ctx)
-		t.Fatalf("get Postgres test container DSN: %v", err)
-	}
-	return dsn, func() { _ = container.Terminate(ctx) }
-}
-
-func runLedgerPostgresContainer(ctx context.Context, options ...testcontainers.ContainerCustomizer) (*tcpostgres.PostgresContainer, error) {
-	return testfixture.Run(ctx, "pgvector/pgvector:0.8.2-pg18-trixie", options...)
-}
-
-func postgresContainerDSN(ctx context.Context, container *tcpostgres.PostgresContainer, networkAlias string) (string, error) {
-	host := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK"))
-	if host == "" {
-		return container.ConnectionString(ctx, "sslmode=disable")
-	}
-	if strings.TrimSpace(networkAlias) == "" {
-		return "", fmt.Errorf("postgres test container network alias is required")
-	}
-	connectionURL := &url.URL{
-		Scheme: "postgres",
-		User:   url.UserPassword("testuser", "testpass"),
-		Host:   networkAlias + ":5432",
-		Path:   "/testdb",
-	}
-	query := connectionURL.Query()
-	query.Set("sslmode", "disable")
-	connectionURL.RawQuery = query.Encode()
-	return connectionURL.String(), nil
-}
-
-func precheckContainerLabels() []testcontainers.ContainerCustomizer {
-	contract := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_CONTRACT"))
-	repository := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_REPOSITORY"))
-	runID := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_RUN_ID"))
-	attempt := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_RUN_ATTEMPT"))
-	project := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_PROJECT"))
-	imageDigest := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_IMAGE_DIGEST"))
-	if contract == "" || repository == "" || runID == "" || attempt == "" || project == "" || imageDigest == "" {
-		return nil
-	}
-	return []testcontainers.ContainerCustomizer{testcontainers.WithLabels(map[string]string{
-		"io.dense-mem.ci.contract":     contract,
-		"io.dense-mem.ci.repository":   repository,
-		"io.dense-mem.ci.run-id":       runID,
-		"io.dense-mem.ci.run-attempt":  attempt,
-		"io.dense-mem.ci.phase":        "precheck",
-		"io.dense-mem.ci.scenario":     "precheck",
-		"io.dense-mem.ci.image-digest": imageDigest,
-		"io.dense-mem.ci.created-at":   time.Now().UTC().Format(time.RFC3339),
-		"com.docker.compose.project":   project,
-	})}
-}
-
-func precheckNetworkOptions(networkAlias string) []testcontainers.ContainerCustomizer {
-	networkName := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK"))
-	if networkName == "" {
-		return nil
-	}
-	return []testcontainers.ContainerCustomizer{tcnetwork.WithNetworkName([]string{networkAlias}, networkName)}
-}
-
-func ledgerAppDSN(t testing.TB, dsn string) string {
-	t.Helper()
-	parsed, err := url.Parse(dsn)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		t.Skip("ledger RLS integration tests require DATABASE_URL in URL form")
-	}
-	parsed.User = url.UserPassword(ledgerTestRole, ledgerTestPassword)
-	return parsed.String()
 }
 
 func truncateLedgerFixtures(tx *gorm.DB) error {

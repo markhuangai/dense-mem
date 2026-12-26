@@ -1,6 +1,6 @@
 import type { UserOnboarding } from "../onboarding-types";
 import type { MemoryAccess } from "../credentialPermissions";
-import { ApiError, collectAllPages, requestJson } from "../http";
+import { ApiError, collectAllPages, readCookie, requestJson, type JsonRequestOptions } from "../http";
 import type { TopicCoverage, TopicDraftPage, TopicKind, TopicPublication, TopicPublicationPage, TopicRecord, TopicRecordPage, TopicSourcePage, SaveTopicEdits, SourceKind } from "./topic-types";
 export { ApiError } from "../http";
 
@@ -127,13 +127,7 @@ export type RecallOptions = {
   validAt?: string;
 };
 
-type RequestOptions = {
-  method?: string;
-  body?: unknown;
-  headers?: Record<string, string>;
-  signal?: AbortSignal;
-  cache?: RequestCache;
-};
+type RequestOptions = Pick<JsonRequestOptions, "method" | "body" | "headers" | "signal" | "cache" | "validateHeaders">;
 
 export type UserAuthMode = "anonymous" | "api_key" | "api_key_session" | "sso";
 
@@ -284,17 +278,47 @@ export class OAuthConsentApi {
   }
 }
 
+// A sign-in replaces the CSRF cookie even when the team and grants are
+// identical. Keep cookie values in memory, outside the session response.
+const browserSessions = new WeakMap<UserMembership, { cookie: string; teamChange: string | null }>();
+const teamChangeKey = () => "denseMem.ssoTeamChange:" + portalBasePath();
+
+function teamChangeMarker() {
+  try { return localStorage.getItem(teamChangeKey()); }
+  catch { return null; } // The response team and live session are checked even without storage.
+}
+
+export class HistoryWorkspaceError extends Error {
+  constructor(readonly missingTeam: boolean) {
+    super("Could not verify the workspace for this response.");
+  }
+}
+
 export class UserApi {
   private readonly token: string;
   private readonly authMode: UserAuthMode;
   private readonly pendingCredentialRevocations = new Map<string, string>();
   private readonly onUnauthorized?: () => void;
+  private activeSession: UserSession | null = null;
+  private sessionLifetime = new AbortController();
 
   // onUnauthorized runs when a cookie session (SSO or remembered API key) answers 401, which means it expired.
   constructor(token: string, authMode: UserAuthMode = token ? "api_key" : "anonymous", onUnauthorized?: () => void) {
     this.token = token;
     this.authMode = authMode;
     this.onUnauthorized = onUnauthorized;
+  }
+
+  // Closing a view or refreshing the same identity must not hide a real 401.
+  // Only an accepted replacement can retire the previous session's requests.
+  setActiveSession(next: UserSession | null) {
+    const previous = this.activeSession;
+    if (previous && (!next || previous.team.id !== next.team.id || previous.credential?.id !== next.credential?.id ||
+      browserSessions.get(previous.membership)?.cookie !== browserSessions.get(next.membership)?.cookie)) {
+      this.sessionLifetime.abort();
+      this.sessionLifetime = new AbortController();
+    }
+    this.activeSession = next;
   }
 
   async topicRecords(kind: TopicKind | "" = "", cursor = ""): Promise<TopicRecordPage> {
@@ -307,17 +331,63 @@ export class UserApi {
     return (await this.request<Envelope<TopicSourcePage>>(`/ui/api/topics/sources?${new URLSearchParams({ kind, cursor, q: query, limit: "50" })}`)).data;
   }
   async topicStatus(): Promise<TopicCoverage> { return (await this.request<Envelope<TopicCoverage>>("/ui/api/topics/status")).data; }
-  async topicDrafts(cursor = ""): Promise<TopicDraftPage> { return (await this.request<Envelope<TopicDraftPage>>(`/ui/api/topics/drafts?${new URLSearchParams({ cursor, limit: "50" })}`)).data; }
+  // A tab can switch away and back before /session returns. Check every
+  // response against the workspace that initiated the read.
+  private async history<T>(path: string, teamID: string, signal: AbortSignal): Promise<T> {
+    const result = await this.request<Envelope<T>>(path, {
+      signal: this.historySignal(signal),
+      validateHeaders(headers) {
+        const actual = headers.get("X-Dense-Mem-Team-ID");
+        if (!actual || actual !== teamID) throw new HistoryWorkspaceError(!actual);
+      },
+    });
+    return result.data;
+  }
+
+  // A closed view drops results immediately. Let cookie requests deliver a
+  // possible 401 until the portal actually replaces the session.
+  private historySignal(view: AbortSignal) {
+    return this.token ? view : this.sessionLifetime.signal;
+  }
+
+  topicDrafts(teamID: string, cursor: string, signal: AbortSignal): Promise<TopicDraftPage> {
+    return this.history(`/ui/api/topics/drafts?${new URLSearchParams({ cursor, limit: "50" })}`, teamID, signal);
+  }
   async saveTopicEdits(input: SaveTopicEdits): Promise<TopicPublication> {
     return (await this.request<Envelope<TopicPublication>>("/ui/api/topics/edits", { method: "POST", body: input })).data;
   }
-  async topicPublications(after = 0): Promise<TopicPublicationPage> {
-    return (await this.request<Envelope<TopicPublicationPage>>(`/ui/api/topics/publications?after=${after}&limit=50`)).data;
+  topicPublications(teamID: string, after: number, signal: AbortSignal): Promise<TopicPublicationPage> {
+    return this.history(`/ui/api/topics/publications?after=${after}&limit=50`, teamID, signal);
   }
-  async topicPublication(id: string): Promise<TopicPublication> { return (await this.request<Envelope<TopicPublication>>(`/ui/api/topics/publications/${encodeURIComponent(id)}`)).data; }
-  async session(): Promise<UserSession> {
-    const payload = await this.request<Envelope<UserSession>>("/ui/api/session");
-    return payload.data;
+  topicPublication(teamID: string, id: string, signal: AbortSignal): Promise<TopicPublication> {
+    return this.history(`/ui/api/topics/publications/${encodeURIComponent(id)}`, teamID, signal);
+  }
+
+  async session(signal?: AbortSignal): Promise<UserSession> {
+    const portal = readCookie(portalSessionCSRF().cookieName);
+    const sso = readCookie(ssoSessionCSRF().cookieName);
+    const teamChange = teamChangeMarker();
+    const { data } = await this.request<Envelope<UserSession>>("/ui/api/session", { cache: "no-store", signal });
+    if (!this.token) browserSessions.set(data.membership, { cookie: data.credential ? portal : sso, teamChange });
+    return data;
+  }
+
+  matchesBrowserSession(expected: UserSession): boolean {
+    if (this.token) return true;
+    const original = browserSessions.get(expected.membership);
+    if (expected.credential) return original?.cookie === readCookie(portalSessionCSRF().cookieName);
+    return original?.cookie === readCookie(ssoSessionCSRF().cookieName) &&
+      original.teamChange === teamChangeMarker();
+  }
+
+  async matchesSession(expected: UserSession, signal: AbortSignal): Promise<boolean> {
+    // A role or grant can change without rotating the credential or cookie.
+    const current = await this.session(this.historySignal(signal));
+    const { grants, role } = current.membership;
+    return this.matchesBrowserSession(expected) &&
+      current.team.id === expected.team.id && current.credential?.id === expected.credential?.id &&
+      role === expected.membership.role && grants.length === expected.membership.grants.length &&
+      grants.every((grant) => expected.membership.grants.includes(grant));
   }
 
   async onboarding(signal: AbortSignal): Promise<UserOnboarding> {
@@ -334,8 +404,13 @@ export class UserApi {
   }
 
   async switchSSOTeam(teamId: string): Promise<UserSession> {
-    const payload = await this.request<Envelope<UserSession>>("/ui/api/sso/team", { method: "POST", body: { team_id: teamId } });
-    return payload.data;
+    const cookie = readCookie(ssoSessionCSRF().cookieName);
+    const { data } = await this.request<Envelope<UserSession>>("/ui/api/sso/team", { method: "POST", body: { team_id: teamId } });
+    // Only a successful switch invalidates other tabs' cached pages.
+    try { localStorage.setItem(teamChangeKey(), newIdempotencyKey("switch")); }
+    catch { /* Storage can be unavailable even when the switch succeeded. */ }
+    browserSessions.set(data.membership, { cookie, teamChange: teamChangeMarker() });
+    return data;
   }
 
   async logoutSSO(): Promise<{ status: string }> {
@@ -433,20 +508,16 @@ export class UserApi {
   }
 
   private async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-    const method = options.method ?? "GET";
+    const { signal } = this.sessionLifetime;
     try {
       return await requestJson<T>(portalPath(path), {
-        method,
+        ...options,
         token: this.token || undefined,
         credentials: this.token ? "same-origin" : "include",
-        body: options.body,
-        headers: options.headers,
-        cache: options.cache,
-        signal: options.signal,
         csrf: this.token ? undefined : this.authMode === "api_key_session" ? portalSessionCSRF() : ssoSessionCSRF(),
       });
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401 && !this.token && (this.authMode === "sso" || this.authMode === "api_key_session")) {
+      if (!signal.aborted && error instanceof ApiError && error.status === 401 && !this.token && (this.authMode === "sso" || this.authMode === "api_key_session")) {
         this.onUnauthorized?.();
       }
       throw error;
