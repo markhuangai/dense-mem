@@ -342,3 +342,15 @@ func supportFacts(adapter string, raw map[string]json.RawMessage, byText map[str
 	}
 	return result
 }
+
+// ScoringQuestions runs after validation of both complete source files and
+// before either normal scoring or interrupted-job recovery.
+func (m Manifest) ScoringQuestions(questions []Question) ([]Question, error) {
+	if !m.Smoke {
+		return questions, nil
+	}
+	if len(questions) != 1000 {
+		return nil, errors.New("smoke requires the complete public question pack")
+	}
+	return questions[:10:10], nil
+}

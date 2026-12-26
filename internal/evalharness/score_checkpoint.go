@@ -83,7 +83,7 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 	}
 	checkIdentity := func(report Report) bool {
 		if manifest.HeadingPolicy != "" && (report.Complete || len(report.Scores) > 0 || report.Headings != nil) {
-			if report.Headings == nil || report.Headings.Policy != manifest.HeadingPolicy || report.Headings.Vectors < 1 {
+			if report.Headings == nil || report.Headings.Policy != manifest.HeadingPolicy || report.Headings.Vectors < 1 || (manifest.ExpectedHeadings != nil && report.Headings.Proof() != *manifest.ExpectedHeadings) {
 				return false
 			}
 			if digest, err := hex.DecodeString(report.Headings.Digest); err != nil || len(digest) != 32 {

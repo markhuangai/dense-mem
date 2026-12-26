@@ -1,3 +1,4 @@
+import { checkSmokeReport } from "./heading-backfill.mjs";
 import { headingPolicy } from "./heading-admission.mjs";
 import { readArchivedTrial } from "./archived-trial.mjs";
 import { evaluationSummary } from "./report.mjs";
@@ -489,7 +490,7 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.deepEqual(Object.values(caller.jobs).filter(job => job.uses === "./.github/workflows/evaluation.yml"), [evaluation]);
   assert.equal(call.mode, "${{ inputs.mode }}");
   assert.deepEqual(inputs.reader_mode.options, ["single", "single+multiple"]);
-  for (const [key, value] of [["decision_provider", "default"], ["reader_mode", "single"], ["multi_hop", true]]) {
+  for (const [key, value] of [["decision_provider", "default"], ["reader_mode", "single"], ["multi_hop", true], ["smoke", false]]) {
     assert.equal(inputs[key].default, value);
     assert.equal(workflow.on.workflow_call.inputs[key].default, value);
     assert.equal(call[key], "${{ inputs." + key + " }}");
@@ -524,10 +525,22 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(datasets.strategy["max-parallel"], "${{ fromJSON(needs.registry.outputs.max_parallel) }}");
   assert.equal(datasets.env.EVAL_ANSWER_WORKERS, "${{ needs.registry.outputs.answer_workers }}");
   const deadline = datasets.steps.find((step) => step.name === "Freeze model deadline").run;
-  assert.match(deadline, /minutes=330/);
+  assert.equal(workflow.env.EVAL_SMOKE, "${{ inputs.smoke }}");
+  for (const [smoke, minutes] of [["true", 30], ["false", 330]]) {
+    const job = fs.mkdtempSync(path.join(os.tmpdir(), "deadline-"));
+    try {
+      const envFile = path.join(job, "env");
+      const run = spawnSync("bash", ["-ec", "date() { echo 10000; }\n" + deadline], {
+        env: { EVAL_SMOKE: smoke, GITHUB_ENV: envFile, RUNNER_TEMP: job },
+      });
+      assert.equal(run.status, 0);
+      assert.ok(fs.readFileSync(envFile, "utf8").split("\n").includes("EVAL_MODEL_DEADLINE_EPOCH=" + (10000 + 60 * minutes)));
+    } finally { fs.rmSync(job, { recursive: true }); }
+  }
   assert.ok(datasets.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@")).every((step) => step.with["retention-days"] === 90));
-  const comparisonUpload = workflow.jobs.aggregate.steps.find(step => step.with?.name === "evaluation-comparison");
+  const comparisonUpload = workflow.jobs.aggregate.steps.find(step => step.id === "comparison");
   assert.equal(comparisonUpload.with["retention-days"], 90);
+  assert.match(comparisonUpload.with.name, /evaluation-smoke-comparison.*evaluation-comparison/);
   const scoring = datasets.steps.filter(step => step.run?.includes("workflow.mjs run"));
   assert.equal(scoring.length, 1);
   assert.equal(scoring[0].id, "score");
@@ -1844,4 +1857,68 @@ test("identical Evidence cannot transfer latency between assignments even before
   assert.equal(run().initial_recall.validated, 1);
   report.initial_recall = bindInitial(foreign).initial_recall;
   assert.equal(run().initial_recall.validated, 0);
+});
+
+test("live smoke requires ten ordered questions per selected pack and can only promote its exact five images", async t => {
+  t.mock.method(console, "info", () => {});
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-aggregate-"));
+  const code = process.exitCode;
+  t.after(() => { fs.rmSync(directory, { recursive: true }); process.exitCode = code; });
+  const image = "ghcr.io/markhuangai/dense-mem-preview@sha256:" + "1".repeat(64);
+  const policy = "remember.heading.v1";
+  const opts = { ...campaign, reader_mode: "single", decision_provider: "configured", image, answerWorkers: 4, headingPolicy: policy, smoke: true, pins: {} };
+  const reports = registry.datasets.map((row, index) => {
+    const report = frozenReport({ ...row, questions: { rows: 10 } });
+    const headings = { policy, digest: String(index).repeat(64), vectors: 20, titles: 2, generated: 1, skipped: 1,
+      embedding_contract_sha256: "4".repeat(64), search_generation_sha256: "7".repeat(64) };
+    const seed = seedPin.slice(0, -64) + String(index).repeat(64);
+    opts.pins[row.id] = { image: seed, headings: structuredClone(headings) };
+    Object.assign(report.identity, { image, answer_workers: 4, seed_image: seed, reader_mode: "single", decision_provider: "configured", smoke: true, heading_policy: policy });
+    report.server_settings.recall_reranking = true;
+    report.headings = headings;
+    report.scores.length = report.completed_answers = report.expected_answers = 10;
+    report.comparison_matrix.length = 1;
+    for (const score of report.scores) {
+      score.recall_at_10 = 1;
+      score.membership = { version: 1, gold_count: 1, ordinal_sha256: "a".repeat(64), candidate_union: [1], returned_top10: [1] };
+    }
+    bindInitial(report);
+    const folder = path.join(directory, "evaluation-reports", "evaluation-smoke-" + row.id + "-off");
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "cleanup.json"), JSON.stringify({ run_id: report.identity.run_id, complete: true }));
+    fs.writeFileSync(path.join(folder, "scores.json"), JSON.stringify(report));
+    return report;
+  });
+  const env = { ...hostedTest, ...successfulJobs, RUNNER_TEMP: directory, EVAL_MODE: "live", EVAL_SMOKE: "true", EVAL_READER_MODE: "single",
+    EVAL_MULTI_HOP: "true", EVAL_DECISION_PROVIDER: "configured", EVAL_IMAGE: image, EVAL_SOURCE_REVISION: revision, EVAL_IMAGE_REVISION: revision,
+    EVAL_REQUESTED_IMAGE: "test-42", EVAL_HEADING_POLICY: policy, EVAL_PINNED_SEEDS: JSON.stringify(opts.pins),
+    EVAL_SEED_VERSION: "20261225T031020000Z-v2.9.8", GITHUB_STEP_SUMMARY: path.join(directory, "summary"), GITHUB_OUTPUT: path.join(directory, "output") };
+  for (const delta of [{ EVAL_MODE: "fixtures" }, { EVAL_MULTI_HOP: "false" }, { EVAL_DECISION_PROVIDER: "default" }, { EVAL_HEADING_POLICY: "" }]) {
+    await assert.rejects(main("matrix", { ...env, ...delta }), /Smoke requires/);
+  }
+  await main("matrix", env);
+  await main("aggregate", env);
+  assert.doesNotMatch(fs.readFileSync(env.GITHUB_OUTPUT, "utf8"), /complete_report=/);
+  const aggregateReport = JSON.parse(fs.readFileSync(path.join(directory, "evaluation-reports/aggregate/comparison.json")));
+  assert.equal(aggregateReport.completed_answers, 50);
+  assert.equal(aggregateReport.full_public_campaign, false);
+  const run = { id: 42, head_sha: revision, actor: { login: "owner" }, head_repository: { full_name: repository },
+    event: "workflow_dispatch", run_attempt: 1, path: ".github/workflows/run-evaluation.yml", status: "completed", conclusion: "success" };
+  const build = { checkout_revision: revision, source_revision: revision, dispatcher: "owner", version: env.EVAL_SEED_VERSION, image, pr: 42,
+    datasets: registry.datasets.map(d => d.id), staged: opts.pins };
+  checkSmokeReport(aggregateReport, run, build);
+  for (const change of [{ smoke: false }, { image: pinnedImage }, { requested_image: "test-99" }, { seed_version: "latest" },
+    { answer_workers: 5 }, { full_public_campaign: true }, { completed_answers: 49 }]) assert.throws(() => checkSmokeReport({ ...aggregateReport, ...change }, run, build));
+  assert.throws(() => checkSmokeReport(aggregateReport, { ...run, run_attempt: 2 }, build));
+  assert.throws(() => checkSmokeReport(aggregateReport, run, { ...build, staged: {} }));
+  for (const mutate of [r => r.initial_recall.outcomes[2].ordinal++, r => r.scores.pop(), r => r.scores.push(r.scores[1]),
+    r => r.owned_cleanup = false, r => delete r.headings, r => r.headings.digest = "a".repeat(64),
+    r => r.identity.smoke = false, r => r.server_usage = { heading_embedding: { attempts: 1 } }]) {
+    const copy = structuredClone(reports);
+    mutate(copy[0]);
+    assert.equal(aggregate(registry, copy, opts).complete, false);
+  }
+  assert.equal(aggregate(registry, reports, { ...opts, smoke: false }).expected_answers, 5000);
+  delete opts.pins.hotpotqa.headings;
+  assert.equal(aggregate(registry, reports, opts).complete, false);
 });

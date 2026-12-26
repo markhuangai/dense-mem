@@ -11,6 +11,7 @@
       "required_subtests": [
         "startup_to_freeze",
         "lost_guard",
+        "terminal_before_discovery",
         "admission_and_freeze"
       ]
     },
