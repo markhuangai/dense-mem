@@ -78,7 +78,11 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   const submitted = context.payload?.inputs;
   if (standalone) {
     const select = mode === "live" ? liveScoringSelection : scoringSelection;
-    select(submitted?.reader_mode, submitted?.multi_hop, submitted?.decision_provider);
+    const controls = select(submitted?.reader_mode, submitted?.multi_hop, submitted?.decision_provider);
+    if (String(submitted?.smoke) === "true" && (mode !== "live" || controls.reader_mode !== "single" ||
+        controls.decision_provider !== "configured" || !controls.multi_hop)) {
+      throw new Error("Live smoke requires a single reader, configured Decisions and multi-hop");
+    }
   }
   if ((submitted?.evaluation_phase && submitted.evaluation_phase !== "answers") || String(submitted?.end_campaign) === "true") {
     throw new Error("Evaluation phases and campaigns are retired. Submit a fresh request without those inputs.");

@@ -102,7 +102,8 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     `- Server settings: Decision provider ${feature("decision_configured")}, Recall reranking ${feature("recall_reranking")}, multi-hop ${feature("multi_hop")}, expansion ${feature("expansion")}`,
     `- Scoring policy: \`${setting("scoring_policy")}\``,
     `- Answer workers per dataset: ${number(workers)}`,
-    "- Numeric artifacts including `evaluation-comparison` request 90 days of retention. Check Actions for expiry.",
+    report.smoke ? "- Smoke sample only. The evaluation-smoke-comparison artifact requests 90 days of retention." :
+      "- Numeric artifacts including `evaluation-comparison` request 90 days of retention. Check Actions for expiry.",
     ...(report.initial_recall ? [
       `- Initial Recall under 500 ms, ${report.initial_recall.under_500_ms}/${report.initial_recall.assigned} assigned. Validated returns ${report.initial_recall.validated}.`,
       `- Validated p50 / p95 (ns) ${report.initial_recall.p50_ns ?? unavailable} / ${report.initial_recall.p95_ns ?? unavailable}.`,
@@ -137,14 +138,14 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
   }
   lines.push("", "Reported tokens cover available measurements. Each dataset report records usage limitations.");
   if (report.datasets.some(row => row.headings)) {
-    lines.push("", "### Heading preparation", "", "Both readers share one first Recall. Their difference cannot isolate the heading effect.",
-      "", "| Dataset | Build (s) | Titles | Generated | Skips | Vectors | Scans | Items inspected | Model calls | Embedding batches | Retries | Reported input tokens | Reported output tokens | Unknown usage | Storage (bytes) |",
-      "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+    lines.push("", "### Frozen heading verification", "", "Historical model and embedding costs belong to the seed build.",
+      "", "| Dataset | Verification (s) | Titles | Generated | Skips | Vectors |",
+      "| --- | ---: | ---: | ---: | ---: | ---: |");
     for (const row of report.datasets) {
       const h = row.headings;
       if (!h) continue;
-      const counts = [h.titles, h.generated, h.skipped, h.vectors, h.scans, h.inspected, h.assessments, h.embedding_batches, h.retries, h.input_tokens, h.output_tokens, h.unknown_usage, h.storage_bytes];
-      lines.push(`| ${label(row.dataset)} | ${seconds(row.timings_ms?.heading_maintenance)} | ${counts.map(value => number(value)).join(" | ")} |`);
+      const counts = [h.titles, h.generated, h.skipped, h.vectors];
+      lines.push(`| ${label(row.dataset)} | ${seconds(row.timings_ms?.heading_verification)} | ${counts.map(value => number(value)).join(" | ")} |`);
     }
     lines.push("", "### Shared initial Recall", "", "Union coverage uses the final authorized lookup lists. Returned coverage uses the first ten Evidence slots. Historical source changes require matching membership receipts.",
       "", "| Dataset | Measured / expected | Union recall | Returned R@10 |", "| --- | ---: | ---: | ---: |");

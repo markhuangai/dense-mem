@@ -7,6 +7,7 @@ import { workflowEvents } from "./workflow-events.cjs";
 import { registryMatrix, requireRunner, resolveEvaluationImage, sha256 } from "./evaluation-policy.mjs";
 import { currentSeedVersion, extractSeed, hashFile, requireLocalVersion, resolveSeedBuildSource, seedBuildVersion, seedReference, seedRepository, verifySeedFiles } from "./evaluation-seeds.mjs";
 import { docker } from "../../tests/eval/scripts/workflow.mjs";
+import { preparationLabel } from "../../tests/eval/scripts/seed-headings.mjs";
 import { refreshLabels, saveCandidate } from "../../tests/eval/scripts/refresh-seeds.mjs";
 
 const repo = "markhuangai/dense-mem";
@@ -209,6 +210,7 @@ async function publishBatch(github, context, selection, client, expected, log) {
       docker(["load", "--quiet", "--input", archive(dataset)], { timeout: 20 * 60_000 });
       const loaded = JSON.parse(docker(["image", "inspect", image]))[0];
       same(image, loaded.Id, "Unverified seed image");
+      same(receipt.preparation, loaded.Config.Labels[preparationLabel], "Unexpected heading preparation");
       for (const [key, value] of Object.entries(refreshLabels(batch, dataset, history))) same(value, loaded.Config.Labels[key], "Unexpected seed label " + key);
       fs.unlinkSync(archive(dataset));
     }

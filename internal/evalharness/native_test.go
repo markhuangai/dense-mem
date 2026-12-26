@@ -107,16 +107,18 @@ func TestRunnerStartupFailureStillDrainsAndCapturesCompleteDenominators(t *testi
 	client := &HTTPClient{Capture: capture, Client: server.Client()}
 	collected := false
 	native := &Native{Scope: Scope{TeamID: "invalid"}, Client: client, ControlURL: server.URL, ControlToken: key,
+		ServerUsage: map[string]UsageTotals{"heading_assessment": {Attempts: 1}},
 		RuntimeLogs: func(ctx context.Context) error {
 			require.NoError(t, ctx.Err(), "shutdown retains its own bound after work cancellation")
 			collected = true
 			return errors.New("capture unavailable " + key)
 		}}
-	manifest := Manifest{RunID: capture.RunID, Condition: "off", ImportWorkers: 20, OutputDir: t.TempDir(), ModelDeadline: time.Now().Add(time.Minute)}
+	manifest := Manifest{RunID: capture.RunID, Condition: "off", ImportWorkers: 20, OutputDir: t.TempDir(), ModelDeadline: time.Now().Add(time.Minute), HeadingPolicy: "remember.heading.v1"}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	report, err := Run(ctx, manifest, []CorpusItem{{SourceDocID: "source", Content: "Public text."}}, []Question{{ID: "question", Query: "Public question?"}}, client, nil, native)
 	require.ErrorContains(t, err, "invalid runner team identity")
+	require.ErrorContains(t, err, "scoring performed historical heading work")
 	require.ErrorContains(t, err, "status 503")
 	require.True(t, collected)
 	require.EqualValues(t, 1, pauses.Load())

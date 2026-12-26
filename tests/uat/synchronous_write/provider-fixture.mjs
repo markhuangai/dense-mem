@@ -418,6 +418,7 @@ function assessmentInput(payload) {
 
 function fixtureChatResponse(payload, requestFault = "none", attempt = 1) {
   const schemaName = payload.response_format?.json_schema?.name;
+  if (schemaName === "remember_heading_v2") return { heading: { kind: "skip", text: "" } };
   if (schemaName === "remember_heading_v1") {
     const original = structuredInput(payload, (value) => Array.isArray(value.passages));
     return { item_id: original.item_id, heading: { kind: "skip", text: "" } };

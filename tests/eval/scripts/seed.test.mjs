@@ -1,3 +1,6 @@
+import { preparationLabel, preparationLabels, verifiedPreparation } from "./seed-headings.mjs";
+import { checkParentRelease } from "./heading-backfill.mjs";
+import { refreshLabels } from "./refresh-seeds.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -5,9 +8,10 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
+import { RegistryClient } from "../../../.github/scripts/oci-registry-client.cjs";
 import { requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { location, setup } from "./workflow.mjs";
-import { promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
+import { findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
@@ -294,7 +298,142 @@ function seedGitHubFixture({ legacyPreviewReceipt = false } = {}) {
   return { github, routes, repository, source, main, digest, pull, statuses, latest, published, checks, permission, mainCI, jobs };
 }
 
-test("local seed builds require current-head checks and a verified publisher attempt", async () => {
+function withoutCI(f) {
+  for (const key of f.routes.keys()) {
+    if (/^(actions|commits)\//.test(key)) f.routes.delete(key);
+  }
+  return f;
+}
+
+function workerRegistry(t) {
+  const worker = { digest: "sha256:" + "a".repeat(64), run: "100", attempt: "1", reads: [] };
+  t.mock.method(RegistryClient.prototype, "head", async function (tag) {
+    assert.ok(tag.startsWith(this.image + ":"));
+    worker.reads.push(tag);
+    return worker.digest;
+  });
+  t.mock.method(RegistryClient.prototype, "labels", async function (image, platform) {
+    assert.equal(image, this.image + "@" + worker.digest);
+    assert.equal(platform, "linux/amd64");
+    return { "io.dense-mem.preview.run-id": worker.run, "io.dense-mem.preview.run-attempt": worker.attempt };
+  });
+  return worker;
+}
+
+test("local preparation and resume pin the PR worker without reading CI results", async (t) => {
+  const worker = workerRegistry(t);
+  for (const legacyPreviewReceipt of [false, true]) {
+    const f = withoutCI(seedGitHubFixture({ legacyPreviewReceipt }));
+    const select = expected => localSeedSource(f.github, 42, f.source, expected);
+    const chosen = await select();
+    const repo = f.repository + (legacyPreviewReceipt ? "" : "-preview");
+    assert.equal(worker.reads.at(-1), `ghcr.io/${repo}:test-42`);
+    assert.equal(chosen.image, `ghcr.io/${repo}@${f.digest}`);
+    assert.equal(chosen.sourceRevision, f.source);
+    assert.equal(chosen.preview.trusted_revision, f.main);
+    assert.deepEqual(await select(JSON.parse(JSON.stringify(chosen))), chosen);
+    const comments = f.routes.get("issues/42/comments");
+    const [original] = comments;
+    comments.push(original);
+    await assert.rejects(select(), /ambiguous/);
+    comments.pop();
+    const changed = { ...chosen.preview, image: chosen.preview.image.replace(f.digest, "sha256:" + "e".repeat(64)) };
+    comments[0] = { ...original, body: imagePolicy.formatPreviewReceipt(changed, `https://github.com/${f.repository}/actions/runs/100`) };
+    await assert.rejects(select(chosen), /preview receipt/);
+    comments.push(original);
+    await assert.rejects(select(), /ambiguous/);
+    comments.pop();
+    comments[0] = { ...original, user: { login: "untrusted" } };
+    await assert.rejects(select(), /preview receipt/);
+    comments.length = 0;
+    await assert.rejects(select(), /preview receipt/);
+  }
+});
+
+test("repeated preview publications use the live digest and producer without changing a saved worker", async (t) => {
+  const worker = workerRegistry(t);
+  const f = withoutCI(seedGitHubFixture());
+  const select = expected => localSeedSource(f.github, 42, f.source, expected);
+  const original = await select();
+  const comments = f.routes.get("issues/42/comments");
+  const republish = (run, attempt, digest) => {
+    const receipt = { ...original.preview, run_id: run, run_attempt: attempt, image: original.preview.image.replace(f.digest, digest) };
+    comments.push({ user: comments[0].user, body: imagePolicy.formatPreviewReceipt(receipt, `https://github.com/${f.repository}/actions/runs/${run}`) });
+    Object.assign(worker, { run, attempt, digest });
+    return receipt;
+  };
+  const retry = republish("100", "2", "sha256:" + "e".repeat(64));
+  assert.deepEqual((await select()).preview, retry);
+  await assert.rejects(select(original), /source or worker changed/);
+  const latest = republish("101", "1", "sha256:" + "f".repeat(64));
+  comments.reverse();
+  const saved = await select();
+  assert.deepEqual(saved.preview, latest);
+  assert.deepEqual(await select(saved), saved);
+  worker.attempt = "2";
+  await assert.rejects(select(), /preview receipt/);
+  worker.attempt = "1";
+  worker.run = "102";
+  await assert.rejects(select(), /preview receipt/);
+});
+
+test("local preparation still rejects changes to ownership, checkout or trusted base", async (t) => {
+  workerRegistry(t);
+  const f = withoutCI(seedGitHubFixture());
+  const select = () => localSeedSource(f.github, 42, f.source);
+  await assert.rejects(localSeedSource(f.github, 42, f.main), /own current open/);
+  f.permission.permission = "write";
+  await assert.rejects(select(), /repository admin/);
+  f.permission.permission = "admin";
+  for (const change of [{ state: "closed" }, { draft: true }, { user: { login: "another" } },
+    { head: { sha: f.source, repo: { full_name: "another/fork" } } }]) {
+    f.routes.set("pulls/42", { ...f.pull, ...change });
+    await assert.rejects(select(), /own current open/);
+  }
+  f.routes.set("pulls/42", f.pull);
+  f.pull.base.sha = "d".repeat(40);
+  await assert.rejects(select(), /current main/);
+  f.routes.get("branches/main").commit.sha = f.pull.base.sha;
+  f.routes.set(`compare/${f.main}...${f.pull.base.sha}`, { status: "ahead" });
+  await assert.rejects(select(), /preview receipt/);
+});
+
+test("local main preparation pins the reachable release without PR or CI lookups", async (t) => {
+  const worker = workerRegistry(t);
+  const f = withoutCI(seedGitHubFixture());
+  f.routes.delete("pulls/42");
+  f.routes.delete("issues/42/comments");
+  const select = expected => localSeedSource(f.github, undefined, f.main, expected);
+  const chosen = await select();
+  assert.equal(worker.reads.at(-1), `ghcr.io/${f.repository}:v2.8.1-rc.5`);
+  assert.equal(chosen.image, `ghcr.io/${f.repository}@${worker.digest}`);
+  assert.equal(chosen.sourceRevision, f.main);
+  assert.deepEqual(await select(chosen), chosen);
+  worker.digest = "sha256:" + "e".repeat(64);
+  await assert.rejects(select(chosen), /source or worker changed/);
+  worker.digest = f.digest;
+  await assert.rejects(localSeedSource(f.github, undefined, f.source), /current main/);
+  const moved = "d".repeat(40);
+  f.routes.get("git/ref/tags/v2.8.1-rc.5").object.sha = moved;
+  f.routes.set(`compare/${moved}...${f.main}`, { status: "ahead" });
+  await assert.rejects(select(chosen), /source or worker changed/);
+  f.routes.set(`compare/${moved}...${f.main}`, { status: "diverged" });
+  await assert.rejects(select(), /no reachable published release/);
+});
+
+test("only the queued publisher requires successful PR checks before alias promotion", async (t) => {
+  workerRegistry(t);
+  const f = seedGitHubFixture();
+  f.latest.conclusion = "failure";
+  f.statuses[2].state = "failure";
+  const source = await localSeedSource(f.github, 42, f.source);
+  assert.equal(source.sourceRevision, f.source);
+  await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source, f.pull.user.login), /validation failed/);
+  f.latest.conclusion = "success";
+  await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source, f.pull.user.login), /status is missing, stale or failed/);
+});
+
+test("queued seed publication requires current-head checks and a verified publisher attempt", async () => {
   const f = seedGitHubFixture();
   const resolve = () => resolveSeedBuildSource(f.github, 42, f.source);
   const source = await resolve();
@@ -332,7 +471,7 @@ test("local seed builds require current-head checks and a verified publisher att
   await assert.rejects(requireSeedBuildValidation(f.github, source.validation), /PR head or ownership changed/);
 });
 
-test("main seed checkout selects a published release after main and merge-source validation", async () => {
+test("queued publication for a release requires main and merge-source validation", async () => {
   for (const legacyPreviewReceipt of [false, true]) {
     const f = seedGitHubFixture({ legacyPreviewReceipt });
     Object.assign(f.pull, { state: "closed", merged: true, merged_at: "2026-11-17T12:00:00Z", merge_commit_sha: f.main });
@@ -458,4 +597,70 @@ test("main publication binds the dispatching admin separately from the release P
   assert.equal(recordDispatch(file, retry, { workflow_run_id: 74 }), 74);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)), { requestID: retry.requestID, failed: [73], id: 74 });
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+
+test("resume can rejoin exactly one queued publication after losing the dispatch response", () => {
+  const id = "b".repeat(64);
+  const run = { id: 123, display_title: "Seed publication " + id };
+  const other = { id: 100, display_title: "Seed publication " + "a".repeat(64) };
+  assert.throws(() => findPromotionRun([other], id), /ambiguous/);
+  assert.throws(() => findPromotionRun([run, other, { ...run, id: 124 }], id), /ambiguous/);
+  assert.equal(findPromotionRun([other, run], id), run.id);
+});
+
+test("prepared seed labels preserve the original import through stable migrations and reject drift", () => {
+  const policy = "remember.heading.v1";
+  const worker = { revision: "1".repeat(40), image: "ghcr.io/markhuangai/dense-mem-preview@sha256:" + "a".repeat(64), model: "dense-mem-testing" };
+  const seed = { dataset: "popqa", source_revision: worker.revision, base_release: "v2.9.8", corpus_rows: 50, registry_sha256: registryHash,
+    canonical_sha256: "b".repeat(64), mapping_sha256: "c".repeat(64), search_sha256: "d".repeat(64), embedding_model: "text-embedding-3-small", embedding_dimensions: 1536 };
+  const original = { source_revision: "3".repeat(40), base_release: "v2.9.3-rc.2" };
+  const parent = "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + "e".repeat(64);
+  const proof = { policy, digest: "f".repeat(64), titles: 10, generated: 1, skipped: 1, vectors: 22,
+    embedding_contract_sha256: "4".repeat(64), search_generation_sha256: "7".repeat(64) };
+  const labels = preparationLabels(seed, { ...proof, storage_bytes: 100, assessments: 20 }, worker, parent, original);
+  const read = (labels, change) => verifiedPreparation(labels, { ...seed, ...change }, policy);
+  const verified = read(labels);
+  assert.deepEqual(verified.proof, proof);
+  assert.equal(verified.eligible, 12);
+  assert.deepEqual(verified.original_import, original);
+  const batch = { parents: { popqa: { image: parent } } };
+  const refreshed = refreshLabels(batch, "popqa", { version: 13 }, labels[preparationLabel]);
+  assert.deepEqual(read(refreshed, { schema_version: 13 }), verified);
+  assert.deepEqual(read(preparationLabels(seed, proof, worker)).original_import, { source_revision: worker.revision, base_release: seed.base_release });
+  for (const change of [{ dataset: "nq_rear" }, { search_sha256: "0".repeat(64) }, { source_revision: original.source_revision },
+    { mapping_sha256: "" }, { canonical_sha256: "" }, { embedding_dimensions: 768 }, { corpus_rows: 11 }]) assert.throws(() => read(labels, change));
+  for (const raw of [undefined, "{", "x".repeat(4100)]) assert.throws(() => read({ [preparationLabel]: raw }), { code: "seed_heading_proof_incompatible" });
+  for (const mutate of [r => r.version++, r => r.eligible++, r => r.parent = "latest", r => r.original_import = null, r => r.worker.image = "test-42",
+    r => r.proof.input_tokens = 9, r => r.proof.vectors = 0, r => r.proof.digest = "x", r => r.proof.policy = "other", r => delete r.proof.search_generation_sha256]) {
+    const copy = structuredClone(verified);
+    mutate(copy);
+    assert.throws(() => read({ [preparationLabel]: JSON.stringify(copy) }));
+  }
+});
+
+test("local heading checkpoints pin all five stable parents independently of the PR worker", async () => {
+  const parent = "v2.9.8", id = "local-" + "b".repeat(32);
+  const args = ["--backfill-headings", "--pr", "42", "--parent-release", parent];
+  const req = localSeedRequest(args, registry);
+  assert.equal(req.workers, 0);
+  assert.deepEqual(req.dataset, registry.datasets.map(d => d.id));
+  const receipt = { resume_version: 2, parent_release: parent, build_id: id, pr: 42, datasets: req.dataset, skip_ai_security_review: false,
+    workers: 0, registry_sha256: registryHash, version: seedBuildVersion(parent),
+    heading_parents: Object.fromEntries(req.dataset.map(d => [d, { image: "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + "e".repeat(64) }])) };
+  assert.deepEqual(savedSeedRequest(receipt, id, registry, registryHash), req);
+  for (const delta of [{ resume_version: 1 }, { workers: 4 }, { parent_release: "v2.9.2" }, { heading_parents: {} }, { datasets: req.dataset.slice(1) }]) {
+    assert.throws(() => savedSeedRequest({ ...receipt, ...delta }, id, registry, registryHash));
+  }
+  assert.deepEqual(localSeedRequest(["--resume", id, "--promote-after-smoke", "50"], registry), { resume: id, smoke: "50" });
+  for (const extra of [["--workers", "4"], ["--dataset", "all"], ["--skip-ai-security-check"], ["--promote-after-smoke", "50"]]) {
+    assert.throws(() => localSeedRequest([...args, ...extra], registry));
+  }
+  const stable = { tag_name: parent, published_at: "2026-12-25T00:45:25Z" };
+  assert.equal(checkParentRelease({ baseRelease: parent }, stable, parent), "20261225T004525000Z-v2.9.8");
+  assert.throws(() => checkParentRelease({ baseRelease: "v2.9.9-rc.0" }, stable, parent));
+  assert.throws(() => checkParentRelease({ baseRelease: parent }, { ...stable, draft: true }, parent));
+  for (const change of [{ EVAL_PHASE: "answers" }, { EVAL_DECISION_PROVIDER: "configured" }, { EVAL_SMOKE: "true" }]) {
+    await assert.rejects(setup({ EVAL_LOCAL_SEED_ID: id, EVAL_LOCAL_SEED_ROOT: os.tmpdir(), EVAL_MODE: "live",
+      EVAL_DATASET: "popqa", EVAL_SEED_IMAGE: receipt.heading_parents.popqa.image, ...change }, { operation: "backfill-headings" }), /without scoring/);
+  }
 });
