@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -200,4 +201,51 @@ func TestPublicAdaptersLockedFacts(t *testing.T) {
 	_, _, err = LoadDatasetWithFacts(dataset, root, invalid)
 	require.ErrorContains(t, err, "digest")
 	require.Empty(t, invalid)
+}
+
+func TestQuickRosterUsesOriginalQuestionsAndRejectsDrift(t *testing.T) {
+	questions := make([]Question, 1000)
+	for i := range questions {
+		questions[i].ID = "popqa:" + strconv.Itoa(i)
+		questions[i].GoldSources = []string{"source-" + strconv.Itoa(i)}
+	}
+	m := Manifest{ScoringSet: scoringQuick, Mode: "live", ReaderMode: readerBoth}
+	for i := range 100 {
+		m.QuestionIDs = append(m.QuestionIDs, questions[999-i].ID)
+	}
+	var err error
+	m.PlannedRosterSHA256, err = rosterHash(m.QuestionIDs)
+	require.NoError(t, err)
+	got, err := m.ScoringQuestions(questions)
+	require.NoError(t, err)
+	require.Len(t, got, 100)
+	require.Equal(t, questions[999], got[0])
+	require.Equal(t, questions[900], got[99])
+	report := NewReport(m, 20, len(got))
+	require.NoError(t, report.AssignInitial(got))
+	require.Equal(t, m.PlannedRosterSHA256, report.Initial.Roster)
+	require.Equal(t, 200, report.ExpectedAnswers)
+	require.Equal(t, scoringQuick, report.Identity.ScoringSet)
+	require.False(t, report.Identity.Smoke)
+	_, err = m.ScoringQuestions(questions[:999])
+	require.ErrorContains(t, err, "1000 source questions")
+	for _, change := range []func(*Manifest){
+		func(m *Manifest) { m.PlannedRosterSHA256 = "" },
+		func(m *Manifest) { m.QuestionIDs = m.QuestionIDs[:99] },
+		func(m *Manifest) { m.QuestionIDs[0], m.QuestionIDs[1] = m.QuestionIDs[1], m.QuestionIDs[0] },
+		func(m *Manifest) { m.QuestionIDs[0] = questions[0].ID },
+	} {
+		bad := m
+		bad.QuestionIDs = append([]string(nil), m.QuestionIDs...)
+		change(&bad)
+		_, err = bad.ScoringQuestions(questions)
+		require.Error(t, err)
+	}
+	for _, id := range []string{m.QuestionIDs[1], "musique:47", "popqa:1000"} {
+		m.QuestionIDs[0] = id
+		m.PlannedRosterSHA256, err = rosterHash(m.QuestionIDs)
+		require.NoError(t, err)
+		_, err = m.ScoringQuestions(questions)
+		require.ErrorContains(t, err, "unknown or duplicate")
+	}
 }

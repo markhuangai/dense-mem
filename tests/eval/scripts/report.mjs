@@ -102,6 +102,11 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     `- Server settings: Decision provider ${feature("decision_configured")}, Recall reranking ${feature("recall_reranking")}, multi-hop ${feature("multi_hop")}, expansion ${feature("expansion")}`,
     `- Scoring policy: \`${setting("scoring_policy")}\``,
     `- Answer workers per dataset: ${number(workers)}`,
+    ...(report.scoring_set ? [
+      `- Scoring set: \`${label(report.scoring_set)}\` (selection v${number(report.selection_version)}), ${number(report.expected_questions)} questions.`,
+      ...report.datasets.map(row => `- ${label(row.dataset)} · ${number(row.expected_questions)} questions · planned roster SHA-256 \`${label(row.roster_sha256)}\``),
+    ] : []),
+    report.scoring_set === "quick-100" ? "- Fixed sample only. Compare matching rosters. The evaluation-quick-comparison artifact requests 90 days of retention." :
     report.smoke ? "- Smoke sample only. The evaluation-smoke-comparison artifact requests 90 days of retention." :
       "- Numeric artifacts including `evaluation-comparison` request 90 days of retention. Check Actions for expiry.",
     ...(report.initial_recall ? [

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
+import { scoringRoster } from "../../../.github/scripts/evaluation-policy.mjs";
 import { readWorkflow, runStep } from "../../uat/workflow_helpers.mjs";
 import { main } from "./workflow.mjs";
 
@@ -126,6 +127,8 @@ test("standalone evaluation pins any supported image without consulting PR valid
       EVAL_SOURCE_REVISION: accepted.source_revision, EVAL_SEED_VERSION: "20261217T022244000Z-v2.9.6",
       EVAL_IMAGE: pinned.output.image, EVAL_IMAGE_REVISION: pinned.output.image_revision });
     const matrix = /^matrix=(.*)$/m.exec(readFileSync(env.GITHUB_OUTPUT, "utf8"))?.[1];
-    assert.deepEqual(JSON.parse(matrix).include, datasets.map(({ id }) => ({ dataset: id })));
+    assert.deepEqual(JSON.parse(matrix).include, datasets.map(dataset => ({
+      dataset: dataset.id, roster_sha256: scoringRoster(dataset, "full").roster_sha256,
+    })));
   });
 });

@@ -12,7 +12,7 @@ import test from "node:test";
 import workflowEvents from "../../../.github/scripts/workflow-events.cjs";
 import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
-import { initialAssignment, resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, aggregate, aggregateSplit, splitManifest, aggregateRetrieval, retrievalPasses, ownedResource, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
+import { initialAssignment, resolveSetting, resolveImportWorkers, requireEvaluationImportSupport, configuration, requireRunner, registryMatrix, scoringRoster, aggregate, aggregateSplit, splitManifest, aggregateRetrieval, retrievalPasses, ownedResource, resolveEvaluationImage, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
 import { readWorkflow, workflowJob, runStep } from "../../uat/workflow_helpers.mjs";
 import { serverEnvironment, decisionEnvironment, privateEnvironment, databaseCapacity, startupTimings, control, location, main, setup, runBinary, retrievalCampaign } from "./workflow.mjs";
 
@@ -140,6 +140,9 @@ test("manual workflow accepts an image without PR inputs and keeps credentials i
   const inputs = workflow.on.workflow_dispatch.inputs;
   assert.equal(inputs.image.required, true); assert.equal(inputs.pr_number, undefined);
   assert.equal(inputs.mode.default, "live"); assert.deepEqual(inputs.mode.options, ["live", "fixtures"]);
+  assert.equal(inputs.scoring_set.type, "choice");
+  assert.deepEqual(inputs.scoring_set.options, ["full", "quick-100", "smoke-10"]);
+  assert.equal(inputs.smoke, undefined);
   const authorize = workflowJob(workflow, "authorize");
   const request = authorize.steps.find((step) => step.id === "request");
   assert.match(request.with.script, /authorizeDispatch/);
@@ -216,6 +219,18 @@ test("main accepts both modes without PR lookups and checks both dispatch actors
     assert.deepEqual(await run(github, context, { ...env, INPUT_MODE: mode }), { source_revision: revision, image: taggedImage });
   }
   const both = { reader_mode: "single+multiple" };
+  const dispatchSet = (inputs, mode = "live") => run(github, { ...context, payload: { inputs } }, { ...env, INPUT_MODE: mode });
+  await dispatchSet({ scoring_set: "quick-100" });
+  await dispatchSet({ scoring_set: "quick-100", ...both, multi_hop: "false" });
+  await dispatchSet({ scoring_set: "smoke-10", decision_provider: "configured" });
+  await dispatchSet({ scoring_set: "full" }, "fixtures");
+  for (const fields of [{ smoke: "true" }, { smoke: false }, { scoring_set: "100" }, { scoring_set: "" },
+    { scoring_set: "smoke-10" }, { scoring_set: "smoke-10", decision_provider: "configured", multi_hop: "false" }]) {
+    await assert.rejects(dispatchSet(fields), /retired|scoring_set|Smoke requires/);
+  }
+  for (const scoring_set of ["quick-100", "smoke-10"]) {
+    await assert.rejects(dispatchSet({ scoring_set, decision_provider: "configured" }, "fixtures"), /Fixtures require|Smoke requires/);
+  }
   for (const multi_hop of [true, "true", undefined]) {
     const request = { ...context, payload: { inputs: { ...both, multi_hop } } };
     await assert.rejects(run(github, request, env), /reader_mode=single.*multi_hop=false/);
@@ -490,7 +505,7 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.deepEqual(Object.values(caller.jobs).filter(job => job.uses === "./.github/workflows/evaluation.yml"), [evaluation]);
   assert.equal(call.mode, "${{ inputs.mode }}");
   assert.deepEqual(inputs.reader_mode.options, ["single", "single+multiple"]);
-  for (const [key, value] of [["decision_provider", "default"], ["reader_mode", "single"], ["multi_hop", true], ["smoke", false]]) {
+  for (const [key, value] of [["decision_provider", "default"], ["reader_mode", "single"], ["multi_hop", true], ["scoring_set", "full"]]) {
     assert.equal(inputs[key].default, value);
     assert.equal(workflow.on.workflow_call.inputs[key].default, value);
     assert.equal(call[key], "${{ inputs." + key + " }}");
@@ -525,13 +540,16 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(datasets.strategy["max-parallel"], "${{ fromJSON(needs.registry.outputs.max_parallel) }}");
   assert.equal(datasets.env.EVAL_ANSWER_WORKERS, "${{ needs.registry.outputs.answer_workers }}");
   const deadline = datasets.steps.find((step) => step.name === "Freeze model deadline").run;
-  assert.equal(workflow.env.EVAL_SMOKE, "${{ inputs.smoke }}");
-  for (const [smoke, minutes] of [["true", 30], ["false", 330]]) {
+  assert.equal(datasets.env.EVAL_ROSTER_SHA256, "${{ matrix.roster_sha256 }}");
+  assert.equal(workflow.on.workflow_call.inputs.smoke, undefined);
+  assert.equal(call.smoke, undefined);
+  assert.equal(workflow.env.EVAL_SMOKE, undefined);
+  for (const [set, minutes] of [["smoke-10", 30], ["quick-100", 330], ["full", 330]]) {
     const job = fs.mkdtempSync(path.join(os.tmpdir(), "deadline-"));
     try {
       const envFile = path.join(job, "env");
       const run = spawnSync("bash", ["-ec", "date() { echo 10000; }\n" + deadline], {
-        env: { EVAL_SMOKE: smoke, GITHUB_ENV: envFile, RUNNER_TEMP: job },
+        env: { EVAL_SCORING_SET: set, GITHUB_ENV: envFile, RUNNER_TEMP: job },
       });
       assert.equal(run.status, 0);
       assert.ok(fs.readFileSync(envFile, "utf8").split("\n").includes("EVAL_MODEL_DEADLINE_EPOCH=" + (10000 + 60 * minutes)));
@@ -540,7 +558,9 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.ok(datasets.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@")).every((step) => step.with["retention-days"] === 90));
   const comparisonUpload = workflow.jobs.aggregate.steps.find(step => step.id === "comparison");
   assert.equal(comparisonUpload.with["retention-days"], 90);
-  assert.match(comparisonUpload.with.name, /evaluation-smoke-comparison.*evaluation-comparison/);
+  assert.match(comparisonUpload.with.name, /smoke-10.*evaluation-smoke-comparison.*quick-100.*evaluation-quick-comparison.*evaluation-comparison/);
+  assert.match(datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name,
+    /smoke-10.*smoke-.*quick-100.*quick-.*matrix.dataset.*-off/);
   const scoring = datasets.steps.filter(step => step.run?.includes("workflow.mjs run"));
   assert.equal(scoring.length, 1);
   assert.equal(scoring[0].id, "score");
@@ -602,7 +622,12 @@ test("the matrix supports selected public datasets and requires at least one", a
     fs.writeFileSync(output, "");
     await main("matrix", { ...env, EVAL_MODE: mode, EVAL_DATASET_SELECTION: selection, EVAL_ANSWER_WORKERS: workers });
     const [matrix, answerWorkers, parallelism] = fs.readFileSync(output, "utf8").trim().split("\n");
-    assert.deepEqual(JSON.parse(matrix.slice("matrix=".length)).include, expected.map((dataset) => ({ dataset })));
+    const jobs = JSON.parse(matrix.slice("matrix=".length)).include;
+    assert.deepEqual(jobs.map(job => job.dataset), expected);
+    for (const job of jobs) {
+      const ids = Array.from({ length: 1000 }, (_, i) => job.dataset + ":" + i);
+      assert.equal(job.roster_sha256, mode === "live" ? sha256(JSON.stringify(ids)) : undefined);
+    }
     assert.equal(answerWorkers, `answer_workers=${workers ?? 4}`);
     assert.equal(parallelism, `max_parallel=${maxParallel}`);
   }
@@ -645,19 +670,19 @@ function bindInitial(report) {
   return report;
 }
 
-function frozenReport({ id, adapter, questions, corpus }) {
+function frozenReport({ id, adapter, questions, corpus, question_ids = Array.from({ length: questions.rows }, (_, i) => `${adapter}:${i}`) }) {
   return bindInitial({
-    initial_recall: { version: 1, roster_sha256: sha256(JSON.stringify(Array.from({ length: questions.rows }, (_, i) => `${adapter}:${i}`))),
-      outcomes: Array.from({ length: questions.rows }, (_, ordinal) => ({ordinal, question_id: `${adapter}:${ordinal}`,
+    initial_recall: { version: 1, roster_sha256: sha256(JSON.stringify(question_ids)),
+      outcomes: question_ids.map((question_id, ordinal) => ({ordinal, question_id,
         initial_sha256: "a".repeat(64), elapsed_ns: 400000000, status: "validated", support: null, degraded: false, hits: 1})) },
     server_settings: { decision_route: "openai/gpt-6-luna", decision_configured: true, multi_hop: true, recall_reranking: false },
     identity: { job: "datasets", run_attempt: 1, decision_provider: "default", reader_mode: "single+multiple", multi_hop: true, dataset: id, condition: "off", run_id: `42-${id}-off`, workflow_run_id: "42", source_revision: campaign.source,
-      image: campaign.image, registry_sha256: campaign.registryHash, answer_workers: 10, seed_image: seedPin,
+      scoring_set: "full", selection_version: 1, image: campaign.image, registry_sha256: campaign.registryHash, answer_workers: 10, seed_image: seedPin,
       canonical_sha256: "c".repeat(64), model: "fixture", embedding_model: "text-embedding-3-small",
       embedding_dimensions: 1536, context_window_tokens: 500000, scoring_policy: "public-rag-em-f1-canonical-sources-v2",
       evaluation_phase: "answers", prompt_sha256: "e".repeat(64) },
-    scores: ["single", "multi_turn"].flatMap(policy => Array.from({ length: questions.rows }, (_, i) => ({
-      question_id: `${adapter}:${i}`, condition: "off", policy, completed: true, degraded: false,
+    scores: ["single", "multi_turn"].flatMap(policy => question_ids.map((question_id, i) => ({
+      question_id, condition: "off", policy, completed: true, degraded: false,
       initial_sha256: "a".repeat(64), exact_match: Number(i % 10 < 3),
       recall_at_1: 0.5, recall_at_5: 0.6, recall_at_10: 0.7,
     }))),
@@ -1859,6 +1884,160 @@ test("identical Evidence cannot transfer latency between assignments even before
   assert.equal(run().initial_recall.validated, 0);
 });
 
+test("Quick v1 uses the same ordered IDs across jobs, seeds, readers and worker counts", async t => {
+  const expected = {
+    "hotpotqa": ["hotpotqa:588", "1012867eaf635c4bd94ad5ee76d1a5fcb45f987e396acd47b69d992842d97ca7"],
+    "musique": ["musique:406", "ff316ff4b22f77436956b313081b2255700f61c69d8f8f0ebb75788b8043f8df"],
+    "2wikimultihopqa": ["2wikimultihopqa:459", "86ca5f3f2f6976cdd9490b59c4d5cf5e7ddb40ea1aa1f4637ffec6e2ecae3242"],
+    "nq_rear": ["nq_rear:519", "0845b9d6e6bb0411119a4d15823b1e5d230311ddd9ec2e9dd98f8b6e8eb379f3"],
+    "popqa": ["popqa:632", "2adc1823de85b660578b9388800d22adaf82bafdc3d594062183881e48cb6f77"],
+  };
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "quick-matrix-"));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  const env = { ...hostedTest, EVAL_MODE: "live", EVAL_SCORING_SET: "quick-100", GITHUB_OUTPUT: path.join(directory, "output") };
+  for (const dataset of registry.datasets) {
+    const { question_ids, roster_sha256 } = scoringRoster(dataset, "quick-100");
+    assert.equal(question_ids.length, 100);
+    assert.equal(new Set(question_ids).size, 100);
+    assert.deepEqual([question_ids[0], roster_sha256], expected[dataset.id]);
+    assert.equal(sha256(JSON.stringify(question_ids)), roster_sha256);
+    assert.deepEqual(scoringRoster(dataset, "smoke-10").question_ids,
+      Array.from({ length: 10 }, (_, i) => dataset.adapter + ":" + i));
+  }
+  for (const fields of [{}, { GITHUB_RUN_ID: "75", EVAL_ANSWER_WORKERS: "10", EVAL_READER_MODE: "single+multiple",
+    EVAL_MULTI_HOP: "false", EVAL_SEED_VERSION: "20261225T031020000Z-v2.9.8", EVAL_IMAGE: pinnedImage }]) {
+    fs.writeFileSync(env.GITHUB_OUTPUT, "");
+    await main("matrix", { ...env, ...fields });
+    const jobs = JSON.parse(fs.readFileSync(env.GITHUB_OUTPUT, "utf8").split("\n")[0].slice("matrix=".length)).include;
+    assert.deepEqual(jobs, registry.datasets.map(({ id }) => ({ dataset: id, roster_sha256: expected[id][1] })));
+  }
+  for (const change of [{ EVAL_MODE: "fixtures" }, { EVAL_SMOKE: "true" }, { EVAL_SCORING_SET: "quick" }]) {
+    await assert.rejects(main("matrix", { ...env, ...change }), /Fixtures require|retired|Invalid scoring_set/);
+  }
+  assert.throws(() => scoringRoster({ ...registry.datasets[0], questions: { rows: 999 } }, "quick-100"), /complete public pack/);
+});
+
+function quickReport(dataset, both) {
+  const { question_ids } = scoringRoster(dataset, "quick-100");
+  const report = frozenReport({ ...dataset, questions: { rows: 100 }, question_ids });
+  Object.assign(report.identity, { scoring_set: "quick-100", reader_mode: both ? "single+multiple" : "single", multi_hop: !both });
+  report.server_settings.multi_hop = !both;
+  if (!both) {
+    report.comparison_matrix.length = 1;
+    report.scores.length = report.expected_answers = report.completed_answers = 100;
+  }
+  report.scores.reverse();
+  report.initial_hops = question_ids.map(question_id => ({ question_id, disabled: both, attempted: both ? 0 : 1,
+    recall: [both ? null : [0, 0.5, 1], null] }));
+  return bindInitial(report);
+}
+
+test("Quick aggregates original source IDs once per question without issuing a full receipt", async t => {
+  t.mock.method(console, "info", () => {});
+  const code = process.exitCode;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "quick-scores-"));
+  t.after(() => { fs.rmSync(directory, { recursive: true }); process.exitCode = code; });
+  const env = { ...hostedTest, ...successfulJobs, RUNNER_TEMP: directory, EVAL_MODE: "live", EVAL_SCORING_SET: "quick-100",
+    EVAL_IMAGE: campaign.image, EVAL_SOURCE_REVISION: campaign.source, EVAL_ANSWER_WORKERS: "10",
+    EVAL_PINNED_SEEDS: JSON.stringify(Object.fromEntries(registry.datasets.map(row => [row.id, { image: seedPin }]))),
+    GITHUB_STEP_SUMMARY: path.join(directory, "summary"), GITHUB_OUTPUT: path.join(directory, "output") };
+  for (const both of [false, true]) {
+    const reports = registry.datasets.map(row => quickReport(row, both));
+    for (const report of reports) {
+      const folder = path.join(directory, "evaluation-reports", "evaluation-quick-" + report.identity.dataset + "-off");
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, "scores.json"), JSON.stringify(report));
+      fs.writeFileSync(path.join(folder, "cleanup.json"), JSON.stringify({ run_id: report.identity.run_id, complete: true }));
+    }
+    const options = { ...env, EVAL_READER_MODE: both ? "single+multiple" : "single", EVAL_MULTI_HOP: String(!both) };
+    for (const count of [1, 5]) {
+      fs.writeFileSync(env.GITHUB_STEP_SUMMARY, "");
+      await main("aggregate", { ...options, EVAL_DATASET_SELECTION: count === 1 ? '{"hotpotqa":true}' : "" });
+      const result = JSON.parse(fs.readFileSync(path.join(directory, "evaluation-reports/aggregate/comparison.json")));
+      assert.equal(result.complete, true);
+      assert.equal(result.full_public_campaign, false);
+      assert.equal(result.smoke, undefined);
+      assert.equal(result.initial_recall.assigned, count * 100);
+      assert.equal(result.initial_recall.validated, count * 100);
+      assert.equal(result.expected_answers, count * (both ? 200 : 100));
+      assert.equal(result.completed_answers, result.expected_answers);
+      assert.equal(result.datasets[0].source_metrics.single.expected, 100);
+      assert.equal(result.datasets[0].source_metrics.hop_1.status, both ? "Disabled" : "Measured");
+      assert.equal(result.datasets[0].roster_sha256, reports[0].initial_recall.roster_sha256);
+      assert.equal(fs.existsSync(env.GITHUB_OUTPUT), false);
+      const summary = fs.readFileSync(env.GITHUB_STEP_SUMMARY, "utf8");
+      assert.match(summary, /quick-100.*selection v1/);
+      assert.match(summary, /evaluation-quick-comparison/);
+      assert.ok(summary.includes(reports[0].initial_recall.roster_sha256));
+    }
+    const missing = aggregate(registry, reports.slice(1), { ...campaign, scoring_set: "quick-100",
+      reader_mode: options.EVAL_READER_MODE, multi_hop: !both });
+    assert.equal(missing.complete, false);
+    assert.equal(missing.initial_recall.statuses.missing, 100);
+    assert.equal(missing.expected_answers, both ? 1000 : 500);
+    assert.equal(missing.completed_answers, both ? 800 : 400);
+  }
+});
+
+test("Quick rejects a self-consistent different sample, mixed identities and invalid scores", t => {
+  t.mock.method(console, "info", () => {});
+  const log = [];
+  t.mock.method(console, "warn", (...parts) => log.push(parts.join(" ")));
+  const dataset = registry.datasets[0];
+  const run = report => aggregate({ datasets: [dataset] }, [report], { ...campaign, scoring_set: "quick-100", multi_hop: false });
+  for (const mutate of [
+    ids => { [ids[0], ids[1]] = [ids[1], ids[0]]; },
+    ids => { ids[0] = ids[1]; },
+    ids => { ids[0] = Array.from({ length: 1000 }, (_, i) => "hotpotqa:" + i).find(id => !ids.includes(id)); },
+    ids => { ids[0] = "private-question-canary"; },
+  ]) {
+    const report = quickReport(dataset, true);
+    const ids = report.initial_recall.outcomes.map(row => row.question_id);
+    const old = [...ids];
+    mutate(ids);
+    for (const row of report.scores) row.question_id = ids[old.indexOf(row.question_id)];
+    for (const row of report.initial_recall.outcomes) row.question_id = ids[row.ordinal];
+    report.initial_recall.roster_sha256 = sha256(JSON.stringify(ids));
+    const result = run(bindInitial(report));
+    assert.equal(result.complete, false);
+    assert.equal(result.initial_recall.validated, 0);
+    assert.match(result.datasets[0].unavailable, /roster/);
+    assert.ok(log.at(-1).includes(report.initial_recall.roster_sha256));
+    assert.doesNotMatch(log.at(-1), /private-question-canary/);
+  }
+  for (const declared of ["a".repeat(64), "private-digest-canary"]) {
+    const report = quickReport(dataset, true);
+    const expected = report.initial_recall.roster_sha256;
+    report.initial_recall.roster_sha256 = declared;
+    assert.equal(run(report).complete, false);
+    assert.doesNotMatch(log.at(-1), /private-digest-canary/);
+    assert.deepEqual(JSON.parse(log.at(-1).slice("evaluation_roster_mismatch ".length)), {
+      stage: "aggregate", run_id: campaign.runID, dataset: dataset.id, scoring_set: "quick-100",
+      expected: 100, observed: 100, expected_sha256: expected, observed_sha256: expected,
+      declared_sha256: declared.length === 64 ? declared : null,
+    });
+  }
+  for (const mutate of [r => r.identity.scoring_set = "full", r => r.identity.selection_version++,
+    r => r.identity.smoke = true, r => r.scores.pop(), r => r.initial_hops[0].question_id = "popqa:632",
+    r => r.initial_hops.push(r.initial_hops[0]),
+    r => r.scores.push(r.scores[0]), r => r.scores[0].question_id = "popqa:632", r => r.owned_cleanup = false]) {
+    const report = quickReport(dataset, true);
+    mutate(report);
+    assert.equal(run(report).complete, false);
+  }
+  const interrupted = quickReport(dataset, true);
+  interrupted.scores = [];
+  interrupted.complete = false;
+  interrupted.completed_answers = 0;
+  for (const axis of interrupted.comparison_matrix) Object.assign(axis, { completed: 0, missing: 100 });
+  interrupted.initial_recall.outcomes[0].status = "unissued";
+  const result = run(interrupted);
+  assert.equal(result.initial_recall.statuses.unissued, 1);
+  assert.equal(result.datasets[0].source_metrics.incomplete_questions, 100);
+  assert.equal(result.expected_answers, 200);
+  assert.equal(result.complete, false);
+});
+
 test("live smoke requires ten ordered questions per selected pack and can only promote its exact five images", async t => {
   t.mock.method(console, "info", () => {});
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "smoke-aggregate-"));
@@ -1866,14 +2045,14 @@ test("live smoke requires ten ordered questions per selected pack and can only p
   t.after(() => { fs.rmSync(directory, { recursive: true }); process.exitCode = code; });
   const image = "ghcr.io/markhuangai/dense-mem-preview@sha256:" + "1".repeat(64);
   const policy = "remember.heading.v1";
-  const opts = { ...campaign, reader_mode: "single", decision_provider: "configured", image, answerWorkers: 4, headingPolicy: policy, smoke: true, pins: {} };
+  const opts = { ...campaign, reader_mode: "single", decision_provider: "configured", image, answerWorkers: 4, headingPolicy: policy, scoring_set: "smoke-10", pins: {} };
   const reports = registry.datasets.map((row, index) => {
     const report = frozenReport({ ...row, questions: { rows: 10 } });
     const headings = { policy, digest: String(index).repeat(64), vectors: 20, titles: 2, generated: 1, skipped: 1,
       embedding_contract_sha256: "4".repeat(64), search_generation_sha256: "7".repeat(64) };
     const seed = seedPin.slice(0, -64) + String(index).repeat(64);
     opts.pins[row.id] = { image: seed, headings: structuredClone(headings) };
-    Object.assign(report.identity, { image, answer_workers: 4, seed_image: seed, reader_mode: "single", decision_provider: "configured", smoke: true, heading_policy: policy });
+    Object.assign(report.identity, { image, answer_workers: 4, seed_image: seed, reader_mode: "single", decision_provider: "configured", scoring_set: "smoke-10", smoke: true, heading_policy: policy });
     report.server_settings.recall_reranking = true;
     report.headings = headings;
     report.scores.length = report.completed_answers = report.expected_answers = 10;
@@ -1889,7 +2068,7 @@ test("live smoke requires ten ordered questions per selected pack and can only p
     fs.writeFileSync(path.join(folder, "scores.json"), JSON.stringify(report));
     return report;
   });
-  const env = { ...hostedTest, ...successfulJobs, RUNNER_TEMP: directory, EVAL_MODE: "live", EVAL_SMOKE: "true", EVAL_READER_MODE: "single",
+  const env = { ...hostedTest, ...successfulJobs, RUNNER_TEMP: directory, EVAL_MODE: "live", EVAL_SCORING_SET: "smoke-10", EVAL_READER_MODE: "single",
     EVAL_MULTI_HOP: "true", EVAL_DECISION_PROVIDER: "configured", EVAL_IMAGE: image, EVAL_SOURCE_REVISION: revision, EVAL_IMAGE_REVISION: revision,
     EVAL_REQUESTED_IMAGE: "test-42", EVAL_HEADING_POLICY: policy, EVAL_PINNED_SEEDS: JSON.stringify(opts.pins),
     EVAL_SEED_VERSION: "20261225T031020000Z-v2.9.8", GITHUB_STEP_SUMMARY: path.join(directory, "summary"), GITHUB_OUTPUT: path.join(directory, "output") };
@@ -1907,7 +2086,10 @@ test("live smoke requires ten ordered questions per selected pack and can only p
   const build = { checkout_revision: revision, source_revision: revision, dispatcher: "owner", version: env.EVAL_SEED_VERSION, image, pr: 42,
     datasets: registry.datasets.map(d => d.id), staged: opts.pins };
   checkSmokeReport(aggregateReport, run, build);
-  for (const change of [{ smoke: false }, { image: pinnedImage }, { requested_image: "test-99" }, { seed_version: "latest" },
+  const mixed = structuredClone(aggregateReport);
+  mixed.datasets[0].identity.scoring_set = "quick-100";
+  assert.throws(() => checkSmokeReport(mixed, run, build), /differs from staged/);
+  for (const change of [{ smoke: false }, { scoring_set: "quick-100" }, { scoring_set: "full" }, { image: pinnedImage }, { requested_image: "test-99" }, { seed_version: "latest" },
     { answer_workers: 5 }, { full_public_campaign: true }, { completed_answers: 49 }]) assert.throws(() => checkSmokeReport({ ...aggregateReport, ...change }, run, build));
   assert.throws(() => checkSmokeReport(aggregateReport, { ...run, run_attempt: 2 }, build));
   assert.throws(() => checkSmokeReport(aggregateReport, run, { ...build, staged: {} }));
@@ -1918,7 +2100,7 @@ test("live smoke requires ten ordered questions per selected pack and can only p
     mutate(copy[0]);
     assert.equal(aggregate(registry, copy, opts).complete, false);
   }
-  assert.equal(aggregate(registry, reports, { ...opts, smoke: false }).expected_answers, 5000);
+  assert.equal(aggregate(registry, reports, { ...opts, scoring_set: "full" }).expected_answers, 5000);
   delete opts.pins.hotpotqa.headings;
   assert.equal(aggregate(registry, reports, opts).complete, false);
 });

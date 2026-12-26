@@ -50,10 +50,12 @@ to omit the Decision credential or `configured` to require effective reranking.
 See the [four input examples](../../tests/eval/README.md#run-an-evaluation).
 Both numeric uploads request 90 days of retention. Each disposable server must confirm the requested
 `multi_hop` setting (default `true`). With multi-hop on, live runs require
-`reader_mode=single` (5,000 answers across all five datasets). With multi-hop
-off, `single+multiple` is also available (10,000 answers). A compatible `seed_version` applies across the selection.
-Each live memory call or answer turn has five attempts within the 330-minute
-model deadline. Network failures and HTTP 400–599 use a single valid
+`reader_mode=single`. Choose `scoring_set=full` (default) for all 1,000 questions
+or `quick-100` for the same 100 per selected dataset. Across all five, that
+means 5,000 or 500 answers. With multi-hop off, `single+multiple` doubles
+those counts. A compatible `seed_version` applies across the selection.
+Each live memory call or answer turn has five attempts. Full and Quick allow
+330 minutes for model work. Network failures and HTTP 400–599 use a single valid
 `Retry-After` or 60 seconds. HTTP 429 with `credit_balance_exhausted` ends
 the request without retrying. A failed process stays failed. Recovery keeps
 verified same-job scores without restarting scoring. Historical comparisons
@@ -338,7 +340,9 @@ require repository-admin permission, and stay within the same 200-version budget
 Heading-capable images require [prepared seeds](../../tests/eval/README.md#prepare-headings-on-existing-seeds).
 The local builder runs the historical worker. The stable refresh preserves
 the proof on both boots. Live jobs [verify frozen coverage](../../tests/eval/README.md#measuring-search-headings)
-without generating headings. For a separate manual preflight, `smoke=true`
-scores ten questions per selected dataset with one reader, configured Decisions
-and multi-hop enabled. It publishes separate smoke artifacts. Every run and
+without generating headings. For a separate manual preflight, replace
+`smoke=true` with `scoring_set=smoke-10`. It scores the first ten questions
+per selected dataset with one reader, configured Decisions and multi-hop
+enabled. It keeps its 30-minute model deadline and separate smoke artifacts.
+Only a completed Full run across all five datasets can update the baseline. Every run and
 retry needs an explicit request. PR validation never dispatches this workflow.

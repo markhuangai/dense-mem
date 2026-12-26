@@ -55,7 +55,9 @@ type Manifest struct {
 	DecisionProvider     string              `json:"decision_provider,omitempty"`
 	BoundSource          bool                `json:"bound_source,omitempty"`
 	ExpectedHeadings     *HeadingMeasurement `json:"expected_headings,omitempty"`
-	Smoke                bool                `json:"smoke,omitempty"`
+	ScoringSet           string              `json:"scoring_set,omitempty"`
+	QuestionIDs          []string            `json:"question_ids,omitempty"`
+	PlannedRosterSHA256  string              `json:"-"` // Supplied independently by the workflow matrix.
 	HeadingPolicy        string              `json:"heading_policy,omitempty"`
 	MultiHop             *bool               `json:"multi_hop,omitempty"`
 	ReaderMode           string              `json:"reader_mode,omitempty"`

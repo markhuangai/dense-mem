@@ -124,7 +124,7 @@ func TestHeadingUnitLocalBackfill(t *testing.T) {
 	for _, mutate := range []func(*Manifest){
 		func(v *Manifest) { v.Phase = "answers" }, func(v *Manifest) { v.AnswerWorkers = 4 }, func(v *Manifest) { v.ImportWorkers = 1 },
 		func(v *Manifest) { v.SkipAISecurityReview = true }, func(v *Manifest) { v.IntakeProof = true }, func(v *Manifest) { v.DecisionProvider = "configured" },
-		func(v *Manifest) { v.HeadingPolicy = "" }, func(v *Manifest) { v.Smoke = true }, func(v *Manifest) { v.SeedImage += "0" },
+		func(v *Manifest) { v.HeadingPolicy = "" }, func(v *Manifest) { v.ScoringSet = scoringSmoke }, func(v *Manifest) { v.SeedImage += "0" },
 		func(v *Manifest) { v.SourceRevision = strings.Repeat("e", 40) }, func(v *Manifest) { v.Image = strings.ReplaceAll(v.Image, "bbb", "ccc") },
 	} {
 		v := m
@@ -145,7 +145,13 @@ func TestHeadingUnitSmokeRoster(t *testing.T) {
 	for i := range questions {
 		questions[i].ID = fmt.Sprintf("hotpotqa:%d", i)
 	}
-	m := Manifest{Mode: "live", ReaderMode: "single", Smoke: true}
+	m := Manifest{Mode: "live", ReaderMode: "single", ScoringSet: scoringSmoke}
+	roster, err := initialRoster(questions[:10])
+	require.NoError(t, err)
+	m.PlannedRosterSHA256 = roster.Roster
+	for _, q := range questions[:10] {
+		m.QuestionIDs = append(m.QuestionIDs, q.ID)
+	}
 	for _, n := range []int{0, 10, 999} {
 		_, err := m.ScoringQuestions(questions[:n])
 		require.Error(t, err)
@@ -157,8 +163,14 @@ func TestHeadingUnitSmokeRoster(t *testing.T) {
 	report := NewReport(m, 9811, len(sample))
 	require.True(t, report.Identity.Smoke)
 	require.Equal(t, 10, report.ExpectedAnswers)
-	m.Smoke = false
+	m.ScoringSet = scoringFull
+	roster, err = initialRoster(questions)
+	require.NoError(t, err)
+	m.PlannedRosterSHA256 = roster.Roster
+	for _, q := range questions[10:] {
+		m.QuestionIDs = append(m.QuestionIDs, q.ID)
+	}
 	full, err := m.ScoringQuestions(questions)
 	require.NoError(t, err)
-	require.Len(t, full, 1000)
+	require.Equal(t, questions, full)
 }

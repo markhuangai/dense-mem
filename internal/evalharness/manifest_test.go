@@ -88,6 +88,7 @@ func TestReadManifestValidatesExecutionPins(t *testing.T) {
 	}
 	frozen := valid
 	frozen.Mode, frozen.Operation, frozen.ImportWorkers = "live", "run", 0
+	frozen.ScoringSet = scoringFull
 	frozen.Phase, frozen.ReaderMode, frozen.MultiHop = "answers", "single", new(true)
 	frozen.RunID, frozen.Condition = "42-hotpotqa-off", "off"
 	frozen.SeedImage = "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("d", 64)
@@ -95,6 +96,25 @@ func TestReadManifestValidatesExecutionPins(t *testing.T) {
 	actual, err = ReadManifest(file)
 	require.NoError(t, err)
 	require.Equal(t, frozen.SeedImage, actual.PostgresRuntimeImage())
+	t.Run("bind live scoring set and isolate fixtures", func(t *testing.T) {
+		read := func(m Manifest, set string) error {
+			t.Setenv("EVAL_SCORING_SET", set)
+			require.NoError(t, writeJSON(file, m))
+			_, err := ReadManifest(file)
+			return err
+		}
+		require.ErrorContains(t, read(frozen, scoringQuick), "scoring_set")
+		quick := frozen
+		quick.ScoringSet = scoringQuick
+		require.NoError(t, read(quick, scoringQuick))
+		require.ErrorContains(t, read(quick, scoringFull), "scoring_set")
+		quick.ScoringSet = "custom"
+		require.ErrorContains(t, read(quick, "custom"), "scoring_set")
+		quick.ScoringSet = scoringSmoke
+		require.ErrorContains(t, read(quick, scoringSmoke), "smoke requires")
+		require.NoError(t, read(valid, scoringFull))
+		require.ErrorContains(t, read(valid, scoringQuick), "live shared answers")
+	})
 	t.Run("standalone preview digest", func(t *testing.T) {
 		t.Setenv("EVAL_PR_NUMBER", "")
 		m := valid
@@ -112,6 +132,7 @@ func TestReadManifestValidatesExecutionPins(t *testing.T) {
 		m := frozen
 		m.PR = "43"
 		m.Phase = "retrieval"
+		m.ScoringSet = ""
 		m.ReaderMode, m.MultiHop = "", nil
 		m.Pass = "b-live-1"
 		m.RunID = m.DatasetRunID()
@@ -307,7 +328,7 @@ func TestReadManifestRejectsRetired(t *testing.T) {
 	require.NoError(t, writeJSON(file, m))
 	_, err := ReadManifest(file)
 	require.NoError(t, err)
-	for _, key := range []string{"EVAL_RECALL_TRIAL", "EVAL_TRIAL_STRATEGY", "EVAL_READER_POLICY", "EVAL_TRIAL_MANIFEST", "EVAL_MANIFEST_SHA256"} {
+	for _, key := range []string{"EVAL_RECALL_TRIAL", "EVAL_TRIAL_STRATEGY", "EVAL_READER_POLICY", "EVAL_TRIAL_MANIFEST", "EVAL_MANIFEST_SHA256", "EVAL_SMOKE"} {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(key, "retired")
 			_, err := ReadManifest(file)
@@ -318,7 +339,7 @@ func TestReadManifestRejectsRetired(t *testing.T) {
 	require.NoError(t, err)
 	var fields map[string]any
 	require.NoError(t, json.Unmarshal(raw, &fields))
-	for _, key := range []string{"recall_trial", "reader_policy", "retrieval_strategy", "manifest_sha256", "hop_mapping_sha256", "hop_canonical_sha256"} {
+	for _, key := range []string{"recall_trial", "reader_policy", "retrieval_strategy", "manifest_sha256", "hop_mapping_sha256", "hop_canonical_sha256", "smoke"} {
 		fields[key] = "retired"
 		require.NoError(t, writeJSON(file, fields))
 		_, err = ReadManifest(file)
@@ -345,6 +366,7 @@ func TestReaderModeSelection(t *testing.T) {
 	}
 	file := filepath.Join(t.TempDir(), "manifest.json")
 	m := Manifest{Version: 1, WorkflowRunID: "42", RunID: "42-hotpotqa-off", Mode: "live", Phase: "answers", Operation: "run", Condition: "off", Dataset: "hotpotqa", SourceRevision: strings.Repeat("a", 40), Image: "ghcr.io/markhuangai/dense-mem@sha256:" + strings.Repeat("b", 64), RegistryHash: strings.Repeat("c", 64), SeedImage: "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("d", 64), SeedDir: "seed", DataDir: "data", OutputDir: "out", Model: "test", EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536, ContextWindowTokens: 500000, ModelDeadline: time.Now().Add(time.Hour)}
+	m.ScoringSet = scoringFull
 	for _, mode := range []string{"single", "single+multiple", "single multiple", "multi_turn", "both", ""} {
 		for _, hop := range []bool{true, false} {
 			t.Setenv("EVAL_READER_MODE", mode)

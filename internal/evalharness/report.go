@@ -76,6 +76,8 @@ type AxisSummary struct {
 }
 
 type Reproducibility struct {
+	ScoringSet             string `json:"scoring_set,omitempty"`
+	SelectionVersion       int    `json:"selection_version,omitempty"`
 	Smoke                  bool   `json:"smoke,omitempty"`
 	Job                    string `json:"job,omitempty"`
 	RunAttempt             int    `json:"run_attempt,omitempty"`
@@ -427,9 +429,17 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 	if phase == "" {
 		phase = "answers"
 	}
-	report := Report{Identity: Reproducibility{Smoke: manifest.Smoke, HeadingPolicy: manifest.HeadingPolicy, Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: answerScoringPolicy}, ExpectedAnswers: questionCount * len(readerPolicies(manifest.readerMode())), CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
-	if manifest.Smoke {
+	report := Report{Identity: Reproducibility{HeadingPolicy: manifest.HeadingPolicy, Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: answerScoringPolicy}, ExpectedAnswers: questionCount * len(readerPolicies(manifest.readerMode())), CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
+	if manifest.ScoringSet != "" {
+		report.Identity.ScoringSet = manifest.ScoringSet
+		report.Identity.SelectionVersion = 1
+	}
+	switch manifest.ScoringSet {
+	case scoringSmoke:
+		report.Identity.Smoke = true
 		report.Limitations[0] = "Smoke only. First ten locked questions per dataset. Not a quality benchmark."
+	case scoringQuick:
+		report.Limitations[0] = "Quick sample only. Compare runs with matching fixed 100-question rosters per dataset."
 	}
 	if phase == "answers" {
 		if manifest.DecisionProvider != "" {

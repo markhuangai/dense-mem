@@ -278,14 +278,29 @@ suffixes in separate dispatches. The aggregate records the requested version
 and each available dataset’s pinned seed digest.
 The concurrency limit is `floor(20 / answer_workers)`.
 
-For a separately requested live preflight, set `smoke=true`, `reader_mode=single`,
-`decision_provider=configured` and `multi_hop=true`. Select a heading-capable
-image and prepared seeds. The runner verifies each complete corpus, the full
-1,000-question file and all heading links, then scores the first ten questions
-in source order. Recovery uses that same sample. Inspect
-`evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison`. A five-pack
-pass covers 50 answers. It cannot produce a full campaign receipt or establish
-benchmark quality. For a full run leave `smoke` off.
+Choose one `scoring_set` for every selected dataset. Each job verifies the
+complete seed and both source files before scoring. The five dataset checkboxes
+still control which jobs run.
+
+| Live scoring set | Questions per dataset | Five datasets, single reader | Five datasets, both readers |
+| --- | --- | ---: | ---: |
+| `full` (default) | All 1,000 in source order | 5,000 answers | 10,000 answers |
+| `quick-100` | Same 100 from a fixed shuffle | 500 answers | 1,000 answers |
+| `smoke-10` | First 10 in source order | 50 answers | Unavailable |
+
+To compare builds quickly, add `-f scoring_set=quick-100` to the manual
+dispatch. Selection v1 sorts the original question IDs by the SHA-256 of
+`dense-mem-quick-v1`, one line feed and the ID in UTF-8. It takes the first
+100, breaking ties by numeric source index. The image, seed tag, worker count
+and other selected datasets have no effect on that order. Full covers the
+remaining 900 questions too. Seed startup and verification still take time.
+
+For a separately requested preflight, replace the retired `-f smoke=true`
+with `-f scoring_set=smoke-10`. Choose a heading-capable image, prepared seeds,
+`reader_mode=single`, `decision_provider=configured` and `multi_hop=true`.
+Only a matching five-seed Smoke result can support heading seed promotion.
+Both samples are excluded from full benchmark receipts. For `mode=fixtures`,
+leave the set at `full` to run the seven synthetic questions.
 
 Use a current image that supports OpenAI Decisions and the multi-hop Recall
 control API. Only configured live scoring requires the `DENSE_MEM_EVAL_DECISION_API_KEY`
@@ -361,7 +376,7 @@ under `tmp/eval-seeds/`.
 [datasets.json](datasets.json) pins the complete HippoRAG_2 packs at revision
 `5ec05b38deecc3318bb432c69865959c56058990`: 45,895 corpus rows and 5,000 questions.
 The [source lock](source_locks/hipporag_2.json) retains hashes, joins and upstream
-attribution/licensing limitations. QASPER and custom question subsets are
+attribution/licensing limitations. QASPER and user-supplied question lists are
 excluded. Downloaded sources, databases and runtime files stay in private
 temporary directories on the build host or runner.
 
@@ -381,10 +396,8 @@ outcome, and exhausted retries leave the run incomplete.
 Deterministic scoring keeps answer/alias EM/F1, exact citation validity,
 retrieval R@1/5/10, all-support recovery and delivered supporting text coverage
 separate. Original sources receive credit once; partitions and undelivered
-equivalent IDs cannot inflate retrieval. Multiply locked question counts by the selected
-reader count. With 1,000 questions per dataset the default expects 1,000
-answers per dataset and 5,000 across all five. Dual mode expects 2,000
-per dataset and 10,000 across all five. Failed and missing answers count toward the selected
+equivalent IDs cannot inflate retrieval. Multiply selected question counts by the
+reader count. Failed and missing answers count toward the selected
 denominator. Scoring uses the locked references and rubric.
 
 Current answers use `public-rag-em-f1-canonical-sources-v2`. A blank
@@ -489,7 +502,7 @@ scoring through log flush, queue wait and HTTP timing. Current-run usage exclude
 preparation. Host latency and throughput retain their existing definitions;
 unavailable billing remains unavailable rather than an inferred monetary cost.
 
-Model work stops after 330 minutes per full scoring job or 30 minutes per smoke job. Hosted jobs end after
+Model work stops after 330 minutes per Full or Quick job or 30 minutes per Smoke job. Hosted jobs end after
 360 minutes. The runner stops the owned server before collecting terminal logs.
 A direct interrupt before cutoff makes the runner stop its owned server immediately,
 skip the maintenance drain and confirm exit before protected capture. At the
@@ -505,9 +518,14 @@ remain incomplete against the full selected denominator. Keep raw
 checkpoints private. A runner loss or failed upload can leave a dataset unavailable.
 
 Read the Actions summary for counts, retrieval and answer scores, available
-usage and timing by dataset and policy. Both numeric uploads request 90 days. Check actual expiry in Actions. The shared `evaluation-<dataset>-off` artifact contains selected
+usage and timing by dataset and policy. Both numeric uploads request 90 days. Check actual expiry in Actions. The Full `evaluation-<dataset>-off` artifact contains selected
 reader scores and its cleanup receipt. The `-off` suffix refers to topic
 maintenance and says nothing about hopping. `evaluation-comparison` contains only the current aggregate.
+Quick uses `evaluation-quick-<dataset>-off` and `evaluation-quick-comparison`.
+Smoke uses `evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison`.
+Recovery checks the same ordered question IDs against the workflow matrix.
+On `evaluation_roster_mismatch`, check the run, dataset, scoring set and
+expected and observed digests in the failed step before comparing scores.
 
 In `scores.json`, join `initial_recall.outcomes` to scores by question ID.
 Count each assignment once. The caller duration includes admission, retries
@@ -551,7 +569,10 @@ allows extra lookups when the initial evidence is insufficient.
 
 Save the run URL and numeric reports. You can review them alongside a previous
 run later. The workflow never fetches that run, reruns its image or gates CI
-or merge on a score difference. Check the image digest, runner source,
+or merge on a score difference. Match `scoring_set`, `selection_version` and
+each dataset's `roster_sha256`. The ordered IDs are in `initial_recall.outcomes`
+in `scores.json`. A sample position can differ from the original source index.
+Check the image digest, runner source,
 dataset locks, seed digests, reader selection, hop setting, scoring policy,
 model, worker settings and
 coverage before interpreting a change. Report other differences explicitly
