@@ -12,6 +12,7 @@ import { SSOPanel } from "./control/SSOPanel";
 import { RecallFeedbackPanel } from "./control/RecallFeedbackPanel";
 import { ConfigPanel } from "./control/ConfigPanel";
 import { TeamManagementPanel } from "./user/TeamManagementPanel";
+import { jsonResponse, ssoSessions } from "./user/App.test-helpers";
 import { UserApi, UserSession } from "./user/api";
 import { InfoTooltip, PortalShell, SecretBox, writeClipboardText } from "./ui/components";
 
@@ -87,14 +88,31 @@ describe("coverage contracts", () => {
   });
 
   it("covers UserApi authentication modes, recall normalization, and request builders", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const { initial, switched } = ssoSessions({
+      team, membership: { team_id: team.id, name: "Manager", grants: ["read", "write"], role: "manager" },
+      memory_access: { private: { read: true, write: true }, team_shared: { read: true, write: true } },
+      credential: null, teams: [], personal_credentials: [], public_base_url: "",
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url === "/ui/api/session" && init?.method === "GET") return jsonResponse({ data: initial });
+      if (url === "/ui/api/sso/team" && init?.method === "POST") return jsonResponse({ data: switched });
       const data = url.includes("/recall?") ? { recall_id:"smoke", results: [], related_topics: [], topics_truncated:false, conflicts:[],degradations:[],search_states:{evidence:"current"} } : url.includes("/credentials?") ? [] : {};
       return new Response(JSON.stringify({ data, pagination: { limit: 25, offset: 0, total: 0 } }), { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
+    const sso = new UserApi("", "sso");
+    await sso.ssoProviders();
+    expect(sso.ssoStartUrl("provider/a")).toContain("provider%2Fa");
+    const previous = await sso.session();
+    expect(sso.matchesBrowserSession(previous)).toBe(true);
+    const current = await sso.switchSSOTeam(switched.team.id);
+    expect(sso.matchesBrowserSession(previous)).toBe(false);
+    expect(sso.matchesBrowserSession(current)).toBe(true);
+    await sso.logoutSSO();
+
     const api = new UserApi("token");
-    await api.session(); await api.ssoProviders(); expect(api.ssoStartUrl("provider/a")).toContain("provider%2Fa"); await api.switchSSOTeam("team/a"); await api.logoutSSO(); await api.createPortalSession(true); await api.logoutPortalSession(); await api.createSSOCredential({ name: "x", rate_limit: 1 }); await api.rotateSSOCredential("key/a"); await api.revokeSSOCredential("key/a", "idem"); await api.rotateCredential(); await api.updateTeam({ name: "x", description: "" }); await api.listTeamCredentials(); await api.createTeamCredential({ name: "x", rate_limit: 1 }); await api.updateTeamCredential("key/a", { name: "x" }); await api.rotateTeamCredential("key/a", { name: "x", rate_limit: 1 }); await api.deleteTeamCredential("key/a"); await api.recall("query", 5); const anonymous = new UserApi("", "api_key_session");
+    await api.createPortalSession(true); await api.logoutPortalSession(); await api.createSSOCredential({ name: "x", rate_limit: 1 }); await api.rotateSSOCredential("key/a"); await api.revokeSSOCredential("key/a", "idem"); await api.rotateCredential(); await api.updateTeam({ name: "x", description: "" }); await api.listTeamCredentials(); await api.createTeamCredential({ name: "x", rate_limit: 1 }); await api.updateTeamCredential("key/a", { name: "x" }); await api.rotateTeamCredential("key/a", { name: "x", rate_limit: 1 }); await api.deleteTeamCredential("key/a"); await api.recall("query", 5); const anonymous = new UserApi("", "api_key_session");
     await anonymous.createPortalSession(false);
     expect(fetchMock).toHaveBeenCalled();
   });
