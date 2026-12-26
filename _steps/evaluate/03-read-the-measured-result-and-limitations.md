@@ -6,7 +6,7 @@ title: "Read the measured result and limitations"
 chapter: "Review"
 figure: "Run a public QA evaluation"
 caption: "The aggregate includes every selected dataset and the scores it produced."
-guide: "/Evaluation/#change-gate-and-artifacts"
+guide: "/Evaluation/#trace-a-slow-or-failed-question"
 question: "Inspect this step"
 details: ["Verify the answer counts, shared initial inputs, capture, cleanup and transfer for each dataset."]
 ---

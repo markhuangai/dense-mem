@@ -200,9 +200,11 @@ The reassessment body contains `operation_key` and `evidence_ids`. The server re
 
 Check your deployed revision for the incremental maintenance update.
 
-The private control endpoint `GET /control/api/topic-maintenance/work` accepts optional `stage` (assignment, topic_embedding, consolidation, community or equivalence), `state` (pending, failed, waiting or blocked), `run` (UUID), `limit` (1–50) and `offset` (0–1,000,000). Blocked includes both failed and waiting items. Pending work can still need a vector or an open window. Use the response’s `more` flag to page through the current snapshot.
+The private control endpoint `GET /control/api/topic-maintenance/work` accepts optional `stage` (assignment, topic_embedding, consolidation, community or equivalence), `state` (pending, failed, ambiguous, waiting or blocked), `run` (UUID), `limit` (1–50) and `offset` (0–1,000,000). Blocked includes failed and waiting items. Pending work can still need a vector or an open window. Use `more` to page through results. Counts and pages can change between requests.
 
- In **Memory housekeeping**, open a failure count to see the current IDs, last known reason and suggested remedy. The list includes individual rejections in completed batches. Expired captures leave gaps. A missing vector by itself cannot show whether a request was sent.
+In **Memory housekeeping**, open a failure count to see the current IDs, last known reason and suggested remedy. The list includes individual rejections in completed batches. Expired captures leave gaps. A missing vector by itself cannot show whether a request was sent.
+
+For assignment and Evidence equivalence, the count and filter follow the stored outcome. For example, while a failed assignment retries, open **Failed** or request `?stage=assignment&state=failed`. The same item appears under `blocked` and stays out of `pending`. Its row shows **In progress** (`state=active`, `stored_state=failed`, `blocker=active_batch`). The run filter now matches the retry’s `run_id`. Use its `batch_id` and `dispatch` to distinguish a claim awaiting dispatch from an attempted call. The row offers no second retry. A successful publication removes the failure. A new failure belongs to the retry run. A claimed pending source likewise remains under **Pending** until its outcome changes.
 
 | Stage | Automatic recovery for a new temporary provider failure |
 | --- | --- |
@@ -212,7 +214,15 @@ The private control endpoint `GET /control/api/topic-maintenance/work` accepts o
 
 These waits start after the provider finishes its internal attempts. A provider delay or a closed window can extend them. Three assessments include the initial assessment. Unknown and permanent failures stop immediately. For a blocked merge, resolve its failed assignment first. Uncategorized Evidence remains searchable and requires a separate reassessment only if you want a new classification.
 
-Known failures from before upgrade stay stopped. Check protected diagnostics and correct the cause before selecting **Retry failed Topic work**. Start with one batch. A retry can incur provider charges and covers eligible failures from the selected run across stages. A missing run link prevents retry. After an upgrade or Team Transfer, an older failure may lack the rejected parent’s ID. Repairing that parent alone may leave the child on hold.
+Known failures from before upgrade stay stopped. Check protected diagnostics and correct the cause before selecting **Retry failed Topic work**. Start with one batch. A retry can incur provider charges and covers eligible failures from the selected run across stages. If a vector usage write fails after the provider responds, the exchange may already be billable. Check the batch and provider records before retrying. The accounting failure itself stops automatic resends.
+
+### Recover a placement without a local run
+
+Suppose **Seedlings** stays under **Garden** after a placement under **Orchard** fails. A live hierarchy conflict can record Orchard and its ancestry. An older outcome or a transferred failure may identify only Seedlings and its installed parent. Team Transfer leaves the retry ledger and rejected path on the source. Even identical releases can show this hold.
+
+1. Open **Failed Topic placement** and locate the child. If neither a local run nor a rejected parent is shown, there is no run to retry. Garden tells you where the child is today. Editing Orchard or its ancestors alone cannot clear this hold.
+2. Ask a team manager to review the child and its current parent in **Topics**. If the catalog is correct, leave the hold in place. Avoid cosmetic edits to force another attempt. A parent edit can affect other children.
+3. If a definition is wrong, use **Save** to correct the child or the installed parent. For a child without a parent, correct the child itself. A material change invalidates the old hold. Check pending placement and the next admitted batch. Normal eligibility, window and capacity rules still apply, and a new provider call can incur charges.
 
 For a reported Decision input overrun, compare the estimate, reported usage and effective limit in **Model decisions**. HTTP 200 can still fail complete-task validation. A sibling exchange may have stayed within the limit.
 
@@ -281,7 +291,7 @@ Diagnostic fields and reason codes are in [Telemetry]({{ '/Telemetry/#mcp-oauth-
 
 ## Transfer A Team Between Installations
 
-This workflow requires a release containing team transfer on both hosts. Documentation availability does not establish deployment availability. Verify the deployed versions before proceeding. The transfer moves one complete team from A into a separate team on B. Repeat the procedure for another team after resolving any outstanding move for that team.
+Verify that both hosts have Team Transfer installed. Use matching releases when possible. Before team selection, the hosts must agree on the transfer protocol and database schema fingerprint. Different patch versions can pass these checks. Matching labels alone cannot establish compatibility or restore [host-local placement history](#recover-a-placement-without-a-local-run). The transfer moves one complete team from A into a separate team on B. Repeat the procedure for another team after resolving any outstanding move for that team.
 
 B becomes a custodian of the team's shared and private memory. Review that change before authorizing the destination. Keep operator access to both installations while A retains a recoverable copy, including for later privacy requests.
 
