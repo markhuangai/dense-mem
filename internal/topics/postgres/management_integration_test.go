@@ -138,6 +138,7 @@ func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
 		req := httptest.NewRequest(method, "/ui/api/topics"+path, strings.NewReader(string(encoded)))
 		req.Header.Set(echo.HeaderAuthorization, "Bearer "+keys[owner])
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		req.Header.Set("X-Dense-Mem-Team-ID", uuid.NewString())
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		return rec
@@ -180,8 +181,17 @@ func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
 	require.Equal(t, "Durable storage", record.Definition.Description)
 
 	draftPath := "/drafts/" + receipts[0].result.ID
+	readHistory := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := request(0, http.MethodGet, path, nil)
+		require.Equal(t, f.team, rec.Header().Get("X-Dense-Mem-Team-ID"))
+		return rec
+	}
+	var drafts topiccontract.DraftPage
+	decode(readHistory("/drafts?limit=1"), &drafts)
+	require.Len(t, drafts.Drafts, 1)
 	var draft topiccontract.ManagementDraft
-	decode(request(0, http.MethodGet, draftPath, nil), &draft)
+	decode(readHistory(draftPath), &draft)
 	require.Equal(t, receipts[2].result, draft)
 	for _, receipt := range receipts {
 		var replayed topiccontract.ManagementDraft
@@ -190,7 +200,9 @@ func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
 		require.Equal(t, http.StatusGone, request(1, receipt.method, receipt.path, receipt.request).Code)
 		require.Equal(t, http.StatusForbidden, request(2, receipt.method, receipt.path, receipt.request).Code)
 	}
-	require.Equal(t, http.StatusNotFound, request(1, http.MethodGet, draftPath, nil).Code)
+	denied := request(1, http.MethodGet, draftPath, nil)
+	require.Equal(t, http.StatusNotFound, denied.Code)
+	require.Empty(t, denied.Header().Get("X-Dense-Mem-Team-ID"))
 	require.Equal(t, http.StatusGone, request(0, http.MethodPost, draftPath+"/preview", map[string]int64{"expected_version": draft.Version}).Code)
 	legacy := legacyManagementCreate()
 	legacy.Reason = "Changed legacy content"
@@ -211,8 +223,11 @@ func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
 	require.Equal(t, http.StatusConflict, request(0, http.MethodPost, rollbackPath, command).Code)
 	command["operation_key"] = "new-rollback"
 	require.Equal(t, http.StatusGone, request(0, http.MethodPost, rollbackPath, command).Code)
+	var page topiccontract.ManagementPublicationPage
+	decode(readHistory("/publications?limit=1"), &page)
+	require.Len(t, page.Publications, 1)
 	var history topiccontract.ManagementPublication
-	decode(request(0, http.MethodGet, "/publications/"+rolledBack.ID, nil), &history)
+	decode(readHistory("/publications/"+rolledBack.ID), &history)
 	require.Equal(t, published.ID, history.RollbackOf)
 	require.Len(t, history.RecordsView, 1)
 	require.True(t, history.RecordsView[0].Retired)
@@ -242,6 +257,12 @@ func TestOntologyManagementDraftIsolationReplayAndRLS(t *testing.T) {
 	draft := topiccontract.ManagementDraft{ID: uuid.NewString(), Version: 1, State: "open", Reason: input.Reason, Edits: input.Edits, UpdatedAt: time.Now().UTC().Truncate(time.Microsecond)}
 	seedHistoricalDraftRevision(t, f, f.owners[0], input.OperationKey, legacyManagementCreateHash, storedManagementDraft{Draft: draft, Prepared: testPublication(input.OperationKey, 0)})
 	require.NoError(t, migrator.RunUp(t.Context()))
+	page, err := service.Drafts(ctx, "", 50)
+	require.NoError(t, err)
+	require.Equal(t, []topiccontract.ManagementDraft{draft}, page.Drafts)
+	other, err := service.Drafts(f.actor(1, "manager"), "", 50)
+	require.NoError(t, err)
+	require.Empty(t, other.Drafts)
 	stored, err := managementService(f).Draft(ctx, draft.ID)
 	require.NoError(t, err)
 	require.Equal(t, draft, stored)

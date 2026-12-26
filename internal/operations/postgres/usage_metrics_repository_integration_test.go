@@ -128,6 +128,14 @@ func TestUsageCredentialBucketsEnforceTeamRLS(t *testing.T) {
 	defer cleanup()
 
 	ctx := context.Background()
+	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+		var populated bool
+		if err := tx.Raw("SELECT EXISTS (SELECT 1 FROM teams)").Row().Scan(&populated); err != nil {
+			return err
+		}
+		require.False(t, populated, "each fixture must start with an empty team inventory")
+		return nil
+	}))
 	teamA := createLedgerTeam(t, adminDB, rls, "usage-credential-rls-a")
 	teamB := createLedgerTeam(t, adminDB, rls, "usage-credential-rls-b")
 	bucketStart := time.Now().UTC().Truncate(time.Minute)

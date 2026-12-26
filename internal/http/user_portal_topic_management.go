@@ -10,6 +10,7 @@ import (
 	mw "github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/http/response"
 	"github.com/markhuangai/dense-mem/internal/httperr"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 	access "github.com/markhuangai/dense-mem/internal/service/access"
 	topics "github.com/markhuangai/dense-mem/internal/topics"
 )
@@ -155,17 +156,27 @@ func (h *topicManagementHandler) status(c *echo.Context) error {
 	value, err := h.service.Status(c.Request().Context())
 	return managementResponse(c, value, err)
 }
+
+// Another tab can switch the SSO session while a read is in flight. Identify
+// the team that authorized this result using the same actor as the service.
+func historyResponse(c *echo.Context, value any, err error) error {
+	if actor, ok := requestctx.ActorFromContext(c.Request().Context()); ok && err == nil {
+		c.Response().Header().Set("X-Dense-Mem-Team-ID", actor.TeamID.String())
+	}
+	return managementResponse(c, value, err)
+}
+
 func (h *topicManagementHandler) drafts(c *echo.Context) error {
 	limit, err := topicPageLimit(c)
 	if err != nil {
 		return err
 	}
 	value, err := h.service.Drafts(c.Request().Context(), c.QueryParam("cursor"), limit)
-	return managementResponse(c, value, err)
+	return historyResponse(c, value, err)
 }
 func (h *topicManagementHandler) draft(c *echo.Context) error {
 	value, err := h.service.Draft(c.Request().Context(), c.Param("id"))
-	return managementResponse(c, value, err)
+	return historyResponse(c, value, err)
 }
 func (h *topicManagementHandler) saveDraft(c *echo.Context) error {
 	body := mw.MustGetValidatedBody[topicSaveDraftRequest](c.Request().Context(), topicSaveBodyKey)
@@ -198,11 +209,11 @@ func (h *topicManagementHandler) publications(c *echo.Context) error {
 		return err
 	}
 	value, err := h.service.Publications(c.Request().Context(), after, limit)
-	return managementResponse(c, value, err)
+	return historyResponse(c, value, err)
 }
 func (h *topicManagementHandler) publication(c *echo.Context) error {
 	value, err := h.service.Publication(c.Request().Context(), c.Param("id"))
-	return managementResponse(c, value, err)
+	return historyResponse(c, value, err)
 }
 func (h *topicManagementHandler) rollback(c *echo.Context) error {
 	body := mw.MustGetValidatedBody[dto.TopicRollbackRequest](c.Request().Context(), topicRollbackBodyKey)
