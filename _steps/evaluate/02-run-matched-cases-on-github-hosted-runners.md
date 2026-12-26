@@ -15,4 +15,6 @@ Dispatch **Run evaluation** only on explicit request. From `main` or your PR bra
 
 For live scoring, use an image with OpenAI Decisions and multi-hop Recall support. Check `server_settings` in the scoring log. The `multi_hop` input defaults to true and requires `single` for live runs. Set it to false to disable extra server lookups on the disposable server. Choose one [Recall setup]({{ '/Evaluation/#evaluation' | relative_url }}). The default honors saved reranking. Use `absent` for hybrid retrieval with optional generative hops or `configured` to require Decision reranking. Every retry requires separate authorization.
 
-If a live preflight was requested, set `smoke=true` with one reader, configured Decisions and multi-hop enabled. Each selected job verifies the complete [heading coverage]({{ '/Evaluation/#heading-coverage' | relative_url }}) and scores the first ten questions. Keep `smoke` off for a full run.
+Choose `scoring_set=quick-100` to compare builds on the same 100 questions per dataset. Leave `full` selected for all 1,000. Both use the complete verified seed.
+
+For a requested live preflight, replace `smoke=true` with `scoring_set=smoke-10`. Use one reader, configured Decisions and multi-hop enabled. Each selected job verifies the complete [heading coverage]({{ '/Evaluation/#heading-coverage' | relative_url }}) and scores the first ten questions in file order.
