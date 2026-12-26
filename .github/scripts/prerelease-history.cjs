@@ -42,10 +42,26 @@ async function attemptJobs(github, repository, runId, number, wait) {
   return retryJobPages(() => github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, params), wait);
 }
 
-async function jobsThroughAttempt(github, repository, runId, attempt, wait = delay, validate) {
+async function jobsThroughAttempt(github, repository, runId, attempt, wait = delay) {
+  return jobsAcrossAttempts(number => attemptJobs(github, repository, runId, number, wait), attempt);
+}
+
+// Both production readers must validate every page before merging producers.
+// Older release discovery also reads jobs without a recorded producer.
+async function executions(github, context, runId, attempt, wait = delay) {
   return jobsAcrossAttempts(async number => {
-    const jobs = await attemptJobs(github, repository, runId, number, wait);
-    if (validate) for (const job of jobs) validate(job, number);
+    let jobs;
+    try {
+      jobs = await attemptJobs(github, context.repo, runId, number, wait);
+    } catch (cause) {
+      const status = Number.isInteger(cause?.status) ? ` (HTTP ${cause.status})` : "";
+      throw new Error(`job history unavailable for run ${runId} attempt ${number}${status}`, { cause });
+    }
+    for (const job of jobs) {
+      if (job.run_id !== runId || !Number.isSafeInteger(job.run_attempt) || job.run_attempt < 1 || job.run_attempt > number) {
+        throw new Error(`invalid job identity for run ${runId} attempt ${number}`);
+      }
+    }
     return jobs;
   }, attempt);
 }
@@ -276,7 +292,7 @@ async function verifyProductionJobs({ github, context, matrix, postgresCount, mi
   if (!Array.isArray(definitions) || !definitions.length || new Set(definitions.map(value => value.name)).size !== definitions.length) {
     throw new Error("production scenario membership is invalid");
   }
-  const jobs = await jobsThroughAttempt(github, context.repo, context.runId, Number(context.runAttempt));
+  const jobs = await executions(github, context, context.runId, Number(context.runAttempt));
   const prefixes = context.eventName === "workflow_run" ? ["Verify complete production candidate / "] :
     context.eventName === "pull_request_target" ? ["Run production-image E2E / ", "Validate approved PR / Run production-image E2E / "] : [""];
   if (postgresCount !== 0 && (!Number.isInteger(postgresCount) || postgresCount < 7 || postgresCount > 10)) throw Error("invalid production precheck count");
@@ -387,4 +403,4 @@ async function verifyMainCodeQL({ github, repository, source, wait = delay, atte
 
 module.exports = { releaseTargetSha, oneSuccess, isPublicationJob, publicationTag, legacyPublication, successfulPublication,
   lastSuccessfulPrerelease, renderNotes, escapeTitle, verifyMainCI, verifyMainCodeQL, authorizeCandidate, retryJobPages, attemptJobs, jobsThroughAttempt, jobsAcrossAttempts,
-  verifyProductionJobs, verifyPublicationFence };
+  executions, verifyProductionJobs, verifyPublicationFence };

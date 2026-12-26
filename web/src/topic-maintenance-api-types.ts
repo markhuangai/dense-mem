@@ -77,7 +77,7 @@ export type TopicMaintenanceUsage = {
 export type TopicWorkPage = {
   more: boolean;
   items: {
-    blocker?: string; stage: string; state: string; team_id: string; id: string; peer?: string;
+    blocker?: string; stage: string; state: string; stored_state?: string; team_id: string; id: string; peer?: string;
     run_id?: string; batch_id?: string; updated_at: string; reason: string; remedy: string;
     dispatch: string; attempts?: number; next_at?: string; batch_attempts?: number;
     retry_scope?: Record<string, number>;
