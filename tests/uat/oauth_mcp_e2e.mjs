@@ -1659,9 +1659,13 @@ async function seedTopicSourcesBrowserFixture(providerID) {
   await createMapping(providerID, team.id, group, scopes, "manager");
   const identity = identityFixture(providerID, `topic-sources-${randomUUID()}`, true);
   const membership = { ...membershipFixture(identity, team.id, scopes, group, "active"), teamAdmin: true };
+  const otherTeam = await createTeam(`${runID} Topic History`);
+  const otherGroup = `topics-manager-${randomUUID()}`;
+  await createMapping(providerID, otherTeam.id, otherGroup, scopes, "manager");
+  const other = { ...membershipFixture(identity, otherTeam.id, scopes, otherGroup, "active"), teamAdmin: true };
   const session = randomUUID();
   const csrf = randomUUID();
-  seedOAuthPrincipals([identity], [membership], membership, { session, csrf });
+  seedOAuthPrincipals([identity], [membership, other], membership, { session, csrf });
   const credential = (await controlJSON(`/teams/${team.id}/credentials`, {
     method: "POST", body: { name: "Topic Sources manager", scopes, role: "manager", rate_limit: 300 },
   })).data;

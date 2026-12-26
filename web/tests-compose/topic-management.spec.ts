@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type Route } from "@playwright/test";
 import type { SaveTopicEdits, TopicDefinition, TopicEdit, TopicPublication, TopicRecord, TopicRecordPage } from "../src/user/topic-types";
 import { confirmAction, expectPageContained, expectPortalAccessible, navigate } from "../tests-support/portal";
 
@@ -167,6 +167,59 @@ for (const interrupt of [false, true]) {
     expect(rows.filter((row) => row.reason === reason).map((row) => row.id)).toEqual([publication.id]);
   });
 }
+
+test("closing History still delivers session expiry from an outstanding read", async ({ page, context, request }) => {
+  await signIn(page, await createCredential(request, await createTeam(request), "manager"));
+  await navigate(page, "Topics");
+  const pending = Promise.withResolvers<Route>();
+  await page.route("**/ui/api/topics/publications?**", pending.resolve, { times: 1 });
+  const drafts = page.waitForResponse("**/ui/api/topics/drafts?**");
+  await tab(page, "History").click();
+  const route = await pending.promise;
+  expect((await drafts).status()).toBe(200);
+  await tab(page, "Catalog").click();
+  const csrf = (await context.cookies(`${userURL}/ui/`)).find(({ name }) => name === "dense_mem_ui_csrf")?.value;
+  if (!csrf) throw new Error("Portal CSRF cookie missing before logout");
+  const logout = await context.request.post(userURL + "/ui/api/session/logout", {
+    headers: { "X-Dense-Mem-CSRF": csrf },
+  });
+  expect(logout.status()).toBe(200);
+  const response = await route.fetch();
+  expect(response.status()).toBe(401);
+  await route.fulfill({ response });
+  await expect(page.getByText("Session expired. Sign in again.")).toBeVisible();
+  await expect(page.getByLabel("Current workspace")).toHaveCount(0);
+});
+
+test("cached History rechecks a legacy bearer's role after demotion", async ({ page, request }) => {
+  const team = await createTeam(request);
+  const key = await createCredential(request, team, "manager");
+  const reason = "Manager revision " + randomUUID();
+  await saveEdits(request, key, reason, [
+    definitionEdit({ key: "manager", label: "Manager topic", description: "Check demotion" }),
+  ]);
+  await page.goto(userURL + "/ui/");
+  await expect(page.getByLabel("API key")).toBeVisible();
+  await page.evaluate((value) => sessionStorage.setItem("denseMem.userApiKey", value), key);
+  const signedIn = page.waitForResponse("**/ui/api/session");
+  await page.reload();
+  const { credential } = (await (await signedIn).json()).data;
+  await navigate(page, "Topics");
+  await tab(page, "History").click();
+  const revision = page.getByRole("button", { name: new RegExp(reason) });
+  await expect(revision).toBeVisible();
+  await tab(page, "Catalog").click();
+
+  const demoted = await request.patch(`${controlURL}/control/api/teams/${team}/credentials/${credential.id}`, {
+    headers: authorization(process.env.DENSE_MEM_CONTROL_TOKEN!), data: { role: "member" },
+  });
+  expect(demoted.status()).toBe(200);
+  const checked = page.waitForResponse("**/ui/api/session");
+  await tab(page, "History").click();
+  expect((await (await checked).json()).data.membership.role).toBe("member");
+  await expect(page.getByRole("alert").filter({ hasText: "Workspace changed" })).toBeVisible();
+  await expect(revision).toHaveCount(0);
+});
 
 test("History withholds another team's revision until the workspace is refreshed", async ({ page, context, request }) => {
   const first = await createCredential(request, await createTeam(request), "manager");

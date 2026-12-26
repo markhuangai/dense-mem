@@ -40,6 +40,12 @@ const baseSession: UserSession = {
 
 const signedOut = () => jsonResponse({ code: "AUTH_MISSING", message: "authentication required", details: null }, 401);
 
+function historyResponse(teamID: string, data: unknown) {
+  const response = jsonResponse({ data });
+  response.headers.set("X-Dense-Mem-Team-ID", teamID);
+  return response;
+}
+
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 
 // Routes are keyed "METHOD /path"; anything else answers 404.
@@ -314,10 +320,10 @@ describe("UserPortalApp cookie sessions", () => {
       "GET /ui/api/session": () => jsonResponse({ data: current }),
       "GET /ui/api/topics/records?kind=&cursor=&limit=50": () => jsonResponse({ data: { records: [] } }),
       "GET /ui/api/topics/status": () => jsonResponse({ data: null }),
-      "GET /ui/api/topics/drafts?cursor=&limit=50": () => jsonResponse({ data: { drafts: [
+      "GET /ui/api/topics/drafts?cursor=&limit=50": () => historyResponse(switched.team.id, { drafts: [
         { id: "draft", reason: "Original draft", version: 1, state: "open", edits: [] },
-      ] } }),
-      "GET /ui/api/topics/publications?after=0&limit=50": () => jsonResponse({ data: { publications: [] } }),
+      ] }),
+      "GET /ui/api/topics/publications?after=0&limit=50": () => historyResponse(switched.team.id, { publications: [] }),
     });
     document.cookie = "dense_mem_sso_csrf=first; path=/";
     try {
@@ -352,7 +358,7 @@ describe("UserPortalApp cookie sessions", () => {
       "GET /ui/api/topics/records?kind=&cursor=&limit=50": () => jsonResponse({ data: { records: [] } }),
       "GET /ui/api/topics/status": () => jsonResponse({ data: null }),
       "GET /ui/api/topics/drafts?cursor=&limit=50": () => pending.promise,
-      "GET /ui/api/topics/publications?after=0&limit=50": () => jsonResponse({ data: { publications: [] } }),
+      "GET /ui/api/topics/publications?after=0&limit=50": () => historyResponse(switched.team.id, { publications: [] }),
     });
     render(<UserPortalApp />);
     await expectCurrentWorkspace(switched.team.name);
@@ -362,9 +368,33 @@ describe("UserPortalApp cookie sessions", () => {
     const otherTab = new UserApi("", "sso");
     await otherTab.switchSSOTeam(initial.team.id);
     if (change === "another team and back") await otherTab.switchSSOTeam(switched.team.id);
-    pending.resolve(jsonResponse({ data: { drafts: [{ id: "late", reason: "Late draft", edits: [] }] } }));
+    pending.resolve(historyResponse(switched.team.id, { drafts: [{ id: "late", reason: "Late draft", edits: [] }] }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Workspace changed. Refresh session");
     expect(screen.queryByText(/Late draft/)).toBeNull();
+  });
+
+  it("keeps cached History available if the server refuses a switch in another tab", async () => {
+    const { switched, initial } = ssoSessions(baseSession);
+    const calls = routeFetch({
+      "GET /ui/api/session": () => jsonResponse({ data: switched }),
+      "POST /ui/api/sso/team": () => jsonResponse({ message: "Access denied" }, 403),
+      "GET /ui/api/topics/records?kind=&cursor=&limit=50": () => jsonResponse({ data: { records: [] } }),
+      "GET /ui/api/topics/status": () => jsonResponse({ data: null }),
+      "GET /ui/api/topics/drafts?cursor=&limit=50": () => historyResponse(switched.team.id, { drafts: [] }),
+      "GET /ui/api/topics/publications?after=0&limit=50": () => historyResponse(switched.team.id, {
+        publications: [{ id: "saved", revision: 1, reason: "Original publication" }],
+      }),
+    });
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace(switched.team.name);
+    await userEvent.click(screen.getByRole("link", { name: "Topics" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "History" }));
+    expect(await screen.findByText(/Original publication/)).toBeVisible();
+    await userEvent.click(screen.getByRole("tab", { name: "Catalog" }));
+    await expect(new UserApi("", "sso").switchSSOTeam(initial.team.id)).rejects.toMatchObject({ status: 403 });
+    await userEvent.click(screen.getByRole("tab", { name: "History" }));
+    expect(await screen.findByText(/Original publication/)).toBeVisible();
+    expect(requestCount(calls, "GET /ui/api/topics/publications?after=0&limit=50")).toBe(1);
   });
 
   it("can retry History with only one session GET available per window", async () => {
@@ -374,10 +404,10 @@ describe("UserPortalApp cookie sessions", () => {
       "GET /ui/api/session": () => remaining-- > 0 ? jsonResponse({ data: switched }) : jsonResponse({ message: "Rate limited" }, 429),
       "GET /ui/api/topics/records?kind=&cursor=&limit=50": () => jsonResponse({ data: { records: [] } }),
       "GET /ui/api/topics/status": () => jsonResponse({ data: null }),
-      "GET /ui/api/topics/drafts?cursor=&limit=50": () => jsonResponse({ data: { drafts: [] } }),
-      "GET /ui/api/topics/publications?after=0&limit=50": () => jsonResponse({ data: {
+      "GET /ui/api/topics/drafts?cursor=&limit=50": () => historyResponse(switched.team.id, { drafts: [] }),
+      "GET /ui/api/topics/publications?after=0&limit=50": () => historyResponse(switched.team.id, {
         publications: [{ id: "saved", revision: 1, reason: "Published revision" }],
-      } }),
+      }),
     });
     render(<UserPortalApp />);
     await expectCurrentWorkspace(switched.team.name);
@@ -401,7 +431,7 @@ describe("UserPortalApp cookie sessions", () => {
       "GET /ui/api/topics/records?kind=&cursor=&limit=50": () => jsonResponse({ data: { records: [] } }),
       "GET /ui/api/topics/status": () => jsonResponse({ data: null }),
       "GET /ui/api/topics/drafts?cursor=&limit=50": (init) => { signal = init?.signal; return pending.promise; },
-      "GET /ui/api/topics/publications?after=0&limit=50": () => jsonResponse({ data: { publications: [] } }),
+      "GET /ui/api/topics/publications?after=0&limit=50": () => historyResponse(switched.team.id, { publications: [] }),
     });
     render(<UserPortalApp />);
     await expectCurrentWorkspace(switched.team.name);
@@ -433,6 +463,45 @@ describe("UserPortalApp cookie sessions", () => {
     expect(screen.getByLabelText(/api key/i)).toBeInTheDocument();
     expect(screen.queryByLabelText("Current workspace")).not.toBeInTheDocument();
     expect(requestCount(fetchMock, "GET /ui/api/session")).toBe(2);
+  });
+
+  it.each(["cached", "pending"])("withholds %s History when a legacy bearer manager is demoted", async (state) => {
+    sessionStorage.setItem("denseMem.userApiKey", "dm_key");
+    const manager: UserSession = {
+      ...baseSession,
+      membership: { ...baseSession.membership, role: "manager" },
+      credential: { ...baseSession.credential!, role: "manager" },
+    };
+    let demoted = false;
+    const pending = deferred();
+    const calls = routeFetch({
+      "GET /ui/api/session": () => jsonResponse({ data: demoted ? baseSession : manager }),
+      "GET /ui/api/topics/records?kind=&cursor=&limit=50": () => jsonResponse({ data: { records: [] } }),
+      "GET /ui/api/topics/status": () => jsonResponse({ data: null }),
+      "GET /ui/api/topics/drafts?cursor=&limit=50": () => pending.promise,
+      "GET /ui/api/topics/publications?after=0&limit=50": () => historyResponse(manager.team.id, { publications: [] }),
+    });
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace(manager.team.name);
+    await userEvent.click(screen.getByRole("link", { name: "Topics" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "History" }));
+    expect(requestCount(calls, "GET /ui/api/topics/drafts?cursor=&limit=50")).toBe(1);
+    const drafts = historyResponse(manager.team.id, { drafts: [
+      { id: "draft", reason: "Manager draft", version: 1, state: "open", edits: [] },
+    ] });
+    if (state === "cached") {
+      pending.resolve(drafts);
+      expect(await screen.findByText(/Manager draft/)).toBeVisible();
+      await userEvent.click(screen.getByRole("tab", { name: "Catalog" }));
+      demoted = true;
+      await userEvent.click(screen.getByRole("tab", { name: "History" }));
+    } else {
+      demoted = true;
+      pending.resolve(drafts);
+    }
+    expect(await screen.findByRole("alert")).toHaveTextContent("Workspace changed. Refresh session");
+    expect(screen.queryByText(/Manager draft/)).toBeNull();
+    expect(requestCount(calls, "GET /ui/api/topics/drafts?cursor=&limit=50")).toBe(1);
   });
 
   it("keeps a legacy bearer session in the portal when a request answers 401", async () => {

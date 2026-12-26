@@ -13,14 +13,15 @@ const draft: TopicDraft = { id: "draft-a", version: 1, state: "open", base_revis
 
 const coverage: TopicCoverage = { observed_at: "2026-10-18T12:00:00Z", revision: 1, discovery_complete: false, coverage_complete: false, pending_markers: 0, counts: { eligible: 2, organized: 0, pending: 2, ambiguous: 0, failed: 0 } };
 
-function topicResponse(data: unknown) {
-  return new Response(JSON.stringify({ data }), { status: 200 });
+function topicResponse(data: unknown, teamID = session.team.id) {
+  return new Response(JSON.stringify({ data }), { headers: teamID ? { "X-Dense-Mem-Team-ID": teamID } : {} });
 }
 
 function install(saved: TopicDraft[] = [], mutation?: (url: string, body: Record<string, unknown>) => Response, coverageStatus = coverage) {
   const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
     const body = options?.body ? JSON.parse(options.body as string) : {};
     if (options?.method && options.method !== "GET") return mutation?.(url, body) ?? topicResponse(draft);
+    if (url === "/ui/api/session") return topicResponse(session);
     if (url.includes("/records")) return topicResponse({ records: [], revision: 1 });
     if (url.includes("/status")) return topicResponse(coverageStatus);
     if (url.includes("/publications")) return topicResponse({ publications: [] });
@@ -235,7 +236,8 @@ describe("TopicsPanel", () => {
 
   it("loads history once on demand and discards hidden pages on refresh", async () => {
     const fetcher = install([draft]);
-    const paths = () => fetcher.mock.calls.map(([url]) => new URL(url, "http://localhost").pathname.split("/").pop());
+    const paths = () => fetcher.mock.calls.filter(([url]) => url.startsWith("/ui/api/topics/"))
+      .map(([url]) => new URL(url, "http://localhost").pathname.split("/").pop());
     render(<TopicsPanel api={new UserApi("key")} session={session} />);
     await screen.findByRole("region", { name: "Team topic coverage" });
     expect(paths()).toEqual(["records", "status"]);
@@ -243,7 +245,9 @@ describe("TopicsPanel", () => {
     await screen.findByText(/Storage correction/);
     await selectTab("Catalog");
     await selectTab("History");
+    expect(await screen.findByText(/Storage correction/)).toBeVisible();
     expect(paths()).toEqual(["records", "status", "drafts", "publications"]);
+    expect(fetcher.mock.calls.filter(([url]) => url === "/ui/api/session")).toHaveLength(2);
     await selectTab("Catalog");
     await userEvent.click(screen.getByRole("button", { name: "Refresh topics" }));
     expect(screen.queryByText(/Storage correction/)).toBeNull();
@@ -295,8 +299,9 @@ describe("TopicsPanel", () => {
     const next = change === "team" ? { ...session, team: { ...session.team, id: "team-b" } }
       : change === "grants" ? { ...session, membership: { ...session.membership, grants: ["read"] } }
       : change === "owner" ? { ...session } : session;
+    vi.spyOn(api, "session").mockResolvedValue(next);
     view.rerender(<TopicsPanel api={change === "api" ? new UserApi("other") : api} session={next} />);
-    expect(drafts.mock.calls[1][1]?.aborted).toBe(true);
+    expect(drafts.mock.calls[1][2].aborted).toBe(true);
     await act(async () => {
       if (change === "api" || change === "grants") reject(new Error("Old failure"));
       else resolve({ drafts: [{ ...draft, id: "late", reason: "Late draft" }], next_cursor: "late" });
@@ -307,9 +312,45 @@ describe("TopicsPanel", () => {
     expect(screen.getByRole("tab", { name: "History" })).toHaveAttribute("aria-selected", "true");
   });
 
+  it.each(["drafts", "publications", "detail"])("discards History when a %s response belongs to another workspace", async (read) => {
+    const old = { id: "old", revision: 1, reason: "Original revision" };
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url === "/ui/api/session") return topicResponse(session);
+      if (url.includes("/records")) return topicResponse({ records: [] });
+      if (url.includes("/status")) return topicResponse(coverage);
+      if (url.includes("cursor=older")) return topicResponse({ drafts: [{ ...draft, reason: "Foreign draft" }] }, "team-b");
+      if (url.includes("after=1")) return topicResponse({ publications: [{ ...old, reason: "Foreign page" }] }, "team-b");
+      if (url.includes("/publications/old")) return topicResponse({ ...old, reason: "Foreign detail" }, "team-b");
+      if (url.includes("/drafts")) return topicResponse({ drafts: [draft], next_cursor: "older" });
+      return topicResponse({ publications: [old], next_revision: 1 });
+    });
+    render(<TopicsPanel api={new UserApi("key")} session={session} />);
+    await selectTab("History");
+    const action = read === "detail" ? /Original revision/ : read === "drafts" ? /Load more previous drafts/ : /Load more publications/;
+    await userEvent.click(await screen.findByRole("button", { name: action }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Workspace changed");
+    expect(screen.queryByText(/Foreign|Original revision|Storage correction/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Load more/ })).toBeNull();
+  });
+
+  it("withholds both lists when one team header is missing and recovers on retry", async () => {
+    const requests = install([draft]);
+    requests.mockImplementationOnce(async () => topicResponse({ records: [] }))
+      .mockImplementationOnce(async () => topicResponse(coverage))
+      .mockImplementationOnce(async () => topicResponse({ drafts: [draft] }))
+      .mockImplementationOnce(async () => topicResponse({ publications: [] }, ""));
+    render(<TopicsPanel api={new UserApi("key")} session={session} />);
+    await selectTab("History");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not verify the workspace");
+    expect(screen.queryByText(/Storage correction/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Retry history" }));
+    expect(await screen.findByText(/Storage correction/)).toBeVisible();
+  });
+
   it.each([401, 403])("drops all cached History after a page request returns %s", async (status) => {
     const old = { id: "old", revision: 1, reason: "Old revision", existing: false, records: [] };
     vi.stubGlobal("fetch", async (url: string) => {
+      if (url === "/ui/api/session") return topicResponse(session);
       if (url.includes("/records")) return topicResponse({ records: [] });
       if (url.includes("/status")) return topicResponse(coverage);
       if (url.includes("cursor=older")) return new Response("{}", { status });
@@ -350,7 +391,10 @@ describe("TopicsPanel", () => {
 
   it("shows previous drafts as read-only history to a read-only manager", async () => {
     install([draft]);
-    render(<TopicsPanel api={new UserApi("key")} session={{ ...session, membership: { ...session.membership, grants: ["read"] } }} />);
+    const readOnly = { ...session, membership: { ...session.membership, grants: ["read"] } };
+    const api = new UserApi("key");
+    vi.spyOn(api, "session").mockResolvedValue(readOnly);
+    render(<TopicsPanel api={api} session={readOnly} />);
     await selectTab("History");
     expect(screen.getByRole("region", { name: "Previous drafts" })).toBeInTheDocument();
     expect(screen.getByText(/Storage correction/)).toBeVisible();
@@ -369,6 +413,8 @@ describe("TopicsPanel", () => {
       const { pathname, searchParams } = new URL(url, "http://localhost");
       const cursor = searchParams.get("cursor");
       switch (pathname) {
+        case "/ui/api/session":
+          return topicResponse(session);
         case "/ui/api/topics/records":
           if (searchParams.get("kind") !== "topic") return topicResponse({ records: [storage], revision: 1 });
           return topicResponse(cursor === "catalog-next"
@@ -492,7 +538,7 @@ describe("TopicsPanel", () => {
   });
 
   it("keeps historical override records readable in publication details", async () => {
-	const response = (data: unknown) => new Response(JSON.stringify({ data }), { status: 200 });
+	const response = topicResponse;
 	const records = [
 		{ id:"definition-a",kind:"topic",version:1,definition:{key:"a",label:"First classification",description:"A"} },
 		{ id:"definition-b",kind:"topic",version:1,definition:{key:"b",label:"Second classification",description:"B"} },
@@ -502,6 +548,7 @@ describe("TopicsPanel", () => {
 		{ id:"correction-b",kind:"override",version:1,override:{action:"pin_definition",target_id:"definition-b"} },
 	];
 	vi.stubGlobal("fetch",vi.fn(async (url:string) => {
+		if(url==="/ui/api/session")return response(session);
 		if(url.includes("/records"))return response({records:records.filter(({kind})=>kind!=="override"),revision:1});
 		if(url.includes("/status"))return response(coverage);
 		if(url.endsWith("/publications/history-a"))return response({id:"history-a",revision:1,record_views:records});

@@ -11,7 +11,7 @@ import { Input } from "../ui/primitives/input";
 import { Textarea } from "../ui/primitives/textarea";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { FieldRow, LoadingState, SectionHeading, UsageMeter } from "../ui/components";
-import { ApiError, newIdempotencyKey, UserApi, UserSession } from "./api";
+import { ApiError, HistoryWorkspaceError, newIdempotencyKey, UserApi, UserSession } from "./api";
 import { TopicEditor } from "./TopicEditor";
 import { type TopicDefinition, type TopicCoverage, type TopicDraftPage, type TopicPublicationPage, type TopicEdit, type TopicKind, type TopicPublication, type TopicRecord, type TopicSource, type SourceHandle, type SourceKind } from "./topic-types";
 
@@ -240,6 +240,7 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
 }
 
 function TopicHistory({ api, session, active, labels, busy }: { api: UserApi; session: UserSession; active: boolean; labels: DefinitionLabels; busy: boolean }) {
+  const teamID = session.team.id;
   const [draftPage, setDraftPage] = useState<TopicDraftPage | null>(null);
   const [publicationPage, setPublicationPage] = useState<TopicPublicationPage>({ publications: [] });
   const [publication, setPublication] = useState<TopicPublication | null>(null);
@@ -258,11 +259,12 @@ function TopicHistory({ api, session, active, labels, busy }: { api: UserApi; se
     pending.current = controller;
     setFailure(null);
     setLoading(true);
-    function discard() {
+    function discard(problem?: HistoryWorkspaceError) {
       setDraftPage(null);
       setPublicationPage({ publications: [] });
       setPublication(null);
-      setChanged(true);
+      if (problem?.missingTeam) setFailure({ message: problem.message, retry: () => void read(firstPages) });
+      else setChanged(true);
     }
     try {
       if (!api.matchesBrowserSession(session)) return discard();
@@ -275,8 +277,9 @@ function TopicHistory({ api, session, active, labels, busy }: { api: UserApi; se
       apply?.();
     } catch (err) {
       if (controller.signal.aborted) return;
-      controller.abort(); // Cancel the other list if one of the initial reads failed.
+      controller.abort();
       if (!api.matchesBrowserSession(session) || (err instanceof ApiError && (err.status === 401 || err.status === 403))) return discard();
+      if (err instanceof HistoryWorkspaceError) return discard(err);
       setFailure({ message: readError(err), retry: () => void read(work) });
     } finally {
       if (pending.current === controller) setLoading(false);
@@ -284,7 +287,7 @@ function TopicHistory({ api, session, active, labels, busy }: { api: UserApi; se
   }
 
   async function firstPages(signal: AbortSignal) {
-    const [saved, published] = await Promise.all([api.topicDrafts("", signal), api.topicPublications(0, signal)]);
+    const [saved, published] = await Promise.all([api.topicDrafts(teamID, "", signal), api.topicPublications(teamID, 0, signal)]);
     return () => {
       setDraftPage(saved);
       setPublicationPage(published);
@@ -304,7 +307,7 @@ function TopicHistory({ api, session, active, labels, busy }: { api: UserApi; se
   }, [active]);
 
   async function morePublications(signal: AbortSignal) {
-    const page = await api.topicPublications(publicationPage.next_revision, signal);
+    const page = await api.topicPublications(teamID, publicationPage.next_revision!, signal);
     return () => setPublicationPage({ ...page, publications: [...publicationPage.publications, ...page.publications] });
   }
 
@@ -321,7 +324,7 @@ function TopicHistory({ api, session, active, labels, busy }: { api: UserApi; se
       {publicationPage.publications.map((item) => <button type="button" className="interactive-card" key={item.id}
         disabled={disabled} onClick={() => void read(async (signal) => {
           setPublication(null);
-          const detail = await api.topicPublication(item.id, signal);
+          const detail = await api.topicPublication(teamID, item.id, signal);
           return () => setPublication(detail);
         })}>Revision {item.revision} · {item.origin} · {item.reason}</button>)}
       {!!publicationPage.next_revision && <Button variant="outline" disabled={disabled} onClick={() => void read(morePublications)}>Load more publications</Button>}
@@ -334,7 +337,7 @@ function TopicHistory({ api, session, active, labels, busy }: { api: UserApi; se
           <ul>{item.edits.map((edit, index) => <li key={index}><EditDetails edit={edit} labels={labels} /></li>)}</ul>
         </details>)}
         {draftPage.next_cursor && <Button variant="outline" disabled={disabled} onClick={() => void read(async (signal) => {
-          const page = await api.topicDrafts(draftPage.next_cursor, signal);
+          const page = await api.topicDrafts(teamID, draftPage.next_cursor!, signal);
           return () => setDraftPage({ ...page, drafts: [...draftPage.drafts, ...page.drafts] });
         })}>Load more previous drafts</Button>}
       </section>}
