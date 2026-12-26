@@ -22,6 +22,7 @@ For each explicitly requested run or retry, start a fresh [manual dispatch](http
 | --- | --- | --- |
 | `image` | Required | One compatible Linux amd64 production image with verified source metadata. See [supported references](#image-boundary-and-tool-surface). |
 | `mode` | `live` | Use `fixtures` for synthetic checks with both readers, hopping off and no live providers. |
+| `scoring_set` | `full` | Choose `quick-100` for repeatable comparisons or `smoke-10` for a preflight. Fixtures require `full`. |
 | `reader_mode` | `single` | `single+multiple` adds a multi-turn reader. Live scoring rejects it when `multi_hop=true`, even with `decision_provider=absent`. |
 | `decision_provider` | `default` | Use the configured provider and saved reranking preference, require reranking with `configured`, or omit the Decision credential with `absent`. |
 | `multi_hop` | `true` | Allow up to two additional server lookups per Recall. Choose `false` to disable them. |
@@ -31,10 +32,15 @@ For each explicitly requested run or retry, start a fresh [manual dispatch](http
 
 Each selected live dataset runs once. An incompatible seed leaves that dataset incomplete. Other verified datasets can finish. The workflow does not try another setup or compare past runs.
 
-| Live `reader_mode` | What the reader can do | Answers per 1,000 questions | All five datasets |
+The `scoring_set` dropdown applies to every selected dataset. Check that
+the selected workflow branch exposes it. With `single`, the reader answers from the initial
+Recall. With `single+multiple`, a second reader can ask for more Evidence.
+
+| Live scoring set | Questions per dataset | All five with `single` | All five with `single+multiple` |
 | --- | --- | ---: | ---: |
-| `single` | Answer from the initial Recall | 1,000 | 5,000 |
-| `single+multiple` | Also score a separate reader that can request more Evidence | 2,000 | 10,000 |
+| `full` (default) | All 1,000 | 5,000 answers | 10,000 answers |
+| `quick-100` | Same 100 from a fixed shuffle | 500 answers | 1,000 answers |
+| `smoke-10` | First 10 in source order | 50 answers | Unavailable |
 
 For example, to measure only HotpotQA, select an available preview such as `image=test-777`, set `mode=live` and `reader_mode=single`, leave `run_hotpotqa=true` and clear the other four dataset boxes. Choose **one** of the following input pairs. All four use managed embeddings.
 
@@ -55,6 +61,7 @@ lookups. With it off, a multi-turn reader can still make more client calls.
 Production defaults to off. Synthetic fixtures continue to exercise both readers.
 
 **中文说明** 选择一个兼容的镜像和数据集。默认使用单轮回答（`single`），评估服务器默认开启多跳召回。
+在 `scoring_set` 中选择每个数据集的题量。`full`（默认）使用全部 1,000 题，`quick-100` 每次使用固定打乱顺序后的前 100 题，便于比较不同版本。比较时请核对每个数据集的 `roster_sha256`。`smoke-10` 按文件顺序取前 10 题，仅用于预检，需使用单轮回答、已配置的 Decisions、多跳召回和已准备好标题的种子。旧命令中的 `smoke=true` 请改为 `scoring_set=smoke-10`。
 实时评估默认使用 Decisions。选择 `absent` 可停用决策模型，选择 `configured` 时必须已启用重排。只有关闭多跳召回才能选择 `single+multiple`。此时，两种回答共享首次召回结果，每个问题分别计分。关闭多跳不会禁止多轮回答继续检索。
 生产环境默认关闭多跳。历史报告单独比较。
 
@@ -88,7 +95,8 @@ Each question starts with one Recall. When both readers run, each receives an in
 flowchart TB
   Inputs["Select datasets and production image"] --> Pin["Pin image and seed digests"]
   Pin --> Restore["Restore and verify each seed"]
-  Restore --> Recall["Recall once per question"]
+  Restore --> Select["Apply the selected question list"]
+  Select --> Recall["Recall once per selected question"]
   Recall --> Single["Score single-turn answer"]
   Recall -->|single+multiple| Multi["Score multi-turn answer"]
   Single --> Verify["Verify state and collect protected logs"]
@@ -97,7 +105,7 @@ flowchart TB
 ```
 
 The published packs are HotpotQA, MuSiQue, 2WikiMultiHopQA, NQ Rear, and PopQA.
-Each contributes 1,000 locked questions. The multi-turn policy may make
+Each contains 1,000 locked questions. The multi-turn policy may make
 up to eight memory calls including the initial Recall. Scoring uses the locked answer aliases,
 citations and canonical source mappings.
 
@@ -165,7 +173,8 @@ describes this source revision. Check release and deployment status separately.
 ## Validate And Smoke-Test
 
 Use `mode=fixtures` in **Run evaluation** on `main` or your PR branch with a
-supported image. Fixtures do not accept a trial selector, require the dedicated
+supported image. Leave `scoring_set=full` for the seven synthetic questions.
+Fixtures do not accept a trial selector, require the dedicated
 live Decision key, or measure live model quality. Synthetic recovery checks run
 inside the fixture suite. The hosted fixture
 builds and boots one synthetic seed and scores both answer policies with a
@@ -179,15 +188,18 @@ In **Run evaluation**, choose **Use workflow from** for the evaluator source and
 
 Live runs select all five datasets by default. Select at least one. `seed_version` defaults to `latest`. Prefer a dated suffix for reproducibility because the five tags move individually. One suffix applies to every selected dataset. Use separate runs for different suffixes. Check the requested version in the aggregate and each pinned digest in its dataset report before comparing runs.
 
-If the selected workflow exposes `smoke`, use it for a separately requested
-live preflight. Choose a heading-capable image, `reader_mode=single`,
-`decision_provider=configured` and `multi_hop=true`. Each job verifies the full
-seed and both complete source files, then scores the first ten questions in
-source order. Model work has a 30-minute limit. The
-`evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison` artifacts
-cover 50 answers across all five packs. A smoke run tests the request path and
-cannot count toward a benchmark. Leave `smoke` off for the full 1,000 questions
-per dataset.
+For a quick comparison, choose `quick-100` or add `-f scoring_set=quick-100`
+to a manual dispatch. The [selection policy](https://github.com/markhuangai/dense-mem/blob/main/.github/scripts/evaluation-policy.mjs)
+uses a fixed shuffle of original question IDs per dataset. Each build sees
+the same 100 questions, even if worker counts or the other datasets change.
+Each job still verifies the full seed and both source files. Use Full to
+measure performance on the remaining questions too.
+
+For a separately requested preflight, replace `-f smoke=true` with
+`-f scoring_set=smoke-10`. Choose a heading-capable image, prepared seeds,
+`reader_mode=single`, `decision_provider=configured` and `multi_hop=true`.
+Only a matching five-pack Smoke report can support staged seed promotion.
+Both samples stay separate from the full benchmark.
 
 Shared evaluation defaults to four answer workers. Set `answer_workers` between 4 and 10. With ten workers, at most two
 datasets score concurrently. Each dataset preserves its own numeric report for the selected readers. The aggregate keeps
@@ -196,14 +208,15 @@ incomplete.
 
 | Report | What to read |
 | --- | --- |
-| `evaluation-<dataset>-off` | Selected policies, Recall@1/5/10, all-support recovery, exact match, F1, valid citations, timing and usage. |
-| `evaluation-comparison` | Totals, immutable inputs, missing datasets and outcome for this run only. |
+| `evaluation-<dataset>-off` and `evaluation-comparison` | Full per-reader scores, timing and usage, plus combined results and any missing datasets. |
+| `evaluation-quick-<dataset>-off` and `evaluation-quick-comparison` | Fixed sample scores and selected question counts. |
+| `evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison` | Preflight answers and heading verification. |
 | Actions summary | Per-policy counts, metrics, timings, and reasons for incomplete results from the same run. |
 | Dataset job output | The scoring step streams progress, per-question timings, HTTP status, retries and capture failures. |
 
 ### Read one initial Recall
 
-In `evaluation-<dataset>-off`, open `scores.json` and locate the question under `initial_recall.outcomes`. One assignment contributes once even when two readers receive detached copies. The caller clock starts before admission and stops after response validation. It includes retries, network, embeddings, ranking, hop assessments and target lookups. Earlier worker scheduling, scoring, answer generation and later reader calls have separate clocks. Server stages can overlap, so avoid adding them to the caller duration.
+In the selected dataset artifact, open `scores.json` and locate the question under `initial_recall.outcomes`. Match scores by original question ID. The ordinal gives the position in the selected list. One assignment contributes once even when two readers receive detached copies. The caller clock starts before admission and stops after response validation. It includes retries, network, embeddings, ranking, hop assessments and target lookups. Earlier worker scheduling, scoring, answer generation and later reader calls have separate clocks. Server stages can overlap, so avoid adding them to the caller duration.
 
 The study target is p95 strictly below 500 ms. Pool individual validated returns for nearest-rank p50 and p95. A 499.999 ms return qualifies for the deadline count. A 500 ms return is late. Divide timely returns by all assigned questions, including failures, invalid responses, interruptions and missing records. Keep empty and degraded returns visible. The workflow records measurements without imposing a quality threshold.
 
@@ -248,14 +261,16 @@ responses with malformed JSON follow separate validation rules. A structured
 MCP failure ends the memory call. If the first Recall exhausts its budget,
 all selected readers fail for that question. Other questions can continue.
 
-Both numeric uploads request 90 days. Check the actual expiry in Actions because repository and organization limits can shorten it. The model deadline is 330 minutes
-per dataset. A verified pre-cutoff result can finish protected capture within
+Both numeric uploads request 90 days. Check the actual expiry in Actions because repository and organization limits can shorten it. Model work has a 330-minute limit per dataset for Full and Quick and a 30-minute limit for Smoke.
+A verified pre-cutoff result can finish protected capture within
 the 360-minute job limit. If the scoring worker dies, the job fails immediately. Recovery reads only verified scores from that job and reports the full expected count, with missing answers marked incomplete. It never restarts scoring. If an upload is missing, the aggregate shows
 that dataset as unavailable.
 
 Save the run URL and numeric artifacts before expiry if you want to review
 them alongside an earlier report. The workflow does not fetch a previous run,
-execute an older image or calculate a historical difference. Compare the
+execute an older image or calculate a historical difference. Match `scoring_set`,
+`selection_version` and each dataset's `roster_sha256` before comparing scores.
+Recovery checks the same ordered IDs. Compare the
 runner source, seed digests, dataset locks, model, reader mode, multi-hop setting, workers,
 scorer and coverage. When those differ, the image alone cannot explain a
 change in scores. See the [operator guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md#run-an-evaluation)
