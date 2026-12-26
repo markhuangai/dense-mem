@@ -30,13 +30,21 @@ func (r *AuthorityRepository) GetLatestMarker(ctx context.Context) (*domain.Comp
 			       COALESCE(run_id::text, ''), corpus_hash, gate_report_hash,
 			       metadata::text, created_at
 			FROM v2_compatibility_markers
-			WHERE marker_kind = ?
+			WHERE marker_kind IN (?,?)
+            AND (SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind LIKE 'v3%')=1
+            AND metadata->>'entry'='20261226010001'
+            AND EXISTS (SELECT FROM goose_db_version WHERE version_id=20261226010001 AND is_applied)
 			ORDER BY created_at DESC, marker_id DESC
 			LIMIT 1
-		`, domain.MigrationMarkerKindCutover).Row()
+		`, domain.V3Fresh, domain.V3Upgrade).Row()
 		record, err := scanCompatibilityMarker(row)
 		if err != nil {
 			return err
+		}
+		if record.MarkerKind == domain.V3Upgrade {
+			if err := postgres.VerifyV2CheckpointReceipts(ctx, tx.Statement.ConnPool); err != nil {
+				return err
+			}
 		}
 		out = record
 		return nil

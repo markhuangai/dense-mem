@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func migrateTopicStorage(ctx context.Context, db *gorm.DB, migrator *postgres.Migrator, logger infoLogger) error {
+func migrateTopicStorage(ctx context.Context, db *gorm.DB, migrator *postgres.LegacyMigrator, logger infoLogger) error {
 	service := topics.NewMaintenanceUpgradeService(topicspostgres.NewStore(db, postgres.NewRLS()), audit.New(auditpostgres.NewStore(db)))
 	required := false
 	observe := func(phase string, state contract.MaintenanceUpgradeState) {
@@ -39,7 +39,7 @@ func migrateTopicStorage(ctx context.Context, db *gorm.DB, migrator *postgres.Mi
 	if err != nil {
 		return err
 	}
-	if err := postgres.ValidateStartupMigrationState(ctx, sqlDB, postgres.MigrationsDir()); err != nil {
+	if err := postgres.ValidateLegacyStartupMigrationState(ctx, sqlDB, postgres.MigrationsDir()); err != nil {
 		return err
 	}
 	state, err := service.Complete(ctx)

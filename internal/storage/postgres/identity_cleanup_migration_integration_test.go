@@ -44,7 +44,7 @@ func TestIdentityCleanupComposeSeed(t *testing.T) {
 	require.NoError(t, migrationUpTo(context.Background(), sqlDB, version))
 	seedIdentityUpgradeState(t, sqlDB, variant, teamID, profileID, rawKey, keyHash)
 	if advanceToRelease {
-		require.NoError(t, NewMigratorWithDB(sqlDB).RunUpThroughEvidenceOnly(t.Context()))
+		require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunUpThroughEvidenceOnly(t.Context()))
 	}
 }
 
@@ -302,9 +302,9 @@ func TestIdentityCleanupUpgradesPopulatedPreBridgeDatabase(t *testing.T) {
 		}
 		require.Positive(t, count)
 	}
-	require.NoError(t, NewMigratorWithDB(sqlDB).RunUp(ctx))
+	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunUp(ctx))
 	require.False(t, migrationControlRetirementApplied(t, ctx, sqlDB))
-	require.NoError(t, ValidateStartupMigrationState(ctx, sqlDB, getMigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, getMigrationsDir()))
 }
 
 func TestIdentityCleanupReconcilesBridgeWriteBeforeDrop(t *testing.T) {

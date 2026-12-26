@@ -68,7 +68,7 @@ func seedOntologyUpgrade(t *testing.T, db *gorm.DB) string {
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	t.Chdir(root)
-	require.NoError(t, storage.RunUp(context.Background(), db))
+	require.NoError(t, storage.RunLegacyUp(context.Background(), db))
 	t.Chdir(cwd)
 	pool, err := db.DB()
 	require.NoError(t, err)

@@ -131,7 +131,7 @@ func TestMigratorRunUp(t *testing.T) {
 	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
 
-	m := NewMigratorWithDB(sqlDB)
+	m := NewLegacyMigratorWithDB(sqlDB)
 
 	err := m.RunUp(ctx)
 	assert.NoError(t, err, "RunUp should succeed")
@@ -146,7 +146,7 @@ func TestMigratorRunUp(t *testing.T) {
 		)
 	`).Scan(&retirementApplied))
 	assert.False(t, retirementApplied, "destructive retirement must require its explicit maintenance runner")
-	require.NoError(t, ValidateStartupMigrationState(ctx, sqlDB, getMigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, getMigrationsDir()))
 	assertEvidenceOnlyCatalog(t, ctx, sqlDB)
 	assert.False(t, indexExists(t, ctx, sqlDB, "idx_credentials_owner_team_active_unique"), "SSO credential ownership must not remain singleton")
 }
@@ -160,7 +160,7 @@ func TestMigratorRunUpAppliesPostCutoverCleanupAfterEmbeddingRetry(t *testing.T)
 	runGooseUpTo(t, ctx, sqlDB, 2026072401)
 	require.True(t, tableExists(t, ctx, sqlDB, "community_detection_runs"))
 
-	m := NewMigratorWithDB(sqlDB)
+	m := NewLegacyMigratorWithDB(sqlDB)
 	require.NoError(t, m.RunUp(ctx))
 	require.False(t, tableExists(t, ctx, sqlDB, "community_detection_runs"))
 	require.NoError(t, m.RunUp(ctx), "repeat RunUp should remain idempotent")
@@ -189,7 +189,7 @@ func TestMigratorRunUpAppliesTopicProjectionAfterUpdatedMain(t *testing.T) {
 	require.True(t, tableExists(t, ctx, db, "session_submissions"))
 	require.False(t, tableExists(t, ctx, db, "community_topic_versions"))
 	require.False(t, tableExists(t, ctx, db, "ontology_draft_heads"))
-	migrator := NewMigratorWithDB(db)
+	migrator := NewLegacyMigratorWithDB(db)
 	require.NoError(t, migrator.RunUp(ctx))
 	require.False(t, tableExists(t, ctx, db, "community_topic_versions"))
 	assertEvidenceOnlyCatalog(t, ctx, db)
@@ -197,7 +197,7 @@ func TestMigratorRunUpAppliesTopicProjectionAfterUpdatedMain(t *testing.T) {
 	require.True(t, tableExists(t, ctx, db, "topic_draft_heads"))
 	require.True(t, tableExists(t, ctx, db, "session_submissions"))
 	require.NoError(t, migrator.RunUp(ctx))
-	require.NoError(t, ValidateStartupMigrationState(ctx, db, getMigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, getMigrationsDir()))
 }
 
 // TestMigratorRunDownRevertsTelemetryPricingIndexAndRatesBeforeRejectingOrganizationIdentity
@@ -209,7 +209,7 @@ func TestMigratorRunDownRevertsTelemetryPricingIndexAndRatesBeforeRejectingOrgan
 	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
 
-	m := NewMigratorWithDB(sqlDB)
+	m := NewLegacyMigratorWithDB(sqlDB)
 	require.NoError(t, migrationUpTo(ctx, sqlDB, 2026073106), "telemetry migration setup should succeed")
 
 	var pricingCount int
@@ -265,7 +265,7 @@ func TestSearchStorageMigrationAllowsIndexGenerationLifecycleOnly(t *testing.T) 
 	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
 
-	m := NewMigratorWithDB(sqlDB)
+	m := NewLegacyMigratorWithDB(sqlDB)
 	require.NoError(t, m.RunUp(ctx))
 
 	contractID := uuid.NewString()
@@ -327,7 +327,7 @@ func TestSemanticLedgerMigrationUpgradesPopulated1703(t *testing.T) {
 		return err
 	}))
 
-	m := NewMigratorWithDB(sqlDB)
+	m := NewLegacyMigratorWithDB(sqlDB)
 	require.NoError(t, m.RunUp(ctx))
 
 	require.NoError(t, execPostgresTxMode(ctx, sqlDB, "system", func(tx *sql.Tx) error {
@@ -492,7 +492,7 @@ func TestSemanticLedgerMigrationRejectsLegacyDerivedAuthority(t *testing.T) {
 	teamID, profileID := insertMigrationTeamProfile(t, ctx, sqlDB)
 	insertMigrationAuthorityFixture(t, ctx, sqlDB, teamID, profileID, "derived")
 
-	m := NewMigratorWithDB(sqlDB)
+	m := NewLegacyMigratorWithDB(sqlDB)
 	err := m.RunUp(ctx)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "canonical evidence authority required")
@@ -528,7 +528,7 @@ func TestSemanticLedgerMigrationGuardedRollbackRejectsCanonicalAuthority(t *test
 		return err
 	}))
 
-	m := NewMigratorWithDB(sqlDB)
+	m := NewLegacyMigratorWithDB(sqlDB)
 	err := m.RunDown(ctx)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cannot roll back 2026071704")
@@ -540,7 +540,7 @@ func TestPostCutoverCleanupMigrationFreshUpgradeSucceeds(t *testing.T) {
 	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
 
-	m := NewMigratorWithDB(sqlDB)
+	m := NewLegacyMigratorWithDB(sqlDB)
 	require.NoError(t, m.RunUp(ctx))
 
 	for _, tableName := range []string{
@@ -682,7 +682,7 @@ func TestMigratorStatus(t *testing.T) {
 	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
 
-	m := NewMigratorWithDB(sqlDB)
+	m := NewLegacyMigratorWithDB(sqlDB)
 
 	// Run status
 	err := m.Status(ctx)

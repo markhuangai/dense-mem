@@ -17,7 +17,7 @@ func TestMemorySpacePrivateInitializerCanUpsertUnderForceRLS(t *testing.T) {
 	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
 
-	require.NoError(t, NewMigratorWithDB(sqlDB).RunUp(ctx))
+	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunUp(ctx))
 	teamID := uuid.New()
 	ownerID, membershipID := uuid.New(), uuid.New()
 	require.NoError(t, execPostgresTxMode(ctx, sqlDB, "system", func(tx *sql.Tx) error {

@@ -30,6 +30,7 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked go mod download
 
 COPY . .
+RUN sh scripts/package-v3-installer.sh /out/migrations/postgres
 
 RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,target=/root/.cache/go-build,sharing=locked \
@@ -63,7 +64,7 @@ RUN apk add --no-cache ca-certificates tzdata wget && \
 WORKDIR /app
 
 COPY --from=builder /out/demo-server /app/demo-server
-COPY --chown=densemem:densemem migrations /app/migrations
+COPY --from=builder /out/migrations /app/migrations
 COPY --from=web-builder --chown=densemem:densemem /web/user-dist /app/web/user-dist
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 

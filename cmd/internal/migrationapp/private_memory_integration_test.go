@@ -30,7 +30,7 @@ func TestRunUpAutomaticallyMigratesLegacyPrivateHistory(t *testing.T) {
 			sqlDB.SetMaxOpenConns(1)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
-			migrator, err := storage.NewMigrator(db)
+			migrator, err := storage.NewLegacyMigrator(db)
 			require.NoError(t, err)
 			if name != "legacy" {
 				require.ErrorContains(t, migrator.RunUp(ctx), "private memory migration requires")
@@ -41,11 +41,11 @@ func TestRunUpAutomaticallyMigratesLegacyPrivateHistory(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, repository.MigratePrivateMemory(ctx, report.SourceFingerprint))
 			}
-			require.ErrorContains(t, RunUp(ctx, db, 0, newRecordingLogger()), "through released v2.8.0")
+			require.ErrorContains(t, runLegacyUp(ctx, db, 0, newRecordingLogger()), "through released v2.8.0")
 			require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
 			require.NoError(t, migratePrivateMemory(ctx, db, ""))
 			require.NoError(t, migrator.RunUpThroughEvidenceOnly(ctx))
-			require.NoError(t, RunUp(ctx, db, 0, newRecordingLogger()))
+			require.NoError(t, runLegacyUp(ctx, db, 0, newRecordingLogger()))
 			report, err := privacypostgres.NewPrivateMemoryRepository(db, storage.NewRLS()).InspectPrivateMemoryMigration(ctx)
 			require.NoError(t, err)
 			require.Equal(t, "complete", report.Status)
@@ -69,7 +69,7 @@ func TestRunUpAutomaticallyMigratesLegacyPrivateHistory(t *testing.T) {
 			}))
 			require.NotEqual(t, destinations[0], destinations[1])
 			assertStartupPrivateIsolation(t, db, team, owners, destinations)
-			require.NoError(t, RunUp(ctx, db, 0, newRecordingLogger()))
+			require.NoError(t, runLegacyUp(ctx, db, 0, newRecordingLogger()))
 			after, err := privacypostgres.NewPrivateMemoryRepository(db, storage.NewRLS()).InspectPrivateMemoryMigration(ctx)
 			require.NoError(t, err)
 			require.Equal(t, report.SourceFingerprint, after.SourceFingerprint)
@@ -81,7 +81,7 @@ func TestRunUpSerializesPrivateMigrationAndCancelsWaitingStarter(t *testing.T) {
 	db, _, _, _ := legacyStartupDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	migrator, err := storage.NewMigrator(db)
+	migrator, err := storage.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
 	sqlDB, err := db.DB()
@@ -179,8 +179,8 @@ func TestRunUpBlocksAmbiguousPrivateWriter(t *testing.T) {
 		return tx.Exec(`INSERT INTO entity_records(team_id,entity_kind,space_id)
  SELECT ?,'project',id FROM memory_spaces WHERE team_id=? AND kind='profile_private'`, team, team).Error
 	}))
-	require.ErrorContains(t, RunUp(ctx, db, 0, newRecordingLogger()), "through released v2.8.0")
-	migrator, err := storage.NewMigrator(db)
+	require.ErrorContains(t, runLegacyUp(ctx, db, 0, newRecordingLogger()), "through released v2.8.0")
+	migrator, err := storage.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
 	require.ErrorIs(t, migratePrivateMemory(ctx, db, ""), privacy.ErrPrivateMemoryMigrationBlocked)
@@ -221,8 +221,14 @@ func legacyStartupDatabase(t *testing.T) (*gorm.DB, uuid.UUID, []uuid.UUID, []uu
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	t.Chdir(root)
-	require.NoError(t, storage.RunUp(context.Background(), db))
+	require.NoError(t, storage.RunLegacyUp(context.Background(), db))
 	t.Chdir(cwd)
+	team, owners, ingests := seedPrivateStartupData(t, db)
+	return db, team, owners, ingests
+}
+
+func seedPrivateStartupData(t *testing.T, db *gorm.DB) (uuid.UUID, []uuid.UUID, []uuid.UUID) {
+	t.Helper()
 	team, owner := uuid.New(), uuid.New()
 	owners := []uuid.UUID{uuid.New(), uuid.New()}
 	ingests := []uuid.UUID{uuid.New(), uuid.New()}
@@ -257,5 +263,5 @@ func legacyStartupDatabase(t *testing.T) (*gorm.DB, uuid.UUID, []uuid.UUID, []uu
 		}
 		return nil
 	}))
-	return db, team, owners, ingests
+	return team, owners, ingests
 }

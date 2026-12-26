@@ -106,13 +106,7 @@ func RunFromEnvironment(processCtx context.Context, options RuntimeOptions) (err
 	}
 	postMigrationCtx, postMigrationCancel := context.WithTimeout(processCtx, DefaultStartupTimeout)
 	defer postMigrationCancel()
-	sqlDB, err := pgDB.GetDB().DB()
-	if err != nil {
-		return fmt.Errorf("access postgres sql client: %w", err)
-	}
-	if err := postgres.ValidateStartupMigrationState(postMigrationCtx, sqlDB, postgres.MigrationsDir()); err != nil {
-		return fmt.Errorf("validate postgres migration state: %w", err)
-	}
+	// RunUp revalidates the committed state with its original source bundle.
 	if err := postgres.CheckPGVectorExtension(postMigrationCtx, pgDB.GetDB()); err != nil {
 		return fmt.Errorf("check pgvector extension: %w", err)
 	}

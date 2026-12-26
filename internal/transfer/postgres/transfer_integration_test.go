@@ -106,6 +106,11 @@ func newTransferDatabase(t *testing.T) *transferDatabaseFixture {
 
 func newTransferDatabaseWithSearch(t *testing.T, model string, dimensions int) *transferDatabaseFixture {
 	t.Helper()
+	return newTransferDatabaseWithInstaller(t, model, dimensions, storage.RunUp)
+}
+
+func newTransferDatabaseWithInstaller(t *testing.T, model string, dimensions int, install func(context.Context, *gorm.DB) error) *transferDatabaseFixture {
+	t.Helper()
 	if os.Getenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS") != "1" {
 		t.Skip("requires the registered disposable PostgreSQL precheck route")
 	}
@@ -133,9 +138,7 @@ func newTransferDatabaseWithSearch(t *testing.T, model string, dimensions int) *
 	}
 	admin, err := gorm.Open(pgdriver.Open(dsn), &gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})
 	require.NoError(t, err)
-	migrator, err := storage.NewMigrator(admin)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, install(ctx, admin))
 	role := "transfer_app_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	require.NoError(t, admin.Exec("CREATE ROLE "+role+" LOGIN PASSWORD 'transfer_app_fixture_password' NOSUPERUSER NOBYPASSRLS").Error)
 	require.NoError(t, admin.Exec("GRANT USAGE ON SCHEMA public TO "+role).Error)

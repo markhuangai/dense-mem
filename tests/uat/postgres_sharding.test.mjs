@@ -548,8 +548,8 @@ test("one exact package/root join preserves the full registry and all five Postg
   const cases=new Set(inventory.map(key));
   assert.equal(profiles.filter(r=>cases.has(key(r))).length,218);
   assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,122);
-  assert.equal(inventory.length,790);
-  assert.equal(inventory.flatMap(r=>r.subs).length,81);
+  assert.equal(inventory.length,793);
+  assert.equal(inventory.flatMap(r=>r.subs).length,102);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
   assert.deepEqual(joined.filter(r=>r.profile).map(signature).sort(),profiles.map(signature).sort());
@@ -595,7 +595,8 @@ test("named subsets create only selected stages and isolate expensive roots",()=
 
 test("chronological held-out replay preserves all 788 cases and whole runs",()=>{
   const replay=require("./tests/uat/postgres-replay.json");
-  const original=rows.filter(r=>!r.id.startsWith("postgres/TestFixtureClone"));
+  const additions=new Set(["migration/TestPostgresSchemaEquivalence","migration/TestV3Installer","migration/TestV3Recovery"]);
+  const original=rows.filter(r=>!r.id.startsWith("postgres/TestFixtureClone")&&!additions.has(r.id));
   const keys=original.map(key).sort();
   assert.equal(digest(keys),replay.keys);
   const lookup=new Map(original.map(r=>[r.id,key(r)])),history=[];

@@ -94,7 +94,7 @@ func testOntologyOrganizationVocabularyAndSourceFences(t *testing.T) {
 	t.Run("historical pin is retained without entering vocabulary", func(t *testing.T) {
 		ctx := context.Background()
 		f := newHistoricalOntologyFixture(t)
-		migrator, err := storage.NewMigrator(f.admin)
+		migrator, err := storage.NewLegacyMigrator(f.admin)
 		require.NoError(t, err)
 		require.NoError(t, migrator.RunUpThroughEvidenceOnly(ctx))
 		source := f.organizationEvidence(t, 0, "Atlas uses PostgreSQL.", nil)

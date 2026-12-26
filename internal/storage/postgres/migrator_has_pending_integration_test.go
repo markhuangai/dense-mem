@@ -30,7 +30,7 @@ func TestMigratorHasPending(t *testing.T) {
 	require.NoError(t, err)
 	defer sqlDB.Close()
 
-	migrator := NewMigratorWithDB(sqlDB)
+	migrator := NewLegacyMigratorWithDB(sqlDB)
 
 	t.Run("fresh database reports pending without creating goose_db_version", func(t *testing.T) {
 		hasPending, err := migrator.HasPending(ctx)
@@ -85,7 +85,7 @@ func TestMigratorHasPending(t *testing.T) {
 		require.NoError(t, err)
 		defer scopedSQLDB.Close()
 
-		hasPending, err := NewMigratorWithDB(scopedSQLDB).HasPending(ctx)
+		hasPending, err := NewLegacyMigratorWithDB(scopedSQLDB).HasPending(ctx)
 		require.NoError(t, err)
 		require.True(t, hasPending)
 
@@ -137,6 +137,6 @@ func TestMigratorHasPending(t *testing.T) {
 		hasPending, err := migrator.HasPending(ctx)
 		require.NoError(t, err)
 		require.False(t, hasPending)
-		require.Error(t, ValidateStartupMigrationState(ctx, sqlDB, getMigrationsDir()))
+		require.Error(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, getMigrationsDir()))
 	})
 }

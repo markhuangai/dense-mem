@@ -13,7 +13,7 @@ import (
 
 func TestFeatureStoragePostgresLogOnlyFailureAndRecovery(t *testing.T) {
 	db, _ := openMigrationProgressDB(t)
-	migrator, err := postgres.NewMigrator(db)
+	migrator, err := postgres.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
 	seedProgressMigration(t, db, 210, 0)
@@ -22,7 +22,7 @@ func TestFeatureStoragePostgresLogOnlyFailureAndRecovery(t *testing.T) {
 	require.NoError(t, migrator.PrepareFeatureStorageMigration(context.Background()))
 	installFeatureStorageFailure(t, db)
 	logs := newProgressLog(t)
-	err = RunUp(context.Background(), db, 0, logs.logger)
+	err = runLegacyUp(context.Background(), db, 0, logs.logger)
 	require.ErrorContains(t, err, "feature_storage_destination_payload_mismatch")
 	committed, failed := false, false
 	for _, event := range logs.records(t) {
@@ -45,7 +45,7 @@ func TestFeatureStoragePostgresLogOnlyFailureAndRecovery(t *testing.T) {
 	require.True(t, committed)
 	require.True(t, failed)
 	require.NoError(t, db.Exec(`DROP TRIGGER feature_storage_fixture_failure ON ontology_topic_revision_payloads;DROP FUNCTION feature_storage_fixture_failure()`).Error)
-	require.NoError(t, RunUp(context.Background(), db, 0, logs.logger))
+	require.NoError(t, runLegacyUp(context.Background(), db, 0, logs.logger))
 	var cutoverExecutionID, partitionExecutionID any
 	events := logs.records(t)
 	for _, event := range events {
@@ -83,10 +83,10 @@ func TestFeatureStoragePostgresLogOnlyFailureAndRecovery(t *testing.T) {
 
 func TestFeatureStoragePostgresRestrictedRuntimeReceipt(t *testing.T) {
 	db, _ := openOntologyUpgradeRuntimeDB(t)
-	require.NoError(t, RunUp(context.Background(), db, 0, newProgressLog(t).logger))
+	require.NoError(t, runLegacyUp(context.Background(), db, 0, newProgressLog(t).logger))
 	pool, err := db.DB()
 	require.NoError(t, err)
-	require.NoError(t, postgres.ValidateStartupMigrationState(context.Background(), pool, postgres.MigrationsDir()))
+	require.NoError(t, postgres.ValidateLegacyStartupMigrationState(context.Background(), pool, postgres.MigrationsDir()))
 	var remaining int
 	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_policy WHERE polname IN ('feature_storage_marker_insert','feature_storage_inventory_read')`).Row().Scan(&remaining))
 	require.Zero(t, remaining)

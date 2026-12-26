@@ -62,12 +62,12 @@ func TestMigrationStartupClassifierCoversFreshLegacyBridgeAndCleanStates(t *test
 	require.NoError(t, err)
 	require.Equal(t, MigrationStateBridge, state.Kind)
 
-	require.NoError(t, NewMigratorWithDB(sqlDB).RunUp(ctx))
+	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunUp(ctx))
 	state, err = ClassifyMigrationState(ctx, sqlDB, getMigrationsDir())
 	require.NoError(t, err)
 	require.Equal(t, MigrationStateClean, state.Kind)
 	require.False(t, migrationControlRetirementApplied(t, ctx, sqlDB))
-	require.NoError(t, ValidateStartupMigrationState(ctx, sqlDB, getMigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, getMigrationsDir()))
 }
 
 func TestIdentityBridgeReconcilesLegacyWritesAndRLS(t *testing.T) {

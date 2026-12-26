@@ -31,17 +31,11 @@ func WithTimeout(parent context.Context, timeout time.Duration) (context.Context
 
 func RunUp(parent context.Context, db *gorm.DB, timeout time.Duration, logger infoLogger) error {
 	return run(parent, db, timeout, "up", logger, func(ctx context.Context, db *gorm.DB) error {
-		migrator, err := postgres.NewMigrator(db)
+		m, err := postgres.NewMigrator(db)
 		if err != nil {
 			return err
 		}
-		if _, err := migrator.CheckUpgradeFloor(ctx); err != nil {
-			return err
-		}
-		ctx = postgres.WithTopicMaintenanceCleanupObserver(ctx, func(summary postgres.TopicMaintenanceCleanupSummary) {
-			reportTopicMaintenanceCleanup(ctx, logger, summary)
-		})
-		return migrateFeatureStorage(ctx, migrator, logger)
+		return m.WithLogger(logger).RunUp(ctx)
 	})
 }
 
@@ -73,11 +67,23 @@ func reportOperationLogPartitionMigration(ctx context.Context, logger infoLogger
 }
 
 func RunMigrationControlRetirement(parent context.Context, db *gorm.DB, timeout time.Duration, logger infoLogger) error {
-	return run(parent, db, timeout, "migration-control-retirement", logger, postgres.RunMigrationControlRetirement)
+	return run(parent, db, timeout, "migration-control-retirement", logger, func(ctx context.Context, db *gorm.DB) error {
+		m, err := postgres.NewMigrator(db)
+		if err != nil {
+			return err
+		}
+		return m.WithLogger(logger).RunMigrationControlRetirement(ctx)
+	})
 }
 
 func RunDown(parent context.Context, db *gorm.DB, timeout time.Duration, logger infoLogger) error {
-	return run(parent, db, timeout, "down", logger, postgres.RunDown)
+	return run(parent, db, timeout, "down", logger, func(ctx context.Context, db *gorm.DB) error {
+		m, err := postgres.NewMigrator(db)
+		if err != nil {
+			return err
+		}
+		return m.WithLogger(logger).RunDown(ctx)
+	})
 }
 
 func run(parent context.Context, db *gorm.DB, timeout time.Duration, direction string, logger infoLogger, migrate migrationFunc) (err error) {

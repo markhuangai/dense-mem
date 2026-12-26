@@ -394,6 +394,11 @@ export async function setup(env, options = {}) {
     const started = Date.now(); restoreSeed(docker, `${prefix}-postgres`, inputSeedDir); manifest.timings_ms.restore = Date.now() - started;
     await verifySeedCredentialExclusions(docker, `${prefix}-postgres`, inputSeedDir, [password, controlToken, apiKey, state.environment.DENSE_MEM_EVAL_API_KEY, state.environment.DENSE_MEM_EVAL_EMBED_API_KEY]);
   }
+  if (seed && !checkpoint) {
+    docker(["exec", "-i", "--user", "postgres", prefix + "-postgres", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "densemem", "-d", "densemem"], {
+      input: fs.readFileSync(new URL("./restore-seed-privileges.sql", import.meta.url), "utf8"),
+    });
+  }
   if (seed) Object.assign(state.environment, { EVAL_TEAM_ID: seed.scope.team_id, EVAL_CREDENTIAL_ID: seed.scope.credential_id });
   if (operation === "verify-seed" && !manifest.heading_policy) guardSeedVerification(docker, prefix + "-postgres");
   if (manifest.heading_policy && bootable) {

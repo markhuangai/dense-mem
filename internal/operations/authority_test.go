@@ -12,7 +12,7 @@ import (
 
 func TestClassifyAuthorityActivatesWhenCompatibleMarkerPresent(t *testing.T) {
 	store := &authorityStoreStub{marker: &domain.CompatibilityMarker{
-		MarkerKind: domain.MigrationMarkerKindCutover,
+		MarkerKind: domain.V3Fresh,
 		Version:    CutoverMarkerVersion,
 		Status:     domain.MigrationMarkerCompatible,
 	}}
@@ -26,13 +26,13 @@ func TestClassifyAuthorityActivatesWhenCompatibleMarkerPresent(t *testing.T) {
 
 func TestClassifyAuthorityFailsClosedForIncompatibleMarker(t *testing.T) {
 	_, err := ClassifyAuthority(context.Background(), &authorityStoreStub{
-		marker: &domain.CompatibilityMarker{MarkerKind: domain.MigrationMarkerKindCutover, Version: CutoverMarkerVersion, Status: domain.MigrationMarkerCorrupt},
+		marker: &domain.CompatibilityMarker{MarkerKind: domain.V3Fresh, Version: CutoverMarkerVersion, Status: domain.MigrationMarkerCorrupt},
 	})
 	require.ErrorIs(t, err, ErrAuthorityBlocked)
 	require.ErrorContains(t, err, "corrupt")
 
 	_, err = ClassifyAuthority(context.Background(), &authorityStoreStub{
-		marker: &domain.CompatibilityMarker{MarkerKind: domain.MigrationMarkerKindCutover, Version: CutoverMarkerVersion, Status: domain.MigrationMarkerIncompatible},
+		marker: &domain.CompatibilityMarker{MarkerKind: domain.V3Fresh, Version: CutoverMarkerVersion, Status: domain.MigrationMarkerIncompatible},
 	})
 	require.ErrorIs(t, err, ErrAuthorityBlocked)
 	require.ErrorContains(t, err, "incompatible")
@@ -55,7 +55,7 @@ func TestClassifyAuthorityFailsClosedWhenMarkerReadFails(t *testing.T) {
 
 func TestClassifyAuthorityFailsClosedForUnknownMarkerStatus(t *testing.T) {
 	_, err := ClassifyAuthority(context.Background(), &authorityStoreStub{
-		marker: &domain.CompatibilityMarker{MarkerKind: domain.MigrationMarkerKindCutover, Version: CutoverMarkerVersion, Status: "pending"},
+		marker: &domain.CompatibilityMarker{MarkerKind: domain.V3Fresh, Version: CutoverMarkerVersion, Status: "pending"},
 	})
 
 	require.ErrorIs(t, err, ErrAuthorityBlocked)
@@ -69,11 +69,11 @@ func TestClassifyAuthorityRejectsWrongMarkerIdentityAndNilStore(t *testing.T) {
 
 	for _, marker := range []*domain.CompatibilityMarker{
 		{MarkerKind: "wrong", Version: CutoverMarkerVersion, Status: domain.MigrationMarkerCompatible},
-		{MarkerKind: domain.MigrationMarkerKindCutover, Version: "wrong", Status: domain.MigrationMarkerCompatible},
+		{MarkerKind: domain.V3Fresh, Version: "wrong", Status: domain.MigrationMarkerCompatible},
 	} {
 		_, err = ClassifyAuthority(context.Background(), &authorityStoreStub{marker: marker})
 		require.ErrorIs(t, err, ErrAuthorityBlocked)
-		require.ErrorContains(t, err, "exact v2.6.1 cutover marker")
+		require.ErrorContains(t, err, "exact v3 authority marker")
 	}
 }
 

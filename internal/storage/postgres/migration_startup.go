@@ -169,10 +169,10 @@ func latestRuntimeMigrationVersion(dir string) (int64, error) {
 	return 0, errors.New("migration history: no runtime migrations")
 }
 
-// ValidateStartupMigrationState is called after Goose has finished. It keeps
+// ValidateLegacyStartupMigrationState is called after Goose has finished. It keeps
 // the application from starting on a partially applied identity bridge or on
 // a database that was upgraded by a newer binary.
-func ValidateStartupMigrationState(ctx context.Context, db *sql.DB, migrationsDir string) error {
+func ValidateLegacyStartupMigrationState(ctx context.Context, db *sql.DB, migrationsDir string) error {
 	state, err := ClassifyMigrationState(ctx, db, migrationsDir)
 	if err != nil {
 		return err

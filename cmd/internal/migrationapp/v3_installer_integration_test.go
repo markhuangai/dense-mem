@@ -1,0 +1,435 @@
+//go:build integration
+
+package migrationapp
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/evalharness"
+	"github.com/markhuangai/dense-mem/internal/operations"
+	operationspg "github.com/markhuangai/dense-mem/internal/operations/postgres"
+	maintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
+	searchpg "github.com/markhuangai/dense-mem/internal/search/postgres"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
+	transfer "github.com/markhuangai/dense-mem/internal/transfer/postgres"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func v3Startup(t *testing.T, db *gorm.DB, origin string) *strings.Replacer {
+	t.Helper()
+	ctx := t.Context()
+	require.NoError(t, storage.ValidateSinglePrimaryTopology(ctx, db))
+	logs := newProgressLog(t)
+	require.NoError(t, RunUp(ctx, db, time.Minute, logs.logger))
+	require.True(t, progressHas(t, logs, "postgres migrations completed", ""))
+	pool, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, storage.ValidateStartupMigrationState(ctx, pool, storage.MigrationsDir()))
+	require.NoError(t, storage.CheckPGVectorExtension(ctx, db))
+	authority, err := operations.ClassifyAuthority(ctx, operationspg.NewAuthorityRepository(db, storage.NewRLS()))
+	require.NoError(t, err)
+	require.NoError(t, operations.CheckActiveAuthority(authority))
+	require.Equal(t, origin, authority.Marker.MarkerKind)
+	m, err := storage.NewMigrator(db)
+	require.NoError(t, err)
+	pending, err := m.HasPending(ctx)
+	require.NoError(t, err)
+	require.False(t, pending)
+	require.NoError(t, m.Status(ctx))
+	var latest int64
+	require.NoError(t, db.Raw("SELECT max(version_id) FROM goose_db_version").Row().Scan(&latest))
+	if latest == storage.V3EntryVersion {
+		require.ErrorIs(t, m.RunDown(ctx), storage.ErrInvalidMigrationState)
+	}
+	return checkPartitions(t, db)
+}
+
+func v3History(t *testing.T, db *gorm.DB, through int64) string {
+	t.Helper()
+	var history string
+	require.NoError(t, db.Raw(`SELECT jsonb_agg(to_jsonb(g) ORDER BY g.id)::text FROM goose_db_version g WHERE version_id<=?`, through).Row().Scan(&history))
+	return history
+}
+
+func v3Checkpoint(t *testing.T, db *gorm.DB, spans bool) schemaData {
+	t.Helper()
+	m, err := storage.NewLegacyMigrator(db)
+	require.NoError(t, err)
+	require.NoError(t, m.PrepareEvidenceOnlyMigration(t.Context()))
+	seedProgressMigration(t, db, 2, 0)
+	require.NoError(t, m.RunUpThroughEvidenceOnly(t.Context()))
+	seedFeatureStorageProgress(t, db, 2)
+	fixture := seedSchemaData(t, db)
+	if spans {
+		require.NoError(t, m.RunUpTo(t.Context(), topicUpgradeV281))
+		seedOriginalSpans(t, db)
+	}
+	checkStartup(t, db)
+	assertDefaultsAndReceipts(t, db, "https://example.org/dense")
+	return fixture
+}
+
+func TestV3Installer(t *testing.T) {
+	s := newSchemaCluster(t)
+	ref := s.open(t, "reference", "")
+	reference := checkStartup(t, ref)
+	_, dump := s.dump(t, "reference", "--schema-only")
+	catalog := schemaCatalog(t, ref)
+	for _, name := range []string{"fresh", "checkpoint", "rc"} {
+		t.Run(name, func(t *testing.T) {
+			db := s.open(t, name, "")
+			origin := domain.V3Fresh
+			spans := name == "rc"
+			var before map[string]string
+			var fixture schemaData
+			var history string
+			if name != "fresh" {
+				origin = domain.V3Upgrade
+				fixture = v3Checkpoint(t, db, spans)
+				before = preservedData(t, db, spans)
+				history = v3History(t, db, 20261223120001)
+			}
+			days := v3Startup(t, db, origin)
+			if name == "fresh" {
+				require.JSONEq(t, assertDefaults(t, ref, ""), assertDefaults(t, db, ""))
+				var versions []int64
+				require.NoError(t, db.Raw("SELECT version_id FROM goose_db_version ORDER BY id").Scan(&versions).Error)
+				require.Equal(t, []int64{0, storage.V3EntryVersion}, versions)
+			} else {
+				require.Equal(t, history, v3History(t, db, 20261223120001))
+				require.Equal(t, before, preservedData(t, db, spans))
+			}
+			_, actual := s.dump(t, name, "--schema-only")
+			require.Empty(t, schemaDiff(t, reference.Replace(dump), days.Replace(actual)))
+			require.Empty(t, schemaDiff(t, reference.Replace(catalog), days.Replace(schemaCatalog(t, db))))
+			_, data := s.dump(t, name, "--data-only")
+			v3Startup(t, db, origin)
+			_, restart := s.dump(t, name, "--data-only")
+			require.Empty(t, schemaDiff(t, data, restart))
+			if name != "fresh" {
+				fixture.verify(t, db)
+				require.Equal(t, before, preservedData(t, db, spans))
+			}
+		})
+	}
+
+	t.Run("retired", func(t *testing.T) {
+		db := s.open(t, "retired", "")
+		checkStartup(t, db)
+		s.approveRetirement(t, "retired")
+		m, err := storage.NewLegacyMigrator(db)
+		require.NoError(t, err)
+		require.NoError(t, m.RunMigrationControlRetirement(t.Context()))
+		before := v3History(t, db, 20261223120001)
+		v3Startup(t, db, domain.V3Upgrade)
+		require.Equal(t, before, v3History(t, db, 20261223120001))
+		require.NoError(t, RunMigrationControlRetirement(t.Context(), db, time.Minute, newProgressLog(t).logger))
+		assertRetired(t, db, 20260917010001)
+	})
+	t.Run("subsequent", func(t *testing.T) {
+		db := s.open(t, "second", "")
+		days := v3Startup(t, db, domain.V3Fresh)
+		v3Startup(t, ref, domain.V3Upgrade)
+		extraMigration(t)
+		for _, target := range []*gorm.DB{db, ref} {
+			m, err := storage.NewMigrator(target)
+			require.NoError(t, err)
+			pending, err := m.HasPending(t.Context())
+			require.NoError(t, err)
+			require.True(t, pending)
+			require.NoError(t, m.RunUp(t.Context()))
+			assertNextMigration(t, target)
+			before := v3History(t, target, storage.V3EntryVersion+1)
+			require.NoError(t, m.RunUp(t.Context()))
+			require.Equal(t, before, v3History(t, target, storage.V3EntryVersion+1))
+			require.NoError(t, m.RunDown(t.Context()))
+			require.ErrorIs(t, m.RunDown(t.Context()), storage.ErrInvalidMigrationState)
+			require.NoError(t, m.RunUp(t.Context()))
+			assertNextMigration(t, target)
+		}
+		require.Empty(t, schemaDiff(t, reference.Replace(schemaCatalog(t, ref)), days.Replace(schemaCatalog(t, db))))
+	})
+	t.Run("readers", func(t *testing.T) {
+		fresh, existing := s.open(t, "reader_fresh", ""), s.open(t, "reader_old", "")
+		checkStartup(t, existing)
+		// Rendering settings must not affect catalog identity or leak out of admission.
+		for _, tc := range []struct{ name, origin string }{{"reader_fresh", domain.V3Fresh}, {"reader_old", domain.V3Upgrade}} {
+			role := "ALTER ROLE schema_owner IN DATABASE " + tc.name + " SET "
+			s.setup(t, tc.name, role+"quote_all_identifiers=on; "+role+"IntervalStyle=iso_8601; "+role+"bytea_output=escape")
+			quoted := s.connect(t, tc.name, "schema_owner")
+			v3Startup(t, quoted, tc.origin)
+			v3Startup(t, quoted, tc.origin)
+			var unchanged bool
+			require.NoError(t, quoted.Raw(`SELECT current_setting('quote_all_identifiers')='on'
+ AND current_setting('IntervalStyle')='iso_8601' AND current_setting('bytea_output')='escape'`).Row().Scan(&unchanged))
+			require.True(t, unchanged)
+			require.NoError(t, quoted.Exec("CREATE INDEX unexpected ON teams(name)").Error)
+			s.refuse(t, tc.name, quoted, "teams")
+			require.NoError(t, quoted.Exec("DROP INDEX unexpected").Error)
+			if tc.origin == domain.V3Fresh {
+				s.setup(t, tc.name, `UPDATE private_memory_migration_state SET report='{"blockers":["unresolved"]}' WHERE singleton`)
+				s.refuse(t, tc.name, quoted, "initialization")
+				s.setup(t, tc.name, `UPDATE private_memory_migration_state SET report='{}' WHERE singleton`)
+			}
+		}
+		var hashes []string
+		for _, target := range []*gorm.DB{fresh, existing} {
+			fingerprint, err := transfer.NewStore(target, storage.NewRLS()).Schema(t.Context())
+			require.NoError(t, err)
+			require.NotEmpty(t, fingerprint)
+			hashes = append(hashes, fingerprint)
+			pool, err := target.DB()
+			require.NoError(t, err)
+			version, err := evalharness.SeedSchemaVersion(t.Context(), pool)
+			require.NoError(t, err)
+			require.Equal(t, storage.V3EntryVersion, version)
+		}
+		require.Equal(t, hashes[0], hashes[1])
+		s.verifySeparateRoles(t)
+		for _, width := range []int{1536, 3072, 4096} {
+			db := s.open(t, fmt.Sprintf("ann_%d", width), "")
+			v3Startup(t, db, domain.V3Fresh)
+			input := maintenance.EnsureActiveSearchContractInput{Provider: "openai", Model: "fixture", Dimensions: width}
+			_, err := searchpg.NewStore(db, storage.NewRLS()).EnsureActiveSearchContract(t.Context(), input)
+			require.NoError(t, err)
+			v3Startup(t, db, domain.V3Fresh)
+			if width == 1536 {
+				s.verifyDerivedIndexRecovery(t, "ann_1536", input)
+			}
+		}
+	})
+	t.Run("sources", func(t *testing.T) {
+		db := s.open(t, "sources", "")
+		root := installerCopy(t)
+		logger := newProgressLog(t)
+		var loads int
+		hook := stageHook{logger.logger, func(stage string) {
+			if stage == "source" {
+				loads++
+			}
+			if stage == "preflight" {
+				require.NoError(t, os.WriteFile(filepath.Join(root, "v2_9", "20261226010001_v3_entry.sql"), []byte("invalid"), 0600))
+			}
+		}}
+		require.NoError(t, RunUp(t.Context(), db, time.Minute, hook))
+		require.Equal(t, 1, loads)
+		before := v3History(t, db, storage.V3EntryVersion)
+		require.ErrorContains(t, RunUp(t.Context(), db, time.Minute, hook), "source")
+		require.Equal(t, 2, loads)
+		require.Equal(t, before, v3History(t, db, storage.V3EntryVersion))
+		assertV3Failure(t, logger, "source", "v3_entry", "unverified", "not_started")
+		require.NoError(t, os.WriteFile(filepath.Join(root, "v2_9", "20261226010000_v3_retirement.sql"), []byte("invalid"), 0600))
+		logs := newProgressLog(t)
+		require.ErrorContains(t, RunUp(t.Context(), db, time.Minute, logs.logger), "source")
+		assertV3Failure(t, logs, "source", "v3_retirement", "unverified", "not_started")
+		require.Equal(t, before, v3History(t, db, storage.V3EntryVersion))
+	})
+}
+
+func (s schemaCluster) verifySeparateRoles(t *testing.T) {
+	t.Helper()
+	// CURRENT_USER is already an exact login name. Parsing it as regrole
+	// would treat a numeric owner as an OID and fold a quoted name to lowercase.
+	s.open(t, "numeric_owner", "")
+	s.setup(t, "numeric_owner", `CREATE ROLE "33344455" LOGIN PASSWORD 'schema-fixture';
+ GRANT CONNECT,CREATE,TEMPORARY ON DATABASE numeric_owner TO "33344455";
+ GRANT USAGE,CREATE ON SCHEMA public TO "33344455"`)
+	numeric := s.connect(t, "numeric_owner", "33344455")
+	v3Startup(t, numeric, domain.V3Fresh)
+	v3Startup(t, numeric, domain.V3Fresh)
+
+	db := s.open(t, "roles", "")
+	checkStartup(t, db)
+	s.setup(t, "roles", `CREATE ROLE "Schema_App" LOGIN PASSWORD 'schema-fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ CREATE ROLE log_writer LOGIN PASSWORD 'schema-fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`)
+	require.NoError(t, db.Exec("GRANT INSERT ON operation_logs TO log_writer").Error)
+	require.NoError(t, db.Exec(`GRANT EXECUTE ON FUNCTION dense_mem_maintain_operation_log_partitions(integer,bigint,integer,integer),
+ dense_mem_measure_operation_log_storage() TO "Schema_App"`).Error)
+	require.NoError(t, db.Exec(`GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO "Schema_App";
+ GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO "Schema_App";
+ GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(uuid,uuid),dense_mem_lock_memory_space(uuid,uuid) TO "Schema_App"`).Error)
+	app := s.connect(t, "roles", "Schema_App")
+	require.ErrorContains(t, RunUp(t.Context(), app, time.Minute, newProgressLog(t).logger), "migration owner")
+	noPublication(t, db)
+	v3Startup(t, db, domain.V3Upgrade)
+	v3Startup(t, s.connect(t, "roles", "Schema_App"), domain.V3Upgrade)
+	writer := s.connect(t, "roles", "log_writer")
+	require.NoError(t, operationspg.NewOperationLogRepository(writer, storage.NewRLS()).ProbeOperationLogSink(t.Context()))
+	require.ErrorContains(t, writer.Exec("DELETE FROM operation_logs").Error, "42501")
+	for _, change := range [][3]string{
+		{"GRANT EXECUTE ON FUNCTION dense_mem_measure_operation_log_storage() TO PUBLIC", "REVOKE EXECUTE ON FUNCTION dense_mem_measure_operation_log_storage() FROM PUBLIC", "function:dense_mem_measure_operation_log_storage()"},
+		{`GRANT SELECT ON teams TO "Schema_App" WITH GRANT OPTION`, `REVOKE GRANT OPTION FOR SELECT ON teams FROM "Schema_App"`, "teams"},
+		{`GRANT TRUNCATE ON teams TO "Schema_App"`, `REVOKE TRUNCATE ON teams FROM "Schema_App"`, "teams"},
+		{"GRANT DELETE ON operation_logs TO log_writer", "REVOKE DELETE ON operation_logs FROM log_writer", "operation_logs"},
+		{"GRANT INSERT ON operation_logs TO PUBLIC", "REVOKE INSERT ON operation_logs FROM PUBLIC", "operation_logs"},
+	} {
+		require.NoError(t, db.Exec(change[0]).Error)
+		s.refuse(t, "roles", app, change[2])
+		require.NoError(t, db.Exec(change[1]).Error)
+	}
+	v3Startup(t, app, domain.V3Upgrade)
+}
+
+func (s schemaCluster) verifyDerivedIndexRecovery(t *testing.T, name string, input maintenance.EnsureActiveSearchContractInput) {
+	t.Helper()
+	// Reproduce the pg_index flags left by an interrupted concurrent build
+	// on the disposable cluster, keeping the real definitions and generations.
+	s.setup(t, name, `UPDATE pg_index SET indisvalid=false, indisready=false
+ WHERE indrelid IN ('topic_embeddings'::regclass,'recall_heading_vectors'::regclass)
+ AND indexrelid IN (SELECT oid FROM pg_class WHERE relam=(SELECT oid FROM pg_am WHERE amname='hnsw'))`)
+	db := s.connect(t, name, "schema_owner")
+	const validDerived = `SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+ WHERE indrelid IN ('topic_embeddings'::regclass,'recall_heading_vectors'::regclass)
+ AND indisvalid AND indisready AND indislive AND relam=(SELECT oid FROM pg_am WHERE amname='hnsw')`
+	var count int
+	require.NoError(t, db.Raw(validDerived).Row().Scan(&count))
+	require.Zero(t, count)
+	v3Startup(t, db, domain.V3Fresh)
+	_, err := searchpg.NewStore(db, storage.NewRLS()).EnsureActiveSearchContract(t.Context(), input)
+	require.NoError(t, err)
+	require.NoError(t, db.Raw(validDerived).Row().Scan(&count))
+	require.Equal(t, 2, count)
+	v3Startup(t, db, domain.V3Fresh)
+	s.setup(t, name, `UPDATE pg_index SET indisvalid=false WHERE indrelid='search_documents'::regclass
+ AND indexrelid IN (SELECT oid FROM pg_class WHERE relam=(SELECT oid FROM pg_am WHERE amname='hnsw'))`)
+	s.refuse(t, name, db, "search_index_generations")
+}
+
+type stageHook struct {
+	infoLogger
+	hook func(string)
+}
+
+func (l stageHook) Info(message string, args ...any) {
+	l.infoLogger.Info(message, args...)
+	if message != "postgres_v3_migration" {
+		return
+	}
+	for i := 0; i+1 < len(args); i += 2 {
+		if args[i] == "stage" {
+			l.hook(args[i+1].(string))
+			return
+		}
+	}
+}
+
+func installerCopy(t *testing.T) string {
+	t.Helper()
+	source := storage.MigrationsDir()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "migrations", "postgres")
+	manifest, err := os.ReadFile(filepath.Join(source, "v3.sha256"))
+	require.NoError(t, err)
+	for _, line := range strings.Split(strings.TrimSpace(string(manifest)), "\n") {
+		_, name, found := strings.Cut(line, "  ")
+		require.True(t, found)
+		body, err := os.ReadFile(filepath.Join(source, name))
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(target, name)), 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(target, name), body, 0600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(target, "v3.sha256"), manifest, 0600))
+	t.Chdir(dir)
+	return target
+}
+
+func extraMigration(t *testing.T) {
+	t.Helper()
+	root := installerCopy(t)
+	name := "v2_9/20261226010002_test_next.sql"
+	body := []byte(`-- +goose Up
+SET LOCAL app.tx_mode='system';
+INSERT INTO app_config(key,value) VALUES ('fixture_next', 'applied');
+-- +goose Down
+SET LOCAL app.tx_mode='system';
+DELETE FROM app_config WHERE key='fixture_next';
+`)
+	require.NoError(t, os.WriteFile(filepath.Join(root, name), body, 0600))
+	f, err := os.OpenFile(filepath.Join(root, "v3.sha256"), os.O_APPEND|os.O_WRONLY, 0600)
+	require.NoError(t, err)
+	_, err = fmt.Fprintf(f, "%x  %s\n", sha256.Sum256(body), name)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+}
+
+func assertNextMigration(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {
+		var ok bool
+		require.NoError(t, tx.Raw(`SELECT (SELECT count(*)=1 FROM app_config WHERE key='fixture_next' AND value='applied')
+ AND (SELECT count(*)=1 FROM goose_db_version WHERE version_id=20261226010002 AND is_applied)`).Row().Scan(&ok))
+		require.True(t, ok)
+		return nil
+	}))
+}
+
+func (s schemaCluster) approveRetirement(t *testing.T, name string) {
+	t.Helper()
+	dsn, err := url.Parse(s.dsn)
+	require.NoError(t, err)
+	dsn.Path = "/" + name
+	admin, err := storage.Open(t.Context(), migrationProgressTestConfig{dsn.String()})
+	require.NoError(t, err)
+	pool, err := admin.DB()
+	require.NoError(t, err)
+	defer pool.Close()
+	tx, err := pool.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	require.NoError(t, testfixture.SeedRetirement(t.Context(), tx))
+	require.NoError(t, tx.Commit())
+}
+func assertRetired(t *testing.T, db *gorm.DB, version int64) {
+	t.Helper()
+	var valid bool
+	require.NoError(t, db.Raw(`SELECT NOT EXISTS(SELECT FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'v2_migration_%')
+ AND (SELECT count(*)=1 AND min(version_id)=? FROM goose_db_version WHERE version_id IN (20260917010001,20261226010000))`, version).Row().Scan(&valid))
+	require.True(t, valid)
+}
+
+func assertV3Failure(t *testing.T, logs *progressLog, stage, object, checkpoint, outcome string) {
+	t.Helper()
+	for _, event := range logs.records(t) {
+		if event["msg"] != "postgres_v3_migration_failed" {
+			continue
+		}
+		require.Equal(t, stage, event["stage"])
+		require.NotEmpty(t, event["migration_execution_id"])
+		require.NotEmpty(t, event["cause"])
+		require.Equal(t, true, event["database_detail_omitted"])
+		require.Equal(t, outcome, event["transaction_outcome"])
+		require.Equal(t, checkpoint, event["checkpoint"])
+		require.Equal(t, object, event["object"])
+		version := storage.V3EntryVersion
+		if object == "v3_retirement" {
+			version = storage.V3RetirementVersion
+		}
+		require.EqualValues(t, version, event["migration_version"])
+		if object == "private_memory_migration_state" {
+			require.Equal(t, "v3 private_memory_migration_state: source fingerprint changed", event["cause"])
+			require.Equal(t, "rerun private-memory-preflight and verify the source fingerprint before retrying", event["recovery_action"])
+		} else if stage == "source" {
+			require.Equal(t, "migration checksum mismatch", event["cause"])
+			require.Equal(t, "restore the complete matching installer image", event["recovery_action"])
+		} else {
+			require.Contains(t, event["recovery_action"], "restore the stopped-writer backup only before reopening")
+			require.Contains(t, event["recovery_action"], "repair forward after reopening")
+			require.NotContains(t, event["recovery_action"], "v2.9.9")
+			if stage != "publish" {
+				require.Contains(t, event["cause"], "v3 "+object+": ")
+			}
+		}
+		return
+	}
+	t.Fatal("missing structured failure")
+}

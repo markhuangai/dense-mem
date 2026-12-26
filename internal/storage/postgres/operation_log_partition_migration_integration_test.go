@@ -20,7 +20,7 @@ func operationLogMigrationDB(t *testing.T) *sql.DB {
 func TestOperationLogPartitionMigrationFreshInstall(t *testing.T) {
 	db := operationLogMigrationDB(t)
 	ctx := t.Context()
-	require.NoError(t, NewMigratorWithDB(db).RunUpTo(ctx, OperationLogPartitionVersion))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, OperationLogPartitionVersion))
 	var layout string
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT pg_get_partkeydef('public.operation_logs'::regclass)").Scan(&layout))
 	require.Equal(t, `RANGE ("timestamp")`, layout)
@@ -32,13 +32,13 @@ func TestOperationLogPartitionMigrationFreshInstall(t *testing.T) {
 		require.True(t, indexIsValid(t, ctx, db, name), name)
 	}
 	require.NoError(t, operationLogPartitionUp(ctx, db))
-	require.ErrorContains(t, NewMigratorWithDB(db).RunDown(ctx), "requires forward recovery")
+	require.ErrorContains(t, NewLegacyMigratorWithDB(db).RunDown(ctx), "requires forward recovery")
 }
 
 func TestOperationLogPartitionMigrationPopulatedRetentionBudgetResumeAndDiskReclaim(t *testing.T) {
 	db := operationLogMigrationDB(t)
 	ctx := t.Context()
-	migrator := NewMigratorWithDB(db)
+	migrator := NewLegacyMigratorWithDB(db)
 	require.NoError(t, migrator.RunUpTo(ctx, OperationLogPartitionVersion-1))
 	_, err := db.ExecContext(ctx, `
 		INSERT INTO operation_logs(timestamp, severity, severity_rank, message)
@@ -105,7 +105,7 @@ func TestOperationLogPartitionMigrationPopulatedRetentionBudgetResumeAndDiskRecl
 func TestOperationLogPartitionMigrationRecentDayCanCrossBudget(t *testing.T) {
 	db := operationLogMigrationDB(t)
 	ctx := t.Context()
-	migrator := NewMigratorWithDB(db)
+	migrator := NewLegacyMigratorWithDB(db)
 	require.NoError(t, migrator.RunUpTo(ctx, OperationLogPartitionVersion-1))
 	_, err := db.ExecContext(ctx, `INSERT INTO app_config(key,value) VALUES ('OPERATION_LOG_MAX_MIB','16');
 	    INSERT INTO operation_logs(timestamp,severity,severity_rank,message,attrs)
@@ -132,7 +132,7 @@ func TestOperationLogPartitionMigrationRecentDayCanCrossBudget(t *testing.T) {
 func TestOperationLogPartitionMaintenanceLeastPrivilegeAndSafety(t *testing.T) {
 	db := operationLogMigrationDB(t)
 	ctx := t.Context()
-	migrator := NewMigratorWithDB(db)
+	migrator := NewLegacyMigratorWithDB(db)
 	require.NoError(t, migrator.RunUpTo(ctx, OperationLogPartitionVersion-1))
 	_, err := db.ExecContext(ctx, `CREATE ROLE operation_log_partition_reader NOSUPERUSER NOBYPASSRLS;
 	    GRANT USAGE ON SCHEMA public TO operation_log_partition_reader;

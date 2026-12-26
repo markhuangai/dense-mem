@@ -15,7 +15,7 @@ func TestSSOEntitlementRenewalMigration(t *testing.T) {
 			ctx := t.Context()
 			db, cleanup := openMigrationSQLDB(t, ctx)
 			defer cleanup()
-			migrator := NewMigratorWithDB(db)
+			migrator := NewLegacyMigratorWithDB(db)
 			require.NoError(t, migrator.RunUpTo(ctx, PublicBaseURLCutoverVersion))
 			providers := map[string]string{}
 			if populated {

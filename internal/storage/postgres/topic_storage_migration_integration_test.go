@@ -17,7 +17,7 @@ func TestTopicMaintenanceIndexMigrationRepairsInvalidIndexAndRestoresTimeout(t *
 	ctx := t.Context()
 	db, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
-	migrator := NewMigratorWithDB(db)
+	migrator := NewLegacyMigratorWithDB(db)
 	require.NoError(t, migrator.RunUpTo(ctx, 20261127010000))
 	const index = "topic_maintenance_sources_failed_run_idx"
 	createCanceledRelationshipTelemetryIndex(t, ctx, db, index, "topic_maintenance_sources", "last_run_id")
@@ -93,7 +93,7 @@ func testTopicStorageUpgrade(t *testing.T) {
 			cancel()
 		}
 	})
-	require.Error(t, NewMigratorWithDB(db).RunUp(observed))
+	require.Error(t, NewLegacyMigratorWithDB(db).RunUp(observed))
 	progress.Close()
 	require.True(t, paused)
 
@@ -106,7 +106,7 @@ func testTopicStorageUpgrade(t *testing.T) {
 			stopVerified()
 		}
 	})
-	require.Error(t, NewMigratorWithDB(db).RunUp(observed))
+	require.Error(t, NewLegacyMigratorWithDB(db).RunUp(observed))
 	progress.Close()
 	require.True(t, prefixVerified)
 	updateCapture := func(body string) {
@@ -116,7 +116,7 @@ func testTopicStorageUpgrade(t *testing.T) {
 		}))
 	}
 	updateCapture("[]")
-	require.ErrorContains(t, NewMigratorWithDB(db).RunUp(ctx), "recall_capture migrated prefix")
+	require.ErrorContains(t, NewLegacyMigratorWithDB(db).RunUp(ctx), "recall_capture migrated prefix")
 	updateCapture("null")
 
 	require.NoError(t, evidenceOnlyMigrationUpTo(ctx, db, 20261124010004))
@@ -185,14 +185,14 @@ func testTopicStorageUpgrade(t *testing.T) {
 			stopRelational()
 		}
 	})
-	require.Error(t, NewMigratorWithDB(db).RunUp(observed))
+	require.Error(t, NewLegacyMigratorWithDB(db).RunUp(observed))
 	progress.Close()
 	require.Equal(t, RelationalTopicDataVersion, relationalCopy.MigrationVersion)
 	require.ErrorContains(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE teams SET updated_at=updated_at WHERE id=$1`, fixture.team)
 		return err
 	}), "offline_upgrade_blocked")
-	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
 	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
 		var parentID sql.NullString
 		var placement string
@@ -217,7 +217,7 @@ func testTopicStorageUpgrade(t *testing.T) {
 		require.Equal(t, nestedFingerprint, fingerprint)
 		return nil
 	}))
-	require.NoError(t, ValidateStartupMigrationState(ctx, db, MigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, MigrationsDir()))
 	require.Equal(t, before, featureStorageSnapshot(t, db, "evidence_fragments"))
 	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
 		var migrated int
@@ -259,7 +259,7 @@ func testTopicStorageUpgrade(t *testing.T) {
 func TestTopicHybridBackfillResumesAndRepairsInvalidIndex(t *testing.T) {
 	ctx := t.Context()
 	db, fixture := featureStorageFixture(t, 1001)
-	require.NoError(t, NewMigratorWithDB(db).RunUpTo(ctx, 20261126010000))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, 20261126010000))
 	var lastTopic string
 	require.NoError(t, execPostgresTxMode(ctx, db, "migration", func(tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx, `SELECT topic_id::text FROM topics WHERE team_id=$1::uuid ORDER BY topic_id DESC LIMIT 1`, fixture.team).Scan(&lastTopic); err != nil {
@@ -313,5 +313,5 @@ func TestTopicHybridBackfillResumesAndRepairsInvalidIndex(t *testing.T) {
 	require.NoError(t, topicHybridBackfillUp(ctx, db), "a completed backfill must be idempotent")
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(4)
-	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx), "the registered migration must accept recovered pages and indexes")
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(ctx), "the registered migration must accept recovered pages and indexes")
 }

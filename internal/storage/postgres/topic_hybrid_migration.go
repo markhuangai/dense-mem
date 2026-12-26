@@ -7,19 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/pressly/goose/v3"
 )
 
 const (
 	topicHybridBackfillVersion int64 = 20261126010001
 	topicHybridBackfillFile          = "20261126010001_topic_fts_backfill_and_indexes.sql"
-	topicHybridBackfillGoName        = "v2_8/20261126010001_topic_fts_backfill_and_indexes.go"
 )
-
-func init() {
-	goose.AddNamedMigrationNoTxContext(topicHybridBackfillGoName, topicHybridBackfillUp, topicHybridBackfillDown)
-}
 
 func topicHybridBackfillDown(context.Context, *sql.DB) error {
 	return errors.New("topic hybrid backfill requires forward recovery")

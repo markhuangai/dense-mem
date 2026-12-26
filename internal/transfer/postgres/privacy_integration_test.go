@@ -21,6 +21,7 @@ import (
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	privacypg "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	access "github.com/markhuangai/dense-mem/internal/service/access"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/transfer"
 )
 
@@ -725,6 +726,8 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 	job := publishPrivacyMove(t, a, b, team)
 	hosts := []*privacyHost{a, b}
 	for _, host := range hosts {
+		// Completed private mappings can be imported even on a fresh v3 host.
+		require.NoError(t, storage.RunUp(t.Context(), host.App))
 		host.verifySupport(t, job, firstCopy, holder, holder.MemorySpaceGeneration, false)
 		host.verifySupport(t, job, secondCopy, holder, holder.MemorySpaceGeneration, false)
 		runPrivacyWorker(t, host.Service)

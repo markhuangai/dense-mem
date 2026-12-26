@@ -21,7 +21,7 @@ import (
 
 func TestFeatureStoragePostgresPreservesOrganizationDraftsAndIsolation(t *testing.T) {
 	f := newHistoricalOntologyFixture(t)
-	migrator, err := storage.NewMigrator(f.admin)
+	migrator, err := storage.NewLegacyMigrator(f.admin)
 	require.NoError(t, err)
 	require.NoError(t, migrator.RunUpThroughEvidenceOnly(context.Background()))
 	third := &domain.Credential{ID: uuid.New(), TeamID: uuid.MustParse(f.team), Name: "third-owner", KeyHash: "synthetic-third", KeyPrefix: uuid.NewString()[:20], KeySuffix: "test", Scopes: []string{"read", "write"}}

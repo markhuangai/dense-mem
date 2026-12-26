@@ -542,16 +542,19 @@ func setupRememberProcessorIntegrationDBAtMigration(t *testing.T, version int64)
 	} else if os.Getenv("DENSE_MEM_ALLOW_DESTRUCTIVE_POSTGRES_TESTS") != "1" {
 		t.Skip("set DENSE_MEM_ALLOW_DESTRUCTIVE_POSTGRES_TESTS=1 to test an existing DATABASE_URL")
 	}
-	if version != 0 {
-		dsn = rememberLegacyFixtureDatabase(t, dsn)
+	// The Compose driver connects as the bootstrap login. The live server's
+	// tables belong to a different, restricted role. Keep driver-only grants
+	// and fixture data in their own database, as in TestComposeRememberPrimitives.
+	if version != 0 || os.Getenv("DENSE_MEM_E2E_PRIMITIVES_PROVIDER_URL") != "" {
+		dsn = rememberFixtureDatabase(t, dsn)
 	}
 	adminDB, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
-	migrator, err := storagepostgres.NewMigrator(adminDB)
-	require.NoError(t, err)
 	if version == 0 {
-		require.NoError(t, migrator.RunUp(t.Context()))
+		require.NoError(t, storagepostgres.RunUp(t.Context(), adminDB))
 	} else {
+		migrator, err := storagepostgres.NewLegacyMigrator(adminDB)
+		require.NoError(t, err)
 		require.NoError(t, migrator.RunUpTo(t.Context(), version))
 	}
 	rls := storagepostgres.NewRLS()
@@ -597,17 +600,17 @@ func setupRememberProcessorIntegrationDBAtMigration(t *testing.T, version int64)
 	return adminDB, appDB, rls, cleanup
 }
 
-func rememberLegacyFixtureDatabase(t *testing.T, dsn string) string {
+func rememberFixtureDatabase(t *testing.T, dsn string) string {
 	t.Helper()
 	parsed, err := url.Parse(dsn)
 	require.NoError(t, err)
-	require.NotEmpty(t, parsed.Host, "legacy fixture requires a PostgreSQL URL")
+	require.NotEmpty(t, parsed.Host, "Remember fixture requires a PostgreSQL URL")
 	parent, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 	parentDB, err := parent.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, parentDB.Close()) })
-	name := "legacy_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	name := "remember_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	_, err = parentDB.ExecContext(t.Context(), "CREATE DATABASE "+name+" TEMPLATE template0")
 	require.NoError(t, err)
 	t.Cleanup(func() {

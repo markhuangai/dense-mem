@@ -3,6 +3,7 @@ package evalharness
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -252,7 +253,7 @@ func Prepare(ctx context.Context, manifest Manifest, corpus []CorpusItem, client
 	if err != nil {
 		return seed, err
 	}
-	if err = native.DB.QueryRowContext(work, `SELECT COALESCE(max(version_id),0) FROM (SELECT DISTINCT ON (version_id) version_id,is_applied FROM goose_db_version ORDER BY version_id,id DESC) latest WHERE is_applied`).Scan(&seed.SchemaVersion); err != nil {
+	if seed.SchemaVersion, err = SeedSchemaVersion(work, native.DB); err != nil {
 		return seed, err
 	}
 	if err = os.MkdirAll(manifest.SeedDir, 0700); err != nil {
@@ -332,4 +333,12 @@ func (n *Native) bindRetrievalSeed(m Manifest, seed SeedMetadata, corpus []Corpu
 	}
 	n.retrieval = &RetrievalSeed{Identity: identity, Mapping: mapping, Canonical: canonical, Scope: n.Scope, Corpus: byID}
 	return nil
+}
+
+// SeedSchemaVersion reports the latest effective ordinary migration. The
+// separately approved retirement always sorts below the v3 entry.
+func SeedSchemaVersion(ctx context.Context, db *sql.DB) (int64, error) {
+	var version int64
+	err := db.QueryRowContext(ctx, `SELECT COALESCE(max(version_id),0) FROM (SELECT DISTINCT ON (version_id) version_id,is_applied FROM goose_db_version ORDER BY version_id,id DESC) latest WHERE is_applied`).Scan(&version)
+	return version, err
 }

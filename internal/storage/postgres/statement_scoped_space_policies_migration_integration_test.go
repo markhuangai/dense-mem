@@ -320,10 +320,10 @@ func TestStatementScopedSpacePoliciesPreserveVisibility(t *testing.T) {
 	defer cancel()
 	db, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
-	require.NoError(t, NewMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesPreviousVersion))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesPreviousVersion))
 	before := loadSpacePolicyDefinitions(t, ctx, db)
 	fixture := seedSpacePolicyFixture(t, ctx, db)
-	require.NoError(t, NewMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion))
 	after := loadSpacePolicyDefinitions(t, ctx, db)
 
 	require.Equal(t, len(before), len(after), "policy count must not change")
@@ -449,9 +449,9 @@ func TestStatementScopedSpacePoliciesDownRestoresCatalog(t *testing.T) {
 	defer cancel()
 	db, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
-	require.NoError(t, NewMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesPreviousVersion))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesPreviousVersion))
 	before := loadSpacePolicyDefinitions(t, ctx, db)
-	require.NoError(t, NewMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion))
 	var remaining int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM pg_policies WHERE schemaname = 'public'
 		AND policyname <> 'private_memory_generation_rebase'
@@ -462,7 +462,7 @@ func TestStatementScopedSpacePoliciesDownRestoresCatalog(t *testing.T) {
 
 	_, err := db.ExecContext(ctx, `ALTER POLICY topic_shared ON topic_maintenance_teams USING (false)`)
 	require.NoError(t, err)
-	require.ErrorContains(t, NewMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion), "unexpected policy definitions")
+	require.ErrorContains(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion), "unexpected policy definitions")
 }
 
 // TestStatementScopedSpacePoliciesConcurrentGenerationBump verifies that the
@@ -474,7 +474,7 @@ func TestStatementScopedSpacePoliciesConcurrentGenerationBump(t *testing.T) {
 	defer cancel()
 	db, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
-	require.NoError(t, NewMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion))
 	fixture := seedSpacePolicyFixture(t, ctx, db)
 	require.NoError(t, execMigrationFixtureTxMode(ctx, db, "system", func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO topic_maintenance_teams (team_id, shared_space_id, space_generation) VALUES ($1::uuid, $2::uuid, 2)`,

@@ -19,7 +19,7 @@ func TestMigrationControlRetirementAppliesPendingRuntimeMigrationsFirst(t *testi
 	require.False(t, columnExists(t, ctx, sqlDB, "usage_metric_buckets", "mcp_tool_failures"))
 	seedMigrationControlRetirementFixture(t, ctx, sqlDB)
 
-	require.NoError(t, NewMigratorWithDB(sqlDB).RunMigrationControlRetirement(ctx))
+	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunMigrationControlRetirement(ctx))
 
 	require.True(t, columnExists(t, ctx, sqlDB, "usage_metric_buckets", "mcp_tool_calls"))
 	require.True(t, columnExists(t, ctx, sqlDB, "usage_metric_buckets", "mcp_tool_failures"))

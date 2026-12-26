@@ -6,7 +6,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
 
-func migrateFeatureStorage(ctx context.Context, migrator *postgres.Migrator, logger infoLogger) error {
+func migrateFeatureStorage(ctx context.Context, migrator *postgres.LegacyMigrator, logger infoLogger) error {
 	ctx, progress := postgres.ObserveMigration(ctx, func(s postgres.MigrationSnapshot) {
 		reportFeatureStorageProgress(ctx, logger, s)
 	})

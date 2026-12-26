@@ -99,7 +99,7 @@ func newOntologyFixtureThrough(t *testing.T, historical, maintenance bool, versi
 		require.NoError(t, err)
 		admin, err = gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 		require.NoError(t, err)
-		migrator, err := storage.NewMigrator(admin)
+		migrator, err := storage.NewLegacyMigrator(admin)
 		require.NoError(t, err)
 		if historical {
 			require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))

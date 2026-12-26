@@ -23,13 +23,14 @@ import (
 	"gorm.io/gorm"
 )
 
-// Migrator handles database migrations using goose.
-type Migrator struct {
+// LegacyMigrator is the historical regression installer. Runtime callers
+// use Migrator, which cannot discover or execute archived SQL.
+type LegacyMigrator struct {
 	db  *sql.DB
 	dir string
 }
 
-// MigratorClient is the companion interface for Migrator.
+// MigratorClient is the common interface for migration commands.
 // Consumers and tests depend on this abstraction rather than the concrete struct.
 type MigratorClient interface {
 	RunUp(ctx context.Context) error
@@ -37,8 +38,8 @@ type MigratorClient interface {
 	Status(ctx context.Context) error
 }
 
-// Ensure Migrator implements MigratorClient
 var _ MigratorClient = (*Migrator)(nil)
+var _ MigratorClient = (*LegacyMigrator)(nil)
 
 var (
 	migrationFilenamePattern = regexp.MustCompile(`^((?:\d{10}|\d{14}))_[a-z0-9][a-z0-9_-]*\.sql$`)
@@ -54,10 +55,13 @@ type migrationSource struct {
 }
 
 const (
+	v2Checkpoint                                 int64 = 20261223120001
 	migrationControlRetirementFilename                 = "20260917010001_retire_migration_control.sql"
 	migrationControlRetirementMaintenanceVersion int64 = 20260917010001
 )
 
+// Only the explicitly selected historical installer and its regression
+// fixtures walk the v2 archive. The runtime reads the v3 manifest directly.
 func listMigrationSources(dir string) ([]migrationSource, error) {
 	sources := make([]migrationSource, 0)
 	err := filepath.WalkDir(dir, func(filename string, entry fs.DirEntry, walkErr error) error {
@@ -86,6 +90,9 @@ func listMigrationSources(dir string) ([]migrationSource, error) {
 		version, err := strconv.ParseInt(match[1], 10, 64)
 		if err != nil || version <= 0 {
 			return fmt.Errorf("migration history: invalid version in %q", relative)
+		}
+		if version > v2Checkpoint {
+			return nil
 		}
 		contents, err := os.ReadFile(filename)
 		if err != nil {
@@ -196,23 +203,23 @@ func MigrationsDir() string {
 	return getMigrationsDir()
 }
 
-// NewMigrator creates a new migrator instance for the given GORM database.
+// NewLegacyMigrator creates a new migrator instance for the given GORM database.
 // Migrations are loaded as one history across the release directories.
-func NewMigrator(db *gorm.DB) (*Migrator, error) {
+func NewLegacyMigrator(db *gorm.DB) (*LegacyMigrator, error) {
 	sqlDB, err := db.DB()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get underlying sql.DB: %w", err)
 	}
 
-	return &Migrator{
+	return &LegacyMigrator{
 		db:  sqlDB,
 		dir: getMigrationsDir(),
 	}, nil
 }
 
-// NewMigratorWithDB creates a migrator from a sql.DB directly.
-func NewMigratorWithDB(sqlDB *sql.DB) *Migrator {
-	return &Migrator{
+// NewLegacyMigratorWithDB creates a migrator from a sql.DB directly.
+func NewLegacyMigratorWithDB(sqlDB *sql.DB) *LegacyMigrator {
+	return &LegacyMigrator{
 		db:  sqlDB,
 		dir: getMigrationsDir(),
 	}
@@ -380,7 +387,7 @@ func migrationDown(ctx context.Context, db *sql.DB) error {
 }
 
 // RunUp runs all pending up migrations.
-func (m *Migrator) RunUp(ctx context.Context) error {
+func (m *LegacyMigrator) RunUp(ctx context.Context) error {
 	if err := m.RunUpTo(ctx, math.MaxInt64); err != nil {
 		return fmt.Errorf("failed to run up migrations: %w", err)
 	}
@@ -390,7 +397,7 @@ func (m *Migrator) RunUp(ctx context.Context) error {
 
 // HasPending reports whether any runtime startup migrations remain unapplied.
 // It stays read-only when goose_db_version does not exist in the active schema.
-func (m *Migrator) HasPending(ctx context.Context) (bool, error) {
+func (m *LegacyMigrator) HasPending(ctx context.Context) (bool, error) {
 	if m == nil || m.db == nil {
 		return false, fmt.Errorf("migration provider: database is required")
 	}
@@ -416,19 +423,19 @@ func (m *Migrator) HasPending(ctx context.Context) (bool, error) {
 	return hasPending, nil
 }
 
-func (m *Migrator) RunUpThroughEvidenceOnly(ctx context.Context) error {
+func (m *LegacyMigrator) RunUpThroughEvidenceOnly(ctx context.Context) error {
 	return m.RunUpTo(ctx, evidenceOnlyMigrationVersion)
 }
 
-func (m *Migrator) PrepareFeatureStorageMigration(ctx context.Context) error {
+func (m *LegacyMigrator) PrepareFeatureStorageMigration(ctx context.Context) error {
 	return m.RunUpTo(ctx, FeatureStoragePrepareVersion)
 }
 
-func (m *Migrator) PreparePrivateMemoryMigration(ctx context.Context) error {
+func (m *LegacyMigrator) PreparePrivateMemoryMigration(ctx context.Context) error {
 	return m.RunUpTo(ctx, 20261014010001)
 }
 
-func (m *Migrator) IncludesEvidenceOnlyMigration() (bool, error) {
+func (m *LegacyMigrator) IncludesEvidenceOnlyMigration() (bool, error) {
 	filesystem, err := runtimeMigrationFilesystem(m.dir)
 	if err != nil {
 		return false, err
@@ -437,12 +444,12 @@ func (m *Migrator) IncludesEvidenceOnlyMigration() (bool, error) {
 	return included, nil
 }
 
-func (m *Migrator) PrepareEvidenceOnlyMigration(ctx context.Context) error {
+func (m *LegacyMigrator) PrepareEvidenceOnlyMigration(ctx context.Context) error {
 	return m.RunUpTo(ctx, 20261108010000)
 }
 
 // RunUpTo applies the existing Goose history through a specific migration version.
-func (m *Migrator) RunUpTo(ctx context.Context, version int64) error {
+func (m *LegacyMigrator) RunUpTo(ctx context.Context, version int64) error {
 	releasePool := reserveMigrationPool(m.db)
 	defer releasePool()
 	provider, err := newRuntimeMigrationProvider(m.dir, m.db, true)
@@ -475,7 +482,7 @@ func (m *Migrator) RunUpTo(ctx context.Context, version int64) error {
 
 // RunMigrationControlRetirement runs the explicitly authorized destructive
 // migration. Ordinary startup deliberately excludes this maintenance boundary.
-func (m *Migrator) RunMigrationControlRetirement(ctx context.Context) error {
+func (m *LegacyMigrator) RunMigrationControlRetirement(ctx context.Context) error {
 	if err := m.RunUp(ctx); err != nil {
 		return fmt.Errorf("failed to run runtime migrations before migration-control retirement: %w", err)
 	}
@@ -492,7 +499,7 @@ func (m *Migrator) RunMigrationControlRetirement(ctx context.Context) error {
 }
 
 // RunDown runs all down migrations (rollback).
-func (m *Migrator) RunDown(ctx context.Context) error {
+func (m *LegacyMigrator) RunDown(ctx context.Context) error {
 	provider, err := newMigrationProvider(m.dir, m.db, false)
 	if err != nil {
 		return err
@@ -517,7 +524,7 @@ func logMigrationStatuses(statuses []*goose.MigrationStatus) {
 }
 
 // Status displays the current migration status.
-func (m *Migrator) Status(ctx context.Context) error {
+func (m *LegacyMigrator) Status(ctx context.Context) error {
 	provider, err := newMigrationProvider(m.dir, m.db, false)
 	if err != nil {
 		return err
@@ -555,6 +562,23 @@ func RunMigrationControlRetirement(ctx context.Context, db *gorm.DB) error {
 // This is the primary export for external use.
 func RunDown(ctx context.Context, db *gorm.DB) error {
 	m, err := NewMigrator(db)
+	if err != nil {
+		return err
+	}
+	return m.RunDown(ctx)
+}
+
+// RunLegacyUp is for explicit historical recovery and test fixtures.
+func RunLegacyUp(ctx context.Context, db *gorm.DB) error {
+	m, err := NewLegacyMigrator(db)
+	if err != nil {
+		return err
+	}
+	return m.RunUp(ctx)
+}
+
+func RunLegacyDown(ctx context.Context, db *gorm.DB) error {
+	m, err := NewLegacyMigrator(db)
 	if err != nil {
 		return err
 	}

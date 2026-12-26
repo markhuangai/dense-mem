@@ -3,6 +3,9 @@ package domain
 import "time"
 
 const (
+	V3AuthorityVersion          = "dense-mem.v3.entry.v1"
+	V3Fresh                     = "v3_fresh"
+	V3Upgrade                   = "v3_upgrade"
 	MigrationMarkerKindCutover  = "v2_cutover"
 	MigrationMarkerCompatible   = "compatible"
 	MigrationMarkerIncompatible = "incompatible"

@@ -45,7 +45,7 @@ func TestDiagnosticBundleReportsCompatibleAuthorityAndDisabledExporters(t *testi
 	service := NewDiagnosticService(DiagnosticPresence{}, []DiagnosticCheck{{Name: "authority", Check: func(context.Context) error { return nil }}}, nil, exporters, AuthorityBootstrap{
 		Mode: AuthorityActive,
 		Marker: &domain.CompatibilityMarker{
-			MarkerKind: domain.MigrationMarkerKindCutover,
+			MarkerKind: domain.V3Fresh,
 			Version:    CutoverMarkerVersion,
 			Status:     domain.MigrationMarkerCompatible,
 		},

@@ -142,7 +142,7 @@ func TestTeamTransferMigrationAndManifestDrift(t *testing.T) {
 	}))
 
 	app := transferUpgradeDatabase(t, f)
-	migrator, err := storage.NewMigrator(app)
+	migrator, err := storage.NewLegacyMigrator(app)
 	require.NoError(t, err)
 	require.NoError(t, migrator.RunUpTo(ctx, 20261211010000))
 	team, identity, membership := uuid.New(), uuid.New(), uuid.New()
@@ -367,7 +367,7 @@ func assertTransferRollbackRefused(t *testing.T, a *transferDatabaseFixture, job
 	before := copies()
 	require.Positive(t, before)
 	// Only the migration owner can remove the empty heading schema above transfer.
-	owner, err := storage.NewMigrator(a.Admin)
+	owner, err := storage.NewLegacyMigrator(a.Admin)
 	require.NoError(t, err)
 	require.ErrorContains(t, owner.RunDown(t.Context()), "Restore the offline backup or repair forward")
 	// Exercise the transfer guard directly without reversing later migrations.
@@ -385,7 +385,12 @@ func assertTransferRollbackRefused(t *testing.T, a *transferDatabaseFixture, job
 }
 
 func TestTeamTransferLostHandoffReplies(t *testing.T) {
-	a, b := newTransferDatabase(t), newTransferDatabase(t)
+	// The rollback assertions exercise the v2 transfer and heading Down guards.
+	// Both peers must share that schema and its actual Goose history.
+	peer := func() *transferDatabaseFixture {
+		return newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, storage.RunLegacyUp)
+	}
+	a, b := peer(), peer()
 	for _, target := range []string{"prepared", "release", "acknowledge"} {
 		if !t.Run(target, func(t *testing.T) {
 			ctx := t.Context()

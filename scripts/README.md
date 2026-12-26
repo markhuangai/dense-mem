@@ -133,6 +133,15 @@ Never place credentials in inputs, PR comments, or committed files.
 
 - The [evaluation guide](../tests/eval/README.md) covers building public
   PostgreSQL seeds with local Docker and scoring them on GitHub-hosted runners.
+- [verify-v3-installer.sh](verify-v3-installer.sh) uses isolated Docker
+  services and pinned Git and image identities. Run `bash scripts/verify-v3-installer.sh archive`
+  to rehearse guided v1 conversion, released v2.8.0, offline restore and
+  v2.9.9. Run `bash scripts/verify-v3-installer.sh candidate origin/main`
+  from a clean task checkout to check amd64 production and demo layers,
+  compare production bytes, exercise both entry paths, test rejection and
+  verify recovery. The candidate run includes the archive rehearsal.
+  See [the migration guide](../migrations/postgres/README.md#v3-installer)
+  for authority, maintenance and future schema changes.
 - [new-postgres-migration.sh](new-postgres-migration.sh): ordered migration
   creation. Follow the [migration directory policy](../migrations/postgres/README.md)
   and the applicable migration-family guide.

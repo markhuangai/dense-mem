@@ -20,8 +20,8 @@ func TestFeatureStoragePostgresFreshAndPopulated(t *testing.T) {
 	t.Run("fresh", func(t *testing.T) {
 		db, cleanup := openMigrationSQLDB(t, context.Background())
 		defer cleanup()
-		require.NoError(t, NewMigratorWithDB(db).RunUp(context.Background()))
-		require.NoError(t, ValidateStartupMigrationState(context.Background(), db, MigrationsDir()))
+		require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(context.Background()))
+		require.NoError(t, ValidateLegacyStartupMigrationState(context.Background(), db, MigrationsDir()))
 	})
 	t.Run("populated", func(t *testing.T) {
 		db, _ := featureStorageFixture(t, 210)
@@ -29,7 +29,7 @@ func TestFeatureStoragePostgresFreshAndPopulated(t *testing.T) {
 		revisions := featureStorageSnapshot(t, db, "ontology_record_revisions")
 		drafts := featureStorageSnapshot(t, db, "ontology_draft_revisions")
 		started := time.Now()
-		require.NoError(t, NewMigratorWithDB(db).RunUp(context.Background()))
+		require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(context.Background()))
 		t.Logf("feature_storage_fixture_migration rows=210 duration_ms=%d", time.Since(started).Milliseconds())
 		require.Equal(t, evidence, featureStorageSnapshot(t, db, "evidence_fragments"))
 		require.JSONEq(t, revisions, featureStorageSnapshot(t, db, "topic_revision_records"))
@@ -43,7 +43,7 @@ func TestFeatureStoragePostgresFreshAndPopulated(t *testing.T) {
 		}))
 		require.Equal(t, 210, payloads)
 		require.Equal(t, 1, edits)
-		require.NoError(t, ValidateStartupMigrationState(context.Background(), db, MigrationsDir()))
+		require.NoError(t, ValidateLegacyStartupMigrationState(context.Background(), db, MigrationsDir()))
 	})
 }
 
@@ -52,9 +52,9 @@ func TestFeatureStoragePostgresSingleConnectionPool(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
 	require.Equal(t, 1, db.Stats().MaxOpenConnections)
-	require.NoError(t, ValidateStartupMigrationState(ctx, db, MigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, MigrationsDir()))
 }
 
 func TestFeatureStoragePostgresLargeRetainedRows(t *testing.T) {
@@ -97,7 +97,7 @@ func TestFeatureStoragePostgresLargeRetainedRows(t *testing.T) {
 					}
 				})
 				defer progress.Close()
-				require.Error(t, NewMigratorWithDB(db).RunUp(ctx))
+				require.Error(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
 				require.True(t, interrupted)
 				var offset, rows int64
 				require.NoError(t, execPostgresTxMode(context.Background(), db, "system", func(tx *sql.Tx) error {
@@ -123,9 +123,9 @@ func TestFeatureStoragePostgresLargeRetainedRows(t *testing.T) {
 					_, err := tx.Exec(`ALTER TABLE remember_invocation_diagnostics ENABLE TRIGGER remember_invocation_diagnostics_append_only`)
 					return err
 				}))
-				require.ErrorContains(t, NewMigratorWithDB(db).RunUp(context.Background()), "feature_storage_source_fingerprint_mismatch")
+				require.ErrorContains(t, NewLegacyMigratorWithDB(db).RunUp(context.Background()), "feature_storage_source_fingerprint_mismatch")
 			} else {
-				require.NoError(t, NewMigratorWithDB(db).RunUp(context.Background()))
+				require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(context.Background()))
 				require.Equal(t, before, historyHash())
 				var complete int
 				var usesAttemptCapture bool
@@ -175,7 +175,7 @@ func TestFeatureStoragePostgresOverlappingSingleConnectionStarters(t *testing.T)
 			})
 			defer firstProgress.Close()
 			first := make(chan error, 1)
-			go func() { first <- NewMigratorWithDB(db).RunUp(firstCtx) }()
+			go func() { first <- NewLegacyMigratorWithDB(db).RunUp(firstCtx) }()
 			select {
 			case <-acquired:
 			case <-ctx.Done():
@@ -190,7 +190,7 @@ func TestFeatureStoragePostgresOverlappingSingleConnectionStarters(t *testing.T)
 			defer secondProgress.Close()
 			second := make(chan error, 1)
 			go func() {
-				m := NewMigratorWithDB(db)
+				m := NewLegacyMigratorWithDB(db)
 				if preparation {
 					second <- m.PrepareEvidenceOnlyMigration(secondCtx)
 				} else {
@@ -213,7 +213,7 @@ func TestFeatureStoragePostgresOverlappingSingleConnectionStarters(t *testing.T)
 				}
 			}
 			require.Equal(t, 1, db.Stats().MaxOpenConnections)
-			require.NoError(t, ValidateStartupMigrationState(ctx, db, MigrationsDir()))
+			require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, MigrationsDir()))
 		})
 	}
 }
@@ -222,7 +222,7 @@ func TestFeatureStoragePostgresRestartAndWriterFence(t *testing.T) {
 	db, _ := featureStorageFixture(t, 210)
 	before := featureStorageSnapshot(t, db, "ontology_record_revisions")
 	stopFeatureCopy(t, db, false)
-	require.Error(t, ValidateStartupMigrationState(context.Background(), db, MigrationsDir()))
+	require.Error(t, ValidateLegacyStartupMigrationState(context.Background(), db, MigrationsDir()))
 	write := func(layout string) error {
 		return execPostgresTxMode(context.Background(), db, "system", func(tx *sql.Tx) error {
 			if _, err := tx.Exec(`SELECT set_config('app.storage_layout',$1,true)`, layout); err != nil {
@@ -233,7 +233,7 @@ func TestFeatureStoragePostgresRestartAndWriterFence(t *testing.T) {
 		})
 	}
 	require.ErrorContains(t, write(FeatureStorageLayout), "incompatible writer")
-	migrator := NewMigratorWithDB(db)
+	migrator := NewLegacyMigratorWithDB(db)
 	require.NoError(t, migrator.RunUpTo(t.Context(), FeatureStorageCutoverVersion))
 	require.ErrorContains(t, write(""), "incompatible writer")
 	require.NoError(t, write(FeatureStorageLayout))
@@ -275,7 +275,7 @@ func TestFeatureStoragePostgresRejectsChangedSourcesAndPayloads(t *testing.T) {
 					return err
 				}
 			}))
-			require.Error(t, NewMigratorWithDB(db).RunUp(context.Background()))
+			require.Error(t, NewLegacyMigratorWithDB(db).RunUp(context.Background()))
 			var compatible bool
 			require.NoError(t, execPostgresTxMode(context.Background(), db, "system", func(tx *sql.Tx) error {
 				return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM v2_compatibility_markers WHERE marker_kind='feature_storage')`).Scan(&compatible)
@@ -297,7 +297,7 @@ func TestFeatureStoragePostgresActiveBatchInterruption(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			db, _ := featureStorageFixture(t, 210)
 			before := featureStorageSnapshot(t, db, "ontology_record_revisions")
-			require.NoError(t, NewMigratorWithDB(db).PrepareFeatureStorageMigration(context.Background()))
+			require.NoError(t, NewLegacyMigratorWithDB(db).PrepareFeatureStorageMigration(context.Background()))
 			blocker, err := db.Conn(context.Background())
 			require.NoError(t, err)
 			defer DiscardAdvisoryLockConnection(blocker)
@@ -321,7 +321,7 @@ func TestFeatureStoragePostgresActiveBatchInterruption(t *testing.T) {
 			})
 			defer progress.Close()
 			result := make(chan error, 1)
-			go func() { result <- NewMigratorWithDB(db).RunUp(ctx) }()
+			go func() { result <- NewLegacyMigratorWithDB(db).RunUp(ctx) }()
 			var pid int
 			select {
 			case pid = <-committed:
@@ -356,7 +356,7 @@ func TestFeatureStoragePostgresActiveBatchInterruption(t *testing.T) {
 			require.EqualValues(t, 100, checkpoint)
 			_, err = db.Exec(`DROP TRIGGER feature_storage_fixture_pause ON ontology_topic_revision_payloads; DROP FUNCTION feature_storage_fixture_pause()`)
 			require.NoError(t, err)
-			require.NoError(t, NewMigratorWithDB(db).RunUp(context.Background()))
+			require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(context.Background()))
 			require.JSONEq(t, before, featureStorageSnapshot(t, db, "topic_revision_records"))
 		})
 	}
@@ -366,7 +366,7 @@ func TestFeatureStoragePostgresConnectionLossResumesCommittedBatch(t *testing.T)
 	db, _ := featureStorageFixture(t, 210)
 	before := featureStorageSnapshot(t, db, "evidence_fragments")
 	stopFeatureCopy(t, db, true)
-	require.NoError(t, NewMigratorWithDB(db).RunUp(context.Background()))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(context.Background()))
 	require.Equal(t, before, featureStorageSnapshot(t, db, "evidence_fragments"))
 }
 
@@ -381,8 +381,8 @@ func TestFeatureStoragePostgresCutoverReceiptRecovery(t *testing.T) {
 	var recorded bool
 	require.NoError(t, db.QueryRow(`SELECT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=$1 AND is_applied)`, FeatureStorageCutoverVersion).Scan(&recorded))
 	require.False(t, recorded)
-	require.NoError(t, NewMigratorWithDB(db).RunUp(context.Background()))
-	require.NoError(t, ValidateStartupMigrationState(context.Background(), db, MigrationsDir()))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(context.Background()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(context.Background(), db, MigrationsDir()))
 }
 
 func TestFeatureStoragePostgresConcurrentStartersAndCancellation(t *testing.T) {
@@ -405,14 +405,14 @@ func TestFeatureStoragePostgresConcurrentStartersAndCancellation(t *testing.T) {
 	})
 	defer progress.Close()
 	first := make(chan error, 1)
-	go func() { first <- NewMigratorWithDB(db).RunUp(ctx) }()
+	go func() { first <- NewLegacyMigratorWithDB(db).RunUp(ctx) }()
 	select {
 	case <-waiting:
 	case <-time.After(20 * time.Second):
 		t.Fatal("first starter did not reach feature serialization")
 	}
 	second := make(chan error, 1)
-	go func() { second <- NewMigratorWithDB(db).RunUp(context.Background()) }()
+	go func() { second <- NewLegacyMigratorWithDB(db).RunUp(context.Background()) }()
 	cancel()
 	select {
 	case err := <-first:
@@ -428,5 +428,5 @@ func TestFeatureStoragePostgresConcurrentStartersAndCancellation(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("second starter did not resume after cancellation")
 	}
-	require.NoError(t, ValidateStartupMigrationState(context.Background(), db, MigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(context.Background(), db, MigrationsDir()))
 }

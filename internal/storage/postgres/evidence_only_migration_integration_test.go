@@ -157,9 +157,9 @@ func TestEvidenceOnlyPostgresFreshInstall(t *testing.T) {
 	ctx := context.Background()
 	db, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
-	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
 	assertEvidenceOnlyCatalog(t, ctx, db)
-	require.NoError(t, ValidateStartupMigrationState(ctx, db, MigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, MigrationsDir()))
 	blocker, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer blocker.Rollback()
@@ -167,7 +167,7 @@ func TestEvidenceOnlyPostgresFreshInstall(t *testing.T) {
 	require.NoError(t, err)
 	replayCtx, cancelReplay := context.WithTimeout(ctx, time.Second)
 	defer cancelReplay()
-	require.NoError(t, NewMigratorWithDB(db).RunUp(replayCtx), "an applied migration must not analyze the holds table again")
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(replayCtx), "an applied migration must not analyze the holds table again")
 	require.NoError(t, blocker.Rollback())
 
 	require.ErrorContains(t, migrationDownTo(ctx, db, topicStorageCutoverVersion), "requires forward recovery")
@@ -208,7 +208,7 @@ END $$;
 CREATE EVENT TRIGGER require_evidence_only_hold_statistics ON ddl_command_start
  WHEN TAG IN ('CREATE POLICY') EXECUTE FUNCTION require_evidence_only_hold_statistics()`)
 	require.NoError(t, err)
-	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT reltuples FROM pg_class WHERE oid='public.private_memory_legal_holds'::regclass`).Scan(&plannerRows))
 	require.Zero(t, plannerRows)
 	require.Equal(t, before, evidenceOnlyFingerprints(t, ctx, db))
@@ -317,7 +317,7 @@ func TestEvidenceOnlyPostgresPopulatedUpgradePreservesEvidenceAndLegacyIdentity(
 	require.NoError(t, evidenceOnlyMigrationUpTo(ctx, db, 20261114010000))
 	require.Equal(t, rebuilt, evidenceOnlyOntologySnapshot(t, ctx, db), "an applied cutover must preserve new organization")
 	beforeTopicStorage := evidenceOnlyFingerprints(t, ctx, db)
-	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
 	require.Equal(t, beforeTopicStorage, evidenceOnlyFingerprints(t, ctx, db))
 	require.Error(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE evidence_fragments SET content='forbidden rewrite' WHERE team_id=$1::uuid AND fragment_id=$2::uuid`, fixture.team, fixture.evidence)

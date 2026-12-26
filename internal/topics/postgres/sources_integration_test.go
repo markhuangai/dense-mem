@@ -93,7 +93,7 @@ func TestOntologySharedSourceIsolationAndFreshness(t *testing.T) {
 func TestOntologyManagerOverridesAndRollback(t *testing.T) {
 	f := newHistoricalOntologyFixture(t)
 	ctx := context.Background()
-	migrator, err := storage.NewMigrator(f.admin)
+	migrator, err := storage.NewLegacyMigrator(f.admin)
 	require.NoError(t, err)
 	require.NoError(t, migrator.RunUpThroughEvidenceOnly(ctx))
 	people, engineer := testTopic("people"), testTopic("engineer")

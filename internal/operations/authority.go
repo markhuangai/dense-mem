@@ -11,7 +11,7 @@ import (
 
 var ErrAuthorityBlocked = errors.New("authority bootstrap blocked")
 
-const CutoverMarkerVersion = "dense-mem.v2.6.1.cutover.v1"
+const CutoverMarkerVersion = domain.V3AuthorityVersion
 
 type AuthorityMode string
 
@@ -38,8 +38,8 @@ func classifyAuthorityMarker(marker *domain.CompatibilityMarker) (AuthorityBoots
 	if marker == nil {
 		return AuthorityBootstrap{}, fmt.Errorf("%w: compatible cutover marker is required before startup", ErrAuthorityBlocked)
 	}
-	if marker.MarkerKind != domain.MigrationMarkerKindCutover || marker.Version != CutoverMarkerVersion {
-		return AuthorityBootstrap{}, fmt.Errorf("%w: exact v2.6.1 cutover marker is required", ErrAuthorityBlocked)
+	if !validOrigin(marker.MarkerKind) || marker.Version != CutoverMarkerVersion {
+		return AuthorityBootstrap{}, fmt.Errorf("%w: exact v3 authority marker is required", ErrAuthorityBlocked)
 	}
 	switch marker.Status {
 	case domain.MigrationMarkerCompatible:
@@ -58,10 +58,12 @@ func classifyAuthorityMarker(marker *domain.CompatibilityMarker) (AuthorityBoots
 func CheckActiveAuthority(authority AuthorityBootstrap) error {
 	if authority.Mode != AuthorityActive ||
 		authority.Marker == nil ||
-		authority.Marker.MarkerKind != domain.MigrationMarkerKindCutover ||
+		!validOrigin(authority.Marker.MarkerKind) ||
 		authority.Marker.Version != CutoverMarkerVersion ||
 		authority.Marker.Status != domain.MigrationMarkerCompatible {
 		return fmt.Errorf("%w: compatible authority marker is required", ErrAuthorityBlocked)
 	}
 	return nil
 }
+
+func validOrigin(kind string) bool { return kind == domain.V3Fresh || kind == domain.V3Upgrade }

@@ -44,7 +44,7 @@ func seedOntologyUpgradeCompose(t *testing.T, variant, dsn string) {
 	pool, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })
-	migrator, err := storage.NewMigrator(db)
+	migrator, err := storage.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	ctx := t.Context()
 	require.NoError(t, migrator.PrepareEvidenceOnlyMigration(ctx))

@@ -33,12 +33,12 @@ func setupLedgerRepositoryDBAtEvidenceOnlyBoundary(t testing.TB, before bool) (*
 	dsn, baseCleanup := testfixture.LedgerDSN(t, storagepostgres.GetTestDSN())
 	db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
-	migrator, err := storagepostgres.NewMigrator(db)
-	require.NoError(t, err)
 	if before {
+		migrator, err := storagepostgres.NewLegacyMigrator(db)
+		require.NoError(t, err)
 		require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
 	} else {
-		require.NoError(t, migrator.RunUp(context.Background()))
+		require.NoError(t, storagepostgres.RunUp(context.Background(), db))
 	}
 
 	rls := storagepostgres.NewRLS()

@@ -150,7 +150,7 @@ func TestMigrationControlRetirementDropsOnlyApprovedTablesAndPreservesMarker(t *
 	runGooseUpTo(t, ctx, sqlDB, migrationControlRetirementBaseVersion)
 	seedMigrationControlRetirementFixture(t, ctx, sqlDB)
 	retainedTeamID, _ := insertMigrationTeamProfile(t, ctx, sqlDB)
-	migrator := NewMigratorWithDB(sqlDB)
+	migrator := NewLegacyMigratorWithDB(sqlDB)
 	assertFeatureFences := func(want bool) {
 		for _, table := range migrationControlRetirementTables {
 			var fenced bool
@@ -798,7 +798,7 @@ SELECT 1;
 	require.Equal(t, migrationControlRetirementVersion, state.DatabaseLatest)
 	require.Equal(t, migrationControlRetirementBaseVersion, state.RepositoryLatest)
 	require.Equal(t, "database migration is newer than this binary", state.Reason)
-	require.Error(t, ValidateStartupMigrationState(ctx, sqlDB, oldMigrationsDir))
+	require.Error(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, oldMigrationsDir))
 }
 
 func migrationControlRetirementRetainedDataSnapshot(t *testing.T, ctx context.Context, db *sql.DB) map[string]int64 {
