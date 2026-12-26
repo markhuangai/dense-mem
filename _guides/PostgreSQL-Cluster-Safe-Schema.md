@@ -53,6 +53,16 @@ Redis wakeups or short coordination leases do not replace these durable records.
 
 ## Migrations And Proof
 
+For images containing [#1153](https://github.com/markhuangai/dense-mem/issues/1153), follow the [v3 offline upgrade procedure]({{ '/Operations-Runbook/#v3-database-entry' | relative_url }}). The installer reads its checked sources once per start. It inspects PostgreSQL before writing, checks again under the Goose session lock before initializing history, and verifies the database again with table writes fenced. It checks schema definitions, ownership, grants, forced RLS, policies, rotating log partitions and generation-specific search indexes.
+
+| Starting state | History and authority after entry |
+| --- | --- |
+| Verified empty database | Goose records initialization and `20261226010001`. The same transaction creates the schema, defaults and `v3_fresh` authority. |
+| Completed v2.9.9 checkpoint or matching earlier RC | Every existing Goose row and the cutover, Evidence, private, feature, Topic and relational receipts remain in place. Entry appends `20261226010001` and `v3_upgrade` authority without copying user data. |
+| Valid v3 database | Startup verifies the recorded origin and applies later versions in order. An upgraded database must still prove its v2 lineage. |
+
+Both origins require a single compatible `dense-mem.v3.entry.v1` marker. Startup rejects missing, partial, inconsistent and newer histories. The eight detached control tables remain unless a separately approved retirement removed them. Historical `20260917010001` and v3 `20261226010000` are maintenance receipts, excluded from ordinary pending work. Their presence must match the catalog.
+
 Startup serializes ordered migrations under a PostgreSQL session lock. Deployed migrations remain immutable. Every schema change needs lock/rewrite analysis, RLS and constraint review, and an explicit recovery or irreversible boundary.
 
 Migration `20261110010000` resets organization with an explicit `TRUNCATE ... RESTRICT` inventory in the same transaction as its preservation checks and receipt. Unexpected retained dependencies or applicable holds block the transaction. The migration-history guard accepts only explicitly approved hash transitions for this cutover; other deployed migration files remain immutable. See [cutover semantics]({{ '/Topics-And-Organization/#evidence-only-cutover' | relative_url }}) and [operating procedure]({{ '/Operations-Runbook/#evidence-only-cutover' | relative_url }}).

@@ -69,7 +69,7 @@ Follow the offline [upgrade procedure]({{ '/Operations-Runbook/#topic-storage-up
 
 ## Evidence-Only Cutover
 
-The one-time migration `20261110010000`, applied by released v2.8.0, resets derived organization before normal Evidence-based maintenance resumes. Bring an older database through v2.8.0 first; the current application refuses to start on an existing database that lacks this migration.
+The one-time migration `20261110010000`, applied by released v2.8.0, resets derived organization before normal Evidence-based maintenance resumes. For images containing the v3 installer, finish the [pinned v2 route]({{ '/Operations-Runbook/#v3-database-entry' | relative_url }}) through v2.9.9 first. V3 entry preserves existing Topic history and never repeats the reset.
 
 | State | Cutover behavior |
 | --- | --- |
