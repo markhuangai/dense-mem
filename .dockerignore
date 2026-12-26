@@ -59,3 +59,16 @@ bun.lockb
 # Private startup configuration
 /config.yaml
 /examples/config.yaml
+
+# Kubernetes and cloud reference sources and private operator artifacts
+/charts
+/deploy
+**/.terraform
+**/*.tfstate*
+**/*.tfplan
+**/*.tfvars*
+**/*.private.*
+**/*.local.yaml
+**/*.local.yml
+**/*.local.json
+**/*.kubeconfig

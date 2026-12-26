@@ -74,3 +74,19 @@ __pycache__/
 # Private startup configuration
 /config.yaml
 /examples/config.yaml
+
+# Operator inputs and deployment artifacts
+.terraform/
+*.tfstate*
+*.tfplan
+*.tfvars
+*.tfvars.json
+*.auto.tfvars*
+crash.*log
+*.private.*
+*.local.yaml
+*.local.yml
+*.local.json
+*.kubeconfig
+/deploy/**/kubeconfig
+/charts/**/*.tgz

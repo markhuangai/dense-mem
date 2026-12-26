@@ -1,0 +1,7 @@
+apiVersion: v2
+name: dense-mem
+description: Dense-Mem server with external PostgreSQL and private Control
+type: application
+version: 0.1.0
+appVersion: "v2.9.9"
+kubeVersion: ">=1.30.0-0"

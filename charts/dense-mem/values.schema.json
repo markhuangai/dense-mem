@@ -1,0 +1,806 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "name": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+    },
+    "optionalURL": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^(https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::[1-9][0-9]{0,4})?(?:/[a-zA-Z0-9._~/-]*)?)?$"
+    },
+    "peer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "namespace",
+        "name",
+        "instance"
+      ],
+      "properties": {
+        "namespace": {
+          "$ref": "#/definitions/name"
+        },
+        "name": {
+          "$ref": "#/definitions/name"
+        },
+        "instance": {
+          "$ref": "#/definitions/name"
+        }
+      }
+    },
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cpu",
+        "memory"
+      ],
+      "properties": {
+        "cpu": {
+          "type": "string",
+          "maxLength": 7,
+          "pattern": "^[1-9][0-9]{0,5}m?$"
+        },
+        "memory": {
+          "type": "string",
+          "maxLength": 8,
+          "pattern": "^[1-9][0-9]{0,5}(Mi|Gi)$"
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "replicas",
+    "image",
+    "coordination",
+    "redis",
+    "postgresCaConfigMap",
+    "secrets",
+    "settings",
+    "ingress",
+    "peers",
+    "serviceMonitor",
+    "resources",
+    "placement"
+  ],
+  "properties": {
+    "replicas": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 32
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tag",
+        "digest"
+      ],
+      "properties": {
+        "tag": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "digest": {
+          "type": "string",
+          "maxLength": 71,
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      }
+    },
+    "coordination": {
+      "type": "string",
+      "enum": [
+        "redis",
+        "fenced-local"
+      ]
+    },
+    "redis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "port",
+        "caConfigMap"
+      ],
+      "properties": {
+        "host": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*)?$"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "caConfigMap": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)?$"
+        }
+      }
+    },
+    "postgresCaConfigMap": {
+      "$ref": "#/definitions/name"
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime",
+        "scrape",
+        "verifierKey",
+        "verifierHeaders",
+        "traceHeaders",
+        "metricHeaders",
+        "ssoClients"
+      ],
+      "properties": {
+        "runtime": {
+          "$ref": "#/definitions/name"
+        },
+        "scrape": {
+          "$ref": "#/definitions/name"
+        },
+        "verifierKey": {
+          "type": "boolean"
+        },
+        "verifierHeaders": {
+          "type": "boolean"
+        },
+        "traceHeaders": {
+          "type": "boolean"
+        },
+        "metricHeaders": {
+          "type": "boolean"
+        },
+        "ssoClients": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 96,
+            "pattern": "^DENSE_SSO_[A-Z][A-Z0-9_]*_SECRET$"
+          }
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "logging",
+        "app",
+        "postgres",
+        "http",
+        "sse",
+        "ai",
+        "session",
+        "recall",
+        "memory",
+        "telemetry",
+        "otlp",
+        "exports"
+      ],
+      "properties": {
+        "logging": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "level"
+          ],
+          "properties": {
+            "level": {
+              "type": "string",
+              "enum": [
+                "TRACE",
+                "DEBUG",
+                "INFO",
+                "WARN",
+                "ERROR",
+                "FATAL"
+              ]
+            }
+          }
+        },
+        "app": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "timezone"
+          ],
+          "properties": {
+            "timezone": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_+/-]+$"
+            }
+          }
+        },
+        "postgres": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_open_conns",
+            "max_idle_conns",
+            "advisory_lock_concurrency",
+            "conn_max_lifetime_seconds",
+            "migration_timeout_seconds",
+            "slow_query_threshold_ms"
+          ],
+          "properties": {
+            "max_open_conns": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 1000
+            },
+            "max_idle_conns": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "advisory_lock_concurrency": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999
+            },
+            "conn_max_lifetime_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "migration_timeout_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            },
+            "slow_query_threshold_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        },
+        "http": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_body_bytes",
+            "auth_verify_max_concurrency",
+            "rate_limit_per_minute"
+          ],
+          "properties": {
+            "max_body_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "auth_verify_max_concurrency": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "rate_limit_per_minute": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        },
+        "sse": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "heartbeat_seconds",
+            "max_duration_seconds",
+            "max_concurrent_streams"
+          ],
+          "properties": {
+            "heartbeat_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "max_duration_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "max_concurrent_streams": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        },
+        "ai": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "embedding",
+            "verifier",
+            "remember",
+            "decision"
+          ],
+          "properties": {
+            "embedding": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "api_url",
+                "model",
+                "dimensions",
+                "omit_dimensions",
+                "timeout_seconds",
+                "max_concurrency",
+                "max_batch_items"
+              ],
+              "properties": {
+                "api_url": {
+                  "type": "string",
+                  "maxLength": 1024,
+                  "pattern": "^https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::[1-9][0-9]{0,4})?(?:/[a-zA-Z0-9._~/-]*)?$"
+                },
+                "model": {
+                  "type": "string",
+                  "maxLength": 253,
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*$"
+                },
+                "dimensions": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16000
+                },
+                "omit_dimensions": {
+                  "type": "boolean"
+                },
+                "timeout_seconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "max_concurrency": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "max_batch_items": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 256
+                }
+              }
+            },
+            "verifier": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "api_url",
+                "model",
+                "disable_temperature",
+                "timeout_seconds",
+                "max_concurrency",
+                "max_input_tokens",
+                "max_output_tokens",
+                "max_candidate_context_tokens",
+                "tokenizer"
+              ],
+              "properties": {
+                "api_url": {
+                  "$ref": "#/definitions/optionalURL"
+                },
+                "model": {
+                  "type": "string",
+                  "maxLength": 253,
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*$"
+                },
+                "disable_temperature": {
+                  "type": "boolean"
+                },
+                "timeout_seconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "max_concurrency": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "max_input_tokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "max_output_tokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "max_candidate_context_tokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "tokenizer": {
+                  "type": "string",
+                  "enum": [
+                    "o200k_base",
+                    "cl100k_base",
+                    "p50k_base",
+                    "p50k_edit",
+                    "r50k_base"
+                  ]
+                }
+              }
+            },
+            "remember": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "maxLength": 253,
+                  "pattern": "^([a-zA-Z0-9][a-zA-Z0-9_.:/-]*)?$"
+                }
+              }
+            },
+            "decision": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "provider",
+                "api_url",
+                "model",
+                "max_input_tokens",
+                "max_question_input_tokens",
+                "timeout_seconds",
+                "max_concurrency",
+                "long_context_enabled"
+              ],
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "openai",
+                    "gemini",
+                    "microsoft",
+                    "typesafe"
+                  ]
+                },
+                "api_url": {
+                  "$ref": "#/definitions/optionalURL"
+                },
+                "model": {
+                  "type": "string",
+                  "maxLength": 253,
+                  "pattern": "^([a-zA-Z0-9][a-zA-Z0-9_.:/-]*)?$"
+                },
+                "max_input_tokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "max_question_input_tokens": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "timeout_seconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 86400
+                },
+                "max_concurrency": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 128
+                },
+                "long_context_enabled": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        "session": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ingest_enabled"
+          ],
+          "properties": {
+            "ingest_enabled": {
+              "type": "boolean"
+            }
+          }
+        },
+        "recall": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "expansion_enabled",
+            "disable_query_embedding"
+          ],
+          "properties": {
+            "expansion_enabled": {
+              "type": "boolean"
+            },
+            "disable_query_embedding": {
+              "type": "boolean"
+            }
+          }
+        },
+        "memory": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "auto_write_confidence_threshold"
+          ],
+          "properties": {
+            "auto_write_confidence_threshold": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        },
+        "telemetry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "prometheus_url",
+            "prometheus_job",
+            "query_timeout_seconds"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "prometheus_url": {
+              "$ref": "#/definitions/optionalURL"
+            },
+            "prometheus_job": {
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^([a-zA-Z0-9][a-zA-Z0-9_.:/-]*)?$"
+            },
+            "query_timeout_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        },
+        "otlp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "trace_endpoint",
+            "metric_endpoint"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "trace_endpoint": {
+              "$ref": "#/definitions/optionalURL"
+            },
+            "metric_endpoint": {
+              "$ref": "#/definitions/optionalURL"
+            }
+          }
+        },
+        "exports": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "audit_enabled",
+            "diagnostic_bundle_enabled"
+          ],
+          "properties": {
+            "audit_enabled": {
+              "type": "boolean"
+            },
+            "diagnostic_bundle_enabled": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "className",
+        "host",
+        "tlsSecret"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "className": {
+          "$ref": "#/definitions/name"
+        },
+        "host": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)?$"
+        },
+        "tlsSecret": {
+          "$ref": "#/definitions/name"
+        }
+      }
+    },
+    "peers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "gateways",
+        "administrators",
+        "monitors"
+      ],
+      "properties": {
+        "gateways": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/peer"
+          }
+        },
+        "administrators": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/peer"
+          }
+        },
+        "monitors": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/definitions/peer"
+          }
+        }
+      }
+    },
+    "serviceMonitor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "release"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "release": {
+          "$ref": "#/definitions/name"
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requests",
+        "limits"
+      ],
+      "properties": {
+        "requests": {
+          "$ref": "#/definitions/resource"
+        },
+        "limits": {
+          "$ref": "#/definitions/resource"
+        }
+      }
+    },
+    "placement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "spreadByZone",
+        "preferSeparateNodes"
+      ],
+      "properties": {
+        "spreadByZone": {
+          "type": "boolean"
+        },
+        "preferSeparateNodes": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "coordination": {
+            "const": "redis"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "redis": {
+            "properties": {
+              "host": {
+                "minLength": 1
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "replicas": {
+            "const": 1
+          },
+          "redis": {
+            "properties": {
+              "host": {
+                "const": ""
+              },
+              "caConfigMap": {
+                "const": ""
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "ingress": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "ingress": {
+            "properties": {
+              "host": {
+                "minLength": 1
+              }
+            }
+          },
+          "peers": {
+            "properties": {
+              "gateways": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+# Dedicated cluster only. Keep managed system pods functional in strict mode.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: managed-system, namespace: kube-system}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53}
+        - {port: 443}
+        - {port: 9443}
+        - {port: 10250}
+        - {port: 9153}
+  egress:
+    - {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: synchronization, namespace: external-secrets}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{port: 443}, {port: 10250}]
+  egress:
+    - ports: [{port: 53, protocol: UDP}, {port: 53}, {port: 443}, {port: 6443}]
+---
+# Namespace ingress defaults and solver permissions come from platform/policies.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: application, namespace: dense}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: dense-mem}
+  policyTypes: [Egress]
+  egress:
+    - ports: [{port: 53, protocol: UDP}, {port: 53}, {port: 443}]
+    - to:
+        - ipBlock: {cidr: 10.0.0.0/8}
+      ports: [{port: 5432}, {port: 6379}]
