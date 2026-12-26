@@ -182,11 +182,12 @@ func TestConsoleReportsAnUnavailableOutputDescriptor(t *testing.T) {
 
 func TestCLIRecoversOnlyTheCurrentHostedDataset(t *testing.T) {
 	for _, mode := range []string{"fixtures", "single", "single+multiple"} {
-		t.Run(mode, func(t *testing.T) { testRecoverCurrentDataset(t, mode) })
+		t.Run(mode, func(t *testing.T) { testRecoverCurrentDataset(t, mode, false) })
 	}
+	t.Run("quick-100", func(t *testing.T) { testRecoverCurrentDataset(t, "single+multiple", true) })
 }
 
-func testRecoverCurrentDataset(t *testing.T, mode string) {
+func testRecoverCurrentDataset(t *testing.T, mode string, quick bool) {
 	root, err := filepath.Abs("../..")
 	require.NoError(t, err)
 	t.Chdir(root)
@@ -220,12 +221,30 @@ func testRecoverCurrentDataset(t *testing.T, mode string) {
 		require.NoError(t, os.WriteFile(filepath.Join(manifest.DataDir, name), bytes, 0o600))
 	}
 	readers := 2
+	if quick {
+		// Expand only the synthetic pack. Keep the last 100 IDs in reverse order
+		// so the first recovered result cannot be read from source position zero.
+		path := filepath.Join(manifest.DataDir, dataset.Questions.Path)
+		body, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var rows []json.RawMessage
+		require.NoError(t, json.Unmarshal(body, &rows))
+		for len(rows) < 1000 {
+			rows = append(rows, rows[0])
+		}
+		body, err = json.Marshal(rows)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, body, 0600))
+		dataset.Questions.Rows, dataset.Questions.SHA256 = len(rows), hashBytes(body)
+		registry.Datasets[0] = dataset
+	}
 	if mode != "fixtures" {
 		// Exercise live manifest binding against locked synthetic data only.
 		checkout := t.TempDir()
 		file := filepath.Join(checkout, "tests/eval/datasets.json")
-		body, err := os.ReadFile(filepath.Join(fixture, "datasets.json"))
+		body, err := json.Marshal(registry)
 		require.NoError(t, err)
+		manifest.RegistryHash = hashBytes(body)
 		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
 		require.NoError(t, os.WriteFile(file, body, 0600))
 		t.Chdir(checkout)
@@ -242,6 +261,24 @@ func testRecoverCurrentDataset(t *testing.T, mode string) {
 	}
 	corpus, questions, err := evalharness.LoadDataset(dataset, manifest.DataDir)
 	require.NoError(t, err)
+	if mode != "fixtures" {
+		manifest.ScoringSet = "full"
+		if quick {
+			manifest.ScoringSet = "quick-100"
+			selected := make([]evalharness.Question, 100)
+			for i := range selected {
+				selected[i] = questions[999-i]
+			}
+			questions = selected
+		}
+		for _, q := range questions {
+			manifest.QuestionIDs = append(manifest.QuestionIDs, q.ID)
+		}
+		ids, err := json.Marshal(manifest.QuestionIDs)
+		require.NoError(t, err)
+		t.Setenv("EVAL_ROSTER_SHA256", hashBytes(ids))
+		t.Setenv("EVAL_SCORING_SET", manifest.ScoringSet)
+	}
 	writeFixture := func(path string, value any) {
 		data, err := json.Marshal(value)
 		require.NoError(t, err)
@@ -280,7 +317,7 @@ func testRecoverCurrentDataset(t *testing.T, mode string) {
 	foreign := filepath.Join(parent, "manifest.json")
 	writeFixture(foreign, manifest)
 	var output bytes.Buffer
-	protector := evalharness.NewRunnerCredentialProtector()
+	protector := evalharness.NewRunnerCredentialProtector("private-roster-canary")
 	logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &output)
 	require.ErrorContains(t, execute(t.Context(), []string{"recover", foreign}, logger, protector, &output), "current hosted dataset directory")
 	require.NoFileExists(t, filepath.Join(manifest.OutputDir, "scores.json"))
@@ -307,10 +344,34 @@ func testRecoverCurrentDataset(t *testing.T, mode string) {
 	questionPath := filepath.Join(manifest.DataDir, dataset.Questions.Path)
 	original, err := os.ReadFile(questionPath)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(questionPath, append(original, '\n'), 0600))
-	require.Error(t, recoverCurrent())
+	changed := bytes.Replace(original, []byte("What does Atlas"), []byte("What did Atlas"), 1)
+	require.NotEqual(t, original, changed)
+	require.NoError(t, os.WriteFile(questionPath, changed, 0600))
+	require.ErrorContains(t, recoverCurrent(), "digest")
 	require.NoFileExists(t, outputPath)
 	require.NoError(t, os.WriteFile(questionPath, original, 0600))
+	if quick {
+		require.NoError(t, execute(t.Context(), []string{"validate", path}, logger, protector, &output))
+		require.Contains(t, output.String(), `"questions":100`)
+		originalID := manifest.QuestionIDs[0]
+		manifest.QuestionIDs[0] = "private-roster-canary"
+		writeFixture(path, manifest)
+		output.Reset()
+		require.ErrorContains(t, recoverCurrent(), "roster digest mismatch")
+		for _, detail := range []string{"evaluation_roster_mismatch", "832-hotpotqa-off", "quick-100", "recover", "expected", "observed"} {
+			require.Contains(t, output.String(), detail)
+		}
+		require.NotContains(t, output.String(), "private-roster-canary")
+		require.NotContains(t, output.String(), "What does Atlas")
+		manifest.QuestionIDs[0] = originalID
+		writeFixture(path, manifest)
+		header.Identity.ScoringSet = "full"
+		writeFixture(headerPath, header)
+		require.ErrorContains(t, recoverCurrent(), "different identity")
+		require.NoFileExists(t, outputPath)
+		header.Identity.ScoringSet = manifest.ScoringSet
+		writeFixture(headerPath, header)
+	}
 	require.NoError(t, recoverCurrent())
 	require.Contains(t, output.String(), `"msg":"eval_scores_recovered"`)
 	data, err := os.ReadFile(filepath.Join(manifest.OutputDir, "scores.json"))
@@ -320,6 +381,12 @@ func testRecoverCurrentDataset(t *testing.T, mode string) {
 	require.Equal(t, readers*len(questions), recovered.ExpectedAnswers)
 	require.Equal(t, 1, recovered.CompletedAnswers)
 	require.Equal(t, []evalharness.CaseScore{score}, recovered.Scores)
+	if quick {
+		require.Equal(t, "hotpotqa:999", recovered.Scores[0].QuestionID)
+		require.Equal(t, os.Getenv("EVAL_ROSTER_SHA256"), recovered.Initial.Roster)
+		require.Equal(t, "quick-100", recovered.Identity.ScoringSet)
+		require.Equal(t, 200, recovered.ExpectedAnswers)
+	}
 	require.False(t, recovered.Complete)
 	require.False(t, recovered.CaptureComplete)
 }

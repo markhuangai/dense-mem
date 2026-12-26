@@ -116,7 +116,18 @@ func matchesContractToolSet(names map[string]struct{}, expected []string) bool {
 }
 
 func contractVersionFromSchema(schema map[string]any) string {
-	return preferredContractVersion(contractVersionsFromSchema(schema))
+	var accepted string
+	for _, value := range contractVersionsFromSchema(schema) {
+		version := stringValue(value)
+		if version == "" {
+			continue
+		}
+		if !domain.ContractVersionCompatible(version) {
+			return ""
+		}
+		accepted = version
+	}
+	return accepted
 }
 
 func contractVersionsFromSchema(schema map[string]any) []any {
@@ -149,34 +160,6 @@ func contractVersionsFromSchema(schema map[string]any) []any {
 		return versions
 	}
 	return nil
-}
-
-func preferredContractVersion(values []any) string {
-	seen := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		version := strings.TrimSpace(stringValue(value))
-		if version == "" {
-			continue
-		}
-		seen[version] = struct{}{}
-	}
-	for version := range seen {
-		if !domain.ContractVersionCompatible(version) {
-			return ""
-		}
-	}
-	if _, ok := seen[domain.ContractVersion]; ok {
-		return domain.ContractVersion
-	}
-	if _, ok := seen[domain.PreviousContractVersion]; ok {
-		return domain.PreviousContractVersion
-	}
-	if len(seen) == 1 {
-		for version := range seen {
-			return version
-		}
-	}
-	return ""
 }
 
 func (c *HTTPClient) importTerminalRememberResult(item CorpusItem, out map[string]any, mapping KnowledgeMapping) (KnowledgeMapping, error) {

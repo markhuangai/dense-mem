@@ -138,6 +138,8 @@ test("Go coverage discovery keeps external tests, testless packages, and working
   writeFixture(fixture, "internal/with-tests/with_external_test.go", "package withtests_test\n");
   writeFixture(fixture, "internal/no-tests/no.go", "package notests\nfunc Value() int { return 1 }\n");
   writeFixture(fixture, "internal/integration-only/only_integration_test.go", "//go:build integration\n\npackage integrationonly\nimport \"testing\"\nfunc TestOnlyIntegration(t *testing.T) {}\n");
+  writeFixture(fixture, "tests/integration/docs_test.go", "package integration\n");
+  writeFixture(fixture, "tests/compose/other_test.go", "package compose_test\n");
   writeFixture(fixture, "tests/uat/fixture.go", "package fixture\n");
   writeFixture(fixture, "ignored/ignored.go", "package ignored\n");
 
@@ -179,6 +181,14 @@ test("Go coverage discovery keeps external tests, testless packages, and working
   const integration = run("bash", [packageScript, "--tags", "integration", "--root", fixture]);
   assert.equal(integration.status, 0, integration.stderr);
   assert.match(integration.stdout, /example\.com\/discovery\/internal\/integration-only/);
+
+  for (const result of [ordinary, integration]) {
+    assert.match(result.stdout, /^example\.com\/discovery\/tests\/integration$/m);
+  }
+  assert.doesNotMatch(ordinary.stdout, /\/tests\/compose$/m);
+  for (const result of [production, complete]) {
+    assert.doesNotMatch(result.stdout, /\/tests\/integration$/m);
+  }
 
   const notIntegration = run("bash", [packageScript, "--tags", "notintegration", "--root", fixture]);
   assert.equal(notIntegration.status, 0, notIntegration.stderr);

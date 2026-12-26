@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -257,7 +258,8 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	priorParent := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "transfer-garden", Label: "Transfer garden"}}
 	heldChild := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "transfer-seed", Label: "Transfer seed"}}
 	failedChild := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "transfer-tree", Label: "Transfer tree"}}
-	_, err = topicOwner.PublishManager(transferHistoryContext(ctx, first), team.String(), topic.Publication{OperationKey: "history-child", ExpectedRevision: 6, Reason: "Preserve current placement", Changes: []topic.Change{{Record: child}, {Record: priorParent}, {Record: failedChild}, {Record: heldChild}}})
+	candidate := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "transfer-candidate", Label: "Transfer grove"}}
+	_, err = topicOwner.PublishManager(transferHistoryContext(ctx, first), team.String(), topic.Publication{OperationKey: "history-child", ExpectedRevision: 6, Reason: "Preserve current placement", Changes: []topic.Change{{Record: child}, {Record: priorParent}, {Record: failedChild}, {Record: heldChild}, {Record: candidate}}})
 	require.NoError(t, err)
 	require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
 		if err := tx.Exec("UPDATE topics SET placement='placed',parent_topic_id=?,version=version+1 WHERE team_id=? AND topic_id=?", priorParent.ID, team, failedChild.ID).Error; err != nil {
@@ -405,6 +407,74 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	next, err := destination.PublishManager(manager, team.String(), topic.Publication{OperationKey: "history-edit-parent-again", ExpectedRevision: published.Revision, Reason: "Advance the imported catalog", Changes: []topic.Change{{ExpectedVersion: 4, Record: changed}}})
 	require.NoError(t, err)
 	require.Greater(t, next.Revision, published.Revision)
+
+	// The unrelated parent edit above requeued its own child. The failed
+	// outcome for heldChild names neither the rejected candidate nor a run.
+	checkPlacement := func(held bool) {
+		t.Helper()
+		failed, err := destination.ListTopicWork(ctx, "community", "", "failed", 0, 20)
+		require.NoError(t, err)
+		want := []string{priorParent.ID, failedChild.ID, candidate.ID, topicID, child.ID}
+		if held {
+			require.Len(t, failed.Items, 1)
+			item := failed.Items[0]
+			require.Equal(t, heldChild.ID, item.ID)
+			require.Empty(t, item.RunID)
+			require.Empty(t, item.ConflictParent)
+			require.Empty(t, item.RetryScope)
+			require.Nil(t, item.NextAt)
+		} else {
+			require.Empty(t, failed.Items)
+			want = append(want, heldChild.ID)
+		}
+		pending, err := destination.ListTopicWork(ctx, "community", "", "pending", 0, 20)
+		require.NoError(t, err)
+		var ids []string
+		for _, item := range pending.Items {
+			ids = append(ids, item.ID)
+			require.Empty(t, item.RunID)
+		}
+		require.ElementsMatch(t, want, ids)
+		var runs, attempts int
+		require.NoError(t, b.Admin.Raw("SELECT (SELECT count(*) FROM topic_maintenance_runs),count(*) FROM topic_maintenance_attempts").Row().Scan(&runs, &attempts))
+		require.Zero(t, runs)
+		require.Zero(t, attempts)
+	}
+	checkPlacement(true)
+	candidate.Definition.Description = "Only established fruit trees"
+	fixed, err := destination.PublishManager(manager, team.String(), topic.Publication{OperationKey: "history-edit-candidate", ExpectedRevision: next.Revision, Reason: "Correct the candidate", Changes: []topic.Change{{ExpectedVersion: 1, Record: candidate}}})
+	require.NoError(t, err)
+	checkPlacement(true)
+	priorParent.Definition.Description = "Includes seeds and seedlings"
+	_, err = destination.PublishManager(manager, team.String(), topic.Publication{OperationKey: "history-edit-installed", ExpectedRevision: fixed.Revision, Reason: "Correct the installed parent", Changes: []topic.Change{{ExpectedVersion: 2, Record: priorParent}}})
+	require.NoError(t, err)
+	checkPlacement(false)
+
+	_, err = b.Settings.UpdateTopicMaintenanceSettings(ctx, map[string]string{domain.AppConfigTopicMaintenanceEnabled: "true", domain.AppConfigTopicMaintenanceModel: "fixture-model", domain.AppConfigTopicMaintenanceContextWindow: "300000"}, "control", "", "")
+	require.NoError(t, err)
+	policy, err := b.Settings.TopicMaintenanceRuntimeConfig(ctx)
+	require.NoError(t, err)
+	window, err := destination.EnsureMaintenanceWindow(ctx, policy, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, window)
+	turn, err := destination.ClaimMaintenanceTurn(ctx, window.ID, time.Now(), time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, turn)
+	// Either team can win the first discovery turn on a fresh host.
+	if turn.TeamID == other.String() {
+		require.NoError(t, destination.ReleaseMaintenanceTurn(ctx, *turn))
+		turn, err = destination.ClaimMaintenanceTurn(ctx, window.ID, time.Now(), time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, turn)
+	}
+	require.Equal(t, team.String(), turn.TeamID)
+	_, batch, err := destination.ClaimCommunities(ctx, *turn, window.ID, time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, batch)
+	require.Contains(t, batch.Revisions, heldChild.ID)
+	require.Empty(t, batch.RetryRunID)
+	batch.Participants = []string{heldChild.ID}
+	require.NoError(t, destination.AdmitMaintenanceAttempt(ctx, *batch, uuid.NewString(), 1, 10, 10, time.Now()))
 }
 
 func TestTeamTransferCancelBeforePauseAllowsNewMove(t *testing.T) {

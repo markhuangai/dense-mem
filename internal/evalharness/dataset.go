@@ -346,11 +346,48 @@ func supportFacts(adapter string, raw map[string]json.RawMessage, byText map[str
 // ScoringQuestions runs after validation of both complete source files and
 // before either normal scoring or interrupted-job recovery.
 func (m Manifest) ScoringQuestions(questions []Question) ([]Question, error) {
-	if !m.Smoke {
+	if m.ScoringSet == "" {
 		return questions, nil
 	}
-	if len(questions) != 1000 {
-		return nil, errors.New("smoke requires the complete public question pack")
+	expected := len(questions)
+	switch m.ScoringSet {
+	case scoringFull:
+	case scoringQuick:
+		expected = 100
+	case scoringSmoke:
+		expected = 10
+	default:
+		return nil, errors.New("unsupported scoring set")
 	}
-	return questions[:10:10], nil
+	if m.ScoringSet != scoringFull && len(questions) != 1000 {
+		return nil, fmt.Errorf("sample requires 1000 source questions, observed %d", len(questions))
+	}
+	if len(m.QuestionIDs) != expected {
+		return nil, fmt.Errorf("question roster size mismatch: expected %d, observed %d", expected, len(m.QuestionIDs))
+	}
+	if !digestPattern.MatchString(m.PlannedRosterSHA256) {
+		return nil, errors.New("missing or invalid matrix roster digest")
+	}
+	digest, err := rosterHash(m.QuestionIDs)
+	if err != nil {
+		return nil, err
+	}
+	if digest != m.PlannedRosterSHA256 {
+		return nil, fmt.Errorf("question roster digest mismatch: expected %s, observed %s", m.PlannedRosterSHA256, digest)
+	}
+	// A job ordinal refers to a slot in the selected list, never to a source row.
+	byID := make(map[string]int, len(questions))
+	for i, q := range questions {
+		byID[q.ID] = i
+	}
+	selected := make([]Question, expected)
+	for i, id := range m.QuestionIDs {
+		index, ok := byID[id]
+		if !ok {
+			return nil, fmt.Errorf("unknown or duplicate question at roster position %d", i)
+		}
+		selected[i] = questions[index]
+		delete(byID, id)
+	}
+	return selected, nil
 }

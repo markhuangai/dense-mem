@@ -82,7 +82,7 @@ export function checkSmokeReport(report, run, build) {
       run.head_repository?.full_name !== "markhuangai/dense-mem" || String(run.id) !== String(report.workflow_run_id) ||
       report.scoring_method !== "shared" || report.answer_workers !== 4 ||
       (build.pr && report.requested_image !== "test-" + build.pr) ||
-      report.smoke !== true || report.full_public_campaign !== false || report.complete !== true ||
+      report.scoring_set !== "smoke-10" || report.smoke !== true || report.full_public_campaign !== false || report.complete !== true ||
       report.source_revision !== build.checkout_revision || report.image !== build.image || report.image_revision !== build.source_revision ||
       report.seed_version !== build.version || report.decision_provider !== "configured" || report.reader_mode !== "single" ||
       report.multi_hop !== true || report.expected_answers !== build.datasets.length * 10 || report.completed_answers !== report.expected_answers ||
@@ -91,7 +91,7 @@ export function checkSmokeReport(report, run, build) {
     const row = report.datasets.find(entry => entry.dataset === dataset);
     const staged = build.staged?.[dataset];
     if (!staged || !imagePattern.test(staged.image) || !row?.complete || row.owned_cleanup !== true ||
-        row.expected !== 10 || row.completed !== 10 || row.identity?.seed_image !== staged.image ||
+        row.expected !== 10 || row.completed !== 10 || row.identity?.scoring_set !== "smoke-10" || row.identity.seed_image !== staged.image ||
         !isDeepStrictEqual(row.headings, staged.headings) || !/^[a-f0-9]{64}$/.test(row.headings?.digest)) {
       throw new Error("Seed publication smoke differs from staged " + dataset);
     }

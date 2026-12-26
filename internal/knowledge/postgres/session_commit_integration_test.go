@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/google/uuid"
+	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"testing"
 	"time"
@@ -193,7 +194,7 @@ func TestSessionPreparedCommitCannotReviveChangedOrErasedPrivateGeneration(t *te
 				if erase {
 					eraser := privacy.NewPrivateMemoryRepository(app, rls)
 					require.NoError(t, eraser.Prepare(ctx))
-					operation, _, err := eraser.RequestControlErasure(ctx, uuid.MustParse(intake.Scope.SpaceID), privacy.Hash("session", staged.ID), privacy.Hash("session-erasure", staged.ID), "operator_request")
+					operation, _, err := eraser.RequestControlErasure(ctx, uuid.MustParse(intake.Scope.SpaceID), privacycontract.Hash("session", staged.ID), privacycontract.Hash("session-erasure", staged.ID), "operator_request")
 					require.NoError(t, err)
 					claim, err := eraser.ClaimNext(ctx, "session-test", time.Minute)
 					require.NoError(t, err)

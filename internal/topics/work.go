@@ -197,7 +197,11 @@ func (s *MaintenanceService) Work(ctx context.Context, stage, run, state string,
 			}
 			i.LimitFailures = itemLimits(i.LimitFailures, key)
 		}
-		i.Remedy = workRemedy(i.Reason)
+		if i.Stage == "community" && i.State == "failed" && i.RunID == "" && i.ConflictParent == "" {
+			i.Remedy = "No local retry run or rejected parent is recorded. Ask a team manager to review the child and its current parent in Topics. Save a material correction only if needed. Otherwise leave the hold in place."
+		} else {
+			i.Remedy = workRemedy(i.Reason)
+		}
 	}
 	return page, err
 }

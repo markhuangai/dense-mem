@@ -12,10 +12,11 @@ on:
         type: choice
         default: live
         options: [live, fixtures]
-      smoke:
-        description: Live smoke only (10 questions per dataset, single reader, configured Decisions and multi-hop)
-        type: boolean
-        default: false
+      scoring_set:
+        description: Live questions per dataset (full = 1,000, quick = fixed sample, smoke requires single, configured Decisions and multi-hop)
+        type: choice
+        default: full
+        options: [full, quick-100, smoke-10]
       reader_mode:
         description: Live readers (single+multiple requires multi_hop=false)
         type: choice
@@ -156,7 +157,7 @@ jobs:
       source_repository: ${{ github.repository }}
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.mode }}
-      smoke: ${{ inputs.smoke }}
+      scoring_set: ${{ inputs.scoring_set }}
       heading_policy: ${{ needs.authorize.outputs.heading_policy }}
       reader_mode: ${{ inputs.reader_mode }}
       decision_provider: ${{ inputs.decision_provider }}

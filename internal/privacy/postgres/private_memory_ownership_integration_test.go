@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	"testing"
 	"time"
 
@@ -28,8 +29,8 @@ func TestPrivateMemoryStaleReleaseCannotRequeueReclaimedLease(t *testing.T) {
 	repo := NewPrivateMemoryRepository(appDB, rls)
 	operation, created, err := repo.RequestCredentialErasure(ctx, PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: target.ID, CredentialID: target.ID,
-		IdempotencyScopeHash: Hash("stale-release", target.ID.String()),
-		RequestHash:          Hash("stale-release-request", target.ID.String()),
+		IdempotencyScopeHash: privacycontract.Hash("stale-release", target.ID.String()),
+		RequestHash:          privacycontract.Hash("stale-release-request", target.ID.String()),
 		ReasonCode:           "owner_request",
 	})
 	require.NoError(t, err)
@@ -93,8 +94,8 @@ func TestPrivateMemoryCredentialRetirementOperationHashesStayStable(t *testing.T
 	require.Equal(t, target.ID, *operations[0].TargetCredentialID)
 
 	scopeHash, requestHash := storedPrivateMemoryOperationHashes(t, adminDB, rls, operations[0].ID)
-	require.Equal(t, Hash("team-credential-delete", teamID.String(), target.ID.String()), scopeHash)
-	require.Equal(t, Hash("retire-credential", teamID.String(), target.ID.String()), requestHash)
+	require.Equal(t, privacycontract.Hash("team-credential-delete", teamID.String(), target.ID.String()), scopeHash)
+	require.Equal(t, privacycontract.Hash("retire-credential", teamID.String(), target.ID.String()), requestHash)
 }
 
 func storedPrivateMemoryOperationHashes(t *testing.T, db *gorm.DB, rls *storagepostgres.RLS, operationID uuid.UUID) (string, string) {

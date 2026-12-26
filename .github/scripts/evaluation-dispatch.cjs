@@ -22,6 +22,16 @@ function liveScoringSelection(readerMode, multiHop, decisionProvider) {
   return selection;
 }
 
+function scoringSet(value = "full", live, controls) {
+  if (!["full", "quick-100", "smoke-10"].includes(value)) throw new Error("Invalid scoring_set");
+  if (value === "smoke-10" && (!live || controls.reader_mode !== "single" ||
+      controls.decision_provider !== "configured" || !controls.multi_hop)) {
+    throw new Error("Smoke requires live single-turn, configured Decisions and multi-hop");
+  }
+  if (!live && value !== "full") throw new Error("Fixtures require scoring_set=full");
+  return value;
+}
+
 function imageReference(image, repository) {
   let reference = image;
   if (typeof image === "string" && typeof repository === "string" && !image.includes("/") && image.trim() === image && image.length > 0) {
@@ -79,10 +89,8 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   if (standalone) {
     const select = mode === "live" ? liveScoringSelection : scoringSelection;
     const controls = select(submitted?.reader_mode, submitted?.multi_hop, submitted?.decision_provider);
-    if (String(submitted?.smoke) === "true" && (mode !== "live" || controls.reader_mode !== "single" ||
-        controls.decision_provider !== "configured" || !controls.multi_hop)) {
-      throw new Error("Live smoke requires a single reader, configured Decisions and multi-hop");
-    }
+    if (Object.hasOwn(submitted || {}, "smoke")) throw new Error("The smoke input is retired. Use scoring_set=smoke-10 for a preflight.");
+    scoringSet(submitted?.scoring_set, mode === "live", controls);
   }
   if ((submitted?.evaluation_phase && submitted.evaluation_phase !== "answers") || String(submitted?.end_campaign) === "true") {
     throw new Error("Evaluation phases and campaigns are retired. Submit a fresh request without those inputs.");
@@ -132,4 +140,4 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   return { pull, image: preview.image };
 }
 
-module.exports = { scoringSelection, liveScoringSelection, copiedPublisher, authorizeDispatch, evaluationSource, imageReference, requireDispatchAdmins };
+module.exports = { scoringSelection, liveScoringSelection, scoringSet, copiedPublisher, authorizeDispatch, evaluationSource, imageReference, requireDispatchAdmins };

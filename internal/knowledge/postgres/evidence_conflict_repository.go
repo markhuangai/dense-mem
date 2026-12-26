@@ -28,22 +28,6 @@ const (
 	EvidenceConflictMaxQuoteRunes     = knowledgecontract.EvidenceConflictMaxQuoteRunes
 )
 
-func EncodeEvidenceConflictCursor(cursor EvidenceConflictCursor) (string, error) {
-	return knowledgecontract.EncodeEvidenceConflictCursor(cursor)
-}
-
-func DecodeEvidenceConflictCursor(raw string) (*EvidenceConflictCursor, error) {
-	return knowledgecontract.DecodeEvidenceConflictCursor(raw)
-}
-
-func EncodeEvidenceConflictEventCursor(cursor EvidenceConflictEventCursor) (string, error) {
-	return knowledgecontract.EncodeEvidenceConflictEventCursor(cursor)
-}
-
-func DecodeEvidenceConflictEventCursor(raw string) (*EvidenceConflictEventCursor, error) {
-	return knowledgecontract.DecodeEvidenceConflictEventCursor(raw)
-}
-
 type resolvedEvidenceConflictCitation struct {
 	CanonicalEvidenceID      string
 	CanonicalOwnerProfileID  string

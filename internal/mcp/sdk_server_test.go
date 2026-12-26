@@ -169,16 +169,18 @@ func TestSDKHTTPHandlerReadOnlyHintUsesCanonicalBinding(t *testing.T) {
 			reg       registry.Registry
 			scopes    []string
 			traceHint bool
+			feedback  bool
 		}{
-			{"canonical", active, []string{"read", "write"}, true},
-			{"read_only_credential", active, []string{"read"}, true},
-			{"no_read_scope", active, []string{"write"}, false},
-			{"custom", custom, []string{"read"}, false},
-			{"rebound", rebound, []string{"read"}, false},
+			{"canonical", active, []string{"read", "write"}, true, true},
+			{"feedback_off", active, []string{"read", "write"}, true, false},
+			{"read_only_credential", active, []string{"read"}, true, true},
+			{"no_read_scope", active, []string{"write"}, false, true},
+			{"custom", custom, []string{"read"}, false, false},
+			{"rebound", rebound, []string{"read"}, false, false},
 		} {
 			t.Run(version+"/"+tc.name, func(t *testing.T) {
 				server := NewServerWithScopes(tc.reg, "team-a", tc.scopes, nil)
-				server.runtimeToolPolicy.RecallFeedback = recallFeedbackConfigStub{enabled: true}
+				server.runtimeToolPolicy.RecallFeedback = recallFeedbackConfigStub{enabled: tc.feedback}
 				params := `{}`
 				if version == "2026-07-28" {
 					params = `{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`
@@ -212,6 +214,7 @@ func TestSDKHTTPHandlerReadOnlyHintUsesCanonicalBinding(t *testing.T) {
 				seen := map[string]bool{}
 				for _, descriptor := range envelope.Result.Tools {
 					name := descriptor["name"].(string)
+					require.False(t, seen[name], name)
 					seen[name] = true
 					tool, ok := tc.reg.Get(name)
 					require.True(t, ok)
@@ -237,9 +240,9 @@ func TestSDKHTTPHandlerReadOnlyHintUsesCanonicalBinding(t *testing.T) {
 				}
 				if tc.reg == active {
 					require.Equal(t, tc.traceHint, seen[registry.ToolTraceMemory])
-					require.Equal(t, len(tc.scopes) == 2 || tc.scopes[0] == "write", seen[registry.ToolSubmitRecallSessionFeedback])
+					require.Equal(t, tc.feedback && (len(tc.scopes) == 2 || tc.scopes[0] == "write"), seen[registry.ToolSubmitRecallSessionFeedback])
 					require.NotContains(t, seen, registry.ToolIngestSession)
-					for _, name := range []string{registry.ToolRemember, registry.ToolRetractEvidence, registry.ToolRecallMemory} {
+					for _, name := range []string{registry.ToolRemember, registry.ToolRetractEvidence, registry.ToolRecallMemory, registry.ToolListEvidence} {
 						require.Equal(t, tc.traceHint, seen[name], name)
 					}
 				} else {

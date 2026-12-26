@@ -30,7 +30,13 @@ const linked = items.filter(item => item.run_id);
 assert.equal(linked.length, 1);
 assert.equal(linked[0].retry_scope.community, 1);
 for (const item of items) {
-  if (!item.run_id) assert.equal(item.retry_scope, undefined);
+  if (!item.run_id) {
+    assert.equal(item.retry_scope, undefined);
+    assert.equal(item.conflict_parent, undefined);
+    assert.match(item.remedy, /team manager.*material correction.*leave the hold/);
+  } else {
+    assert.doesNotMatch(item.remedy, /No local retry run/);
+  }
   assert.equal(item.next_at, undefined, "upgrade cannot enroll historical failures for automatic retry");
   assert.equal(item.attempts, undefined, "historical assessments remain unknown");
   assert.ok(item.remedy);

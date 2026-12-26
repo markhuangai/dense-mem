@@ -199,7 +199,7 @@ func (f *erasureLineageFixture) requestAndClaimA(t *testing.T, worker string) *d
 	t.Helper()
 	ctx := context.Background()
 	_, created, err := f.repo.RequestControlErasure(ctx, f.a.MemorySpaceID,
-		Hash("lineage-erasure", f.a.ID.String()), Hash("lineage-erasure-request", f.a.ID.String()), "lineage_test")
+		privacycontract.Hash("lineage-erasure", f.a.ID.String()), privacycontract.Hash("lineage-erasure-request", f.a.ID.String()), "lineage_test")
 	require.NoError(t, err)
 	require.True(t, created)
 	claim, err := f.repo.ClaimNext(ctx, worker, time.Minute)
@@ -322,7 +322,7 @@ func TestPrivateErasureHoldGuardSkipCannotBeForged(t *testing.T) {
 	require.NoError(t, repo.Prepare(ctx))
 	request := func(space *domain.Credential) {
 		_, created, err := repo.RequestControlErasure(ctx, space.MemorySpaceID,
-			Hash("forged-skip", space.ID.String()), Hash("forged-skip-request", space.ID.String()), "forged_skip")
+			privacycontract.Hash("forged-skip", space.ID.String()), privacycontract.Hash("forged-skip-request", space.ID.String()), "forged_skip")
 		require.NoError(t, err)
 		require.True(t, created)
 	}
@@ -436,7 +436,7 @@ func TestPrivateErasureSameTeamWorkersBothComplete(t *testing.T) {
 	var claims []*domain.PrivateMemoryErasureOperation
 	for index, target := range []*domain.Credential{first, second} {
 		_, created, err := repo.RequestControlErasure(ctx, target.MemorySpaceID,
-			Hash("same-team", target.ID.String()), Hash("same-team-request", target.ID.String()), "same_team")
+			privacycontract.Hash("same-team", target.ID.String()), privacycontract.Hash("same-team-request", target.ID.String()), "same_team")
 		require.NoError(t, err)
 		require.True(t, created)
 		claim, err := repo.ClaimNext(ctx, fmt.Sprintf("same-team-worker-%d", index), time.Minute)
@@ -494,7 +494,7 @@ func TestPrivateErasureLockTimeoutUsesAttempt(t *testing.T) {
 	require.NoError(t, repo.Prepare(ctx))
 	repo.erasureLockTimeout = time.Second
 	_, created, err := repo.RequestControlErasure(ctx, target.MemorySpaceID,
-		Hash("lock-timeout", target.ID.String()), Hash("lock-timeout-request", target.ID.String()), "lock_timeout_test")
+		privacycontract.Hash("lock-timeout", target.ID.String()), privacycontract.Hash("lock-timeout-request", target.ID.String()), "lock_timeout_test")
 	require.NoError(t, err)
 	require.True(t, created)
 	claimedAt := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
@@ -535,7 +535,7 @@ func TestPrivateErasureLockTimeoutUsesAttempt(t *testing.T) {
 	require.Equal(t, 1, stored.AttemptCount)
 	require.Equal(t, "lock_timeout", stored.LastErrorCode)
 	require.NotNil(t, stored.NextAttemptAt)
-	require.Equal(t, claimedAt.Add(RetryDelay(1)), *stored.NextAttemptAt)
+	require.Equal(t, claimedAt.Add(privacycontract.RetryDelay(1)), *stored.NextAttemptAt)
 
 	repo.SetNow(func() time.Time { return *stored.NextAttemptAt })
 	claim, err = repo.ClaimNext(ctx, "lock-timeout-worker", time.Minute)
@@ -594,8 +594,8 @@ func TestPrivateErasureDeletedCountsParity(t *testing.T) {
 
 	_, created, err := repo.RequestCredentialErasure(ctx, PrivateMemoryErasureRequest{
 		TeamID: team, OwnerID: target.ID, CredentialID: target.ID,
-		IdempotencyScopeHash: Hash("deleted-counts", target.ID.String()),
-		RequestHash:          Hash("deleted-counts-request", target.ID.String()),
+		IdempotencyScopeHash: privacycontract.Hash("deleted-counts", target.ID.String()),
+		RequestHash:          privacycontract.Hash("deleted-counts-request", target.ID.String()),
 		ReasonCode:           "owner_request",
 	})
 	require.NoError(t, err)

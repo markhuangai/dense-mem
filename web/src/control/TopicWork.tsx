@@ -37,6 +37,7 @@ export function TopicWork({ api, stage, state, observed, blocked, batches, diagn
       !page.items.length && <p>No unresolved items on this page.</p>}
     {page?.items.map((item) => <article key={[item.team_id, item.id, item.peer].join(":")}>
       <h4>{item.state === "ambiguous" ? "Ambiguous" : item.state === "active" ? "In progress" : item.state === "pending" ? "Pending" : item.state === "waiting" ? "Waiting for assignment" : item.next_at ? "Retry scheduled" : "Automatic processing stopped"} · {item.reason.replaceAll("_", " ")}</h4>
+      {item.stored_state && <p>Counted as {item.stored_state} until this batch finishes.</p>}
       <p>{item.remedy}</p>
       {item.provider && <p>Last provider {item.provider} · {item.model}</p>}
       {item.embedding && <p>Embedding contract {item.embedding.id} · {item.embedding.model} · {item.embedding.dimensions} dimensions</p>}
