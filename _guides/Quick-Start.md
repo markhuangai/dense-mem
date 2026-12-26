@@ -86,7 +86,7 @@ Startup applies pending migrations and verifies required dependencies before rea
 
 ## 3. Create A Credential And Connect
 
-1. Open the private Control portal at `http://127.0.0.1:8090/` and sign in with the Control token. A fresh database can be ready with zero teams and keys. In a guided build, **All teams → Guided setup** shows what is missing. [Check provider compatibility]({{ '/Configuration/#check-provider-compatibility' | relative_url }}) before spending time on a client; a green `/ready` cannot verify the model.
+1. Open the private Control portal at `http://127.0.0.1:8090/` and sign in with the Control token. A fresh database can be ready with zero teams and keys. In a guided build, **All teams → Guided setup** shows what is missing. If you dismissed the checklist, select **Show guided setup**. [Check provider compatibility]({{ '/Configuration/#check-provider-compatibility' | relative_url }}) before spending time on a client. A green `/ready` cannot verify the model.
 2. Use the team directory to create a team. Select it and use **Credentials** to create an ordinary member key. Save the raw key when it is shown; never use the Control token in a client. One person can use a private space without setting up employee SSO or granting shared writes.
 3. Sign in to `http://127.0.0.1:8080/ui` with that key and open **Connect**. For local direct-key use, the default endpoint is `http://127.0.0.1:8080/mcp`. For company sign-in, an operator must configure the public URL and identity policy first. See [portal roles]({{ '/Portals-And-API-Keys/#guided-setup-by-role' | relative_url }}) and [copy a client example]({{ '/MCP-Clients/#copy-a-client-example' | relative_url }}).
 

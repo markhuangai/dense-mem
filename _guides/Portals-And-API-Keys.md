@@ -51,6 +51,10 @@ The `<base>/mcp` address comes from the shared public base. With no configured b
 
 Builds with guided setup show a read-only checklist in **All teams** or the selected team in Control and in **Connect** after user sign-in. No checklist creates a team, issues a key, or links an identity. If a read fails, retry the checklist or go straight to the existing administration screen. An optional step marked missing is not a failed installation.
 
+If your Control build has a **Dismiss** button beside **Guided setup**, you can hide the checklist whenever you’re done, even with steps still open. Control remembers this choice for all teams on this site in the current browser profile, including after you sign out. Anyone sharing that profile shares the choice.
+
+Select **Show guided setup** in the same spot to restore the checklist and refresh the status for the current view. Reopening it uses no provider quota. If the browser can’t save your choice, it may reset when you leave the page.
+
 | Who is signed in? | Where the next action belongs |
 | --- | --- |
 | Private Control operator | Select an active team to inspect credential inventory. Use the team directory and **Credentials** for initial setup. A count of active keys does not verify scopes, current grants, rate policy, or client connectivity. |
