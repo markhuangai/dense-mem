@@ -9,6 +9,20 @@ workflows: ["deploy","storage"]
 
 Use a private `config.yaml` for startup settings. Change runtime policy through the control portal. The [Quick Start]({{ '/Quick-Start/' | relative_url }}) builds a matching image and starts the stack.
 
+## Kubernetes inputs
+
+The [cloud references]({{ '/Cloud-Deployment-References/' | relative_url }}) use the chart's `settings` mapping for nonsecret [YAML v2 fields](https://github.com/markhuangai/dense-mem/blob/main/internal/config/yaml.go). The generated file sets root hosting, private Control and distributed coordination. An empty YAML field still overrides its environment value. Keep credential-backed fields absent.
+
+| Source | Server input |
+| --- | --- |
+| ConfigMap, at most 64 KiB | `DENSE_MEM_CONFIG_FILE` for nonsecret settings, INFO by default |
+| Runtime Secret files | `POSTGRES_DSN_FILE`, `AI_API_KEY_FILE` and optional verifier, Decision and header file variables |
+| Runtime Secret environment | `CONTROL_PORTAL_TOKEN`, `REDIS_PASSWORD` and dedicated SSO client secret names |
+| Separate metrics Secret | `TELEMETRY_SCRAPE_TOKEN` for all enabled telemetry and the optional authenticated ServiceMonitor |
+| Existing CA ConfigMaps | PostgreSQL `sslrootcert` in the DSN and additional Redis roots in `SSL_CERT_DIR` |
+
+Use one DSN or model key line up to 8192 bytes. Each header JSON object is limited to 16 entries and 8192 bytes. The verifier requires an explicit endpoint and separate key for custom headers. Match each OTLP header file to an enabled endpoint. SSO environment variables require separate protection. The chart leaves ZITADEL-specific bindings and managed identity Decisions outside this mapping. See [identity and trust]({{ '/Cloud-Deployment-References/#identity-and-trust' | relative_url }}).
+
 ## Sources And Precedence
 
 ```mermaid
