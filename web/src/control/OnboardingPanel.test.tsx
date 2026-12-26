@@ -1,6 +1,6 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ControlApi } from "../api";
 import type { ProviderTestResult } from "../onboarding-types";
 import { OnboardingPanel } from "./OnboardingPanel";
@@ -14,6 +14,75 @@ const result: ProviderTestResult = {
 };
 
 describe("Control onboarding panel",()=>{
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.removeItem("denseMem.controlGuidedSetup");
+  });
+
+  it("keeps keyboard focus when dismissing an incomplete checklist and reopening it", async () => {
+    const user = userEvent.setup();
+    const api = { onboarding: vi.fn().mockResolvedValue(ready), testOnboardingProvider: vi.fn() } as unknown as ControlApi;
+    render(<OnboardingPanel api={api} onOpen={vi.fn()} />);
+    await screen.findByText("Create a team in the team directory.");
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Dismiss guided setup" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("region", { name: "Guided setup" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Check provider compatibility")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show guided setup" })).toHaveFocus();
+    expect(localStorage.getItem("denseMem.controlGuidedSetup")).toBe("dismissed");
+
+    await user.keyboard(" ");
+    expect(screen.getByRole("button", { name: "Dismiss guided setup" })).toHaveFocus();
+    await screen.findByText("Create a team in the team directory.");
+    expect(localStorage.getItem("denseMem.controlGuidedSetup")).toBeNull();
+    expect(api.onboarding).toHaveBeenCalledTimes(2);
+    expect(api.testOnboardingProvider).not.toHaveBeenCalled();
+  });
+
+  it.each(["dismiss and reopen", "switch teams"])("cancels both requests and ignores late results on %s", async (action) => {
+    let finishRead!: (value: typeof ready) => void;
+    let finishProbe!: (value: ProviderTestResult) => void;
+    const onboarding = vi.fn().mockReturnValueOnce(new Promise<typeof ready>((resolve) => { finishRead = resolve; }))
+      .mockResolvedValue({ ...ready, steps: [{ ...ready.steps[0], state: "configured", next_action: "Check current credentials." }] });
+    const probe = vi.fn().mockReturnValue(new Promise<ProviderTestResult>((resolve) => { finishProbe = resolve; }));
+    const api = { onboarding, testOnboardingProvider: probe } as unknown as ControlApi;
+    const { rerender } = render(<OnboardingPanel key="a" api={api} teamID="a" onOpen={vi.fn()} />);
+    await userEvent.click(screen.getByText("Check provider compatibility"));
+    await userEvent.click(screen.getByRole("button", { name: "Test providers" }));
+    expect(screen.getByRole("button", { name: "Test providers" })).toBeDisabled();
+    if (action === "switch teams") {
+      rerender(<OnboardingPanel key="b" api={api} teamID="b" onOpen={vi.fn()} />);
+    } else {
+      await userEvent.click(screen.getByRole("button", { name: "Dismiss guided setup" }));
+      await userEvent.click(screen.getByRole("button", { name: "Show guided setup" }));
+    }
+    expect(onboarding.mock.calls.map(([team]) => team)).toEqual(["a", action === "switch teams" ? "b" : "a"]);
+    expect(onboarding.mock.calls[0][1].aborted).toBe(true);
+    expect(probe.mock.calls[0][0].aborted).toBe(true);
+    await screen.findByText("Check current credentials.");
+    await act(async () => { finishRead(ready); finishProbe(result); });
+    expect(screen.getByText("Check current credentials.")).toBeVisible();
+    expect(screen.queryByText(ready.steps[0].next_action)).not.toBeInTheDocument();
+    expect(screen.queryByText("fixture-run")).not.toBeInTheDocument();
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the toggle usable and reports when a choice cannot be saved", async () => {
+    const blocked = () => { throw new DOMException("Storage unavailable", "SecurityError"); };
+    vi.spyOn(Storage.prototype, "getItem").mockImplementationOnce(blocked);
+    const api = { onboarding: vi.fn().mockRejectedValue(new Error("offline")) } as unknown as ControlApi;
+    render(<OnboardingPanel api={api} onOpen={vi.fn()} />);
+    await screen.findByText(/Setup status unavailable/);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(blocked);
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss guided setup" }));
+    expect(screen.getByRole("status")).toHaveTextContent(/may reset/);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show guided setup" }));
+    await screen.findByText(/Setup status unavailable/);
+    expect(screen.queryByText(/may reset/)).not.toBeInTheDocument();
+  });
+
   it("shows missing setup without sending any provider request and uses existing navigation",async()=>{
     const api={onboarding:vi.fn().mockResolvedValue(ready),testOnboardingProvider:vi.fn().mockResolvedValue(result)} as unknown as ControlApi;
     const onOpen=vi.fn();
@@ -40,20 +109,6 @@ describe("Control onboarding panel",()=>{
     render(<OnboardingPanel api={api} onOpen={vi.fn()} />);
     expect(await screen.findByText(`Control access: ${label}`)).toBeVisible();
     expect(screen.getByText("SSO is configured.")).toBeVisible();
-  });
-
-  it("aborts an in-flight result when leaving that team and never paints it into another",async()=>{
-    let release:(value:ProviderTestResult)=>void=()=>{};
-    const probe=vi.fn((_signal:AbortSignal)=>new Promise<ProviderTestResult>((resolve)=>{release=resolve;}));
-    const api={onboarding:vi.fn().mockResolvedValue(ready),testOnboardingProvider:probe} as unknown as ControlApi;
-    const {rerender}=render(<OnboardingPanel key="a" api={api} teamID="a" onOpen={vi.fn()}/>);
-    await userEvent.click(screen.getByText("Check provider compatibility"));
-    await userEvent.click(screen.getByRole("button",{name:"Test providers"}));
-    expect(screen.getByRole("button",{name:"Test providers"})).toBeDisabled();
-    rerender(<OnboardingPanel key="b" api={api} teamID="b" onOpen={vi.fn()}/>);
-    expect(probe.mock.calls[0][0].aborted).toBe(true);
-    await act(async()=>release(result));
-    expect(screen.queryByText("fixture-run")).not.toBeInTheDocument();
   });
 
   it("reports optional read failure and retries on request",async()=>{

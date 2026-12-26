@@ -85,6 +85,25 @@ test("desktop first boot repairs its provider and executes eight actual copies",
       expect(proof.repaired).toBe("complete_security_and_assessment_with_valid_vector");
     });
     const directory = page.getByRole("region", { name: "Team directory" });
+    const guide = page.getByRole("region", { name: "Guided setup" });
+    const showSetup = page.getByRole("button", { name: "Show guided setup" });
+    const providerCalls = await counts(request);
+    let setupRequests = 0;
+    page.on("request", (req) => {
+      if (req.url().startsWith(control + "/onboarding")) setupRequests++;
+    });
+    await test.step("dismiss_setup_across_reload_and_sign_in", async () => {
+      await guide.getByRole("button", { name: "Dismiss guided setup" }).click();
+      await expect(showSetup).toBeFocused();
+      await expect(guide).toHaveCount(0);
+      await page.reload();
+      await expect(showSetup).toBeVisible();
+      await page.getByRole("button", { name: "Sign out", exact: true }).click();
+      await page.getByLabel("Control token").fill(controlToken);
+      await page.getByRole("button", { name: "Unlock" }).click();
+      await expect(showSetup).toBeVisible();
+      secrets.push(...(await context.cookies()).map(({ value }) => value));
+    });
     await directory.getByRole("button", { name: "New team", exact: true }).first().click();
     const createDialog = page.getByRole("dialog", { name: "Create team", exact: true });
     await createDialog.getByLabel("Name", { exact: true }).fill("Onboarding desktop");
@@ -95,6 +114,20 @@ test("desktop first boot repairs its provider and executes eight actual copies",
     expect(createdTeam.status()).toBe(201);
     const team = (await createdTeam.json()).data;
     await expect(page.getByLabel("Current workspace", { exact: true })).toHaveText("Onboarding desktop");
+    await test.step("reopen_setup_for_current_team_without_testing_providers", async () => {
+      await expect(showSetup).toBeVisible();
+      await expect(guide).toHaveCount(0);
+      expect(setupRequests).toBe(0);
+      await showSetup.click();
+      await expect(guide.locator("[data-step=credential]")).toHaveAttribute("data-state", "missing");
+      expect(setupRequests).toBe(1);
+      expect(await page.evaluate(() => localStorage.getItem("denseMem.controlGuidedSetup"))).toBeNull();
+      await page.evaluate(() => localStorage.setItem("denseMem.controlGuidedSetup", "invalid"));
+      await page.reload();
+      await expect(guide.locator("[data-step=credential]")).toHaveAttribute("data-state", "missing");
+      expect(await counts(request)).toEqual(providerCalls);
+      expect(await readiness(request)).toEqual(before);
+    });
     const empty = await getData(request, "/onboarding?team_id=" + team.id, managedHeaders);
     expect(empty.selection).toBe("active");
     expect(step(empty.steps,"credential").reason).toBe("no_active_key");
