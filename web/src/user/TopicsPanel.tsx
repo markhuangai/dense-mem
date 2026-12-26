@@ -9,11 +9,11 @@ import { NativeSelect, NativeSelectOption } from "../ui/primitives/native-select
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "../ui/primitives/table";
 import { Input } from "../ui/primitives/input";
 import { Textarea } from "../ui/primitives/textarea";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { FieldRow, LoadingState, SectionHeading, UsageMeter } from "../ui/components";
-import { ApiError, newIdempotencyKey, UserApi, UserSession } from "./api";
+import { ApiError, HistoryWorkspaceError, newIdempotencyKey, UserApi, UserSession } from "./api";
 import { TopicEditor } from "./TopicEditor";
-import { type TopicDefinition, type TopicCoverage, type TopicDraft, type TopicEdit, type TopicKind, type TopicPublication, type TopicRecord, type TopicSource, type SourceHandle, type SourceKind } from "./topic-types";
+import { type TopicDefinition, type TopicCoverage, type TopicDraftPage, type TopicPublicationPage, type TopicEdit, type TopicKind, type TopicPublication, type TopicRecord, type TopicSource, type SourceHandle, type SourceKind } from "./topic-types";
 
 const sourceKey = (source: SourceHandle) => `${source.kind}:${source.id}`;
 const recordLabel = (record: TopicRecord) => record.definition?.label ?? (record.group ? `${record.group.members.length} ${"evidence"} sources` : record.override?.action.replaceAll("_", " ") ?? record.kind.replaceAll("_", " "));
@@ -39,13 +39,14 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
   const [sourceBusy, setSourceBusy] = useState(false);
   const [target, setTarget] = useState<TopicRecord | null>(null);
   const [coverage, setCoverage] = useState<TopicCoverage | null>(null);
-  const [drafts, setDrafts] = useState<TopicDraft[]>([]);
-  const [draftCursor, setDraftCursor] = useState("");
   const [edits, setEdits] = useState<TopicEdit[]>([]);
-
-  const [publications, setPublications] = useState<TopicPublication[]>([]);
-  const [historyCursor, setHistoryCursor] = useState(0);
-  const [publication, setPublication] = useState<TopicPublication | null>(null);
+  const [history, setHistory] = useState({ api, session, version: 0 });
+  // SSO sessions have no public owner ID. Never reuse private drafts across
+  // session snapshots, even for two managers with the same team and grants.
+  function invalidateHistory() {
+    setHistory((previous) => ({ api, session, version: previous.version + 1 }));
+  }
+  if (history.api !== api || history.session !== session) invalidateHistory();
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -55,24 +56,28 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
   const operationKeys = useRef(new Map<string, string>());
   const canWrite = session.membership.role === "manager" && session.membership.grants.includes("write");
   const labels = useMemo(() => definitionLabels(records), [records]);
-  const publicationLabels = useMemo(() => definitionLabels(publication?.record_views ?? []), [publication]);
-  async function load() {
-    const [catalog, status, saved, history] = await Promise.all([api.topicRecords(recordKind), api.topicStatus(), api.topicDrafts(), api.topicPublications()]);
-    setRecords(catalog.records); setRecordCursor(catalog.next_cursor ?? ""); setCoverage(status);
-    setDrafts(saved.drafts); setDraftCursor(saved.next_cursor ?? ""); setPublications(history.publications); setHistoryCursor(history.next_revision ?? 0);
+
+  const loadCatalog = useCallback(async (kind: TopicKind | "", current: () => boolean = () => true) => {
+    const [catalog, status] = await Promise.all([api.topicRecords(kind), api.topicStatus()]);
+    if (!current()) return;
+    setRecords(catalog.records);
+    setRecordCursor(catalog.next_cursor ?? "");
+    setCoverage(status);
+  }, [api]);
+
+  function load() {
+    invalidateHistory();
+    return loadCatalog(recordKind);
   }
 
   useEffect(() => {
     let active = true;
     setSourceBusy(false);
-    Promise.all([api.topicRecords(), api.topicStatus(), api.topicDrafts(), api.topicPublications()])
-      .then(([catalog, status, saved, history]) => {
-        if (!active) return;
-        setRecords(catalog.records); setRecordCursor(catalog.next_cursor ?? ""); setCoverage(status);
-        setDrafts(saved.drafts); setDraftCursor(saved.next_cursor ?? ""); setPublications(history.publications); setHistoryCursor(history.next_revision ?? 0);
-      }).catch((err) => { if (active) setError(readError(err)); }).finally(() => { if (active) setLoading(false); });
+    loadCatalog("", () => active)
+      .catch((err) => { if (active) setError(readError(err)); })
+      .finally(() => { if (active) setLoading(false); });
     return () => { active = false; sourceRequest.current += 1; };
-  }, [api, session.team.id]);
+  }, [loadCatalog, session.team.id]);
 
   async function perform(work: () => Promise<void>) {
     setBusy(true); setError(""); setMessage("");
@@ -160,7 +165,6 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
     }
   }
 
-  // Sources load when their tab first opens rather than with the rest of the panel.
   function openTab(tab: string) {
     setActiveTab(tab);
     if (tab === "sources" && !sourcesRequested.current) {
@@ -198,23 +202,9 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
       {sources.map((source) => <p key={sourceKey(source)}>{source.text}{source.truncated && " … (excerpt)"}</p>)}
       {sourceCursor && <Button variant="outline" disabled={busy || sourceBusy} onClick={() => void sourcePage(true)}>Load more sources</Button>}<p>Text filtering applies to each inspected page. Load more sources to continue searching. A source ID looks up that shared source directly.</p>
     </section></TabsContent>
-    <TabsContent value="history" forceMount hidden={activeTab !== "history"}><section className="surface"><h3>Publication history</h3>{publications.map((item) => <button type="button" className="interactive-card" key={item.id} disabled={busy} onClick={() => void perform(async () => setPublication(await api.topicPublication(item.id)))}>Revision {item.revision} · {item.origin} · {item.reason}</button>)}
-      {historyCursor > 0 && <Button variant="outline" disabled={busy} onClick={() => void perform(async () => { const page = await api.topicPublications(historyCursor); setPublications((current) => [...current, ...page.publications]); setHistoryCursor(page.next_revision ?? 0); })}>Load more publications</Button>}
-      {publication && <div aria-label="Publication detail"><h3>Publication revision {publication.revision}</h3><p>{publication.reason}</p><ul>{publication.record_views?.map((record) => <li key={record.id}>{recordLabel(record)} · revision {record.version} · {record.current ? "Current" : "Historical or awaiting reassessment"}<RecordDetails record={record} labels={publicationLabels} /></li>)}</ul>
-      </div>}
-      {drafts.length > 0 && <section aria-label="Previous drafts">
-        <h3>Previous drafts</h3>
-        {drafts.map((item) => <details key={item.id}>
-          <summary>{item.reason} · {item.state} · revision {item.version}</summary>
-          <ul>{item.edits.map((edit, index) => <li key={index}><EditDetails edit={edit} labels={labels} /></li>)}</ul>
-        </details>)}
-        {draftCursor && <Button variant="outline" disabled={busy} onClick={() => void perform(async () => {
-          const page = await api.topicDrafts(draftCursor);
-          setDrafts((current) => [...current, ...page.drafts]);
-          setDraftCursor(page.next_cursor ?? "");
-        })}>Load more previous drafts</Button>}
-      </section>}
-    </section></TabsContent>
+    <TabsContent value="history" forceMount hidden={activeTab !== "history"}>
+      <TopicHistory key={history.version} api={api} session={session} active={activeTab === "history"} labels={labels} busy={busy} />
+    </TabsContent>
     </Tabs>
     {canWrite && <>
       <ResponsiveInspector compact title={target?.definition ? `Edit ${target.definition.label}` : "New topic"} open={editing}
@@ -247,6 +237,112 @@ export function TopicsPanel({ api, session }: { api: UserApi; session: UserSessi
       </section>
     </>}
   </div>;
+}
+
+function TopicHistory({ api, session, active, labels, busy }: { api: UserApi; session: UserSession; active: boolean; labels: DefinitionLabels; busy: boolean }) {
+  const teamID = session.team.id;
+  const [draftPage, setDraftPage] = useState<TopicDraftPage | null>(null);
+  const [publicationPage, setPublicationPage] = useState<TopicPublicationPage>({ publications: [] });
+  const [publication, setPublication] = useState<TopicPublication | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [verified, setVerified] = useState(false);
+  const [changed, setChanged] = useState(false);
+  const [failure, setFailure] = useState<{ message: string; retry: () => void } | null>(null);
+  const pending = useRef<AbortController | null>(null);
+  const publicationLabels = useMemo(() => definitionLabels(publication?.record_views ?? []), [publication]);
+  const disabled = busy || loading;
+
+  // Check the browser before starting. Verify the server's active workspace
+  // once before showing new or cached rows, even on a low session quota.
+  async function read(work?: (signal: AbortSignal) => Promise<() => void>) {
+    const controller = new AbortController();
+    pending.current = controller;
+    setFailure(null);
+    setLoading(true);
+    function discard(problem?: HistoryWorkspaceError) {
+      setDraftPage(null);
+      setPublicationPage({ publications: [] });
+      setPublication(null);
+      if (problem?.missingTeam) setFailure({ message: problem.message, retry: () => void read(firstPages) });
+      else setChanged(true);
+    }
+    try {
+      if (!api.matchesBrowserSession(session)) return discard();
+      const apply = await work?.(controller.signal);
+      if (controller.signal.aborted) return;
+      const matches = await api.matchesSession(session, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!matches) return discard();
+      setVerified(true);
+      apply?.();
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      if (!api.matchesBrowserSession(session) || (err instanceof ApiError && (err.status === 401 || err.status === 403))) return discard();
+      if (err instanceof HistoryWorkspaceError) return discard(err);
+      setFailure({ message: readError(err), retry: () => void read(work) });
+    } finally {
+      if (pending.current === controller) setLoading(false);
+    }
+  }
+
+  async function firstPages(signal: AbortSignal) {
+    const [saved, published] = await Promise.all([api.topicDrafts(teamID, "", signal), api.topicPublications(teamID, 0, signal)]);
+    return () => {
+      setDraftPage(saved);
+      setPublicationPage(published);
+    };
+  }
+
+  const activate = useEffectEvent(() => {
+    if (!changed && !failure) void read(draftPage ? undefined : firstPages);
+  });
+  useEffect(() => {
+    if (!active) return;
+    activate();
+    return () => {
+      pending.current?.abort();
+      setVerified(false);
+    };
+  }, [active]);
+
+  async function morePublications(signal: AbortSignal) {
+    const page = await api.topicPublications(teamID, publicationPage.next_revision!, signal);
+    return () => setPublicationPage({ ...page, publications: [...publicationPage.publications, ...page.publications] });
+  }
+
+  if (!active) return null;
+  if (changed) return <p className="field-error" role="alert">Workspace changed. Refresh session before viewing topic history.</p>;
+  return <section className="surface">
+    <h3>Publication history</h3>
+    {loading && <LoadingState label="Loading topic history" />}
+    {failure && <div role="alert" className="field-error">
+      Could not load topic history. {failure.message}
+      <Button variant="outline" disabled={disabled} onClick={failure.retry}>Retry history</Button>
+    </div>}
+    {verified && draftPage && <>
+      {publicationPage.publications.map((item) => <button type="button" className="interactive-card" key={item.id}
+        disabled={disabled} onClick={() => void read(async (signal) => {
+          setPublication(null);
+          const detail = await api.topicPublication(teamID, item.id, signal);
+          return () => setPublication(detail);
+        })}>Revision {item.revision} · {item.origin} · {item.reason}</button>)}
+      {!!publicationPage.next_revision && <Button variant="outline" disabled={disabled} onClick={() => void read(morePublications)}>Load more publications</Button>}
+      {publication && <div aria-label="Publication detail"><h3>Publication revision {publication.revision}</h3><p>{publication.reason}</p><ul>{publication.record_views?.map((record) => <li key={record.id}>{recordLabel(record)} · revision {record.version} · {record.current ? "Current" : "Historical or awaiting reassessment"}<RecordDetails record={record} labels={publicationLabels} /></li>)}</ul>
+      </div>}
+      {draftPage.drafts.length > 0 && <section aria-label="Previous drafts">
+        <h3>Previous drafts</h3>
+        {draftPage.drafts.map((item) => <details key={item.id}>
+          <summary>{item.reason} · {item.state} · revision {item.version}</summary>
+          <ul>{item.edits.map((edit, index) => <li key={index}><EditDetails edit={edit} labels={labels} /></li>)}</ul>
+        </details>)}
+        {draftPage.next_cursor && <Button variant="outline" disabled={disabled} onClick={() => void read(async (signal) => {
+          const page = await api.topicDrafts(teamID, draftPage.next_cursor!, signal);
+          return () => setDraftPage({ ...page, drafts: [...draftPage.drafts, ...page.drafts] });
+        })}>Load more previous drafts</Button>}
+      </section>}
+    </>}
+  </section>;
 }
 
 function readError(error: unknown) { return error instanceof Error ? error.message : "Topic catalog request failed."; }

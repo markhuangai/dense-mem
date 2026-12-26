@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UserPortalApp } from "./App";
 import { authorizationHeader, expectCurrentWorkspace, jsonResponse, ssoSessions } from "./App.test-helpers";
-import type { UserSession } from "./api";
+import { UserApi, type UserSession } from "./api";
 
 const baseSession: UserSession = {
   memory_access: { private: { read: true, write: true }, team_shared: { read: true, write: false } },
@@ -39,6 +39,12 @@ const baseSession: UserSession = {
 };
 
 const signedOut = () => jsonResponse({ code: "AUTH_MISSING", message: "authentication required", details: null }, 401);
+
+function historyResponse(teamID: string, data: unknown) {
+  const response = jsonResponse({ data });
+  response.headers.set("X-Dense-Mem-Team-ID", teamID);
+  return response;
+}
 
 type Handler = (init?: RequestInit) => Response | Promise<Response>;
 
@@ -241,6 +247,206 @@ describe("UserPortalApp cookie sessions", () => {
     expect(requestCount(fetchMock, "POST /ui/api/session")).toBe(1);
   });
 
+  it("honors a returned 401 after closing Connect in the same cookie session", async () => {
+    const pending = deferred();
+    let signal: AbortSignal | null | undefined;
+    routeFetch({
+      "GET /ui/api/session": () => jsonResponse({ data: baseSession }),
+      "GET /ui/api/onboarding": (init) => { signal = init?.signal; return pending.promise; },
+    });
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace(baseSession.team.name);
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect to Dense-Mem" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(signal?.aborted).toBe(true));
+    pending.resolve(signedOut());
+    expect(await screen.findByText("Session expired. Sign in again.")).toBeVisible();
+  });
+
+  it("honors a Connect 401 even when an unchanged session refresh finishes first", async () => {
+    const refresh = deferred();
+    const connect = deferred();
+    let refreshing = false;
+    const calls = routeFetch({
+      "GET /ui/api/session": () => refreshing ? refresh.promise : jsonResponse({ data: baseSession }),
+      "GET /ui/api/onboarding": () => connect.promise,
+    });
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace(baseSession.team.name);
+    refreshing = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh session" }));
+    await waitFor(() => expect(requestCount(calls, "GET /ui/api/session")).toBe(2));
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(requestCount(calls, "GET /ui/api/onboarding")).toBe(1));
+    await act(async () => { refresh.resolve(jsonResponse({ data: baseSession })); });
+    connect.resolve(signedOut());
+    expect(await screen.findByText("Session expired. Sign in again.")).toBeVisible();
+    expect(screen.queryByLabelText("Current workspace")).toBeNull();
+  });
+
+  it("honors an outstanding session 401 after updating the personal key list", async () => {
+    const { initial } = ssoSessions(baseSession);
+    const credential = { ...baseSession.credential!, scopes: ["read", "write"] };
+    const session = { ...initial, membership: { ...initial.membership, grants: credential.scopes }, personal_credentials: [credential] };
+    const rotation = deferred();
+    const refresh = deferred();
+    let refreshing = false;
+    const calls = routeFetch({
+      "GET /ui/api/session": () => refreshing ? refresh.promise : jsonResponse({ data: session }),
+      [`POST /ui/api/sso/credentials/${credential.id}/rotate`]: () => rotation.promise,
+    });
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace(initial.team.name);
+    await userEvent.click(screen.getByRole("link", { name: "My credentials" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Regenerate key" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Regenerate API key?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Regenerate key" }));
+    refreshing = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh session" }));
+    await waitFor(() => expect(requestCount(calls, "GET /ui/api/session")).toBe(2));
+    rotation.resolve(jsonResponse({ data: { credential, api_key: "synthetic-replacement" } }));
+    expect(await screen.findByDisplayValue("synthetic-replacement")).toBeVisible();
+    refresh.resolve(signedOut());
+    expect(await screen.findByText("Session expired. Sign in again.")).toBeVisible();
+    expect(screen.queryByLabelText("Current workspace")).toBeNull();
+    expect(screen.queryByDisplayValue("synthetic-replacement")).toBeNull();
+  });
+
+  it.each(["team", "grants", "sign-in"])("checks cached History after another tab changes the SSO %s", async (change) => {
+    const { switched, initial } = ssoSessions(baseSession);
+    let current = switched;
+    const calls = routeFetch({
+      "GET /ui/api/session": () => jsonResponse({ data: current }),
+      "GET /ui/api/topics/records?kind=&cursor=&limit=50": () => jsonResponse({ data: { records: [] } }),
+      "GET /ui/api/topics/status": () => jsonResponse({ data: null }),
+      "GET /ui/api/topics/drafts?cursor=&limit=50": () => historyResponse(switched.team.id, { drafts: [
+        { id: "draft", reason: "Original draft", version: 1, state: "open", edits: [] },
+      ] }),
+      "GET /ui/api/topics/publications?after=0&limit=50": () => historyResponse(switched.team.id, { publications: [] }),
+    });
+    document.cookie = "dense_mem_sso_csrf=first; path=/";
+    try {
+      render(<UserPortalApp />);
+      await expectCurrentWorkspace(switched.team.name);
+      await userEvent.click(screen.getByRole("link", { name: "Topics" }));
+      await userEvent.click(await screen.findByRole("tab", { name: "History" }));
+      expect(await screen.findByText(/Original draft/)).toBeVisible();
+      await userEvent.click(screen.getByRole("tab", { name: "Catalog" }));
+      if (change === "team") current = { ...initial, membership: { ...switched.membership, team_id: initial.team.id } };
+      if (change === "grants") current = { ...switched, membership: { ...switched.membership, grants: ["read"] } };
+      if (change === "sign-in") document.cookie = "dense_mem_sso_csrf=second; path=/";
+      await userEvent.click(screen.getByRole("tab", { name: "History" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Workspace changed. Refresh session");
+      expect(screen.queryByText(/Original draft/)).toBeNull();
+      expect(requestCount(calls, "GET /ui/api/topics/drafts?cursor=&limit=50")).toBe(1);
+    } finally {
+      document.cookie = "dense_mem_sso_csrf=; max-age=0; path=/";
+    }
+  });
+
+  it.each(["another team", "another team and back"])("discards a delayed History response after a switch to %s", async (change) => {
+    const { switched, initial } = ssoSessions(baseSession);
+    let current = switched;
+    const pending = deferred();
+    const calls = routeFetch({
+      "GET /ui/api/session": () => jsonResponse({ data: current }),
+      "POST /ui/api/sso/team": (init) => {
+        current = JSON.parse(String(init?.body)).team_id === switched.team.id ? switched : initial;
+        return jsonResponse({ data: current });
+      },
+      "GET /ui/api/topics/records?kind=&cursor=&limit=50": () => jsonResponse({ data: { records: [] } }),
+      "GET /ui/api/topics/status": () => jsonResponse({ data: null }),
+      "GET /ui/api/topics/drafts?cursor=&limit=50": () => pending.promise,
+      "GET /ui/api/topics/publications?after=0&limit=50": () => historyResponse(switched.team.id, { publications: [] }),
+    });
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace(switched.team.name);
+    await userEvent.click(screen.getByRole("link", { name: "Topics" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "History" }));
+    await waitFor(() => expect(requestCount(calls, "GET /ui/api/topics/drafts?cursor=&limit=50")).toBe(1));
+    const otherTab = new UserApi("", "sso");
+    await otherTab.switchSSOTeam(initial.team.id);
+    if (change === "another team and back") await otherTab.switchSSOTeam(switched.team.id);
+    pending.resolve(historyResponse(switched.team.id, { drafts: [{ id: "late", reason: "Late draft", edits: [] }] }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Workspace changed. Refresh session");
+    expect(screen.queryByText(/Late draft/)).toBeNull();
+  });
+
+  it("keeps cached History available if the server refuses a switch in another tab", async () => {
+    const { switched, initial } = ssoSessions(baseSession);
+    const calls = routeFetch({
+      "GET /ui/api/session": () => jsonResponse({ data: switched }),
+      "POST /ui/api/sso/team": () => jsonResponse({ message: "Access denied" }, 403),
+      "GET /ui/api/topics/records?kind=&cursor=&limit=50": () => jsonResponse({ data: { records: [] } }),
+      "GET /ui/api/topics/status": () => jsonResponse({ data: null }),
+      "GET /ui/api/topics/drafts?cursor=&limit=50": () => historyResponse(switched.team.id, { drafts: [] }),
+      "GET /ui/api/topics/publications?after=0&limit=50": () => historyResponse(switched.team.id, {
+        publications: [{ id: "saved", revision: 1, reason: "Original publication" }],
+      }),
+    });
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace(switched.team.name);
+    await userEvent.click(screen.getByRole("link", { name: "Topics" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "History" }));
+    expect(await screen.findByText(/Original publication/)).toBeVisible();
+    await userEvent.click(screen.getByRole("tab", { name: "Catalog" }));
+    await expect(new UserApi("", "sso").switchSSOTeam(initial.team.id)).rejects.toMatchObject({ status: 403 });
+    await userEvent.click(screen.getByRole("tab", { name: "History" }));
+    expect(await screen.findByText(/Original publication/)).toBeVisible();
+    expect(requestCount(calls, "GET /ui/api/topics/publications?after=0&limit=50")).toBe(1);
+  });
+
+  it("can retry History with only one session GET available per window", async () => {
+    const { switched } = ssoSessions(baseSession);
+    let remaining = 1;
+    const calls = routeFetch({
+      "GET /ui/api/session": () => remaining-- > 0 ? jsonResponse({ data: switched }) : jsonResponse({ message: "Rate limited" }, 429),
+      "GET /ui/api/topics/records?kind=&cursor=&limit=50": () => jsonResponse({ data: { records: [] } }),
+      "GET /ui/api/topics/status": () => jsonResponse({ data: null }),
+      "GET /ui/api/topics/drafts?cursor=&limit=50": () => historyResponse(switched.team.id, { drafts: [] }),
+      "GET /ui/api/topics/publications?after=0&limit=50": () => historyResponse(switched.team.id, {
+        publications: [{ id: "saved", revision: 1, reason: "Published revision" }],
+      }),
+    });
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace(switched.team.name);
+    await userEvent.click(screen.getByRole("link", { name: "Topics" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "History" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Rate limited");
+    expect(screen.queryByText(/Published revision/)).toBeNull();
+    remaining = 1;
+    await userEvent.click(screen.getByRole("button", { name: "Retry history" }));
+    expect(await screen.findByRole("button", { name: /Published revision/ })).toBeVisible();
+    expect(requestCount(calls, "GET /ui/api/session")).toBe(3);
+  });
+
+  it("ignores a late History 401 from the previous SSO team", async () => {
+    const { initial, switched } = ssoSessions(baseSession);
+    const pending = deferred();
+    let signal: AbortSignal | null | undefined;
+    routeFetch({
+      "GET /ui/api/session": () => jsonResponse({ data: switched }),
+      "POST /ui/api/sso/team": () => jsonResponse({ data: initial }),
+      "GET /ui/api/topics/records?kind=&cursor=&limit=50": () => jsonResponse({ data: { records: [] } }),
+      "GET /ui/api/topics/status": () => jsonResponse({ data: null }),
+      "GET /ui/api/topics/drafts?cursor=&limit=50": (init) => { signal = init?.signal; return pending.promise; },
+      "GET /ui/api/topics/publications?after=0&limit=50": () => historyResponse(switched.team.id, { publications: [] }),
+    });
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace(switched.team.name);
+    await userEvent.click(screen.getByRole("link", { name: "Topics" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "History" }));
+    await waitFor(() => expect(signal?.aborted).toBe(false));
+    await userEvent.click(screen.getByRole("button", { name: "Choose team" }));
+    await userEvent.click(screen.getByRole("button", { name: initial.team.name }));
+    await expectCurrentWorkspace(initial.team.name);
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { pending.resolve(signedOut()); });
+    await expectCurrentWorkspace(initial.team.name);
+    expect(screen.queryByText("Session expired. Sign in again.")).toBeNull();
+  });
+
   it("returns to sign-in when a later cookie-session request answers 401", async () => {
     let expired = false;
     const fetchMock = routeFetch({
@@ -257,6 +463,45 @@ describe("UserPortalApp cookie sessions", () => {
     expect(screen.getByLabelText(/api key/i)).toBeInTheDocument();
     expect(screen.queryByLabelText("Current workspace")).not.toBeInTheDocument();
     expect(requestCount(fetchMock, "GET /ui/api/session")).toBe(2);
+  });
+
+  it.each(["cached", "pending"])("withholds %s History when a legacy bearer manager is demoted", async (state) => {
+    sessionStorage.setItem("denseMem.userApiKey", "dm_key");
+    const manager: UserSession = {
+      ...baseSession,
+      membership: { ...baseSession.membership, role: "manager" },
+      credential: { ...baseSession.credential!, role: "manager" },
+    };
+    let demoted = false;
+    const pending = deferred();
+    const calls = routeFetch({
+      "GET /ui/api/session": () => jsonResponse({ data: demoted ? baseSession : manager }),
+      "GET /ui/api/topics/records?kind=&cursor=&limit=50": () => jsonResponse({ data: { records: [] } }),
+      "GET /ui/api/topics/status": () => jsonResponse({ data: null }),
+      "GET /ui/api/topics/drafts?cursor=&limit=50": () => pending.promise,
+      "GET /ui/api/topics/publications?after=0&limit=50": () => historyResponse(manager.team.id, { publications: [] }),
+    });
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace(manager.team.name);
+    await userEvent.click(screen.getByRole("link", { name: "Topics" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "History" }));
+    expect(requestCount(calls, "GET /ui/api/topics/drafts?cursor=&limit=50")).toBe(1);
+    const drafts = historyResponse(manager.team.id, { drafts: [
+      { id: "draft", reason: "Manager draft", version: 1, state: "open", edits: [] },
+    ] });
+    if (state === "cached") {
+      pending.resolve(drafts);
+      expect(await screen.findByText(/Manager draft/)).toBeVisible();
+      await userEvent.click(screen.getByRole("tab", { name: "Catalog" }));
+      demoted = true;
+      await userEvent.click(screen.getByRole("tab", { name: "History" }));
+    } else {
+      demoted = true;
+      pending.resolve(drafts);
+    }
+    expect(await screen.findByRole("alert")).toHaveTextContent("Workspace changed. Refresh session");
+    expect(screen.queryByText(/Manager draft/)).toBeNull();
+    expect(requestCount(calls, "GET /ui/api/topics/drafts?cursor=&limit=50")).toBe(1);
   });
 
   it("keeps a legacy bearer session in the portal when a request answers 401", async () => {

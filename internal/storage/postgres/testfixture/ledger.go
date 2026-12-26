@@ -1,0 +1,152 @@
+package testfixture
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/testcontainers/testcontainers-go"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+	tcnetwork "github.com/testcontainers/testcontainers-go/network"
+	"github.com/testcontainers/testcontainers-go/wait"
+	"gorm.io/gorm"
+)
+
+// LedgerDSN keeps fixed-role and historical fixtures on dedicated servers.
+// Callers supply the repository's test DSN so this package stays independent of its parent.
+func LedgerDSN(t testing.TB, dsn string) (string, func()) {
+	t.Helper()
+	if dsn != "" {
+		if os.Getenv("DENSE_MEM_ALLOW_DESTRUCTIVE_POSTGRES_TESTS") != "1" {
+			t.Skip("set DENSE_MEM_ALLOW_DESTRUCTIVE_POSTGRES_TESTS=1 to run destructive ledger PostgreSQL integration tests against DATABASE_URL")
+		}
+		return dsn, func() {}
+	}
+	if os.Getenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS") != "1" {
+		t.Skip("set DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 to run disposable ledger PostgreSQL integration tests")
+	}
+
+	ctx := context.Background()
+	networkAlias := "postgres-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	containerOptions := []testcontainers.ContainerCustomizer{
+		tcpostgres.WithDatabase("testdb"),
+		tcpostgres.WithUsername("testuser"),
+		tcpostgres.WithPassword("testpass"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).
+				WithStartupTimeout(30 * time.Second),
+		),
+	}
+	containerOptions = append(containerOptions, precheckContainerLabels()...)
+	containerOptions = append(containerOptions, precheckNetworkOptions(networkAlias)...)
+	container, err := Run(ctx, "pgvector/pgvector:0.8.2-pg18-trixie", containerOptions...)
+	if err != nil {
+		// Run reports startup diagnostics. Its returned error can also contain
+		// Docker headers and credentials, which must stay out of test output.
+		t.Fatalf("start ledger fixture %s failed (check LOG_LEVEL and postgres_fixture_failed)", networkAlias)
+	}
+	// The caller normally tears down after closing both pools. Also cover
+	// Fatal/Skip during setup before its cleanup function can be returned.
+	cleanup := sync.OnceFunc(func() {
+		if err := container.Terminate(ctx); err != nil {
+			t.Errorf("terminate ledger fixture %s failed", networkAlias)
+			return
+		}
+		t.Logf("ledger fixture %s removed", networkAlias)
+	})
+	t.Cleanup(cleanup)
+	t.Logf("ledger fixture %s container=%s", networkAlias, container.GetContainerID())
+	dsn, err = postgresContainerDSN(ctx, container, networkAlias)
+	if err != nil {
+		t.Fatalf("resolve connection for ledger fixture %s failed", networkAlias)
+	}
+	return dsn, cleanup
+}
+
+func postgresContainerDSN(ctx context.Context, container *tcpostgres.PostgresContainer, networkAlias string) (string, error) {
+	host := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK"))
+	if host == "" {
+		return container.ConnectionString(ctx, "sslmode=disable")
+	}
+	if strings.TrimSpace(networkAlias) == "" {
+		return "", fmt.Errorf("postgres test container network alias is required")
+	}
+	connectionURL := &url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword("testuser", "testpass"),
+		Host:   networkAlias + ":5432",
+		Path:   "/testdb",
+	}
+	query := connectionURL.Query()
+	query.Set("sslmode", "disable")
+	connectionURL.RawQuery = query.Encode()
+	return connectionURL.String(), nil
+}
+
+func precheckContainerLabels() []testcontainers.ContainerCustomizer {
+	contract := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_CONTRACT"))
+	repository := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_REPOSITORY"))
+	runID := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_RUN_ID"))
+	attempt := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_RUN_ATTEMPT"))
+	project := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_PROJECT"))
+	imageDigest := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_IMAGE_DIGEST"))
+	if contract == "" || repository == "" || runID == "" || attempt == "" || project == "" || imageDigest == "" {
+		return nil
+	}
+	return []testcontainers.ContainerCustomizer{testcontainers.WithLabels(map[string]string{
+		"io.dense-mem.ci.contract":     contract,
+		"io.dense-mem.ci.repository":   repository,
+		"io.dense-mem.ci.run-id":       runID,
+		"io.dense-mem.ci.run-attempt":  attempt,
+		"io.dense-mem.ci.phase":        "precheck",
+		"io.dense-mem.ci.scenario":     "precheck",
+		"io.dense-mem.ci.image-digest": imageDigest,
+		"io.dense-mem.ci.created-at":   time.Now().UTC().Format(time.RFC3339),
+		"com.docker.compose.project":   project,
+	})}
+}
+
+func precheckNetworkOptions(networkAlias string) []testcontainers.ContainerCustomizer {
+	networkName := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK"))
+	if networkName == "" {
+		return nil
+	}
+	return []testcontainers.ContainerCustomizer{tcnetwork.WithNetworkName([]string{networkAlias}, networkName)}
+}
+
+// LedgerAppDSN replaces only the login on the selected fixture.
+func LedgerAppDSN(t testing.TB, dsn, role, password string) string {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		t.Skip("ledger RLS integration tests require DATABASE_URL in URL form")
+	}
+	parsed.User = url.UserPassword(role, password)
+	return parsed.String()
+}
+
+// VerifyLedgerFixture registers the package's teardown before inspecting the
+// restricted connection. An external database has no container cleanup fallback.
+// Return the same once-only cleanup for callers that close the fixture early.
+func VerifyLedgerFixture(t testing.TB, app *gorm.DB, want string, cleanup func()) func() {
+	t.Helper()
+	cleanup = sync.OnceFunc(cleanup)
+	t.Cleanup(cleanup)
+	var role string
+	var superuser, bypass bool
+	if err := app.Raw("SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user").Row().Scan(&role, &superuser, &bypass); err != nil {
+		t.Fatal("inspect ledger application role failed")
+	}
+	if role != want || superuser || bypass {
+		t.Fatal("ledger application connection requires the restricted fixture role")
+	}
+	t.Log("ledger application role NOSUPERUSER NOBYPASSRLS")
+	return cleanup
+}

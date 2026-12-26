@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type Route } from "@playwright/test";
 import type { SaveTopicEdits, TopicDefinition, TopicEdit, TopicPublication, TopicRecord, TopicRecordPage } from "../src/user/topic-types";
 import { confirmAction, expectPageContained, expectPortalAccessible, navigate } from "../tests-support/portal";
 
@@ -83,6 +83,173 @@ async function addEdit(page: Page, reason: string) {
   await page.getByRole("button", { name: "Review changes" }).click();
   await page.getByLabel("Audit reason").fill(reason);
 }
+
+for (const interrupt of [false, true]) {
+  test(interrupt ? "retry interrupted History after Save without resubmitting" : "open History on demand and find one saved revision after reopening", async ({ page, request }) => {
+    const team = await createTeam(request);
+    const manager = await createCredential(request, team, "manager");
+    await signIn(page, manager);
+
+    // Count requests, including interrupted ones. Only log route templates and
+    // correlation metadata. A successful service response can still be lost.
+    const calls: string[] = [];
+    const routeName = (url: string) => new URL(url).pathname.replace(/(\/publications)\/[^/]+$/, "$1/:id");
+    page.on("request", (req) => {
+      if (req.url().startsWith(topicsURL + "/")) calls.push(req.method() + " " + routeName(req.url()));
+    });
+    function count(method: string, route: string) {
+      return calls.filter((call) => call === method + " /ui/api/topics/" + route).length;
+    }
+    function record(method: string, url: string, status: number, correlation: string | undefined, interrupted = false) {
+      const route = routeName(url);
+      console.log("topic_history_request", JSON.stringify({ method, route, status, correlation, interrupted,
+        count: calls.filter((call) => call === method + " " + route).length }));
+    }
+    page.on("response", (response) => {
+      if (response.url().startsWith(topicsURL + "/")) {
+        record(response.request().method(), response.url(), response.status(), response.headers()["x-correlation-id"]);
+      }
+    });
+    await navigate(page, "Topics");
+    await expect(page.getByText("No catalog records yet.")).toBeVisible();
+    expect(calls.slice().sort()).toEqual(["GET /ui/api/topics/records", "GET /ui/api/topics/status"]);
+    await tab(page, "History").click();
+    await expect.poll(() => count("GET", "drafts")).toBe(1);
+    await expect.poll(() => count("GET", "publications")).toBe(1);
+    await expect(page.getByText("Loading topic history")).toHaveCount(0);
+    await tab(page, "Catalog").click();
+    const label = "Cedar " + randomUUID();
+    const reason = "Check saved revision " + randomUUID();
+    await page.getByRole("button", { name: "New topic", exact: true }).click();
+    await page.getByLabel("Definition key").fill("cedar");
+    await page.getByLabel("Definition label").fill(label);
+    await page.getByLabel("Definition description").fill("Topic history acceptance");
+    await addEdit(page, reason);
+    await page.getByRole("button", { name: "Keep editing" }).click();
+    await tab(page, "History").click();
+    await page.getByRole("button", { name: "Review changes" }).click();
+    expect(count("GET", "drafts")).toBe(1);
+    expect(count("GET", "publications")).toBe(1);
+    if (interrupt) {
+      await page.route((url) => url.pathname === "/ui/api/topics/publications", async (route) => {
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        const correlation = response.headers()["x-correlation-id"];
+        expect(correlation).toBeTruthy();
+        record("GET", response.url(), response.status(), correlation, true);
+        await route.abort("connectionreset");
+      }, { times: 1 });
+    }
+    const saved = await clickSave(page);
+    expect(saved.status()).toBe(200);
+    const publication: TopicPublication = (await saved.json()).data;
+    await expect(page.getByText("Topic changes saved.")).toBeVisible();
+    if (interrupt) {
+      await expect(page.getByRole("alert").filter({ hasText: "Could not load topic history" })).toBeVisible();
+      await tab(page, "Catalog").click();
+      await expect(page.getByRole("button", { name: "Edit " + label })).toBeEnabled();
+      await tab(page, "History").click();
+      await page.getByRole("button", { name: "Retry history" }).click();
+    }
+    const revision = page.getByRole("button", { name: "Revision " + publication.revision + " · manager · " + reason, exact: true });
+    await expect(revision).toBeVisible();
+    expect(count("GET", "publications")).toBe(interrupt ? 3 : 2);
+    expect(count("GET", "drafts")).toBe(interrupt ? 3 : 2);
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Edit " + label })).toBeVisible();
+    await tab(page, "History").click();
+    await revision.click();
+    await expect(page.getByLabel("Publication detail", { exact: true })).toContainText(label);
+    expect(count("POST", "edits")).toBe(1);
+    const history = await request.get(topicsURL + "/publications", { headers: authorization(manager) });
+    expect(history.status()).toBe(200);
+    const rows: TopicPublication[] = (await history.json()).data.publications;
+    expect(rows.filter((row) => row.reason === reason).map((row) => row.id)).toEqual([publication.id]);
+  });
+}
+
+test("closing History still delivers session expiry from an outstanding read", async ({ page, context, request }) => {
+  await signIn(page, await createCredential(request, await createTeam(request), "manager"));
+  await navigate(page, "Topics");
+  const pending = Promise.withResolvers<Route>();
+  await page.route("**/ui/api/topics/publications?**", pending.resolve, { times: 1 });
+  const drafts = page.waitForResponse("**/ui/api/topics/drafts?**");
+  await tab(page, "History").click();
+  const route = await pending.promise;
+  expect((await drafts).status()).toBe(200);
+  await tab(page, "Catalog").click();
+  const csrf = (await context.cookies(`${userURL}/ui/`)).find(({ name }) => name === "dense_mem_ui_csrf")?.value;
+  if (!csrf) throw new Error("Portal CSRF cookie missing before logout");
+  const logout = await context.request.post(userURL + "/ui/api/session/logout", {
+    headers: { "X-Dense-Mem-CSRF": csrf },
+  });
+  expect(logout.status()).toBe(200);
+  const response = await route.fetch();
+  expect(response.status()).toBe(401);
+  await route.fulfill({ response });
+  await expect(page.getByText("Session expired. Sign in again.")).toBeVisible();
+  await expect(page.getByLabel("Current workspace")).toHaveCount(0);
+});
+
+test("cached History rechecks a legacy bearer's role after demotion", async ({ page, request }) => {
+  const team = await createTeam(request);
+  const key = await createCredential(request, team, "manager");
+  const reason = "Manager revision " + randomUUID();
+  await saveEdits(request, key, reason, [
+    definitionEdit({ key: "manager", label: "Manager topic", description: "Check demotion" }),
+  ]);
+  await page.goto(userURL + "/ui/");
+  await expect(page.getByLabel("API key")).toBeVisible();
+  await page.evaluate((value) => sessionStorage.setItem("denseMem.userApiKey", value), key);
+  const signedIn = page.waitForResponse("**/ui/api/session");
+  await page.reload();
+  const { credential } = (await (await signedIn).json()).data;
+  await navigate(page, "Topics");
+  await tab(page, "History").click();
+  const revision = page.getByRole("button", { name: new RegExp(reason) });
+  await expect(revision).toBeVisible();
+  await tab(page, "Catalog").click();
+
+  const demoted = await request.patch(`${controlURL}/control/api/teams/${team}/credentials/${credential.id}`, {
+    headers: authorization(process.env.DENSE_MEM_CONTROL_TOKEN!), data: { role: "member" },
+  });
+  expect(demoted.status()).toBe(200);
+  const checked = page.waitForResponse("**/ui/api/session");
+  await tab(page, "History").click();
+  expect((await (await checked).json()).data.membership.role).toBe("member");
+  await expect(page.getByRole("alert").filter({ hasText: "Workspace changed" })).toBeVisible();
+  await expect(revision).toHaveCount(0);
+});
+
+test("History withholds another team's revision until the workspace is refreshed", async ({ page, context, request }) => {
+  const first = await createCredential(request, await createTeam(request), "manager");
+  const second = await createCredential(request, await createTeam(request), "manager");
+  const reason = "Other workspace " + randomUUID();
+  await saveEdits(request, second, reason, [
+    definitionEdit({ key: "second", label: "Second workspace", description: "Workspace isolation" }),
+  ]);
+  await signIn(page, first);
+  await navigate(page, "Topics");
+  await expect(page.getByText("No catalog records yet.")).toBeVisible();
+
+  // A different tab signs in, replacing this context's shared portal cookie.
+  const replacement = await context.request.post(userURL + "/ui/api/session", {
+    headers: authorization(second), data: { remember: false },
+  });
+  expect(replacement.status()).toBe(200);
+  const reads: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().startsWith(topicsURL + "/")) reads.push(new URL(req.url()).pathname);
+  });
+  await tab(page, "History").click();
+  await expect(page.getByRole("alert").filter({ hasText: "Workspace changed. Refresh session" })).toBeVisible();
+  expect(reads).toEqual([]);
+  await expect(page.getByText(reason, { exact: false })).toHaveCount(0);
+  await page.getByRole("button", { name: "Refresh session" }).click();
+  await expect(page.getByRole("button", { name: "Edit Second workspace" })).toBeVisible();
+  await tab(page, "History").click();
+  await expect(page.getByText(reason, { exact: false })).toBeVisible();
+});
 
 test("manager saves, replays and clears a Topic parent", async ({ page, request }, testInfo) => {
   test.setTimeout(90_000);

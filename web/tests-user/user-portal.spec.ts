@@ -179,7 +179,7 @@ for (const width of [1440, 768, 390]) for (const theme of ["light", "dark"] as c
         : path.endsWith("/publications/publication-long") ? publication
           : path.endsWith("/publications/publication-other") ? otherPublication
           : { records, sources: [], drafts: [draft], publications: [publication, otherPublication] };
-      await route.fulfill({ json: { data } });
+      await route.fulfill({ headers: { "X-Dense-Mem-Team-ID": team.id }, json: { data } });
     });
     await openUserPortal(page, "dm_manager");
     await navigate(page, "Topics");
