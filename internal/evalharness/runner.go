@@ -68,6 +68,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		_ = client.Capture.EmitContext(work, "phase_started", map[string]any{"stage": stage, "condition": scoringCondition, "answer_workers": manifest.AnswerWorkers})
 	}
 	var frozen *sql.Conn
+	var baseline HeadingMeasurement
 	defer func() {
 		if frozen != nil {
 			releaseHeadingLock(frozen)
@@ -140,7 +141,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 					}
 				}
 			}
-			if manifest.HeadingPolicy != "" && manifest.MultiHopEnabled() {
+			if manifest.HeadingPolicy != "" && manifest.MultiHopEnabled() && checkpoint != nil {
 				if err := client.Capture.attachMembership(&report, checkpoint, questions); err != nil {
 					logsComplete = false
 					runErr = errors.Join(runErr, err)
@@ -152,6 +153,12 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			}
 		}
 		report.ServerUsage = native.ServerUsage
+		if manifest.HeadingPolicy != "" && (report.ServerUsage["heading_assessment"].Attempts > 0 || report.ServerUsage["heading_embedding"].Attempts > 0) {
+			if runErr == nil {
+				stage = "unexpected heading generation"
+			}
+			runErr = errors.Join(runErr, errors.New("scoring performed historical heading work"))
+		}
 		report.RetrievalCounters = native.RetrievalCounters
 		report.ElapsedMS = elapsedMS(started)
 		if runErr != nil {
@@ -246,15 +253,18 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		}
 	}
 	if manifest.HeadingPolicy != "" {
-		advance("heading maintenance", "heading_maintenance")
-		frozen, report.Headings, err = native.prepareHeadings(work, manifest.HeadingPolicy)
+		advance("frozen heading verification", "heading_verification")
+		frozen, report.Headings, err = native.verifyHeadings(work, manifest)
 		if err != nil {
 			return report, err
 		}
+		baseline = *report.Headings
+		proof := baseline.Proof()
+		report.Headings = &proof
 		if _, _, _, _, err = VerifySeed(work, manifest, corpus, client, native); err != nil {
 			return report, err
 		}
-		report.Limitations = append(report.Limitations, "Both readers share the first Recall. Neither is an ordinary-vector control. Historical source membership is unavailable.")
+		report.Limitations = append(report.Limitations, "Frozen seed headings are shared across readers. Historical preparation costs are excluded.")
 	}
 	if manifest.Phase == "answers" && manifest.Mode == "live" {
 		current := native.serverSettings(work)
@@ -282,12 +292,8 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	}
 	advance("final verification", "final_verification")
 	if frozen != nil {
-		measurement, verifyErr := MeasureFrozenHeadings(work, frozen)
-		if verifyErr != nil {
-			return report, verifyErr
-		}
-		if measurement.Digest != report.Headings.Digest || measurement.Scans != report.Headings.Scans {
-			return report, errors.New("heading membership changed during scoring")
+		if err = baseline.verifyFrozen(work, frozen); err != nil {
+			return report, err
 		}
 	}
 	_, _, _, final, err := VerifySeed(work, manifest, corpus, client, native)

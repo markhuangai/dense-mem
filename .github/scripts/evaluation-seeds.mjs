@@ -7,6 +7,7 @@ import { userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { ownedResource, registryMatrix, resolveImportWorkers } from "./evaluation-policy.mjs";
 import imagePolicy from "./image-release-policy.cjs";
+import { RegistryClient } from "./oci-registry-client.cjs";
 import { seedGitHubPages, seedValidationState } from "./seed-validation.mjs";
 
 export const seedRepository = "ghcr.io/markhuangai/dense-mem-eval-postgres";
@@ -36,9 +37,10 @@ export function seedBuildRequest(registry, dataset, workers) {
   return { dataset: dataset === "all" ? allowed : [dataset], workers: resolveImportWorkers(String(workers)) };
 }
 
-export async function resolveSeedBuildSource(github, pullNumber, checkoutRevision, dispatchActor) {
+const repository = "markhuangai/dense-mem", base = `/repos/${repository}`;
+
+async function seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchActor) {
   if ((pullNumber !== undefined && (!Number.isSafeInteger(pullNumber) || pullNumber < 1)) || !/^[0-9a-f]{40}$/.test(checkoutRevision)) throw new Error("Seed source requires an exact checkout revision and a valid PR number when supplied");
-  const repository = "markhuangai/dense-mem", base = `/repos/${repository}`;
   const get = async (endpoint) => (await github.request(`GET ${base}/${endpoint}`)).data;
   const actor = dispatchActor !== undefined ? { login: dispatchActor } : (await github.request("GET /user")).data;
   await requireAdmins({ builder: actor?.login }, login => get(`collaborators/${encodeURIComponent(login)}/permission`), {
@@ -53,7 +55,8 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
     if (checkoutRevision !== main) throw new Error("Seed checkout without --pr must match current main");
   } else {
     pull = await get(`pulls/${pullNumber}`);
-    if (pull.state !== "open" || pull.draft || pull.base.ref !== "main" || pull.head.sha !== checkoutRevision || pull.head.repo?.full_name !== repository || pull.user.login.toLowerCase() !== actor.login.toLowerCase()) throw new Error("Seed checkout must match the actor's own current open same-repository PR head");
+    if (pull.number !== pullNumber || pull.state !== "open" || pull.draft || pull.base.ref !== "main" || pull.head.sha !== checkoutRevision || pull.head.repo?.full_name !== repository || pull.user.login.toLowerCase() !== actor.login.toLowerCase()) throw new Error("Seed checkout must match the actor's own current open same-repository PR head");
+    if (pull.base.sha !== main) throw new Error("Seed PR image must be based on current main");
   }
   for (const candidate of (await seedGitHubPages(github, `${base}/releases`)).filter((item) => !item.draft && release.test(item.tag_name))) {
     let object = (await get(`git/ref/tags/${candidate.tag_name}`)).object;
@@ -66,6 +69,42 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
     }
   }
   if (!baseRelease) throw new Error("Current main has no reachable published release");
+  return { main, pull, actor, baseRelease, releaseRevision };
+}
+
+// Resolve source and image identity only. The hosted publisher independently
+// checks validation for any request to move a dataset alias.
+export async function resolveLocalSeedSource(github, pullNumber, checkoutRevision) {
+  const { pull, actor, baseRelease, releaseRevision } = await seedBuildIdentity(github, pullNumber, checkoutRevision);
+  const source = { dispatcher: actor.login, checkoutRevision, baseRelease, releaseRevision };
+  const receipts = pull ? imagePolicy.localSeedPreviewReceipts({
+    comments: await seedGitHubPages(github, `${base}/issues/${pull.number}/comments`), pull, repository,
+  }) : [];
+  if (pull && !receipts.length) throw new Error("the current-attempt preview receipt is missing");
+  // Pre-cutover previews used the production package. Never fall back to
+  // that package if a current preview has been published in the new one.
+  const previewRepo = imagePolicy.previewImageName(repository);
+  const name = receipts.some(r => r.image.startsWith(previewRepo)) ? previewRepo : imagePolicy.productionImageName(repository);
+  const registry = new RegistryClient({ image: name });
+  const tag = pull ? `test-${pull.number}` : baseRelease;
+  const digest = await registry.head(`${name}:${tag}`);
+  const image = `${name}@${digest}`;
+  if (!pull) return { ...source, sourceRevision: releaseRevision, image };
+  const labels = await registry.labels(image, "linux/amd64");
+  const matches = receipts.filter(r =>
+    String(r.run_id) === labels["io.dense-mem.preview.run-id"] &&
+    String(r.run_attempt) === labels["io.dense-mem.preview.run-attempt"]);
+  if (matches.length !== 1 || ![image, `${name}:${tag}@${digest}`].includes(matches[0].image)) {
+    throw new Error("the current-attempt preview receipt is missing, ambiguous or differs from the published image");
+  }
+  return { ...source, sourceRevision: pull.head.sha, image, preview: matches[0] };
+}
+
+export async function resolveSeedBuildSource(github, pullNumber, checkoutRevision, dispatchActor) {
+  const { main, pull: requested, actor, baseRelease, releaseRevision } = await seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchActor);
+  const get = async (endpoint) => (await github.request(`GET ${base}/${endpoint}`)).data;
+  const released = pullNumber === undefined;
+  let pull = requested;
   if (released) {
     const associated = await seedGitHubPages(github, `${base}/commits/${releaseRevision}/pulls`);
     const selected = imagePolicy.selectMergedPull(associated, releaseRevision);
@@ -83,7 +122,7 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
   if (!imagePolicy.successfulPreviewJob(jobs, "Publish trusted preview", receipt.status.runAttempt)) throw new Error("Seed building requires successful trusted preview publication");
   const comments = await seedGitHubPages(github, `${base}/issues/${pull.number}/comments`);
   const preview = imagePolicy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository });
-  if (!released && (preview.trusted_revision !== main || pull.base.sha !== main)) throw new Error("Seed PR image must be validated against current main");
+  if (!released && preview.trusted_revision !== main) throw new Error("Seed PR image must be validated against current main");
   const validation = { source_revision: sourceRevision, pull_number: pull.number, actor: pull.user.login, run_id: run.id, publisher_attempt: published.run_attempt, validation_attempt: run.run_attempt, ...(released ? { main_revision: main, release_revision: releaseRevision } : {}) };
   await requireSeedBuildValidation(github, validation);
   const validatedPreview = imagePolicy.validatePinnedProductionImageReference(preview.image, repository);
@@ -368,7 +407,7 @@ function publicationConflict(reason, alias, candidate, observed, buildID) {
 }
 
 export async function publishSeed(docker, directory, dataset, selected, env, beforePublication, resume, {
-  github, promote,
+  github, promote, stageOnly = false,
   publisherDirectory = path.join(userInfo().homedir, ".local", "state", "dense-mem", "seed-publisher"),
 } = {}) {
   const metadata = read(path.join(directory, "seed.json"));
@@ -391,13 +430,13 @@ export async function publishSeed(docker, directory, dataset, selected, env, bef
     throw conflict(error.message);
   }
   try {
-    return await publishLockedSeed(docker, directory, dataset, selected, env, beforePublication, resume, github, promote, tagged, alias, conflict);
+    return await publishLockedSeed(docker, directory, dataset, selected, env, beforePublication, resume, github, promote, tagged, alias, conflict, stageOnly);
   } finally {
     unlock();
   }
 }
 
-async function publishLockedSeed(docker, directory, dataset, selected, env, beforePublication, resume, github, promote, tagged, alias, conflict) {
+async function publishLockedSeed(docker, directory, dataset, selected, env, beforePublication, resume, github, promote, tagged, alias, conflict, stageOnly) {
   const bootable = dataset !== "bootstrap";
   if (bootable && !localImageID.test(resume?.bootableImage || "")) throw new Error("Seed publication requires a verified bootable image");
   const files = ["database.dump", "seed.json", "NOTICE.md"];
@@ -428,6 +467,9 @@ async function publishLockedSeed(docker, directory, dataset, selected, env, befo
       } finally { fs.rmSync(context, { recursive: true, force: true }); }
     }
     await beforePublication();
+    if (stageOnly && (await resolveSeedImage(alias, env) !== resume.previousLatest || await resolveSeedImage(tagged, env))) {
+      throw conflict("Seed predecessor or dated target changed before staging", await resolveSeedImage(alias, env));
+    }
     docker(["push", "--quiet", tagged], { timeout: 20 * 60_000 });
     pinned = await resolveSeedImage(tagged, env);
     if (!pinned) throw new Error("Published seed has no immutable registry digest");
@@ -447,6 +489,9 @@ async function publishLockedSeed(docker, directory, dataset, selected, env, befo
     if (!generation) throw conflict("Seed latest alias has an ambiguous dated generation", latest);
     if (generation >= selected.split("-")[0]) throw conflict("Seed latest alias already has a newer or equal generation", latest);
   }
+  // A hosted smoke must use the immutable candidate. Keep the predecessor
+  // live until the independently requested, checked promotion.
+  if (bootable && stageOnly) return pinned;
   if (!bootable) docker(["tag", aliasSource, alias]);
   await beforePublication();
   if (bootable) {

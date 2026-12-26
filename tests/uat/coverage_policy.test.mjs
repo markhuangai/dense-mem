@@ -2,7 +2,7 @@ import proof from "../../scripts/postgres-proof.cjs";
 import scheduler from "../../scripts/postgres-shards.cjs";
 import matrix from "../../.github/scripts/postgres-matrix.cjs";
 import assert from "node:assert/strict";
-import { renameSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { renameSync, chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -364,6 +364,7 @@ function fakeGoScript() {
     "  printf 'mode: atomic\\n'",
     "  case \"${profile}\" in",
     "    *go-root-complete.raw|*coverage.out)",
+    "      if [[ -n \"${FAKE_ROOT_PROFILE:-}\" ]]; then cat \"$FAKE_ROOT_PROFILE\"; exit 0; fi",
     "      printf 'example/evaluation.go:1.1,1.2 1 1\\n'",
     "      printf 'example/evaluation.go:2.1,2.2 1 0\\n'",
     "      printf 'example/root.go:1.1,1.2 1 1\\n'",
@@ -399,6 +400,59 @@ function fakeGoScript() {
     "} > \"${profile}\"",
   ].join("\n") + "\n";
 }
+
+test("planned core compacts repeated root spans before sealing and still rejects unsafe profiles", (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), "dense-mem-core-coverage-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  writeFixture(fixture, "fixture.go", "package fixture\n");
+  writeFixture(fixture, "go", fakeGoScript());
+  chmodSync(join(fixture, "go"), 0o755);
+  const source = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repositoryRoot, encoding: "utf8" }).trim();
+  const input = join(fixture, "input");
+  const env = { ...fixtureGitEnvironment(fixture), PATH: fixture + ":" + process.env.PATH, PG_TEST_ROOT: fixture,
+    PG_PART: "core", PG_PLAN_FILE: join(fixture, "plan.json"), GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1",
+    PG_START_MS: String(Date.now()), FAKE_ROOT_PROFILE: input };
+  const produce = (lane, dir) => {
+    const plan = { lane, source, run: "123", issued: 1, image: "", rows: [], workers: [{ part: "core", stages: [] }] };
+    writeFileSync(env.PG_PLAN_FILE, JSON.stringify(plan));
+    const result = run("bash", [coverageScript, "--planned-part", "core"], { cwd: fixture, env: {
+      ...env, PG_LANE: lane, PG_PLAN_HASH: scheduler.digest(plan), COVERAGE_OUTPUT_DIR: dir,
+    } });
+    return { plan, result };
+  };
+
+  const mode = "mode: atomic\n";
+  const hit = "example.com/fixture/internal/crosspackage/coverage.go:10.1,20.9 3 ";
+  const miss = "example.com/fixture/internal/testless/value.go:1.1,1.9 2 0\n";
+  const repeated = (hit + "0\n").repeat(16384);
+  writeFileSync(input, hit + "2\n" + miss + hit + "17\n");
+  for (let size = 0; size <= 64 * 1024 * 1024; size += repeated.length) writeFileSync(input, repeated, { flag: "a" });
+  const dir = join(fixture, "combined");
+  const { plan, result } = produce("combined", dir);
+  assert.equal(result.status, 0, result.stderr);
+  const core = join(dir, "core");
+  const root = join(core, "go-root-complete.raw");
+  assert.equal(readFixture(root), mode + hit + "17\n" + miss);
+  const verify = () => proof.sealedProfiles(plan, "core", core, source + "\n123\n1\n");
+  assert.equal(verify(), JSON.parse(readFixture(join(core, "receipt.json"))).profiles);
+  writeFileSync(root, mode + hit + "0\n" + miss);
+  assert.throws(verify, /checksum mismatch/);
+  truncateSync(root, 64 * 1024 * 1024 + 1);
+  assert.throws(verify, /unsafe profile/);
+  rmSync(root);
+  symlinkSync(input, root);
+  assert.throws(verify, /unsafe profile/);
+
+  writeFileSync(input, hit + "3\n" + hit + "7\n" + miss);
+  const small = join(fixture, "instrumented");
+  const instrumented = produce("instrumented", small);
+  assert.equal(instrumented.result.status, 0, instrumented.result.stderr);
+  assert.equal(readFixture(join(small, "core/go-root-complete.raw")), mode + hit + "7\n" + miss);
+  writeFileSync(input, hit + "3\ntruncated\n");
+  const invalid = produce("combined", join(fixture, "malformed")).result;
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /invalid Go coverage span/);
+});
 
 test("real Go coverage parts retain cross-package and testless execution and reject stale artifacts", { timeout: 300000 }, (t) => {
   const fixture = mkdtempSync(join(tmpdir(), "dense-mem-real-coverage-"));
@@ -573,6 +627,7 @@ node "$1/scripts/postgres-proof.cjs" seal "$2"`;
   const mergeCombined=()=>run("bash",[coverageScript,"--merge-planned"],{cwd:fixture,env:{...combinedEnv,
     PG_PRODUCER_ATTEMPTS:JSON.stringify(Object.fromEntries(workers.map(w=>[w.part,1]))),COVERAGE_ARTIFACT_DIR:archive}});
   requirePass(mergeCombined());
+  assert.equal(readFixture(join(artifact("core"), "go-root-complete.raw")), readFixture(join(outputDir, "go-root-complete.out")));
   assert.deepEqual(readFixture(combinedEnv.COVERAGE_SELECTION_LOG).trim().split("\n").sort(),Object.values(targets).flat().sort());
   const support="core/postgres-support/go-";
   for (const [old,part,file] of [

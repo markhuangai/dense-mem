@@ -103,11 +103,15 @@ merge_profiles() {
 	done
 	for profile in "$@"; do
 		tail -n +2 "${profile}"
-	done | awk '
-	NF < 3 { next }
+	done | LC_ALL=C awk '
+	!/^.+:[0-9]+\.[0-9]+,[0-9]+\.[0-9]+ [0-9]+ [0-9]+$/ {
+		print "invalid Go coverage span" > "/dev/stderr"
+		exit 1
+	}
 	{
-		key = $1 SUBSEP $2
-		count = $3 + 0
+		key = $0
+		sub(/ [0-9]+$/, "", key)
+		count = $NF + 0
 		if (!(key in counts) || count > counts[key]) {
 			counts[key] = count
 			lines[key] = $0
@@ -117,6 +121,17 @@ merge_profiles() {
 		for (key in lines) print lines[key]
 	}' | LC_ALL=C sort >> "${output}"
 }
+
+compact_root_profile() (
+	# -coverpkg repeats the same spans across test binaries. Apply the final
+	# merge rule before checksumming the bounded, attempt-scoped artifact.
+	[[ -f "$root_profile" && ! -L "$root_profile" ]] || { echo "unsafe profile" >&2; exit 1; }
+	local compact
+	compact="$(mktemp "$root_profile.XXXXXX")"
+	trap 'rm -f -- "$compact"' EXIT
+	merge_profiles "$compact" "$root_profile"
+	mv -- "$compact" "$root_profile"
+)
 
 run_transitional() {
 	local profile="${ROOT_DIR}/coverage.out"
@@ -293,6 +308,9 @@ run_complete_part() {
 	if [[ "$part" == core ]]; then
 		printf '%s\n' "${packages[@]}"
 		go test "${packages[@]}" -timeout=30m -covermode=atomic -coverpkg="${coverpkg}" -coverprofile="${root_profile}" -count=1
+		if [[ "${PG_LANE:-}" == combined || "${PG_LANE:-}" == instrumented ]]; then
+			compact_root_profile
+		fi
 		go -C cmd/e2e test ./... -covermode=atomic -coverprofile="${e2e_profile}" -count=1
 		seal_complete_part core "${core_profiles[@]}"
 		if [[ "${PG_LANE:-}" != combined && "${PG_LANE:-}" != instrumented ]]; then

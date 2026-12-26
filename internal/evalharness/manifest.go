@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 )
 
 var revisionPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -61,6 +63,7 @@ func ReadManifest(path string) (Manifest, error) {
 	if err := readJSON(path, &manifest); err != nil {
 		return manifest, err
 	}
+	backfill := manifest.Operation == "backfill-headings"
 	if manifest.SeedBuildID == "" {
 		if err := RequireRunner(); err != nil {
 			return manifest, err
@@ -74,7 +77,7 @@ func ReadManifest(path string) (Manifest, error) {
 			return manifest, errors.New("hosted execution manifest identity or operation is invalid")
 		}
 	} else if os.Getenv("GITHUB_ACTIONS") == "true" || manifest.WorkflowRunID != "" || manifest.Mode != "live" || !seedBuildPattern.MatchString(manifest.SeedBuildID) || manifest.SeedBuildID != os.Getenv("EVAL_LOCAL_SEED_ID") ||
-		(manifest.Operation != "bootstrap" && manifest.Operation != "prepare" && manifest.Operation != "verify-seed") {
+		(!backfill && manifest.Operation != "bootstrap" && manifest.Operation != "prepare" && manifest.Operation != "verify-seed") {
 		return manifest, errors.New("local execution permits only public seed preparation and restore verification")
 	}
 	imageValid := imagePattern.MatchString(manifest.Image)
@@ -82,6 +85,23 @@ func ReadManifest(path string) (Manifest, error) {
 		if preview := previewPattern.FindStringSubmatch(manifest.Image); preview != nil {
 			imageValid = manifest.PR == os.Getenv("EVAL_PR_NUMBER") && (manifest.PR == "" || prPattern.MatchString(manifest.PR)) && (preview[1] == "" || preview[1] == manifest.PR)
 		}
+	}
+	if manifest.SeedBuildID != "" && previewPattern.MatchString(manifest.Image) {
+		imageValid = manifest.Image == os.Getenv("EVAL_IMAGE") && manifest.SourceRevision == os.Getenv("EVAL_SOURCE_REVISION") && manifest.PR == ""
+	}
+	if backfill && (manifest.SeedBuildID == "" || manifest.IntakeProof || manifest.Phase != "" || !seedImagePattern.MatchString(manifest.SeedImage) ||
+		manifest.HeadingPolicy != knowledge.HeadingPolicy || !releasePattern.MatchString(manifest.BaseRelease) || manifest.SourceRevision != os.Getenv("EVAL_SOURCE_REVISION") ||
+		manifest.Image != os.Getenv("EVAL_IMAGE") || manifest.SeedImage != os.Getenv("EVAL_SEED_IMAGE")) {
+		return manifest, errors.New("heading backfill requires the validated local build and pinned parent")
+	}
+	if manifest.HeadingPolicy != "" && (manifest.HeadingPolicy != knowledge.HeadingPolicy || manifest.Mode != "live" || manifest.IntakeProof ||
+		(!backfill && manifest.Operation != "verify-seed" && manifest.Operation != "prepare" && (manifest.Operation != "run" || manifest.Phase != "answers"))) {
+		return manifest, errors.New("invalid seed heading policy")
+	}
+	needsProof := manifest.HeadingPolicy != "" && (manifest.Operation == "verify-seed" || manifest.Operation == "run")
+	if proof := manifest.ExpectedHeadings; needsProof != (proof != nil) || (proof != nil && (proof.Policy != manifest.HeadingPolicy || !digestPattern.MatchString(proof.Digest) ||
+		!digestPattern.MatchString(proof.Contract) || !digestPattern.MatchString(proof.Generation) || proof.Vectors <= 0 || proof.Titles+proof.Generated <= 0 || proof.Proof() != *proof)) {
+		return manifest, errors.New("missing or incompatible frozen heading proof")
 	}
 	if manifest.Phase != "" && manifest.Phase != "answers" {
 		if manifest.SeedBuildID != "" || manifest.Operation != "run" || !prPattern.MatchString(manifest.PR) || manifest.PR != os.Getenv("EVAL_PR_NUMBER") ||
@@ -98,7 +118,7 @@ func ReadManifest(path string) (Manifest, error) {
 	if manifest.SkipAISecurityReview && (manifest.SeedBuildID == "" || manifest.Operation != "prepare" || !seedImagePattern.MatchString(manifest.SeedImage)) {
 		return manifest, errors.New("skipping AI security review requires preparation from a public seed bootstrap")
 	}
-	if manifest.ResumeScope != nil && (manifest.SeedBuildID == "" || manifest.Operation != "prepare" || manifest.IntakeProof || !seedImagePattern.MatchString(manifest.SeedImage)) {
+	if manifest.ResumeScope != nil && (manifest.SeedBuildID == "" || (!backfill && manifest.Operation != "prepare") || manifest.IntakeProof || !seedImagePattern.MatchString(manifest.SeedImage)) {
 		return manifest, errors.New("resuming requires a local public seed build and its pinned bootstrap")
 	}
 	if manifest.Version != 1 {
@@ -143,6 +163,10 @@ func ReadManifest(path string) (Manifest, error) {
 	} else if manifest.ReaderMode != "" || manifest.MultiHop != nil || manifest.DecisionProvider != "" {
 		return manifest, errors.New("reader_mode and multi_hop require live shared answers")
 	}
+	if manifest.Smoke != (os.Getenv("EVAL_SMOKE") == "true") || (manifest.Smoke && (manifest.Operation != "run" || manifest.Mode != "live" ||
+		manifest.Phase != "answers" || manifest.ReaderMode != readerSingle || manifest.DecisionProvider != "configured" || !manifest.MultiHopEnabled() || manifest.HeadingPolicy == "")) {
+		return manifest, errors.New("smoke requires live single-turn answers with configured Decisions, multi-hop and prepared headings")
+	}
 	if manifest.RunID == "" || !revisionPattern.MatchString(manifest.SourceRevision) || !imageValid {
 		return manifest, errors.New("execution manifest identity is invalid")
 	}
@@ -159,7 +183,7 @@ func ReadManifest(path string) (Manifest, error) {
 	if !modelPattern.MatchString(manifest.Model) || strings.Contains(manifest.Model, "://") || manifest.EmbeddingModel != "text-embedding-3-small" || manifest.EmbeddingDimensions != 1536 || manifest.ContextWindowTokens < 16384 {
 		return manifest, errors.New("explicit verified model and context settings are required")
 	}
-	if manifest.Operation != "prepare" && manifest.Operation != "run" && manifest.Operation != "bootstrap" && manifest.Operation != "verify-seed" {
+	if !backfill && manifest.Operation != "prepare" && manifest.Operation != "run" && manifest.Operation != "bootstrap" && manifest.Operation != "verify-seed" {
 		return manifest, errors.New("invalid workflow-internal operation")
 	}
 	if manifest.Operation == "run" {
@@ -207,7 +231,7 @@ func (m Manifest) effectiveAnswerWorkers() int {
 }
 
 func (m Manifest) PostgresRuntimeImage() string {
-	if (m.Operation == "run" || m.Operation == "verify-seed") && m.SeedImage != "" {
+	if (m.Operation == "run" || m.Operation == "verify-seed" || m.Operation == "backfill-headings") && m.SeedImage != "" {
 		return m.SeedImage
 	}
 	return PostgresImage

@@ -266,6 +266,11 @@ func Prepare(ctx context.Context, manifest Manifest, corpus []CorpusItem, client
 	if err != nil {
 		return seed, err
 	}
+	if manifest.HeadingPolicy != "" {
+		if err = native.finishFreshHeadings(work, manifest.OutputDir); err != nil {
+			return seed, err
+		}
+	}
 	seed.ElapsedMS = float64(time.Since(started)) / float64(time.Millisecond)
 	if err = writeJSON(filepath.Join(manifest.SeedDir, "seed.json"), seed); err != nil {
 		return seed, err

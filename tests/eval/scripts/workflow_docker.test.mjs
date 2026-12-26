@@ -568,14 +568,15 @@ test("heading admission blocks incomplete work and keeps verified decisions acro
   assert.throws(() => verifyHeadingRole(workflowDocker, container), /privileged/);
   sql("ALTER ROLE eval_runtime NOBYPASSRLS");
   verifyHeadingRole(workflowDocker, container);
-  sql(`CREATE TABLE heading_maintenance(discovered boolean, backend integer);
+  sql(`CREATE TABLE heading_maintenance(discovered boolean, backend integer, started_at timestamptz);
     INSERT INTO heading_maintenance VALUES(true,NULL);
     CREATE TABLE decisions(id integer PRIMARY KEY, status text, expected text, observed text, retry_at timestamptz);
-    CREATE VIEW heading_maintenance_items AS SELECT status, retry_at, status IS NULL AS invalid_decision,
+    CREATE VIEW remember_headings AS SELECT id AS source_item_id, 1 AS team_id, status, retry_at, ''::text AS reason, now() AS checked_at FROM decisions;
+    CREATE VIEW heading_maintenance_items AS SELECT id AS source_item_id, 1 AS team_id, status, retry_at, status IS NULL AS invalid_decision,
       status='ready' AND observed IS DISTINCT FROM expected AS needs_repair FROM decisions;
     INSERT INTO decisions VALUES (1,'ready','a','a',NULL),(2,'pending','b',NULL,NULL);`);
   const admission = fs.readFileSync(new URL("../../../internal/evalharness/heading_readiness.sql", import.meta.url), "utf8");
-  assert.equal(sql(admission), "1|0");
+  assert.equal(sql(admission), "1|");
   const events = [];
   const controller = new AbortController();
   const url = "http://127.0.0.1:1";
@@ -590,11 +591,11 @@ test("heading admission blocks incomplete work and keeps verified decisions acro
   await ready();
   assert.equal(sql("SELECT pg_try_advisory_lock(hashtext('dense-mem.heading.v1'))"), "t");
   assert.equal(sql("SELECT observed FROM decisions WHERE id=1"), "a");
-  assert.equal(sql(admission), "1|0");
+  assert.equal(sql(admission), "1|");
   sql("UPDATE decisions SET status='ready',observed='wrong' WHERE id=2");
-  assert.equal(sql(admission), "1|0");
+  assert.equal(sql(admission), "1|");
   sql("UPDATE decisions SET observed=expected WHERE id=2");
-  assert.equal(sql(admission), "0|0");
+  assert.equal(sql(admission), "0|");
   await cleanup(env);
   for (const [kind, name] of [["container", container], ["volume", volume], ["network", network]]) assert.equal(exists(kind, name), false);
 });
