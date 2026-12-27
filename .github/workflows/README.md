@@ -140,7 +140,14 @@ owner head alongside the preview build. The controller requires both source
 proof and all scenarios on that preview. On main, CI Push creates a fresh
 plan. Release classification and publication verify its exact run, aggregate,
 plan and producer receipts. Candidate images still run every image scenario.
-When automatic CI already ran, approval schedules only missing prechecks.
+For another same-repository author, automatic CI runs the instrumented tests.
+At approval the planner checks the successful CI run for the same PR, head
+and trusted workflow revision. It verifies the frozen plan, merged profiles
+and worker receipts, then schedules the remaining prechecks. Missing or
+incompatible proof at planning time requires the full precheck inventory.
+Workers check that the two selections cover the exact registry, including
+required subtests. A change to reused proof after planning blocks completion
+and requires fresh validation.
 Fork CI runs coverage upstream. The approved upstream harness signs a v2
 receipt binding the pinned fork plan and every worker after cleanup.
 
