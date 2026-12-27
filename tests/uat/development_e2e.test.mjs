@@ -91,7 +91,11 @@ test("development selections support E2E-only, PostgreSQL-only, subsets, and all
   assert.equal(scenarios.has_postgres, false);
   const postgres = await policy.selectDevelopmentTests(registry, "", "topics");
   assert.equal(postgres.has_scenarios, false);
-  assert.equal(postgres.count, 185);
+  const topics = JSON.parse(await readFile(new URL("../../scripts/e2e-db-cases/topics.json", import.meta.url), "utf8"));
+  const topicIds = topics.cases.filter(({ phase }) => phase === "precheck").map(({ id }) => id);
+  const byId = await policy.selectDevelopmentTests(registry, "", topicIds.join(","));
+  assert.equal(postgres.count, topicIds.length);
+  assert.deepEqual(postgres.postgres_matrix, byId.postgres_matrix);
   const witness = "repository/TestOrganizationDiagnosticCoverageWitnessResultProtection";
   assert.equal((await policy.selectDevelopmentTests(registry, "", witness)).count, 1);
   assert.ok(postgres.postgres_matrix.include.length > 1);
