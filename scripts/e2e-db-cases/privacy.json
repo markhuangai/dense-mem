@@ -3,6 +3,20 @@
   "capability": "privacy",
   "cases": [
     {
+      "id": "repository/TestPrivateHistoryMigrationRecovery",
+      "package": "./internal/privacy/postgres",
+      "run": "^TestPrivateHistoryMigrationRecovery$",
+      "phase": "precheck",
+      "source": "internal/privacy/postgres/migration_recovery_integration_test.go"
+    },
+    {
+      "id": "repository/TestPrivateErasureRecovery",
+      "package": "./internal/privacy/postgres",
+      "run": "^TestPrivateErasureRecovery$",
+      "phase": "precheck",
+      "source": "internal/privacy/postgres/erasure_recovery_integration_test.go"
+    },
+    {
       "id": "repository/TestRememberAttemptDiagnosticHoldTransactionRollback",
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptDiagnosticHoldTransactionRollback$",

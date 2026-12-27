@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -165,6 +166,38 @@ func TestSSOCompleteLoginCreatesSession(t *testing.T) {
 	require.NotNil(t, repo.createdSession)
 	assert.Equal(t, now.Add(time.Hour), repo.createdSession.ExpiresAt)
 	require.Equal(t, 1, repo.mappingLookupCalls)
+
+	// Reuse a signed callback, but start each failure with fresh state. No
+	// failed step may publish a session or make the consumed state reusable.
+	failed := errors.New("repository unavailable")
+	for _, tc := range []struct {
+		name    string
+		arrange func(*ssoRepositoryStub)
+		want    error
+	}{
+		{"directory", func(r *ssoRepositoryStub) { r.directoryAuthorityErr = failed }, failed},
+		{"mapping read", func(r *ssoRepositoryStub) { r.mappingsForGroupsErr = failed }, failed},
+		{"missing mappings", func(r *ssoRepositoryStub) { r.mappings = nil }, ErrSSOAccessDenied},
+		{"cache write", func(r *ssoRepositoryStub) { r.setCacheErr = failed }, ErrSSOEntitlementRefreshStale},
+		{"identity", func(r *ssoRepositoryStub) { r.upsertIdentityErr = failed }, failed},
+		{"unprovisioned identity", func(r *ssoRepositoryStub) { r.upsertIdentityErr = accesscontract.ErrDirectoryIdentityNotProvisioned }, ErrSSOAccessDenied},
+		{"membership write", func(r *ssoRepositoryStub) { r.upsertProfileErrors[teamID] = failed }, failed},
+		{"imported membership", func(r *ssoRepositoryStub) { r.upsertProfileErrors[teamID] = accesscontract.ErrImportedMembershipDenied }, ErrSSOAccessDenied},
+		{"membership read", func(r *ssoRepositoryStub) { r.listTeamProfilesErr = failed }, failed},
+		{"session write", func(r *ssoRepositoryStub) { r.createSessionErr = failed }, failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &ssoRepositoryStub{t: t, providers: repo.providers, mappings: repo.mappings, upsertProfileErrors: map[uuid.UUID]error{archivedTeamID: accesscontract.ErrTeamInactive},
+				consumableState: &domain.SSOOAuthState{StateHash: HashSSOToken("callback"), ProviderID: providerID, PKCEVerifier: "pkce-verifier", Nonce: "nonce-123", ExpiresAt: now.Add(time.Minute)}}
+			tc.arrange(r)
+			service := NewSSOService(r, SSOConfig{HTTPClient: oidcServer.Client(), Now: func() time.Time { return now }})
+			denied, err := service.CompleteLogin(ctx, "callback", "auth-code", "https://app.example.com/ui/api/sso/callback")
+			require.ErrorIs(t, err, tc.want)
+			require.Nil(t, denied)
+			require.Nil(t, r.createdSession)
+			require.Nil(t, r.consumableState)
+		})
+	}
 
 	t.Run("wrong tenant with matching group", func(t *testing.T) {
 		repo.createdSession = nil

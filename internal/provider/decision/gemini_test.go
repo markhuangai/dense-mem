@@ -208,3 +208,25 @@ func TestDecisionGeminiDeadlineAndFiltering(t *testing.T) {
 	require.Contains(t, logs.String(), "decision.task.completed")
 	require.NotContains(t, logs.String(), "decision.exchange.payload")
 }
+
+func TestDecisionUsageRequiresConsistentModalities(t *testing.T) {
+	const base = `{"total_input_tokens":10,"total_output_tokens":0,`
+	for _, field := range []string{
+		`"initial_input_tokens":11`,
+		`"total_tokens":null`,
+		`"total_thought_tokens":-1`,
+		`"input_tokens_by_modality":{}`,
+		`"input_tokens_by_modality":[{"modality":"text","tokens":9}]`,
+		`"input_tokens_by_modality":[{"modality":"other","tokens":10}]`,
+		`"input_tokens_by_modality":[{"modality":"text","tokens":5},{"modality":"text","tokens":5}]`,
+		`"grounding_tool_count":true`,
+		`"grounding_tool_count":[{"type":"google_search","count":1}]`,
+	} {
+		usage, err := geminiUsage(json.RawMessage(base + field + "}"))
+		require.Error(t, err, field)
+		require.Nil(t, usage)
+	}
+	usage, err := geminiUsage(json.RawMessage(base + `"input_tokens_by_modality":[{"modality":"text","tokens":10}],"grounding_tool_count":[{"type":"google_maps","count":0}]}`))
+	require.NoError(t, err)
+	require.Equal(t, 10, usage.InputTokens)
+}

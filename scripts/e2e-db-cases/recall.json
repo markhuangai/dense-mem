@@ -3,6 +3,20 @@
   "capability": "recall",
   "cases": [
     {
+      "id": "recall/TestRecallBridgeRecovery",
+      "package": "./internal/recall/postgres",
+      "run": "^TestRecallBridgeRecovery$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/recovery_integration_test.go"
+    },
+    {
+      "id": "recall/TestCitedConflictRecovery",
+      "package": "./internal/recall/postgres",
+      "run": "^TestCitedConflictRecovery$",
+      "phase": "precheck",
+      "source": "internal/recall/postgres/recovery_integration_test.go"
+    },
+    {
       "id": "recall/TestRecallRerankDepthAndIsolation",
       "package": "./internal/recall/postgres",
       "run": "^TestRecallRerankDepthAndIsolation$",

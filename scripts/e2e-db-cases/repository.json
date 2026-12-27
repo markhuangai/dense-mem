@@ -3,6 +3,20 @@
   "capability": "repository",
   "cases": [
     {
+      "id": "repository/TestRememberDiagnosticRecovery",
+      "package": "./internal/knowledge/postgres",
+      "run": "^TestRememberDiagnosticRecovery$",
+      "phase": "precheck",
+      "source": "internal/knowledge/postgres/diagnostic_recovery_integration_test.go"
+    },
+    {
+      "id": "repository/TestRememberPublicationRecovery",
+      "package": "./internal/knowledge/postgres",
+      "run": "^TestRememberPublicationRecovery$",
+      "phase": "precheck",
+      "source": "internal/knowledge/postgres/recovery_integration_test.go"
+    },
+    {
       "id": "repository/TestHeadingLifecycleAndErasure",
       "package": "./cmd/internal/serverapp",
       "run": "^TestHeadingLifecycleAndErasure$",

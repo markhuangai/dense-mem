@@ -438,9 +438,7 @@ merge_complete() {
 	if [[ "$expanded" == yes ]]; then
 		node "$DRIVER_DIR/go-coverage.cjs" project "$merged_profile" "$(dirname "$root_profile")"
 		report_total "$COVERAGE_DIR/go-shipped.out" "$COVERAGE_DIR/go-shipped.txt" "$ROOT_DIR"
-		read -r covered total _ <<<"$(profile_totals "$COVERAGE_DIR/go-shipped.out")"
-		(( total > 0 ))
-		printf 'Shipped Go baseline %d/%d\n' "$covered" "$total"
+		enforce_profile_threshold "$COVERAGE_DIR/go-shipped.out" "shipped Go"
 	fi
 	report_total "${root_dedup_profile}" "${root_report}" "${ROOT_DIR}"
 	report_total "${postgres_dedup_profile}" "${postgres_report}" "${ROOT_DIR}"

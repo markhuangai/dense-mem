@@ -3,6 +3,27 @@
   "capability": "transfer",
   "cases": [
     {
+      "id": "transfer/TestTransferRebuildRecovery",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTransferRebuildRecovery$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/recovery_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTransferErasureReviewRecovery",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTransferErasureReviewRecovery$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/recovery_integration_test.go"
+    },
+    {
+      "id": "transfer/TestTransferPublicationRecovery",
+      "package": "./internal/transfer/postgres",
+      "run": "^TestTransferPublicationRecovery$",
+      "phase": "precheck",
+      "source": "internal/transfer/postgres/recovery_integration_test.go"
+    },
+    {
       "id": "transfer/TestHeadingTransferConsent",
       "package": "./internal/transfer/postgres",
       "run": "^TestHeadingTransferConsent$",

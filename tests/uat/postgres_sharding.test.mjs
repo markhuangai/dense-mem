@@ -540,11 +540,11 @@ test("one exact package/root join preserves the full registry and all five Postg
   const joined=scheduler.joinInventory(inventory,profiles);
   const policyGroups=Object.groupBy(profiles,r=>r.profile);
   const selected=Object.fromEntries(Object.entries(policyGroups).map(([name,list])=>[name,list.length]));
-  assert.deepEqual(selected,{ordinary:153,evidence_only:34,audit:10,session:38,parallel:20});
+  assert.deepEqual(selected,{ordinary:154,evidence_only:41,audit:17,session:38,parallel:20});
   const cases=new Set(inventory.map(key));
-  assert.equal(profiles.filter(r=>cases.has(key(r))).length,218);
-  assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,122);
-  assert.equal(inventory.length,797);
+  assert.equal(profiles.filter(r=>cases.has(key(r))).length,233);
+  assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,123);
+  assert.equal(inventory.length,820);
   assert.equal(inventory.flatMap(r=>r.subs).length,81);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
@@ -552,6 +552,18 @@ test("one exact package/root join preserves the full registry and all five Postg
   const combined=actions.inventoryFor("combined",root);
   const split=actions.inventoryFor("instrumented",root);
   assert.deepEqual(combined.filter(r=>r.profile),split);
+  const team = combined.filter(r=>r.package==="./internal/service" && r.name.startsWith("TestTeamService"));
+  assert.equal(team.length,7);
+  assert.ok(team.every(r=>r.precheck && r.profile==="audit"));
+  for (const name of [
+    "TestHeadingAtomicRemember","TestHeadingLifecycleAndErasure","TestHeadingRecallAccessPaths",
+    "TestRunUpAutomaticallyMigratesLegacyPrivateHistory","TestRunUpBlocksAmbiguousPrivateWriter",
+    "TestFeatureStoragePostgresLogOnlyFailureAndRecovery","TestFeatureStoragePostgresRestrictedRuntimeReceipt",
+  ]) {
+    const rows=combined.filter(r=>r.name===name);
+    assert.equal(rows.length,1,name);
+    assert.ok(rows[0].precheck && rows[0].profile==="evidence_only",name);
+  }
   assert.ok(split.some(r=>r.name==="TestFixtureCloneIsolation" && r.subs.includes("roles")));
   assert.equal(split.filter(r=>r.package==="./internal/storage/redis").length,7);
   assert.deepEqual(combined.filter(r=>!r.coverageOnly||r.precheck).map(r=>r.id).sort(),inventory.map(r=>r.id).sort());
@@ -563,7 +575,7 @@ test("one exact package/root join preserves the full registry and all five Postg
   assert.deepEqual(plan.workers.flatMap(w=>w.stages.flat()).sort(),combined.map(r=>r.id).sort());
   assert.equal(plan.workers.filter(w=>w.part==="core").length,1);
   const shared=joined.filter(r=>r.profile&&!r.coverageOnly);
-  console.log({shared:shared.length,separate:218-shared.length,peak:plan.peak,waves:plan.waves});
+  console.log({shared:shared.length,separate:233-shared.length,peak:plan.peak,waves:plan.waves});
   assert.ok(shared.every(r=>!(/Measurement|Pacing/).test(r.name)));
   for(const root of [
     "./internal/topics/postgres/TestOntologyMaintenanceFinalizationCancellationAndDiscovery",
@@ -601,9 +613,11 @@ test("named subsets create only selected stages and isolate expensive roots",()=
 
 test("chronological held-out replay preserves all 788 cases and whole runs",()=>{
   const replay=require("./tests/uat/postgres-replay.json");
-  const original=rows.filter(r=>!r.id.startsWith("postgres/TestFixtureClone") &&
-    !r.id.startsWith("redis/") &&
-    r.id!=="repository/TestOrganizationDiagnosticCoverageWitnessResultProtection");
+  // Preserve the exact historical key digest. New cases run in the current
+  // plan at their forecast cost without borrowing an older case's timing.
+  const unobserved=new Set(replay.unobserved);
+  const original=rows.filter(r=>!unobserved.has(r.id));
+  assert.equal(original.length,788);
   const keys=original.map(key).sort();
   assert.equal(digest(keys),replay.keys);
   const lookup=new Map(original.map(r=>[r.id,key(r)])),history=[];

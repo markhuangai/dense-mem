@@ -10,7 +10,7 @@
       "./cmd/internal/migrationapp",
       "./cmd/internal/serverapp"
     ],
-    "run": "^(TestEvidenceOnlyPostgres|TestRecallAccuracy)",
+    "run": "^(TestEvidenceOnlyPostgres|TestRecallAccuracy|TestHeading(AtomicRemember|LifecycleAndErasure|RecallAccessPaths)$|TestRunUp(AutomaticallyMigratesLegacyPrivateHistory|BlocksAmbiguousPrivateWriter)$|TestFeatureStoragePostgres(LogOnlyFailureAndRecovery|RestrictedRuntimeReceipt)$)",
     "skip": "^$",
     "timeout": "30m",
     "require": false
@@ -19,7 +19,7 @@
     "packages": [
       "./internal/service"
     ],
-    "run": "^TestAudit",
+    "run": "^Test(Audit|TeamService)",
     "skip": "^$",
     "timeout": "5m",
     "require": false

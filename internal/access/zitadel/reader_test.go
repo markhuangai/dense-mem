@@ -19,8 +19,26 @@ import (
 )
 
 func TestReaderVerifiesCurrentScopedRoles(t *testing.T) {
-	for _, variant := range []string{"active", "empty", "inactive", "foreign-user", "foreign-org", "foreign-project", "foreign-client", "unknown-state", "outage", "partial", "duplicate", "credential-echo", "oversize", "multi-page", "page-limit", "changing-total", "nonhuman", "delegated", "timeout", "rate-limit"} {
+	for _, variant := range []string{
+		"active", "empty", "inactive", "foreign-user", "foreign-org", "foreign-project", "foreign-client",
+		"unknown-state", "outage", "partial", "duplicate", "credential-echo", "oversize", "multi-page",
+		"page-limit", "changing-total", "nonhuman", "delegated", "timeout", "rate-limit",
+		"organization_inactive", "project_inactive", "application_inactive", "inactive-role",
+		"organization_state_unknown", "project_state_unknown", "application_state_unknown",
+		"authorization_state_unknown", "role_response_invalid", "authorizations_incomplete",
+		"organization_response_invalid", "application_response_invalid", "service_permission_denied",
+		"lookup_api_unsupported", "lookup_rate_limited", "service_token_unavailable", "discovery_unavailable",
+	} {
 		t.Run(variant, func(t *testing.T) {
+			state := func(resource string) string {
+				switch variant {
+				case resource + "_inactive":
+					return strings.ToUpper(resource) + "_STATE_INACTIVE"
+				case resource + "_state_unknown":
+					return strings.ToUpper(resource) + "_STATE_UNSPECIFIED"
+				}
+				return strings.ToUpper(resource) + "_STATE_ACTIVE"
+			}
 			counts := map[string]int{}
 			var issuer string
 			fixture := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,6 +46,10 @@ func TestReaderVerifiesCurrentScopedRoles(t *testing.T) {
 				counts[r.URL.Path]++
 				send := func(v any) { require.NoError(t, json.NewEncoder(w).Encode(v)) }
 				if r.URL.Path == "/.well-known/openid-configuration" {
+					if variant == "discovery_unavailable" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
 					send(map[string]any{"issuer": issuer, "token_endpoint": issuer + "/token", "jwks_uri": issuer + "/keys"})
 					return
 				}
@@ -39,6 +61,14 @@ func TestReaderVerifiesCurrentScopedRoles(t *testing.T) {
 					require.NoError(t, r.ParseForm())
 					require.Equal(t, "client_credentials", r.Form.Get("grant_type"))
 					require.Contains(t, r.Form.Get("scope"), "urn:zitadel:iam:org:project:id:zitadel:aud")
+					switch variant {
+					case "lookup_rate_limited":
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					case "service_token_unavailable":
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
 					if variant == "credential-echo" {
 						w.WriteHeader(401)
 						send(map[string]any{"error": "invalid_client", "error_description": "machine-secret-canary"})
@@ -82,23 +112,41 @@ func TestReaderVerifiesCurrentScopedRoles(t *testing.T) {
 					}
 					send(map[string]any{"user": person})
 				case strings.HasSuffix(r.URL.Path, "/ListOrganizations"):
-					send(map[string]any{"details": map[string]any{"totalResult": "1"}, "result": []any{map[string]any{"id": "org", "state": "ORGANIZATION_STATE_ACTIVE"}}})
+					if variant == "service_permission_denied" {
+						w.WriteHeader(http.StatusForbidden)
+						send(map[string]any{"code": "permission_denied"})
+						return
+					}
+					if variant == "organization_response_invalid" {
+						send(map[string]any{"result": []any{}})
+						return
+					}
+					send(map[string]any{"details": map[string]any{"totalResult": "1"}, "result": []any{map[string]any{"id": "org", "state": state("organization")}}})
 				case strings.HasSuffix(r.URL.Path, "/GetProject"):
+					if variant == "lookup_api_unsupported" {
+						w.WriteHeader(http.StatusNotImplemented)
+						send(map[string]any{"code": "unimplemented"})
+						return
+					}
 					id := "project"
 					if variant == "foreign-project" {
 						id = "foreign"
 					}
-					project := map[string]any{"projectId": id, "organizationId": "org", "state": "PROJECT_STATE_ACTIVE"}
+					project := map[string]any{"projectId": id, "organizationId": "org", "state": state("project")}
 					if variant == "delegated" {
 						project["grantedOrganizationId"] = "other"
 					}
 					send(map[string]any{"project": project})
 				case strings.HasSuffix(r.URL.Path, "/ListApplications"):
+					if variant == "application_response_invalid" {
+						send(map[string]any{"applications": []any{}})
+						return
+					}
 					client := "browser"
 					if variant == "foreign-client" {
 						client = "foreign"
 					}
-					send(map[string]any{"pagination": map[string]any{"totalResult": "1", "appliedLimit": "100"}, "applications": []any{map[string]any{"applicationId": "app", "projectId": "project", "state": "APPLICATION_STATE_ACTIVE", "oidcConfiguration": map[string]any{"clientId": client}}}})
+					send(map[string]any{"pagination": map[string]any{"totalResult": "1", "appliedLimit": "100"}, "applications": []any{map[string]any{"applicationId": "app", "projectId": "project", "state": state("application"), "oidcConfiguration": map[string]any{"clientId": client}}}})
 				case strings.HasSuffix(r.URL.Path, "/ListAuthorizations"):
 					encoded, err := json.Marshal(body)
 					require.NoError(t, err)
@@ -117,6 +165,16 @@ func TestReaderVerifiesCurrentScopedRoles(t *testing.T) {
 					assignment := map[string]any{"id": "one", "state": "STATE_ACTIVE", "user": map[string]any{"id": "employee", "organizationId": "org"}, "project": map[string]any{"id": "project", "organizationId": "org"}, "organization": map[string]any{"id": "org"}, "roles": []any{map[string]any{"key": "writer"}}}
 					total := "1"
 					records := []any{assignment}
+					switch variant {
+					case "inactive-role":
+						assignment["state"] = "STATE_INACTIVE"
+					case "authorization_state_unknown":
+						assignment["state"] = "STATE_UNSPECIFIED"
+					case "role_response_invalid":
+						assignment["roles"] = []any{map[string]any{"key": "writer"}, map[string]any{"key": " admin"}}
+					case "authorizations_incomplete":
+						total = "0"
+					}
 					if variant == "empty" {
 						total = "0"
 						records = []any{}
@@ -183,18 +241,43 @@ func TestReaderVerifiesCurrentScopedRoles(t *testing.T) {
 			case "active":
 				require.NoError(t, err)
 				require.Equal(t, []string{"writer"}, roles)
-			case "empty":
+			case "empty", "inactive-role":
 				require.NoError(t, err)
 				require.Empty(t, roles)
 			default:
 				require.Error(t, err)
 				var failure *contract.SSOLookupError
 				require.ErrorAs(t, err, &failure)
-				require.Equal(t, variant == "inactive", failure.Denied)
+				require.Nil(t, roles)
+				require.Equal(t, variant == "inactive" || strings.HasSuffix(variant, "_inactive"), failure.Denied)
+				if strings.Contains(variant, "_") {
+					require.Equal(t, variant, failure.Reason)
+				}
 				require.NotContains(t, err.Error(), "canary")
 			}
 		})
 	}
+}
+
+func TestReaderRejectsMisboundServiceCredentialBeforeDiscovery(t *testing.T) {
+	reader := NewReader(nil, nil)
+	provider := domain.SSOProvider{IssuerURL: "https://org.example", ClientID: "browser"}
+	credential := config.ZITADELServiceCredential{Issuer: "https://other.example", ClientID: "service"}
+	reader.credential = func(string) (config.ZITADELServiceCredential, error) { return credential, nil }
+	check := func(reason string) {
+		t.Helper()
+		roles, err := reader.ResolveGroups(t.Context(), provider, "employee")
+		require.Nil(t, roles)
+		require.Equal(t, failure(reason), err)
+	}
+	check("lookup_configuration_invalid")
+	provider.EntitlementLookup = &domain.SSOEntitlementLookup{Mode: "zitadel_project_roles"}
+	check("service_credential_unavailable")
+	credential.Issuer, credential.ClientID = provider.IssuerURL, provider.ClientID
+	check("service_credential_unavailable")
+	provider.IssuerURL = "http://org.example"
+	credential.Issuer, credential.ClientID = provider.IssuerURL, "service"
+	check("issuer_invalid")
 }
 
 func TestReaderRejectsAuthorityRedirect(t *testing.T) {

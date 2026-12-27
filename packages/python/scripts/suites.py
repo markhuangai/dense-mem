@@ -231,8 +231,9 @@ def finish(output: Path, sdk: str) -> None:
         return
     reports = [json.loads((output / f"{name}-lines.json").read_text()) for name in SUITES]
     covered, total = totals(reports)
-    print(f"Python installed baseline {covered}/{total} ({100 * covered / total:.2f}%)")
-    print(f"Python above 90%: {exceeds_threshold(covered, total)}")
+    if not exceeds_threshold(covered, total):
+        raise ValueError(f"installed Python coverage {covered}/{total} does not exceed 90%")
+    print(f"Installed Python coverage {covered}/{total} exceeds 90% ({100 * covered / total:.2f}%)")
     proof = {
         "schema": 1,
         "source": os.environ.get("DENSEMEM_SOURCE_SHA", ""),
