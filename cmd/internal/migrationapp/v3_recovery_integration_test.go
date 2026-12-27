@@ -170,6 +170,13 @@ func TestV3Recovery(t *testing.T) {
 			tracePrivateCopy(t, db, team, owners[1], member, space, generation, original, copied)
 		}
 		traceCopy()
+		// v2.7 marked only relationship projections. Evidence-only cleanup
+		// removed those mappings, leaving every surviving local flag false.
+		file, _ := s.dump(t, "damaged", "--format=plain")
+		early := s.open(t, "early_projection", file)
+		s.setup(t, "early_projection", "UPDATE private_memory_migration_records SET projection_rebuilt=false")
+		v3Startup(t, early, domain.V3Upgrade)
+		tracePrivateCopy(t, early, team, owners[1], member, space, generation, original, copied)
 		require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
 			var retained int
 			require.NoError(t, tx.Raw(`SELECT count(*) FROM session_extraction_checkpoints WHERE team_id=?`, team).Row().Scan(&retained))

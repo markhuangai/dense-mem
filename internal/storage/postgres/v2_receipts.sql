@@ -145,8 +145,11 @@ SELECT
    JOIN units mappings ON mappings.migration_version=20261113010001 AND mappings.work_unit='private_memory_migration_records'
    JOIN units saved ON saved.migration_version=mappings.migration_version AND saved.work_unit='private_memory_migration_constraints'
    WHERE singleton AND phase='complete' AND planner_version='private-memory.v2.7.0.1'
-   AND (SELECT count(*) FILTER (WHERE NOT m.completed OR (f.team_id IS NULL AND NOT m.projection_rebuilt))=0
+   AND (SELECT count(*) FILTER (WHERE NOT m.completed)=0
           AND count(*) FILTER (WHERE f.team_id IS NULL)=mappings.rows
+          -- v2.7 marked only the now-retired relationships. Later converters
+          -- marked every local mapping. Neither leaves a mixture of flags.
+          AND count(*) FILTER (WHERE f.team_id IS NULL AND m.projection_rebuilt) IN (0,mappings.rows)
         FROM private_memory_migration_records m LEFT JOIN imported f USING(team_id))
    AND (SELECT count(*) FROM private_memory_migration_constraints)=saved.rows
    AND CASE WHEN source_fingerprint IS NULL THEN mappings.rows=0 AND saved.rows=0 AND report='{}'::jsonb
