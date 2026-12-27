@@ -23,7 +23,7 @@ func TestPrivateHistoryMigrationRecovery(t *testing.T) {
 		return repo(d).InspectPrivateMemoryMigration(ctx)
 	})
 	require.Empty(t, report.Blockers)
-	migrator, err := storage.NewMigrator(f.db)
+	migrator, err := storage.NewLegacyMigrator(f.db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
 	wrong := "sha256:" + strings.Repeat("0", 64)
@@ -49,4 +49,11 @@ func TestPrivateHistoryMigrationRecovery(t *testing.T) {
 		return nil
 	}))
 	require.NoError(t, migrator.RunUp(ctx))
+	// Retry the v3 transition against the original conversion fingerprint.
+	// An old operator approval must fail both before entry and after restart.
+	entry, err := storage.NewMigrator(f.db)
+	require.NoError(t, err)
+	require.ErrorIs(t, entry.WithPrivateFingerprint(wrong).RunUp(ctx), privacy.ErrPrivateMemoryMigrationBlocked)
+	require.NoError(t, entry.WithPrivateFingerprint(report.SourceFingerprint).RunUp(ctx))
+	require.ErrorIs(t, entry.WithPrivateFingerprint(wrong).RunUp(ctx), privacy.ErrPrivateMemoryMigrationBlocked)
 }

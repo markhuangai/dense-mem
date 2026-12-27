@@ -38,6 +38,11 @@ func privateCommandDatabase(t *testing.T) *gorm.DB {
 }
 
 func TestPrivateMemoryCommandsInspectFreshDatabaseWithoutStartingOrMigrating(t *testing.T) {
+	t.Run("without fingerprint", func(t *testing.T) { checkFreshPrivateMemoryCommands(t, false) })
+	t.Run("with fingerprint", func(t *testing.T) { checkFreshPrivateMemoryCommands(t, true) })
+}
+
+func checkFreshPrivateMemoryCommands(t *testing.T, guardFirstRun bool) {
 	db := privateCommandDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -47,7 +52,9 @@ func TestPrivateMemoryCommandsInspectFreshDatabaseWithoutStartingOrMigrating(t *
 	require.NoError(t, json.Unmarshal(output.Bytes(), &report))
 	require.Equal(t, privacy.PrivateMemoryPlannerVersion, report.PlannerVersion)
 	require.Empty(t, report.Blockers)
-	require.True(t, strings.HasPrefix(report.SourceFingerprint, "sha256:"))
+	require.Regexp(t, `^sha256:[a-f0-9]{64}$`, report.SourceFingerprint)
+	fingerprint := report.SourceFingerprint
+	guarded := []string{"--maintenance-confirmed", "--source-fingerprint", fingerprint}
 	var count int
 	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_tables WHERE schemaname='public'`).Row().Scan(&count))
 	require.Zero(t, count, "preflight must not install even migration metadata")
@@ -56,25 +63,69 @@ func TestPrivateMemoryCommandsInspectFreshDatabaseWithoutStartingOrMigrating(t *
 	}
 	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_tables WHERE schemaname='public'`).Row().Scan(&count))
 	require.Zero(t, count, "invalid maintenance requests must not prepare schema")
+	var firstArgs []string
+	if guardFirstRun {
+		firstArgs = guarded
+	}
 	output.Reset()
-	require.NoError(t, RunPrivateMemoryMigration(ctx, nil, &output))
+	require.NoError(t, RunPrivateMemoryMigration(ctx, firstArgs, &output))
 	require.JSONEq(t, `{"planner_version":"private-memory.v2.7.0.1","status":"complete"}`, output.String())
 	output.Reset()
 	require.NoError(t, RunPrivateMemoryPreflight(ctx, &output))
+	report = privacy.PrivateMemoryMigrationReport{}
 	require.NoError(t, json.Unmarshal(output.Bytes(), &report))
 	require.Equal(t, "complete", report.Status)
+	require.Equal(t, fingerprint, report.SourceFingerprint)
 	output.Reset()
-	require.NoError(t, RunPrivateMemoryMigration(ctx, []string{"--maintenance-confirmed", "--source-fingerprint", report.SourceFingerprint}, &output))
+	require.NoError(t, RunPrivateMemoryMigration(ctx, guarded, &output))
 	require.JSONEq(t, `{"planner_version":"private-memory.v2.7.0.1","status":"complete"}`, output.String())
-	require.ErrorIs(t, RunPrivateMemoryMigration(ctx, []string{"--source-fingerprint", "sha256:" + strings.Repeat("0", 64)}, &bytes.Buffer{}), privacy.ErrPrivateMemoryMigrationBlocked)
+	stale := "sha256:" + strings.Repeat("0", 64)
+	logFile, err := os.CreateTemp(t.TempDir(), "command-*.jsonl")
+	require.NoError(t, err)
+	func() {
+		previous := os.Stderr
+		os.Stderr = logFile
+		defer func() { os.Stderr = previous }()
+		output.Reset()
+		err := RunPrivateMemoryMigration(ctx, []string{"--source-fingerprint", stale}, &output)
+		require.ErrorIs(t, err, privacy.ErrPrivateMemoryMigrationBlocked)
+		require.ErrorContains(t, err, "source fingerprint changed")
+		require.ErrorContains(t, err, "rerun private-memory-preflight")
+		require.NotContains(t, err.Error(), stale)
+		require.NotContains(t, err.Error(), fingerprint)
+		require.Empty(t, output.String())
+	}()
+	require.NoError(t, logFile.Close())
+	raw, err := os.ReadFile(logFile.Name())
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), stale)
+	require.NotContains(t, string(raw), fingerprint)
+	var failure map[string]any
+	require.NoError(t, json.Unmarshal(raw, &failure))
+	require.Equal(t, "postgres_v3_migration_failed", failure["msg"])
+	require.Equal(t, "preflight", failure["stage"])
+	require.Equal(t, "private_memory_migration_state", failure["object"])
+	require.Equal(t, "not_started", failure["transaction_outcome"])
+	require.Equal(t, "v3 private_memory_migration_state: source fingerprint changed", failure["cause"])
+	require.Contains(t, failure["recovery_action"], "rerun private-memory-preflight")
 	require.NoError(t, RunPrivateMemoryMigration(ctx, []string{"--source-fingerprint", report.SourceFingerprint}, &bytes.Buffer{}))
+	if guardFirstRun {
+		// A completed private preflight grants no authority to retire the
+		// migration tables. Refusal must leave the private command usable.
+		require.ErrorContains(t, RunMigrationControlRetirement(ctx), "latest migration run lacks approved detached-release retirement preflight")
+		require.NoError(t, RunPrivateMemoryMigration(ctx, guarded, &bytes.Buffer{}))
+		var intact bool
+		require.NoError(t, db.Raw(`SELECT to_regclass('public.v2_migration_runs') IS NOT NULL
+ AND NOT EXISTS (SELECT FROM goose_db_version WHERE version_id=?)`, storage.V3RetirementVersion).Row().Scan(&intact))
+		require.True(t, intact)
+	}
 }
 
 func TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers(t *testing.T) {
 	db := privateCommandDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	source := storage.MigrationsDir()
+	source := storage.LegacyMigrationsDir()
 	root := t.TempDir()
 	files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
 	require.NoError(t, err)
@@ -93,7 +144,7 @@ func TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers(t *te
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	t.Chdir(root)
-	migrator, err := storage.NewMigrator(db)
+	migrator, err := storage.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.RunUp(ctx))
 	t.Chdir(cwd)
@@ -144,6 +195,17 @@ func TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers(t *te
 	require.NoError(t, json.Unmarshal(output.Bytes(), &report))
 	require.NotEmpty(t, report.Blockers)
 	require.NotContains(t, output.String(), "private preflight content canary")
+	// Neither startup nor an explicit maintenance command may turn a
+	// pre-checkpoint installation into a new v3 database.
+	for _, err := range []error{
+		RunFromEnvironment(ctx, RuntimeOptions{DisableControlPortal: true}),
+		RunMigrationControlRetirement(ctx),
+		RunPrivateMemoryMigration(ctx, nil, &bytes.Buffer{}),
+	} {
+		require.ErrorIs(t, err, storage.ErrInvalidMigrationState)
+		require.ErrorContains(t, err, "v3 preflight")
+		require.NotContains(t, err.Error(), "private preflight content canary")
+	}
 	require.NoError(t, db.Raw(`SELECT to_regclass('public.private_memory_migration_state') IS NOT NULL`).Row().Scan(&prepared))
 	require.False(t, prepared, "blocked inspection must remain read-only")
 }

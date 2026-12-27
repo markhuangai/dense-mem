@@ -7,20 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/pressly/goose/v3"
 )
 
 const (
 	operationLogProjectionVersion   int64 = 20261128010001
 	operationLogProjectionFile            = "20261128010001_operation_log_filter_projections.sql"
-	operationLogProjectionGoName          = "v2_8/20261128010001_operation_log_filter_projections.go"
 	operationLogProjectionBatchSize       = 1000
 )
-
-func init() {
-	goose.AddNamedMigrationNoTxContext(operationLogProjectionGoName, operationLogProjectionUp, operationLogProjectionDown)
-}
 
 func operationLogProjectionDown(context.Context, *sql.DB) error {
 	return errors.New("operation log filter projection migration requires forward recovery")

@@ -47,6 +47,28 @@ test("provider-free prepared seed boots, migrates once and rejects independent h
   }));
   const pg = await boot(postgresImage);
   sql(pg, fs.readFileSync(new URL("testdata/heading-seed.sql", import.meta.url), "utf8"));
+  // Keep the original boot fixture intact. Exercise the production query
+  // with a maintenance receipt inserted after a higher ordinary version.
+  const entry = 20261226010001;
+  const histories = [];
+  for (const earlier of [[], [20261223120001]]) {
+    const versions = [0, ...earlier, entry, entry + 1];
+    sql(pg, "TRUNCATE goose_db_version RESTART IDENTITY; INSERT INTO goose_db_version(version_id,is_applied) VALUES " +
+      versions.map(version => "(" + version + ",true)").join(","));
+    const before = migrationHistory(pg);
+    assert.equal(before.version, entry + 1);
+    assert.equal(before.entries, versions.length);
+    sql(pg, "INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261226010000,true)");
+    const retired = migrationHistory(pg);
+    assert.equal(retired.version, entry + 1);
+    assert.equal(retired.entries, before.entries + 1);
+    assert.notEqual(retired.steps, before.steps);
+    assert.throws(() => verifyHistory(before, retired), /history changed/);
+    verifyHistory(retired, migrationHistory(pg));
+    histories.push(retired);
+  }
+  assert.notEqual(histories[0].steps, histories[1].steps);
+  sql(pg, "TRUNCATE goose_db_version RESTART IDENTITY; INSERT INTO goose_db_version(version_id,is_applied) VALUES (1,true)");
   for (const table of excludedSeedData) sql(pg, "CREATE TABLE " + table + " (payload text); INSERT INTO " + table + " VALUES ('" + canary + "')");
   const proof = measure(pg);
   const worker = { revision: "a".repeat(40), image: "ghcr.io/markhuangai/dense-mem-preview@sha256:" + "b".repeat(64), model: "fixture" };

@@ -14,7 +14,10 @@ export function migrationHistory(postgres) {
     `SELECT json_build_object('rows', json_agg(g ORDER BY id), 'version',
        (SELECT max(version_id) FROM (SELECT DISTINCT ON (version_id) version_id,is_applied FROM goose_db_version ORDER BY version_id,id DESC) latest WHERE is_applied))
      FROM goose_db_version g`]);
-  const { rows, version } = JSON.parse(result);
+  return summarizeHistory(JSON.parse(result));
+}
+
+export function summarizeHistory({ rows, version }) {
   if (!Number.isSafeInteger(version) || version <= 0 || !rows?.length) throw new Error("Missing applied migration history");
   const steps = rows.map(({ version_id, is_applied }) => [version_id, is_applied]);
   return { version, entries: rows.length, steps: sha256(JSON.stringify(steps)), hash: sha256(JSON.stringify(rows)) };

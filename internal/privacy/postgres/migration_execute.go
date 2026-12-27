@@ -146,12 +146,12 @@ func (p *privateMigrationPlan) moves() []*privateMigrationMove {
 				}
 			}
 			if record.Sealed {
-				destination = migrationID(record.SourceSpace, "archive")
+				destination = privacy.PrivateMigrationID(record.SourceSpace, "archive")
 				generation = record.Generation
 			}
 			move := &privateMigrationMove{Team: record.Team, Table: record.Table.Name, SourceKey: record.Key, SourceSpace: record.SourceSpace, SourceGeneration: record.Generation,
 				DestinationSpace: destination, Generation: generation, Membership: member, Copy: member != primary, Sealed: record.Sealed, Replacements: map[string]json.RawMessage{}}
-			move.ID = migrationID(record.SourceSpace, record.Table.Name+":"+record.Key+":"+destination)
+			move.ID = privacy.PrivateMigrationRecordID(record.SourceSpace, record.Table.Name, record.Key, destination)
 			if record.Membership != "" && !(privateMigrationIsSealed(record.Table.Name) && len(p.Spaces[record.SourceSpace].Writers) > 1) {
 				move.Owners = []string{record.Membership}
 			} else {
@@ -179,7 +179,7 @@ func (p *privateMigrationPlan) moves() []*privateMigrationMove {
 			if move.Copy {
 				for _, column := range record.Table.Columns {
 					if column.Type == "uuid" && column.Name != "team_id" && column.Name != "space_id" && slices.Contains(record.Table.Key, column.Name) {
-						move.Replacements[column.Name], _ = json.Marshal(migrationID(destination, "record:"+migrationString(record.Fields[column.Name])))
+						move.Replacements[column.Name], _ = json.Marshal(privacy.PrivateMigrationCopyID(destination, migrationString(record.Fields[column.Name])))
 					}
 				}
 			}
@@ -542,7 +542,7 @@ func (p *privateMigrationPlan) archiveParentMoves(moves []*privateMigrationMove)
 		if !record.Sealed {
 			continue
 		}
-		archive := migrationID(record.SourceSpace, "archive")
+		archive := privacy.PrivateMigrationID(record.SourceSpace, "archive")
 		for _, fk := range record.Table.ForeignKeys {
 			if !slices.Contains(fk.Columns, "space_id") {
 				continue
@@ -551,7 +551,7 @@ func (p *privateMigrationPlan) archiveParentMoves(moves []*privateMigrationMove)
 				if parent.Table.Name != fk.Parent || parent.Sealed || migrationFieldKey(record.Fields, fk.Columns) != migrationFieldKey(parent.Fields, fk.ParentColumns) {
 					continue
 				}
-				id := migrationID(parent.SourceSpace, parent.Table.Name+":"+parent.Key+":"+archive)
+				id := privacy.PrivateMigrationRecordID(parent.SourceSpace, parent.Table.Name, parent.Key, archive)
 				if seen[id] {
 					continue
 				}

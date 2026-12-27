@@ -45,7 +45,7 @@ func WithTopicMaintenanceCleanupObserver(ctx context.Context, observe func(Topic
 	return context.WithValue(ctx, topicMaintenanceCleanupObserverKey{}, observe)
 }
 
-func (m *Migrator) cleanupInflightTopicMaintenance(ctx context.Context, targetVersion int64) (err error) {
+func (m *LegacyMigrator) cleanupInflightTopicMaintenance(ctx context.Context, targetVersion int64) (err error) {
 	if targetVersion < topicStoragePrepareVersion {
 		return nil
 	}

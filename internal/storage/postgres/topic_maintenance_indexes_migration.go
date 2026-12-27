@@ -7,19 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/pressly/goose/v3"
 )
 
 const (
 	topicMaintenanceIndexesVersion int64 = 20261128010000
 	topicMaintenanceIndexesFile          = "20261128010000_topic_maintenance_indexes.sql"
-	topicMaintenanceIndexesGoName        = "v2_8/20261128010000_topic_maintenance_indexes.go"
 )
-
-func init() {
-	goose.AddNamedMigrationNoTxContext(topicMaintenanceIndexesGoName, topicMaintenanceIndexesUp, topicMaintenanceIndexesDown)
-}
 
 func topicMaintenanceIndexesDown(context.Context, *sql.DB) error {
 	return errors.New("topic maintenance index migration requires forward recovery")

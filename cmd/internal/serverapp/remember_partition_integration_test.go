@@ -511,7 +511,7 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 			return source
 		}
 		current := definition()
-		migrator := storagepostgres.NewMigratorWithDB(sqlDB)
+		migrator := storagepostgres.NewLegacyMigratorWithDB(sqlDB)
 		const partitionValidationVersion int64 = 20261129020002
 		var version int64
 		for range 20 {

@@ -13,6 +13,7 @@ import (
 	pgdriver "gorm.io/driver/postgres"
 	"log/slog"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -245,7 +246,7 @@ func TestHeadingAtomicRemember(t *testing.T) {
 		require.NoError(t, err)
 		// Return the populated fixture to the schema immediately before headings.
 		f.historical(t)
-		require.NoError(t, storage.RunDown(t.Context(), f.admin))
+		require.NoError(t, storage.RunLegacyDown(t.Context(), f.admin))
 		snapshot := func() string {
 			var state string
 			require.NoError(t, f.rls.WithSystemTx(t.Context(), f.app, func(tx *gorm.DB) error {
@@ -260,7 +261,7 @@ func TestHeadingAtomicRemember(t *testing.T) {
 		}
 		before := snapshot()
 		require.Contains(t, before, knowledge.EvidenceContentHash(req.Evidence[0].Content))
-		require.NoError(t, storage.RunUp(t.Context(), f.admin))
+		require.NoError(t, storage.RunLegacyUp(t.Context(), f.admin))
 		require.NoError(t, f.admin.Exec("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "+rememberProcessorIntegrationRole).Error)
 		require.Zero(t, f.count(t, "remember_headings"))
 		require.Equal(t, before, snapshot())
@@ -373,7 +374,21 @@ func headingModelChange(t *testing.T) {
 	require.Equal(t, 2, rebuilt)
 }
 
+// Run consecutive fixture startups on one server so leaked trigger functions
+// and synthetic ANN indexes would fail the next catalog check.
+func shareHeadingTestServer(t *testing.T) {
+	t.Helper()
+	if storage.GetTestDSN() != "" || os.Getenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS") != "1" {
+		return
+	}
+	withLifecyclePostgres(t, func(t *testing.T) {
+		t.Setenv("DATABASE_URL", os.Getenv("POSTGRES_DSN"))
+		t.Setenv("DENSE_MEM_ALLOW_DESTRUCTIVE_POSTGRES_TESTS", "1")
+	})
+}
+
 func TestHeadingMaintenancePublication(t *testing.T) {
+	shareHeadingTestServer(t)
 	t.Run("credit_balance_exhausted", func(t *testing.T) {
 		f := newHeadingFixture(t)
 		_, err := f.service.Remember(f.ctx, headingRequest("Atlas", domain.MemorySpaceTeamShared))
@@ -445,6 +460,7 @@ func TestHeadingMaintenancePublication(t *testing.T) {
 	})
 }
 func TestHeadingRecallAccessPaths(t *testing.T) {
+	shareHeadingTestServer(t)
 	t.Run("isolated_owners", headingOwners)
 	t.Run("sparse_shortlist", headingSparseShortlist)
 	for _, mode := range []string{"rerank_stale", "hop_stale", "grant_revoked", "hop_expansion"} {

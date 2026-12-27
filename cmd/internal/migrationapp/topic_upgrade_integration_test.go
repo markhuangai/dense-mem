@@ -51,12 +51,12 @@ func TestRunUpAutomaticallyRecoversStoppedOntology(t *testing.T) {
 				require.Equal(t, "budget_deferred", sourceStatus)
 			}
 			if interrupted == "after_migration" {
-				require.NoError(t, storage.RunUp(ctx, db))
+				require.NoError(t, storage.RunLegacyUp(ctx, db))
 			}
-			migrator, err := storage.NewMigrator(db)
+			migrator, err := storage.NewLegacyMigrator(db)
 			require.NoError(t, err)
 			if interrupted != "after_migration" {
-				require.ErrorContains(t, RunUp(ctx, db, time.Minute, newRecordingLogger()), "through released v2.8.0")
+				require.ErrorContains(t, runLegacyUp(ctx, db, time.Minute, newRecordingLogger()), "through released v2.8.0")
 			}
 			require.NoError(t, migrateTopicStorage(ctx, db, migrator, newRecordingLogger()))
 			require.Equal(t, before, ontologyUpgradeSnapshot(t, db))
@@ -70,7 +70,7 @@ func TestRunUpAutomaticallyRecoversStoppedOntology(t *testing.T) {
 			require.Zero(t, running)
 			require.NoError(t, admin.Raw(`SELECT count(*) FROM audit_log WHERE operation=? AND metadata->>'migration_version'=? AND metadata->>'outcome'='window_closed'`, contract.OntologyBudgetRetirementAuditOperation, "20261023020000").Row().Scan(&retired))
 			require.Equal(t, 1, retired)
-			require.NoError(t, RunUp(ctx, db, time.Minute, newRecordingLogger()))
+			require.NoError(t, runLegacyUp(ctx, db, time.Minute, newRecordingLogger()))
 			require.NoError(t, admin.Raw(`SELECT count(*) FROM audit_log WHERE operation=?`, contract.OntologyBudgetRetirementAuditOperation).Row().Scan(&retired))
 			require.Equal(t, 1, retired)
 			require.Equal(t, before, ontologyUpgradeSnapshot(t, db))
@@ -83,7 +83,7 @@ func TestRunUpOntologyWaitAndConcurrentStarters(t *testing.T) {
 	t.Run("fresh startup skips cleanup", func(t *testing.T) {
 		db, _ := openOntologyUpgradeRuntimeDB(t)
 		logs := newProgressLog(t)
-		require.NoError(t, RunUp(t.Context(), db, time.Minute, logs.logger))
+		require.NoError(t, runLegacyUp(t.Context(), db, time.Minute, logs.logger))
 		require.Empty(t, topicMaintenanceCleanupEvents(t, logs))
 		require.True(t, progressHas(t, logs, "postgres migrations completed", ""))
 	})
@@ -117,7 +117,7 @@ func testTopicMaintenanceUpgradeCleanup(t *testing.T) {
 				FROM %s_record_revisions WHERE kind = 'topic'`
 			require.NoError(t, admin.Raw(fmt.Sprintf(revisionQuery, tc.prefix)).Row().Scan(&revisions))
 			logs := newProgressLog(t)
-			require.NoError(t, RunUp(ctx, db, time.Minute, logs.logger))
+			require.NoError(t, runLegacyUp(ctx, db, time.Minute, logs.logger))
 
 			events := topicMaintenanceCleanupEvents(t, logs)
 			require.Len(t, events, 1)
@@ -151,7 +151,7 @@ func testTopicMaintenanceUpgradeCleanup(t *testing.T) {
 func openTopicMaintenanceCleanupFixture(t *testing.T, version int64) (*gorm.DB, *gorm.DB) {
 	t.Helper()
 	db, admin := openOntologyUpgradeRuntimeDB(t)
-	migrator, err := storage.NewMigrator(db)
+	migrator, err := storage.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PrepareEvidenceOnlyMigration(t.Context()))
 	seedProgressMigration(t, db, 2, 0)
@@ -246,7 +246,7 @@ func assertCompletedTopicMaintenanceCleanup(t *testing.T, db, admin *gorm.DB) {
 	t.Helper()
 	pool, err := db.DB()
 	require.NoError(t, err)
-	require.NoError(t, storage.ValidateStartupMigrationState(t.Context(), pool, storage.MigrationsDir()))
+	require.NoError(t, storage.ValidateLegacyStartupMigrationState(t.Context(), pool, storage.LegacyMigrationsDir()))
 	status, err := topicspostgres.NewStore(db, storage.NewRLS()).MaintenanceStatus(t.Context(), time.Now())
 	require.NoError(t, err)
 	require.Zero(t, status.ActiveWork)
@@ -327,7 +327,7 @@ func testTopicMaintenanceCleanupRollback(t *testing.T) {
 			require.NoError(t, blocker.Exec("LOCK TABLE "+table+" IN ACCESS EXCLUSIVE MODE").Error)
 
 			logs := newProgressLog(t)
-			err := RunUp(t.Context(), db, 15*time.Second, logs.logger)
+			err := runLegacyUp(t.Context(), db, 15*time.Second, logs.logger)
 			require.True(t, storage.IsLockNotAvailable(err), "%v", err)
 			events := topicMaintenanceCleanupEvents(t, logs)
 			require.Len(t, events, 1)
@@ -348,7 +348,7 @@ func testTopicMaintenanceCleanupRollback(t *testing.T) {
 			require.Equal(t, before, topicMaintenanceFixtureSnapshot(t, admin, false))
 		})
 	}
-	require.NoError(t, RunUp(t.Context(), db, time.Minute, newProgressLog(t).logger))
+	require.NoError(t, runLegacyUp(t.Context(), db, time.Minute, newProgressLog(t).logger))
 	assertCompletedTopicMaintenanceCleanup(t, db, admin)
 }
 
@@ -359,7 +359,7 @@ func testTopicMaintenanceCleanupConcurrentStarters(t *testing.T) {
 	delayed := openTracedTopicStarter(t, db, barrier)
 	delayedLogs := newProgressLog(t)
 	result := make(chan error, 1)
-	go func() { result <- RunUp(ctx, delayed, time.Minute, delayedLogs.logger) }()
+	go func() { result <- runLegacyUp(ctx, delayed, time.Minute, delayedLogs.logger) }()
 	select {
 	case <-barrier.started:
 	case err := <-result:
@@ -369,7 +369,7 @@ func testTopicMaintenanceCleanupConcurrentStarters(t *testing.T) {
 	}
 
 	winnerLogs := newProgressLog(t)
-	require.NoError(t, RunUp(ctx, db, time.Minute, winnerLogs.logger))
+	require.NoError(t, runLegacyUp(ctx, db, time.Minute, winnerLogs.logger))
 	clean := topicMaintenanceCleanupEvents(t, winnerLogs)
 	require.Len(t, clean, 1)
 	require.Equal(t, "INFO", clean[0]["level"])
@@ -385,7 +385,7 @@ func testTopicMaintenanceCleanupConcurrentStarters(t *testing.T) {
 	require.Equal(t, live, topicMaintenanceFixtureSnapshot(t, admin, true))
 
 	restartLogs := newProgressLog(t)
-	require.NoError(t, RunUp(ctx, db, time.Minute, restartLogs.logger))
+	require.NoError(t, runLegacyUp(ctx, db, time.Minute, restartLogs.logger))
 	require.Empty(t, topicMaintenanceCleanupEvents(t, restartLogs))
 	require.Equal(t, live, topicMaintenanceFixtureSnapshot(t, admin, true))
 }
@@ -394,14 +394,14 @@ func testTopicMaintenanceCleanupForwardMigration(t *testing.T) {
 	db, admin := openTopicMaintenanceCleanupFixture(t, topicUpgradeV291RC2)
 	seedInterruptedTopicMaintenance(t, db, topicUpgradeV291RC2)
 	before := topicMaintenanceFixtureSnapshot(t, admin, true)
-	migrator, err := storage.NewMigrator(db)
+	migrator, err := storage.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.RunUpTo(t.Context(), topicUpgradeV291RC2+1))
 	require.Equal(t, before, topicMaintenanceFixtureSnapshot(t, admin, true))
 
 	pool, err := db.DB()
 	require.NoError(t, err)
-	provider, err := goose.NewProvider(goose.DialectPostgres, pool, os.DirFS(filepath.Join(storage.MigrationsDir(), "v2_8")),
+	provider, err := goose.NewProvider(goose.DialectPostgres, pool, os.DirFS(filepath.Join(storage.LegacyMigrationsDir(), "v2_8")),
 		goose.WithDisableGlobalRegistry(true))
 	require.NoError(t, err)
 	_, err = provider.ApplyVersion(t.Context(), topicUpgradeCleanupVersion, true)
@@ -420,7 +420,7 @@ func testRelationalTopicPrepareLockRetry(t *testing.T) {
 	lockCtx, cancelLockWait := context.WithCancel(ctx)
 	defer cancelLockWait()
 	lockLogs := newRecordingLogger()
-	go func() { waiting <- RunUp(lockCtx, db, 0, lockLogs) }()
+	go func() { waiting <- runLegacyUp(lockCtx, db, 0, lockLogs) }()
 	waitForPrepareRetry(t, lockLogs)
 	cancelLockWait()
 	require.ErrorIs(t, <-waiting, context.Canceled)
@@ -429,7 +429,7 @@ func testRelationalTopicPrepareLockRetry(t *testing.T) {
 
 	timeoutLogs := newProgressLog(t)
 	const timeoutReason = "feature_storage_relational_topics_prepare_lock_timeout: table lock unavailable (SQLSTATE 55P03)"
-	err := RunUp(ctx, db, 6*time.Second, timeoutLogs.logger)
+	err := runLegacyUp(ctx, db, 6*time.Second, timeoutLogs.logger)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Equal(t, timeoutReason, storage.MigrationFailureReason(err))
 	var terminal map[string]any
@@ -457,7 +457,7 @@ func testRelationalTopicPrepareLockRetry(t *testing.T) {
 	results := make(chan error, 2)
 	for _, timeout := range []time.Duration{0, 3 * time.Minute} {
 		prepareLogs := newRecordingLogger()
-		go func() { results <- RunUp(ctx, db, timeout, prepareLogs) }()
+		go func() { results <- runLegacyUp(ctx, db, timeout, prepareLogs) }()
 		waitForPrepareRetry(t, prepareLogs)
 	}
 	select {
@@ -471,14 +471,14 @@ func testRelationalTopicPrepareLockRetry(t *testing.T) {
 	}
 	pool, err := db.DB()
 	require.NoError(t, err)
-	require.NoError(t, storage.ValidateStartupMigrationState(ctx, pool, storage.MigrationsDir()))
+	require.NoError(t, storage.ValidateLegacyStartupMigrationState(ctx, pool, storage.LegacyMigrationsDir()))
 }
 
 func openRelationalTopicPrepareFixture(t *testing.T) (*gorm.DB, *gorm.DB) {
 	t.Helper()
 	ctx := t.Context()
 	db, admin := openOntologyUpgradeRuntimeDB(t)
-	migrator, err := storage.NewMigrator(db)
+	migrator, err := storage.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PrepareEvidenceOnlyMigration(ctx))
 	seedProgressMigration(t, db, 1, 0)
@@ -553,7 +553,7 @@ func testRelationalTopicPrepareDeadlineAfterCommit(t *testing.T) {
 
 	result := make(chan error, 1)
 	logs := newRecordingLogger()
-	go func() { result <- RunUp(ctx, traced, 10*time.Second, logs) }()
+	go func() { result <- runLegacyUp(ctx, traced, 10*time.Second, logs) }()
 	waitForPrepareRetry(t, logs)
 	require.NoError(t, prepareBlocker.Rollback().Error)
 	select {
@@ -587,10 +587,10 @@ func testRelationalTopicPrepareDeadlineAfterCommit(t *testing.T) {
 	require.Equal(t, reason, failures[0].attrs["failure_reason"])
 	require.Equal(t, "unconfirmed", failures[0].attrs["transaction_outcome"])
 	require.NotEqual(t, "55P03", failures[0].attrs["sqlstate"])
-	require.NoError(t, RunUp(ctx, db, time.Minute, newRecordingLogger()))
+	require.NoError(t, runLegacyUp(ctx, db, time.Minute, newRecordingLogger()))
 	dbPool, err := db.DB()
 	require.NoError(t, err)
-	require.NoError(t, storage.ValidateStartupMigrationState(ctx, dbPool, storage.MigrationsDir()))
+	require.NoError(t, storage.ValidateLegacyStartupMigrationState(ctx, dbPool, storage.LegacyMigrationsDir()))
 }
 
 func testBelowFloorTopicStartup(t *testing.T) {
@@ -601,7 +601,7 @@ func testBelowFloorTopicStartup(t *testing.T) {
 	require.NoError(t, storage.NewRLS().WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 		return tx.Exec(`UPDATE ontology_maintenance_batches SET lease_until=clock_timestamp()+interval '1 hour' WHERE batch_id=?::uuid`, batch).Error
 	}))
-	err := RunUp(ctx, db, time.Minute, newRecordingLogger())
+	err := runLegacyUp(ctx, db, time.Minute, newRecordingLogger())
 	require.ErrorContains(t, err, "through released v2.8.0")
 	var applied bool
 	require.NoError(t, db.Raw(`SELECT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=? AND is_applied)`, contract.OntologyBudgetRetirementVersion).Row().Scan(&applied))

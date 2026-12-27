@@ -430,13 +430,13 @@ func TestMigrationControlDetachmentLockFailureRollsBackAndCanRetry(t *testing.T)
 }
 
 func TestMigrationControlDetachmentAcquiresDDLLocksBeforeValidationLocks(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
+	sqlDB, cleanup := openMigrationSQLDB(t, t.Context())
 	defer cleanup()
-	runGooseUpTo(t, ctx, sqlDB, migrationControlDetachmentBaseVersion)
+	runGooseUpTo(t, t.Context(), sqlDB, migrationControlDetachmentBaseVersion)
 	sqlDB.SetMaxOpenConns(4)
 
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	blockerConn, err := sqlDB.Conn(ctx)
 	require.NoError(t, err)
 	blockerTx, err := blockerConn.BeginTx(ctx, nil)

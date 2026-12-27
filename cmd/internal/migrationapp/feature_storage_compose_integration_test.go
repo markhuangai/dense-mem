@@ -25,7 +25,7 @@ func seedFeatureStorageCompose(t *testing.T) {
 	pool, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })
-	migrator, err := storage.NewMigrator(db)
+	migrator, err := storage.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
 	seedProgressMigration(t, db, 210, 0)

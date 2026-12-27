@@ -77,7 +77,7 @@ func progressHas(t testing.TB, l *progressLog, message, phase string) bool {
 func copyProgressMigration(t testing.TB, edit func(string) string) func() {
 	t.Helper()
 	migrationWorkingDirectoryMu.Lock()
-	source := postgres.MigrationsDir()
+	source := postgres.LegacyMigrationsDir()
 	root := t.TempDir()
 	err := filepath.WalkDir(source, func(file string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -211,7 +211,7 @@ func progressEvidenceFingerprint(t testing.TB, db *gorm.DB) string {
 
 func runHistoricalEvidenceOnlyMigration(parent context.Context, db *gorm.DB, logger infoLogger) error {
 	return run(parent, db, time.Minute, "up", logger, func(ctx context.Context, db *gorm.DB) error {
-		migrator, err := postgres.NewMigrator(db)
+		migrator, err := postgres.NewLegacyMigrator(db)
 		if err != nil {
 			return err
 		}
@@ -221,7 +221,7 @@ func runHistoricalEvidenceOnlyMigration(parent context.Context, db *gorm.DB, log
 
 func TestEvidenceOnlyPostgresProgressLiveSQL(t *testing.T) {
 	db := openMigrationIntegrationDB(t)
-	migrator, err := postgres.NewMigrator(db)
+	migrator, err := postgres.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
 	seedProgressMigration(t, db, 100, 1000)
@@ -325,7 +325,7 @@ func TestEvidenceOnlyPostgresProgressWaitCancellation(t *testing.T) {
 	for _, mode := range []string{"advisory", "table", "non_lock", "disconnect", "missing_capture", "malformed", "oversized", "gap"} {
 		t.Run(mode, func(t *testing.T) {
 			db, dsn := openMigrationProgressDB(t)
-			migrator, err := postgres.NewMigrator(db)
+			migrator, err := postgres.NewLegacyMigrator(db)
 			require.NoError(t, err)
 			require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
 			seedProgressMigration(t, db, 10, 10)
@@ -447,7 +447,7 @@ func TestEvidenceOnlyPostgresProgressWaitCancellation(t *testing.T) {
 
 func TestEvidenceOnlyPostgresProgressConcurrentStarters(t *testing.T) {
 	db := openMigrationIntegrationDB(t)
-	migrator, err := postgres.NewMigrator(db)
+	migrator, err := postgres.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
 	seedProgressMigration(t, db, 100, 100)

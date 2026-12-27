@@ -559,11 +559,12 @@ test("freeze once, distinguish lost plans from failed planning and require fresh
   assert.equal(next.issued,2);
   const rebuiltRef=f.freeze(next);
   await assert.rejects(f.check(rebuiltRef,rebuilt),/stale/);
-  f.job("PostgreSQL precheck shard 8",1);
-  f.job("PostgreSQL precheck shard 9",1);
+  const count=next.workers.length;
+  f.job(`PostgreSQL precheck shard ${count}`,1);
+  f.job(`PostgreSQL precheck shard ${count+1}`,1);
   for (const worker of next.workers) f.produce(next,worker,2);
-  assert.equal(await f.check(rebuiltRef,rebuilt),8);
-  f.job("PostgreSQL precheck shard 8",2);
+  assert.equal(await f.check(rebuiltRef,rebuilt),count);
+  f.job(`PostgreSQL precheck shard ${count}`,2);
   await assert.rejects(f.check(rebuiltRef,rebuilt),/unexpected/);
   f.artifacts.shift();
   await assert.rejects(f.issue(),/plan lost/);
@@ -677,8 +678,8 @@ test("one exact package/root join preserves the full registry and all five Postg
   const cases=new Set(inventory.map(key));
   assert.equal(profiles.filter(r=>cases.has(key(r))).length,233);
   assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,123);
-  assert.equal(inventory.length,820);
-  assert.equal(inventory.flatMap(r=>r.subs).length,81);
+  assert.equal(inventory.length,823);
+  assert.equal(inventory.flatMap(r=>r.subs).length,102);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
   assert.deepEqual(joined.filter(r=>r.profile).map(signature).sort(),profiles.map(signature).sort());

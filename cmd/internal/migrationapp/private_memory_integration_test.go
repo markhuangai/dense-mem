@@ -17,11 +17,40 @@ import (
 	privacypostgres "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 func TestRunUpAutomaticallyMigratesLegacyPrivateHistory(t *testing.T) {
+	t.Run("empty conversion interrupted before retaining the fingerprint", func(t *testing.T) {
+		ctx := t.Context()
+		db := openMigrationIntegrationDB(t)
+		logs := newRecordingLogger()
+		repo := privacypostgres.NewPrivateMemoryRepository(db, storage.NewRLS())
+		// An archived installation can reach the private schema with no
+		// teams. A stale guard must stop before the first durable receipt.
+		err := RunLegacyPrivateMemoryMigration(ctx, db, "sha256:"+strings.Repeat("0", 64), logs)
+		require.ErrorIs(t, err, privacy.ErrPrivateMemoryMigrationBlocked)
+		require.ErrorContains(t, err, "source fingerprint changed")
+		var unbound bool
+		require.NoError(t, db.Raw("SELECT phase='ready' AND source_fingerprint IS NULL FROM private_memory_migration_state WHERE singleton").Row().Scan(&unbound))
+		require.True(t, unbound)
+		require.ErrorIs(t, RunUp(ctx, db, 0, logs), storage.ErrInvalidMigrationState)
+		before, err := repo.InspectPrivateMemoryMigration(ctx)
+		require.NoError(t, err)
+		require.NotEmpty(t, before.SourceFingerprint)
+		require.NoError(t, RunLegacyPrivateMemoryMigration(ctx, db, before.SourceFingerprint, logs))
+		history := v3History(t, db, topicUpgradeTargetVersion)
+		require.NoError(t, RunLegacyPrivateMemoryMigration(ctx, db, before.SourceFingerprint, logs))
+		require.NoError(t, RunPrivateMemoryMigration(ctx, db, before.SourceFingerprint, logs))
+		require.Equal(t, history, v3History(t, db, topicUpgradeTargetVersion))
+		after, err := repo.InspectPrivateMemoryMigration(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "complete", after.Status)
+		require.Equal(t, before.SourceFingerprint, after.SourceFingerprint)
+		require.ErrorIs(t, RunDown(ctx, db, 0, logs), storage.ErrInvalidMigrationState)
+	})
 	for _, name := range []string{"legacy", "startup_already_failed_at_cutover", "data_move_completed_before_interruption"} {
 		t.Run(name, func(t *testing.T) {
 			db, team, owners, ingests := legacyStartupDatabase(t)
@@ -30,7 +59,7 @@ func TestRunUpAutomaticallyMigratesLegacyPrivateHistory(t *testing.T) {
 			sqlDB.SetMaxOpenConns(1)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
-			migrator, err := storage.NewMigrator(db)
+			migrator, err := storage.NewLegacyMigrator(db)
 			require.NoError(t, err)
 			if name != "legacy" {
 				require.ErrorContains(t, migrator.RunUp(ctx), "private memory migration requires")
@@ -41,11 +70,11 @@ func TestRunUpAutomaticallyMigratesLegacyPrivateHistory(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, repository.MigratePrivateMemory(ctx, report.SourceFingerprint))
 			}
-			require.ErrorContains(t, RunUp(ctx, db, 0, newRecordingLogger()), "through released v2.8.0")
+			require.ErrorContains(t, runLegacyUp(ctx, db, 0, newRecordingLogger()), "through released v2.8.0")
 			require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
 			require.NoError(t, migratePrivateMemory(ctx, db, ""))
 			require.NoError(t, migrator.RunUpThroughEvidenceOnly(ctx))
-			require.NoError(t, RunUp(ctx, db, 0, newRecordingLogger()))
+			require.NoError(t, runLegacyUp(ctx, db, 0, newRecordingLogger()))
 			report, err := privacypostgres.NewPrivateMemoryRepository(db, storage.NewRLS()).InspectPrivateMemoryMigration(ctx)
 			require.NoError(t, err)
 			require.Equal(t, "complete", report.Status)
@@ -69,7 +98,7 @@ func TestRunUpAutomaticallyMigratesLegacyPrivateHistory(t *testing.T) {
 			}))
 			require.NotEqual(t, destinations[0], destinations[1])
 			assertStartupPrivateIsolation(t, db, team, owners, destinations)
-			require.NoError(t, RunUp(ctx, db, 0, newRecordingLogger()))
+			require.NoError(t, runLegacyUp(ctx, db, 0, newRecordingLogger()))
 			after, err := privacypostgres.NewPrivateMemoryRepository(db, storage.NewRLS()).InspectPrivateMemoryMigration(ctx)
 			require.NoError(t, err)
 			require.Equal(t, report.SourceFingerprint, after.SourceFingerprint)
@@ -81,7 +110,7 @@ func TestRunUpSerializesPrivateMigrationAndCancelsWaitingStarter(t *testing.T) {
 	db, _, _, _ := legacyStartupDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	migrator, err := storage.NewMigrator(db)
+	migrator, err := storage.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
 	sqlDB, err := db.DB()
@@ -179,11 +208,12 @@ func TestRunUpBlocksAmbiguousPrivateWriter(t *testing.T) {
 		return tx.Exec(`INSERT INTO entity_records(team_id,entity_kind,space_id)
  SELECT ?,'project',id FROM memory_spaces WHERE team_id=? AND kind='profile_private'`, team, team).Error
 	}))
-	require.ErrorContains(t, RunUp(ctx, db, 0, newRecordingLogger()), "through released v2.8.0")
-	migrator, err := storage.NewMigrator(db)
+	require.ErrorContains(t, runLegacyUp(ctx, db, 0, newRecordingLogger()), "through released v2.8.0")
+	migrator, err := storage.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
 	require.ErrorIs(t, migratePrivateMemory(ctx, db, ""), privacy.ErrPrivateMemoryMigrationBlocked)
+	require.ErrorIs(t, RunLegacyPrivateMemoryMigration(ctx, db, "", newRecordingLogger()), privacy.ErrPrivateMemoryMigrationBlocked)
 	require.NoError(t, storage.NewRLS().WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 		var phase string
 		if err := tx.Raw(`SELECT phase FROM private_memory_migration_state WHERE singleton`).Row().Scan(&phase); err != nil {
@@ -202,7 +232,7 @@ func TestRunUpBlocksAmbiguousPrivateWriter(t *testing.T) {
 func legacyStartupDatabase(t *testing.T) (*gorm.DB, uuid.UUID, []uuid.UUID, []uuid.UUID) {
 	t.Helper()
 	db := openMigrationIntegrationDB(t)
-	source := storage.MigrationsDir()
+	source := storage.LegacyMigrationsDir()
 	root := t.TempDir()
 	files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
 	require.NoError(t, err)
@@ -221,41 +251,8 @@ func legacyStartupDatabase(t *testing.T) (*gorm.DB, uuid.UUID, []uuid.UUID, []uu
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	t.Chdir(root)
-	require.NoError(t, storage.RunUp(context.Background(), db))
+	require.NoError(t, storage.RunLegacyUp(context.Background(), db))
 	t.Chdir(cwd)
-	team, owner := uuid.New(), uuid.New()
-	owners := []uuid.UUID{uuid.New(), uuid.New()}
-	ingests := []uuid.UUID{uuid.New(), uuid.New()}
-	require.NoError(t, storage.NewRLS().WithSystemTx(context.Background(), db, func(tx *gorm.DB) error {
-		if err := tx.Exec(`INSERT INTO teams(id,name) VALUES(?,'automatic private migration')`, team).Error; err != nil {
-			return err
-		}
-		for _, actor := range append([]uuid.UUID{owner}, owners...) {
-			if err := tx.Exec(`INSERT INTO actor_identities(id,kind,team_id,active) VALUES(?,'api_client',?,true)`, actor, team).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec(`INSERT INTO team_memberships(team_id,actor_identity_id,status,maximum_grants) VALUES(?,?,'active',ARRAY['read','write'])`, team, actor).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec(`INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id) VALUES(?,?,?)`, team, actor, actor).Error; err != nil {
-				return err
-			}
-		}
-		var space uuid.UUID
-		if err := tx.Raw(`INSERT INTO memory_spaces(team_id,kind,owner_profile_id) VALUES(?,'profile_private',?) RETURNING id`, team, owner).Row().Scan(&space); err != nil {
-			return err
-		}
-		for index, ingest := range ingests {
-			if err := tx.Exec(`INSERT INTO knowledge_ingests(team_id,ingest_id,owner_profile_id,space_id,status,request_hash,source_summary)
- VALUES(?,?,?,?,'completed',?,'original private intake')`, team, ingest, owners[index], space, "original-"+ingest.String()).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec(`INSERT INTO evidence_fragments(team_id,fragment_id,ingest_id,owner_profile_id,space_id,evidence_index,content,content_hash)
- VALUES(?,?,?,?,?,0,'original private evidence',?)`, team, uuid.New(), ingest, owners[index], space, "sha256:"+ingest.String()).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	}))
+	team, owners, ingests := testfixture.SeedLegacyPrivateHistory(t, db, storage.NewRLS(), 2)
 	return db, team, owners, ingests
 }

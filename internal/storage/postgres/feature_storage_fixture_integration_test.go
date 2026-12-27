@@ -100,7 +100,7 @@ func stopFeatureCopy(t *testing.T, db *sql.DB, terminate bool) {
 		}
 	})
 	defer progress.Close()
-	require.Error(t, NewMigratorWithDB(db).RunUp(ctx))
+	require.Error(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
 	require.True(t, stopped)
 	var committed int64
 	require.NoError(t, execPostgresTxMode(context.Background(), db, "system", func(tx *sql.Tx) error {

@@ -21,6 +21,8 @@ import (
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	privacypg "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	access "github.com/markhuangai/dense-mem/internal/service/access"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/markhuangai/dense-mem/internal/transfer"
 )
 
@@ -62,9 +64,14 @@ func publishPrivacyMove(t *testing.T, a, b *privacyHost, team uuid.UUID) uuid.UU
 	_, err := a.Service.Pause(t.Context(), a.Actor, job.ID, job.Review.Version)
 	require.NoError(t, err)
 	startTransferWorker(t, a.Service)
+	return releasePrivacyMove(t, a, b, job)
+}
+
+func releasePrivacyMove(t *testing.T, a, b *privacyHost, job *transfer.Job) uuid.UUID {
+	t.Helper()
 	waitTransferPhase(t, b.transferDatabaseFixture, job.ID, transfer.AwaitingHandoff)
 	waitTransferPhase(t, a.transferDatabaseFixture, job.ID, transfer.AwaitingHandoff)
-	_, err = a.Service.Release(t.Context(), a.Actor, job.ID, job.Review.Version)
+	_, err := a.Service.Release(t.Context(), a.Actor, job.ID, job.Review.Version)
 	require.NoError(t, err)
 	require.True(t, waitTransferPhase(t, b.transferDatabaseFixture, job.ID, transfer.Completed).Activated)
 	waitTransferPhase(t, a.transferDatabaseFixture, job.ID, transfer.Completed)
@@ -665,24 +672,66 @@ func TestTeamTransferPrivacyFailedOperationAndRetirement(t *testing.T) {
 	require.Equal(t, domain.PrivateMemoryErasureFailed, failed.Status)
 }
 
-func (h *privacyHost) migrationSupport(t *testing.T, origin, destination, source *domain.Credential) uuid.UUID {
+func migratedPrivacyHost(t *testing.T) (*privacyHost, []*domain.Credential, []uuid.UUID) {
 	t.Helper()
-	id := uuid.New()
-	team := origin.TeamID
-	require.NoError(t, h.RLS.WithSystemTx(t.Context(), h.App, func(tx *gorm.DB) error {
-		if err := tx.Exec(`INSERT INTO knowledge_ingests(team_id,ingest_id,owner_profile_id,request_hash,source_summary,status,metadata,space_id,space_generation)
-			VALUES (?,?,?,?,?,'queued','{}'::jsonb,?,?)`, team, id, destination.OwnerID, privacycontract.Hash("migration", id.String()),
-			"migrated support for "+origin.Name, destination.MemorySpaceID, destination.MemorySpaceGeneration).Error; err != nil {
-			return err
-		}
-		return tx.Exec(`INSERT INTO private_memory_migration_records(record_id,team_id,source_table,source_key,source_space_id,source_generation,
-			original_membership_ids,destination_space_id,destination_generation,destination_key,supporting_copy,sealed,completed)
-			SELECT ?,?,'knowledge_ingests',jsonb_build_array(?::uuid,?::uuid),?,?,ARRAY[origin.owner_membership_id],destination.id,
-				destination.generation,jsonb_build_array(?::uuid,?::uuid),true,false,true
-			FROM memory_spaces origin,memory_spaces destination WHERE origin.id=? AND destination.id=?`,
-			uuid.New(), team, team, uuid.New(), source.MemorySpaceID, source.MemorySpaceGeneration, team, id, origin.MemorySpaceID, destination.MemorySpaceID).Error
-	}))
-	return id
+	var writers, ingests []uuid.UUID
+	var team uuid.UUID
+	source := newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, func(ctx context.Context, db *gorm.DB) error {
+		legacy, err := storage.NewLegacyMigrator(db)
+		require.NoError(t, err)
+		require.NoError(t, legacy.RunUpTo(ctx, 20261013010000))
+		rls := storage.NewRLS()
+		team, writers, ingests = testfixture.SeedLegacyPrivateHistory(t, db, rls, 3)
+		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			if err := testfixture.InsertLegacyAssessment(tx, team, ingests[0]); err != nil {
+				return err
+			}
+
+			for _, id := range writers {
+				if err := tx.Exec(`INSERT INTO membership_grants(membership_id,grant_name,source)
+                 SELECT id,unnest(maximum_grants),'explicit' FROM team_memberships WHERE actor_identity_id=?`, id).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec(`INSERT INTO credentials(id,team_id,actor_identity_id,key_hash,key_prefix,key_suffix,name,scopes,memory_binding,memory_space_id)
+                 SELECT ?,team_id,?,?,?,'test01',?,ARRAY['read','write'],'profile_private',id FROM memory_spaces WHERE team_id=? AND kind='profile_private'`,
+					id, id, transferFixtureVerifier(t), id.String()[:24], "legacy "+id.String(), team).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec(`UPDATE ownership_aliases SET credential_id=? WHERE legacy_owner_id=?`, id, id).Error; err != nil {
+					return err
+				}
+			}
+			// The third writer cites the other two, so the converter creates
+			// two independent supporting copies in the third writer's space.
+			return tx.Exec(`INSERT INTO evidence_occurrences(team_id,occurrence_id,canonical_fragment_id,canonical_owner_profile_id,
+                ingest_id,owner_profile_id,space_id,space_generation,evidence_index,content,content_hash)
+                SELECT team_id,gen_random_uuid(),fragment_id,owner_profile_id,?,?,space_id,1,
+                    row_number() OVER (ORDER BY fragment_id),content,content_hash
+                FROM evidence_fragments WHERE team_id=? AND owner_profile_id<>?`, ingests[2], writers[2], team, writers[2]).Error
+		}))
+		require.NoError(t, legacy.PreparePrivateMemoryMigration(ctx))
+		repo := privacypg.NewPrivateMemoryRepository(db, rls)
+		report, err := repo.InspectPrivateMemoryMigration(ctx)
+		require.NoError(t, err)
+		require.NoError(t, repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
+		require.NoError(t, legacy.RunUpThroughEvidenceOnly(ctx))
+		require.NoError(t, legacy.RunUp(ctx))
+		return storage.RunUp(ctx, db)
+	})
+
+	repo := accesspg.NewCredentialRepository(source.App, source.RLS, nil)
+	var keys []*domain.Credential
+	for _, id := range writers {
+		key, err := repo.GetByIDForTeam(t.Context(), team, id)
+		require.NoError(t, err)
+		require.NotNil(t, key)
+		keys = append(keys, key)
+	}
+	copies := make([]uuid.UUID, 2)
+	for i := range copies {
+		copies[i] = uuid.MustParse(privacycontract.PrivateMigrationCopyID(keys[2].MemorySpaceID.String(), ingests[i].String()))
+	}
+	return privacyHostFor(t, source), keys, copies
 }
 
 func (h *privacyHost) verifySupport(t *testing.T, job, ingest uuid.UUID, destination *domain.Credential, generation int64, removed bool) {
@@ -712,19 +761,42 @@ func (h *privacyHost) verifySupport(t *testing.T, job, ingest uuid.UUID, destina
 }
 
 func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
-	a, b := newPrivacyHost(t), newPrivacyHost(t)
-	team, first := a.team(t, "privacy-lineage")
-	second := a.credential(t, team, "second original writer")
-	holder := a.credential(t, team, "surviving private owner")
-	source := a.credential(t, team, "migration source")
+	a, keys, copies := migratedPrivacyHost(t)
+	b := newPrivacyHost(t)
+	first, second, holder := keys[0], keys[1], keys[2]
+	team := first.TeamID
 	a.remember(t, first, domain.MemorySpacePrivate, "Origin one")
 	a.remember(t, second, domain.MemorySpacePrivate, "Origin two")
 	kept := a.remember(t, holder, domain.MemorySpacePrivate, "Independent evidence in the destination space.")
-	firstCopy := a.migrationSupport(t, first, holder, source)
-	secondCopy := a.migrationSupport(t, second, holder, source)
-	job := publishPrivacyMove(t, a, b, team)
+	firstCopy, secondCopy := copies[0], copies[1]
+	// The legacy assessment is sealed separately from its active parent.
+	type placement struct {
+		assessment, space uuid.UUID
+		generation        int64
+	}
+	sealed := func(h *privacyHost) placement {
+		t.Helper()
+		var p placement
+		require.NoError(t, h.Admin.Raw(`SELECT a.semantic_assessment_id,a.space_id,a.space_generation
+            FROM semantic_assessments a JOIN memory_spaces s ON s.id=a.space_id
+            JOIN knowledge_ingests i ON i.team_id=a.team_id AND i.ingest_id=a.attempt_id
+            WHERE a.team_id=? AND s.migration_archive AND s.lifecycle_state='sealed' AND a.space_id<>i.space_id`, team).
+			Row().Scan(&p.assessment, &p.space, &p.generation))
+		return p
+	}
+	original := sealed(a)
+	move := confirmTransfer(t, a.transferDatabaseFixture, b.transferDatabaseFixture, team)
+	staged := stageTransferManually(t, a.transferDatabaseFixture, b.transferDatabaseFixture, move)
+	require.Equal(t, transfer.AwaitingRebuild, staged.Phase)
+	require.NotNil(t, staged.RebuildReview)
+	_, err := b.Service.Rebuild(t.Context(), b.Actor, move.ID, staged.RebuildReview.Version)
+	require.NoError(t, err)
+	startTransferWorker(t, b.Service)
+	job := releasePrivacyMove(t, a, b, move)
 	hosts := []*privacyHost{a, b}
 	for _, host := range hosts {
+		require.Equal(t, original, sealed(host))
+		require.NoError(t, storage.RunUp(t.Context(), host.App))
 		host.verifySupport(t, job, firstCopy, holder, holder.MemorySpaceGeneration, false)
 		host.verifySupport(t, job, secondCopy, holder, holder.MemorySpaceGeneration, false)
 		runPrivacyWorker(t, host.Service)
@@ -764,8 +836,12 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 			}))
 			require.EqualValues(t, 1, provenance)
 			require.True(t, current)
+			var retained bool
+			require.NoError(t, host.Admin.Raw(`SELECT EXISTS(SELECT FROM semantic_assessments WHERE team_id=? AND semantic_assessment_id=?)`, team, original.assessment).Row().Scan(&retained))
+			require.False(t, retained)
 			host.verifySupport(t, job, firstCopy, holder, generation, true)
 			host.verifySupport(t, job, secondCopy, holder, generation, index == 1)
+			require.NoError(t, storage.RunUp(t.Context(), host.App))
 		}
 	}
 	operations, err := a.Service.ListPrivacy(t.Context(), a.Actor, job, 0, 0)

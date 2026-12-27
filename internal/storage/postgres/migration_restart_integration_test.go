@@ -106,13 +106,38 @@ func TestMigrationRestartPreservesHistory(t *testing.T) {
 		}
 		t.Fatal("migration did not converge after restarts")
 	}
-	resume(func(db *sql.DB) error { return NewMigratorWithDB(db).RunUpTo(ctx, OperationLogPartitionVersion-1) })
+	resume(func(db *sql.DB) error {
+		return NewLegacyMigratorWithDB(db).RunUpTo(ctx, OperationLogPartitionVersion-1)
+	})
 	_, err = initial.ExecContext(ctx, "INSERT INTO operation_logs (severity,severity_rank,message) VALUES ('INFO',20,'retained during restart')")
 	require.NoError(t, err)
-	resume(func(db *sql.DB) error { return NewMigratorWithDB(db).RunUp(ctx) })
-	resume(func(db *sql.DB) error { return ValidateStartupMigrationState(ctx, db, getMigrationsDir()) })
+	resume(func(db *sql.DB) error { return NewLegacyMigratorWithDB(db).RunUp(ctx) })
+	resume(func(db *sql.DB) error { return ValidateLegacyStartupMigrationState(ctx, db, LegacyMigrationsDir()) })
 	var count int
 	require.NoError(t, initial.QueryRowContext(ctx, "SELECT count(*) FROM operation_logs WHERE message='retained during restart'").Scan(&count))
 	require.Equal(t, 1, count)
-	require.NoError(t, ValidateStartupMigrationState(ctx, initial, getMigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, initial, LegacyMigrationsDir()))
+
+	// Interrupt the common entry at each statement, including replacement
+	// of the assessment trigger and publication of the authority marker.
+	var before, after string
+	history := `SELECT jsonb_agg(to_jsonb(v) ORDER BY id)::text FROM goose_db_version v WHERE version_id<$1`
+	require.NoError(t, initial.QueryRowContext(ctx, history, V3EntryVersion).Scan(&before))
+	resume(func(db *sql.DB) error { return NewMigratorWithDB(db).RunUp(ctx) })
+	require.NoError(t, ValidateStartupMigrationState(ctx, initial, MigrationsDir()))
+	require.NoError(t, initial.QueryRowContext(ctx, history, V3EntryVersion).Scan(&after))
+	require.Equal(t, before, after)
+	require.NoError(t, initial.QueryRowContext(ctx, "SELECT count(*) FROM goose_db_version WHERE version_id=$1 AND is_applied", V3EntryVersion).Scan(&count))
+	require.Equal(t, 1, count)
+
+	// A failed maintenance command must leave ordinary startup usable.
+	// Only the separately approved retry can retire the control tables.
+	m := NewMigratorWithDB(initial)
+	require.ErrorContains(t, m.RunMigrationControlRetirement(ctx), "latest migration run lacks approved detached-release retirement preflight")
+	require.NoError(t, m.RunUp(ctx))
+	seedMigrationControlRetirementFixture(t, ctx, initial)
+	resume(func(db *sql.DB) error { return NewMigratorWithDB(db).RunMigrationControlRetirement(ctx) })
+	require.NoError(t, ValidateStartupMigrationState(ctx, initial, MigrationsDir()))
+	require.NoError(t, initial.QueryRowContext(ctx, "SELECT count(*) FROM goose_db_version WHERE version_id=$1 AND is_applied", V3RetirementVersion).Scan(&count))
+	require.Equal(t, 1, count)
 }

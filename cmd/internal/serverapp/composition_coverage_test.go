@@ -69,7 +69,7 @@ func (s *searchReconciliationCoverageStub) Run(context.Context) (searchapp.Searc
 
 func TestBootstrapWrappersAndEarlyServerGuards(t *testing.T) {
 	bootstrap, err := ClassifyAuthority(context.Background(), authorityCoverageStub{marker: &domain.CompatibilityMarker{
-		MarkerKind: domain.MigrationMarkerKindCutover,
+		MarkerKind: domain.V3Fresh,
 		Version:    cutoverMarkerVersion,
 		Status:     domain.MigrationMarkerCompatible,
 	}})
@@ -381,7 +381,7 @@ func TestRunActiveServerBootGuardsWithRealGORMWrapper(t *testing.T) {
 	if err := RunActiveServer(context.Background(), context.Background(), cfg, pgDB, logger, 0, authorityBootstrap{}, RuntimeOptions{}); err == nil || !strings.Contains(err.Error(), "active boot blocked") {
 		t.Fatalf("inactive authority boot error = %v", err)
 	}
-	authority := authorityBootstrap{Mode: authorityActive, ReadinessMessage: "ready", Marker: &domain.CompatibilityMarker{MarkerKind: domain.MigrationMarkerKindCutover, Version: cutoverMarkerVersion, Status: domain.MigrationMarkerCompatible}}
+	authority := authorityBootstrap{Mode: authorityActive, ReadinessMessage: "ready", Marker: &domain.CompatibilityMarker{MarkerKind: domain.V3Fresh, Version: cutoverMarkerVersion, Status: domain.MigrationMarkerCompatible}}
 	if err := RunActiveServer(context.Background(), context.Background(), cfg, pgDB, logger, 0, authority, RuntimeOptions{ /* RLS is supplied through the composition boundary below. */ }); err == nil || !strings.Contains(err.Error(), "active search bootstrap blocked") {
 		t.Fatalf("search bootstrap error = %v", err)
 	}

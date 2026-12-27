@@ -14,7 +14,7 @@ func TestMigrationStartupRejectsIncompleteHistory(t *testing.T) {
 	ctx := t.Context()
 	db, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
-	dir := getMigrationsDir()
+	dir := LegacyMigrationsDir()
 	exec := func(stmt string, args ...any) {
 		t.Helper()
 		_, err := db.ExecContext(ctx, stmt, args...)
@@ -22,7 +22,7 @@ func TestMigrationStartupRejectsIncompleteHistory(t *testing.T) {
 	}
 	invalid := func(reason string) {
 		t.Helper()
-		err := ValidateStartupMigrationState(ctx, db, dir)
+		err := ValidateLegacyStartupMigrationState(ctx, db, dir)
 		require.ErrorIs(t, err, ErrInvalidMigrationState)
 		require.ErrorContains(t, err, reason)
 	}
@@ -45,8 +45,8 @@ func TestMigrationStartupRejectsIncompleteHistory(t *testing.T) {
 	invalid("state is not recognized")
 	exec("DROP TABLE identity_compatibility_state")
 	exec("ALTER TABLE saved_receipt RENAME TO identity_compatibility_state")
-	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
-	require.NoError(t, ValidateStartupMigrationState(ctx, db, dir))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, dir))
 	state, err := ClassifyMigrationState(ctx, db, dir)
 	require.NoError(t, err)
 	exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES ($1,true)", state.RepositoryLatest+1)
@@ -67,7 +67,7 @@ func TestMigrationStartupRejectsIncompleteHistory(t *testing.T) {
 	invalid("topic storage cutover receipt")
 	exec("DROP TABLE v2_compatibility_markers")
 	exec("ALTER TABLE saved_markers RENAME TO v2_compatibility_markers")
-	require.NoError(t, ValidateStartupMigrationState(ctx, db, dir))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, dir))
 	missing := t.TempDir()
 	_, err = ClassifyMigrationState(ctx, db, missing)
 	require.Error(t, err)
@@ -77,15 +77,32 @@ func TestMigrationStartupRejectsIncompleteHistory(t *testing.T) {
 	require.Error(t, err)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	require.ErrorIs(t, ValidateStartupMigrationState(canceled, db, dir), context.Canceled)
+	require.ErrorIs(t, ValidateLegacyStartupMigrationState(canceled, db, dir), context.Canceled)
+
+	// The new binary must distinguish a complete checkpoint with pending
+	// work from a partial history. Losing entry cannot reopen the v2 route.
+	m := NewMigratorWithDB(db)
+	pending, err := m.HasPending(ctx)
+	require.NoError(t, err)
+	require.True(t, pending)
+	require.NoError(t, m.Status(ctx))
+	require.ErrorContains(t, ValidateStartupMigrationState(ctx, db, MigrationsDir()), "pending v3 migrations")
+	require.NoError(t, m.RunUp(ctx))
+	require.ErrorIs(t, m.RunDown(ctx), ErrInvalidMigrationState)
+	require.NoError(t, m.Status(ctx))
+	require.NoError(t, ValidateStartupMigrationState(ctx, db, MigrationsDir()))
+	exec("DELETE FROM goose_db_version WHERE version_id=$1", V3EntryVersion)
+	require.ErrorContains(t, m.Status(ctx), "placement trigger and entry history disagree")
+	require.ErrorIs(t, m.RunUp(ctx), ErrInvalidMigrationState)
+	require.ErrorIs(t, ValidateStartupMigrationState(ctx, db, MigrationsDir()), ErrInvalidMigrationState)
 }
 
 func TestRelationalPreparationRecovery(t *testing.T) {
 	ctx := t.Context()
 	db, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
-	require.NoError(t, NewMigratorWithDB(db).RunUpTo(ctx, RelationalTopicPrepareVersion-1))
-	provider, err := newRuntimeMigrationProvider(getMigrationsDir(), db, true)
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, RelationalTopicPrepareVersion-1))
+	provider, err := newRuntimeMigrationProvider(LegacyMigrationsDir(), db, true)
 	require.NoError(t, err)
 	// Exercise the server's classification of a real conflicting lock, without
 	// depending on the duration of a polling interval.
@@ -117,6 +134,6 @@ func TestRelationalPreparationRecovery(t *testing.T) {
 	defer tracking.Close()
 	require.NoError(t, retryRelationalTopicPrepare(resumed, provider, busy))
 	require.Equal(t, "completed", tracking.Snapshot().State)
-	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
-	require.NoError(t, ValidateStartupMigrationState(ctx, db, getMigrationsDir()))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, LegacyMigrationsDir()))
 }

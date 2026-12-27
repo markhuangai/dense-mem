@@ -59,7 +59,7 @@ func TestSpaceHelpersWithoutSubtransactionsRestoreMode(t *testing.T) {
 	defer cancel()
 	db, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
-	require.NoError(t, NewMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion))
 	before := loadSpaceHelperDefinitions(t, ctx, db)
 	fixture := seedSpacePolicyFixture(t, ctx, db)
 
@@ -68,7 +68,7 @@ func TestSpaceHelpersWithoutSubtransactionsRestoreMode(t *testing.T) {
 	// assigns a subtransaction XID once per distinct locked space row.
 	require.Positive(t, count, "the pre-migration trigger locks the space inside a subtransaction (overflowed %v)", overflowed)
 
-	require.NoError(t, NewMigratorWithDB(db).RunUpTo(ctx, spaceHelpersWithoutSubtransactionsVersion))
+	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, spaceHelpersWithoutSubtransactionsVersion))
 	after := loadSpaceHelperDefinitions(t, ctx, db)
 	for signature, definition := range after {
 		require.NotContains(t, definition.Source, "EXCEPTION WHEN", signature)

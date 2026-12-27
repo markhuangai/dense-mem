@@ -276,7 +276,7 @@ func testHistoricalCohortOverride(t *testing.T, testCase evalharness.Organizatio
 	t.Helper()
 	ctx := t.Context()
 	f := newHistoricalOntologyFixture(t)
-	migrator, err := storage.NewMigrator(f.admin)
+	migrator, err := storage.NewLegacyMigrator(f.admin)
 	require.NoError(t, err)
 	require.NoError(t, migrator.RunUpThroughEvidenceOnly(ctx))
 	var handles []topic.SourceHandle

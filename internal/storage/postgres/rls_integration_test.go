@@ -24,6 +24,7 @@ func TestRLSPoliciesCredentialIsolation(t *testing.T) {
 	ctx := context.Background()
 	db, cleanup := setupRLSTestDB(t)
 	defer cleanup()
+	require.NoError(t, RunUp(ctx, db), "the restricted role must be able to restart after fixture setup")
 
 	rls := NewRLS()
 	teamA := createTestTeam(t, db, "Team A")
@@ -396,9 +397,11 @@ func setupRLSTestDB(t *testing.T) (*gorm.DB, func()) {
 	}
 
 	rls := NewRLS()
-	if err := rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
-		return tx.Exec("TRUNCATE ownership_aliases, membership_grants, credentials, team_memberships, identity_external_links, actor_identities, teams, audit_log CASCADE").Error
-	}); err != nil {
+	reset := func(tx *gorm.DB) error {
+		return testfixture.TruncateLedgerTables(tx, "ownership_aliases", "membership_grants", "credentials",
+			"team_memberships", "identity_external_links", "actor_identities", "teams", "audit_log")
+	}
+	if err := rls.WithSystemTx(ctx, adminDB, reset); err != nil {
 		t.Fatalf("failed to truncate fixture tables before test: %v", err)
 	}
 	const runtimeRole = "densemem_rls_e2e"
@@ -415,7 +418,7 @@ func setupRLSTestDB(t *testing.T) (*gorm.DB, func()) {
 		GRANT USAGE ON SCHEMA public TO densemem_rls_e2e;
 		GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO densemem_rls_e2e;
 		GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO densemem_rls_e2e;
-		GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO densemem_rls_e2e;
+		GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(UUID, UUID), dense_mem_lock_memory_space(UUID, UUID) TO densemem_rls_e2e;
 	`).Error; err != nil {
 		t.Fatalf("failed to provision RLS runtime role: %v", err)
 	}
@@ -430,10 +433,8 @@ func setupRLSTestDB(t *testing.T) (*gorm.DB, func()) {
 	}
 
 	cleanup := func() {
-		if err := rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
-			return tx.Exec("TRUNCATE ownership_aliases, membership_grants, credentials, team_memberships, identity_external_links, actor_identities, teams, audit_log CASCADE").Error
-		}); err != nil {
-			t.Logf("warning: cleanup truncate failed: %v", err)
+		if err := rls.WithSystemTx(ctx, adminDB, reset); err != nil {
+			t.Errorf("reset RLS fixtures: %v", err)
 		}
 		if sqlDB, err := runtimeDB.DB(); err == nil && sqlDB != nil {
 			_ = sqlDB.Close()

@@ -2,6 +2,7 @@ package testfixture
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/url"
 	"os"
@@ -125,4 +126,85 @@ func VerifyLedgerFixture(t testing.TB, app *gorm.DB, want string, cleanup func()
 	}
 	t.Log("ledger application role NOSUPERUSER NOBYPASSRLS")
 	return cleanup
+}
+
+// ResetLedgerFixtures clears the shared ledger and any package-specific tables.
+func ResetLedgerFixtures(tx *gorm.DB, extra ...string) error {
+	tables := []string{
+		"private_memory_retention_runs", "private_memory_erasure_operations",
+		"private_memory_legal_holds", "telemetry_first_disposition_backfill_state",
+		"predicate_registration_events",
+		"recall_feedback_events", "dream_evidence_target_attempts", "dream_evidence_target_evaluations", "hypothesis_evidence_derivation_sources",
+		"remember_attempt_diagnostics", "remember_attempt_events",
+		"remember_attempts", "semantic_assessments", "search_documents",
+		"search_index_generations", "embedding_contracts", "community_sources",
+		"community_memberships", "community_records", "community_snapshot_runs",
+		"hypotheses", "dream_cycle_runs", "review_tasks", "relationship_cross_references",
+		"entity_correction_events", "entity_resolution_events", "relationship_transition_events",
+		"relationship_support_decision_events", "relationship_evidence_supports",
+		"evidence_conflict_events", "evidence_conflict_positions", "evidence_conflict_cases",
+		"verification_events", "relationship_observations", "relationship_records",
+		"value_records", "entity_names", "entity_records", "evidence_exact_aliases",
+		"evidence_occurrences", "evidence_quarantines",
+		"evidence_security_signals", "evidence_security_events", "evidence_fragments",
+		"evidence_source_revisions", "evidence_sources", "knowledge_ingests",
+		"ownership_aliases", "membership_grants", "credentials", "team_memberships",
+		"identity_external_links", "actor_identities", "teams",
+	}
+	return TruncateLedgerTables(tx, append(tables, extra...)...)
+}
+
+// TruncateLedgerTables resets the package's fixtures in its system transaction.
+// Historical schemas have different tables. Keep installer receipts with Goose.
+func TruncateLedgerTables(tx *gorm.DB, names ...string) error {
+	var tables string
+	var hasHeadings bool
+	if err := tx.Raw(`SELECT string_agg(format('public.%I', tablename), ',' ORDER BY tablename),
+		to_regclass('public.heading_maintenance') IS NOT NULL
+		FROM pg_tables WHERE schemaname = 'public' AND tablename IN ?`, names).Row().Scan(&tables, &hasHeadings); err != nil {
+		return err
+	}
+	if err := tx.Exec("TRUNCATE TABLE " + tables + " CASCADE").Error; err != nil {
+		return err
+	}
+	// The cursor and retry foreign keys to remember_submitted_items cascade
+	// through TRUNCATE, removing the singleton required on the next startup.
+	if hasHeadings {
+		return tx.Exec("INSERT INTO public.heading_maintenance DEFAULT VALUES").Error
+	}
+	return nil
+}
+
+// IsolatedDatabase gives a schema-changing fixture its own empty database
+// on the caller's test server. The caller must authorize the server first.
+func IsolatedDatabase(t testing.TB, dsn string) string {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		t.Fatal("isolated fixture requires a PostgreSQL URL")
+	}
+	parent, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal("open fixture server failed")
+	}
+	t.Cleanup(func() {
+		if err := parent.Close(); err != nil {
+			t.Error("close isolated fixture server connection failed")
+		}
+	})
+	name := fixtureID()
+	if _, err := parent.ExecContext(t.Context(), "CREATE DATABASE "+name+" TEMPLATE template0"); err != nil {
+		t.Fatal("create isolated fixture database failed")
+	}
+	t.Cleanup(func() {
+		if _, err := parent.Exec("DROP DATABASE " + name + " WITH (FORCE)"); err != nil {
+			t.Errorf("drop isolated fixture database %s failed", name)
+		}
+	})
+	parsed.Path, parsed.RawPath = "/"+name, ""
+	query := parsed.Query()
+	query.Del("database")
+	query.Del("dbname")
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
 }

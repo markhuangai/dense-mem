@@ -4,23 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-
-	"github.com/pressly/goose/v3"
 )
 
 const (
 	operationLogInvocationIndexMigrationVersion int64 = 20260921010001
 	operationLogInvocationIndexMigrationSQLName       = "20260921010001_operation_logs_invocation_index.sql"
-	operationLogInvocationIndexMigrationGoName        = "v2_6/20260921010001_operation_logs_invocation_index.go"
 )
-
-func init() {
-	goose.AddNamedMigrationNoTxContext(
-		operationLogInvocationIndexMigrationGoName,
-		operationLogInvocationIndexMigrationUp,
-		operationLogInvocationIndexMigrationDown,
-	)
-}
 
 func operationLogInvocationIndexMigrationUp(ctx context.Context, db *sql.DB) error {
 	return runOperationLogInvocationIndexMigration(ctx, db, true)

@@ -169,7 +169,7 @@ func relationalTopicFailureReason(err error) string {
 }
 
 // CheckUpgradeFloor runs before startup calls Goose, including its initialization writes.
-func (m *Migrator) CheckUpgradeFloor(ctx context.Context) (int64, error) {
+func (m *LegacyMigrator) CheckUpgradeFloor(ctx context.Context) (int64, error) {
 	tx, err := m.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return 0, err

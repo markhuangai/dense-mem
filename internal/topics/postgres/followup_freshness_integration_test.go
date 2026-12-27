@@ -26,7 +26,7 @@ func TestOntologyAutomaticRetirementPreservesGroupingOverrides(t *testing.T) {
 		t.Run(string(action), func(t *testing.T) {
 			f := newHistoricalOntologyFixture(t)
 			ctx := context.Background()
-			migrator, err := storage.NewMigrator(f.admin)
+			migrator, err := storage.NewLegacyMigrator(f.admin)
 			require.NoError(t, err)
 			require.NoError(t, migrator.RunUpThroughEvidenceOnly(ctx))
 			a := f.evidenceAt(t, 0, "Atlas uses PostgreSQL.", "2026-10-08T12:00:00Z")

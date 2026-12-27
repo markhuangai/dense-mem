@@ -9,7 +9,7 @@ import (
 )
 
 func TestEmbeddingReconciliationMigrationHasOneRestartGatedBackfill(t *testing.T) {
-	migrationFile, err := migrationPath(getMigrationsDir(), 2026080905)
+	migrationFile, err := migrationPath(LegacyMigrationsDir(), 2026080905)
 	require.NoError(t, err)
 	body, err := os.ReadFile(migrationFile)
 	require.NoError(t, err)

@@ -15,7 +15,100 @@ replace the placeholder with the migration. Then validate against the base.
 ./scripts/check-postgres-migrations.sh origin/main
 ```
 
-Keep every released file at its original path with its original name and
-bytes. A new number must be unique and greater than the highest version on
+Keep every active migration at its original path with its original name and
+bytes. The [v2 archive](#historical-regressions) is the sole exception. A new number must be unique and greater than the highest version on
 the base across **all** directories. Goose applies one numeric history.
 The directory affects neither runtime ordering nor the MCP contract.
+
+## V3 installer
+
+The [offline upgrade decision](../../adr/architecture.md#offline-upgrades)
+sets v2.9.9 as the final v2 checkpoint. Its last ordinary version is
+`20261223120001`. A v3 server reads only [the manifest](v3.sha256) and its
+listed scripts. Both scripts in `v2_9` belong to v3. That directory remains
+the destination until stable v3 changes the release policy.
+
+Databases upgraded from v0.1.0 or v0.1.1 can retain all seven
+[original Goose versions](https://github.com/markhuangai/dense-mem/tree/c54fd34173b8be2e4db340133fa23e0bdbfe28a7/migrations/postgres)
+before the versions [renumbered for v1](https://github.com/markhuangai/dense-mem/commit/e4affcd8a086304a925e0a94e0078b521c0d2306).
+Keep those rows in order. The complete v2.9.9 history and receipts are
+still required.
+
+- `20261226010001` is the transactional entry. On an empty database it creates
+  the verified schema and initializes settings, security, private state, Topic
+  and heading maintenance and the UTC operation-log partitions. It records
+  `v3_fresh`. A completed checkpoint retains all history and receives
+  `v3_upgrade`. Both paths publish the compatible marker under forced RLS in the
+  Goose transaction. Neither repeats the Evidence reset.
+- `20260917010001` and `20261226010000` are separate control-retirement
+  versions. Ordinary startup leaves all eight detached tables in place unless
+  the matching retirement is already recorded. The explicit
+  `migration-control-retirement` command completes ordinary migrations first.
+  Only run it on a separately authorized, stopped installation with the
+  required approvals, evidence and five gates. Restore the verified backup
+  before reopening writes or repair forward afterward.
+- Add future Goose SQL to the manifest in numeric order with SHA-256 hashes
+  relative to this directory. Update the catalog checks for each affected
+  prefix, including supported restore and index shapes. Exercise both origins,
+  interrupted startup, status and restart. Down cannot cross the entry.
+
+The shared Go entry replaces `semantic_assessments_inherited_scope` on both
+paths before publishing authority. The existing write fence covers this
+trigger change. It rewrites no rows and leaves RLS and constraints in force.
+A transfer staging the matching team and job keeps each assessment's source
+space and generation, including a sealed archive. All other inserts inherit
+the parent ingest's placement. The catalog check expects the original trigger
+before entry and the corrected trigger thereafter. A rollback restores the
+original definition on upgrade.
+
+### Historical regressions
+
+The [v2.9.9 archive](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres)
+contains all 174 historical SQL files and their release guides. The
+[archive helper](../../scripts/postgres-v2-archive.sh) checks the pinned
+commit and the digest of the sorted paths and SHA-256 checksums. The
+migration check compares the original files against that archive across
+the transition. New deployments retain a single ordered history.
+
+Historical tests extract a private temporary copy on first use and clean it
+up on exit. A full clone with the commit works offline. In a shallow clone
+or source export, the helper can fetch just the pinned revision from the
+public upstream into temporary storage. To use an offline mirror, set
+`DENSE_MEM_V2_ARCHIVE_REPO` to the absolute path of a local Git repository
+containing that commit. An incomplete mirror or checksum mismatch stops the
+test. The v3 server has no archive dependency.
+
+### Reference and recovery
+
+The [embedded SQL sections](../../internal/storage/postgres/v3schema/) form
+one ordered PostgreSQL 18.4, pgvector 0.8.2 schema snapshot. They follow the
+[partition executor](../../internal/storage/postgres/operation_log_partition_migration.go)
+pattern. The entry pins their combined SHA-256 in lexical filename order.
+The build and startup both verify it. Keep the sections immutable with the
+entry. The runtime image contains the sections in the server executable and
+only the manifest and its listed scripts in `/app/migrations/postgres`.
+
+The reference was extracted with `pg_dump --schema-only` from a restricted
+owner's completed v2.9.9 database. It omits database-specific owner commands,
+dump session commands, Goose's own table and sequence and the rotating
+partitions. Preserve routine bodies byte for byte, including historical
+whitespace. The Go executor builds the dated partitions through the same
+function used by v2. The independent schema comparison inspects both live
+and restored catalogs. PostgreSQL 18 can regenerate constraint names and
+reparse array casts and nested conditions on restore. The installer recognizes
+each object's original and restored rendering. A restore can predate later
+v2 migrations. It checks partition bounds and generated ANN indexes against
+live state separately. Disposable seed restores reapply the six PUBLIC
+revocations omitted by portable dumps before server startup. Only the exact
+pair of deny-only maintenance triggers is recognized on those copies.
+
+Before upgrading, close ingress, stop all writers and DDL, and restore-test
+a matching offline backup. The exact pinned source revisions and images are in
+[the offline rehearsal](../../scripts/verify-v3-installer.sh). Convert v1
+through v2.1.2, complete released v2.8.0 where needed, then run v2.9.9.
+Keep each archive, its checksums, Go executors, recovery instructions and
+backup together. A matching pre-change RC qualifies by state. Never remove
+Goose rows, forge receipts or downgrade a v3 database in place. Refused or
+interrupted starts report the last verified checkpoint and recovery action
+in protected logs. Reopen writes only after a successful cold restart and
+data, authority and access checks. Use forward repair after reopening.

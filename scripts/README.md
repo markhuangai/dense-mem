@@ -155,11 +155,21 @@ Never place credentials in inputs, PR comments, or committed files.
 
 - The [evaluation guide](../tests/eval/README.md) covers building public
   PostgreSQL seeds with local Docker and scoring them on GitHub-hosted runners.
-- [new-postgres-migration.sh](new-postgres-migration.sh): ordered migration
-  creation. Follow the [migration directory policy](../migrations/postgres/README.md)
-  and the applicable migration-family guide.
-- [check-postgres-migrations.sh](check-postgres-migrations.sh): deployed-migration
-  immutability checks; pass the correct comparison base.
+- [verify-v3-installer.sh](verify-v3-installer.sh) uses isolated Docker
+  services and pinned Git and image identities. Run `bash scripts/verify-v3-installer.sh archive`
+  to rehearse guided v1 conversion, released v2.8.0, offline restore and
+  v2.9.9. Run `bash scripts/verify-v3-installer.sh candidate origin/main`
+  from a clean task checkout to check amd64 production and demo layers,
+  compare production bytes, exercise both entry paths, test rejection and
+  verify recovery. The candidate run includes the archive rehearsal.
+  See [the migration guide](../migrations/postgres/README.md#v3-installer)
+  for authority, maintenance and future schema changes.
+- [new-postgres-migration.sh](new-postgres-migration.sh) creates ordered
+  migrations under the [release directory policy](../migrations/postgres/README.md).
+- [check-postgres-migrations.sh](check-postgres-migrations.sh) compares
+  deployed history against the supplied base. It shares the
+  [verified v2 archive](../migrations/postgres/README.md#historical-regressions)
+  with historical fixtures and the installer rehearsal.
 - [static-analysis.sh](static-analysis.sh): Go static analysis and duplication
   checks, assigned to remote full CI during delivery.
 

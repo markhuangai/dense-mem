@@ -46,8 +46,12 @@ records the expected and observed version. Authorization rejection records the
 outcome without the request body.
 
 Stop all application services and verify a restorable backup before upgrading.
-Migrations support fresh installs and databases from v2.8.0 onward. Bring
-older populated databases through released v2.8.0 first. The relational copy
-resumes from persisted batches and verifies identities, counts and fingerprints
-before releasing the write fence. Recover from backup before reopening writes.
-Use forward repair once the application accepts writes.
+Follow the [offline upgrade procedure](../../adr/architecture.md#offline-upgrades)
+to reach the v2.9.9 checkpoint before starting v3 on a populated v2 database.
+Databases older than v2.8.0 must complete the released v2.8.0 upgrade first.
+Use the pinned v2.9.9 installer to finish any pending relational Topic copy.
+It resumes from persisted batches and verifies identities, counts and
+fingerprints before releasing the write fence.
+
+Fresh v3 installations create the schema directly. Recover from backup only
+before reopening writes. Use forward repair once the application accepts writes.

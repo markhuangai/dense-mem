@@ -871,7 +871,7 @@ start_stack() (
     provision_postgres_runtime_role "" server-b postgres-b
   fi
   if [[ "$scenario" == "mcp_oauth" ]]; then
-    verify_public_base_url_cutover_startup "$source_dir" "$project"
+    with_v2_checkpoint verify_public_base_url_cutover_startup "$source_dir" "$project"
   fi
   if [[ "$scenario" == "identity_cleanup" ]]; then
     run_identity_cleanup_startup_matrix "$source_dir" "$project"
@@ -879,8 +879,10 @@ start_stack() (
       fail "identity cleanup provider helper failed to start"
     fi
   elif [[ "$scenario" == "ontology_upgrade" ]]; then
-    run_feature_storage_startup_matrix "$source_dir" "$project"
-    run_ontology_upgrade_startup_matrix "$source_dir" "$project"
+    with_v2_checkpoint run_feature_storage_startup_matrix "$source_dir" "$project"
+    with_v2_checkpoint run_ontology_upgrade_startup_matrix "$source_dir" "$project"
+    ci_compose --profile verifier up -d --wait --wait-timeout 300 server >/dev/null || fail "v3 checkpoint transition failed"
+    verify_postgres_runtime_migration_state
   elif ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 >/dev/null; then
     fail "Compose stack failed to start"
   else

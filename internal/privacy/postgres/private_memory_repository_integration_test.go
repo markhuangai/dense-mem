@@ -798,7 +798,7 @@ func TestPrivateMigrationSessionOnlyRetentionPreservesAge(t *testing.T) {
 	}))
 	report, err := f.repo.InspectPrivateMemoryMigration(ctx)
 	require.NoError(t, err)
-	migrator, err := storage.NewMigrator(f.db)
+	migrator, err := storage.NewLegacyMigrator(f.db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
 	require.NoError(t, f.repo.MigratePrivateMemory(ctx, report.SourceFingerprint))

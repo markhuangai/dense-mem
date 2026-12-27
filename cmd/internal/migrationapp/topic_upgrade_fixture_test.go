@@ -50,7 +50,7 @@ func openOntologyUpgradeRuntimeDB(t *testing.T) (*gorm.DB, *gorm.DB) {
 
 func seedOntologyUpgrade(t *testing.T, db *gorm.DB) string {
 	t.Helper()
-	source, root := storage.MigrationsDir(), t.TempDir()
+	source, root := storage.LegacyMigrationsDir(), t.TempDir()
 	files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
 	require.NoError(t, err)
 	for _, file := range files {
@@ -68,7 +68,7 @@ func seedOntologyUpgrade(t *testing.T, db *gorm.DB) string {
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	t.Chdir(root)
-	require.NoError(t, storage.RunUp(context.Background(), db))
+	require.NoError(t, storage.RunLegacyUp(context.Background(), db))
 	t.Chdir(cwd)
 	pool, err := db.DB()
 	require.NoError(t, err)

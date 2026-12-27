@@ -94,7 +94,7 @@ func seedLegacyManagement(t *testing.T, f *ontologyFixture) ([]legacyDraftReceip
 
 func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
 	f := newHistoricalOntologyFixture(t)
-	migrator, err := storage.NewMigrator(f.admin)
+	migrator, err := storage.NewLegacyMigrator(f.admin)
 	require.NoError(t, err)
 	require.NoError(t, migrator.RunUpThroughEvidenceOnly(t.Context()))
 	repository := access.NewCredentialRepository(f.app, f.rls, nil)
@@ -246,7 +246,7 @@ func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
 
 func TestOntologyManagementDraftIsolationReplayAndRLS(t *testing.T) {
 	f := newHistoricalOntologyFixture(t)
-	migrator, err := storage.NewMigrator(f.admin)
+	migrator, err := storage.NewLegacyMigrator(f.admin)
 	require.NoError(t, err)
 	require.NoError(t, migrator.RunUpThroughEvidenceOnly(t.Context()))
 	managementOwnerC(t, f)

@@ -19,7 +19,7 @@ func TestEvidenceOnlyUnitMigrationSourceSelection(t *testing.T) {
 	require.NoError(t, os.MkdirAll(release, 0o700))
 	body := []byte("-- +goose Up\nSELECT 1;\n-- +goose Down\nSELECT 1;\n")
 	require.NoError(t, os.WriteFile(filepath.Join(release, "20261108010000_baseline.sql"), body, 0o600))
-	migrator := &Migrator{dir: directory}
+	migrator := &LegacyMigrator{dir: directory}
 	included, err := migrator.IncludesEvidenceOnlyMigration()
 	require.NoError(t, err)
 	require.False(t, included)
@@ -27,7 +27,7 @@ func TestEvidenceOnlyUnitMigrationSourceSelection(t *testing.T) {
 	included, err = migrator.IncludesEvidenceOnlyMigration()
 	require.NoError(t, err)
 	require.True(t, included)
-	_, err = (&Migrator{dir: filepath.Join(directory, "unavailable")}).IncludesEvidenceOnlyMigration()
+	_, err = (&LegacyMigrator{dir: filepath.Join(directory, "unavailable")}).IncludesEvidenceOnlyMigration()
 	require.Error(t, err)
 }
 

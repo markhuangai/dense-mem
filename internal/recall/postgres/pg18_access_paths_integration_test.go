@@ -39,6 +39,15 @@ func TestRecallPG18AccessPaths(t *testing.T) {
 	require.NoError(t, err)
 	contract := result.Contract
 	require.Equal(t, string(domain.VectorIndexVectorHNSW), contract.IndexStrategy)
+	// Bootstrap builds three indexes for this generation. Remove them before
+	// the ledger reset clears the generation on a reused test database.
+	require.True(t, result.CreatedGeneration)
+	suffix, ok := strings.CutPrefix(contract.PhysicalIndexName, "search_")
+	require.True(t, ok)
+	for _, prefix := range []string{"search_", "topic_", "heading_"} {
+		name := pq.QuoteIdentifier(prefix + suffix)
+		t.Cleanup(func() { require.NoError(t, f.admin.Exec("DROP INDEX public."+name).Error) })
+	}
 
 	shared := recallPlanScope{f.team, f.credentials[0].OwnerID.String(), f.space, f.generation}
 	old := seedRecallPlannerDocuments(t, f, shared, t.Context(), contract, 1, 1)

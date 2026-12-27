@@ -45,7 +45,7 @@ const (
 func TestEvidenceOnlyPostgresMigrationDiagnostics(t *testing.T) {
 	db := openMigrationIntegrationDB(t)
 	ctx := context.Background()
-	migrator, err := storagepostgres.NewMigrator(db)
+	migrator, err := storagepostgres.NewLegacyMigrator(db)
 	require.NoError(t, err)
 	require.NoError(t, migrator.PrepareEvidenceOnlyMigration(ctx))
 	const secret = "credential_canary_731"
@@ -103,7 +103,7 @@ func TestEvidenceOnlyPostgresMigrationRollbackLogs(t *testing.T) {
 			db := openMigrationIntegrationDB(t)
 			ctx := context.Background()
 			rls := storagepostgres.NewRLS()
-			migrator, err := storagepostgres.NewMigrator(db)
+			migrator, err := storagepostgres.NewLegacyMigrator(db)
 			require.NoError(t, err)
 			require.NoError(t, migrator.PrepareEvidenceOnlyMigration(ctx))
 			team := &domain.Team{Name: "migration-rollback-" + mode}
@@ -128,7 +128,7 @@ func TestEvidenceOnlyPostgresMigrationRollbackLogs(t *testing.T) {
 			}
 			if mode == "fingerprint" {
 				root := t.TempDir()
-				source := storagepostgres.MigrationsDir()
+				source := storagepostgres.LegacyMigrationsDir()
 				files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
 				require.NoError(t, err)
 				for _, file := range files {
@@ -145,7 +145,7 @@ func TestEvidenceOnlyPostgresMigrationRollbackLogs(t *testing.T) {
 					require.NoError(t, os.WriteFile(destination, body, 0600))
 				}
 				t.Chdir(root)
-				migrator, err = storagepostgres.NewMigrator(db)
+				migrator, err = storagepostgres.NewLegacyMigrator(db)
 				require.NoError(t, err)
 			}
 			path := filepath.Join(t.TempDir(), "migration-rollback.jsonl")
@@ -240,7 +240,7 @@ func TestRunUpTimeoutRollsBackBlockedMigrationAndReleasesLock(t *testing.T) {
 			require.NoError(t, err)
 
 			err = runBlockedMigrationUntilDeadline(t, sqlDB, func(parent context.Context) error {
-				return RunUp(parent, db, timeout, newRecordingLogger())
+				return runLegacyUp(parent, db, timeout, newRecordingLogger())
 			})
 			require.Error(t, err)
 			require.True(t, errors.Is(err, context.DeadlineExceeded), "migration error = %v, want context deadline exceeded", err)
@@ -248,7 +248,7 @@ func TestRunUpTimeoutRollsBackBlockedMigrationAndReleasesLock(t *testing.T) {
 
 			require.NoError(t, blockerTx.Rollback())
 			require.NoError(t, blockerConn.Close())
-			require.NoError(t, RunUp(context.Background(), db, timeout, newRecordingLogger()))
+			require.NoError(t, runLegacyUp(context.Background(), db, timeout, newRecordingLogger()))
 			require.True(t, migrationTimeoutProbeExists(t, sqlDB), "retry must acquire the migration lock and apply the migration")
 		})
 	}
@@ -262,7 +262,7 @@ func TestRunDownTimeoutRollsBackBlockedMigration(t *testing.T) {
 	useBlockedMigrationDirectory(t)
 	_, err = sqlDB.Exec(`CREATE TABLE migration_timeout_blocker (id integer PRIMARY KEY)`)
 	require.NoError(t, err)
-	require.NoError(t, RunUp(context.Background(), db, migrationTestSetupTimeout, newRecordingLogger()))
+	require.NoError(t, runLegacyUp(context.Background(), db, migrationTestSetupTimeout, newRecordingLogger()))
 	require.True(t, migrationTimeoutProbeExists(t, sqlDB), "setup must apply the probe migration")
 
 	blockerConn, err := sqlDB.Conn(context.Background())
@@ -279,7 +279,7 @@ func TestRunDownTimeoutRollsBackBlockedMigration(t *testing.T) {
 	require.NoError(t, err)
 
 	err = runBlockedMigrationUntilDeadline(t, sqlDB, func(parent context.Context) error {
-		return RunDown(parent, db, migrationTestOperationTimeout, newRecordingLogger())
+		return runLegacyDown(parent, db, migrationTestOperationTimeout, newRecordingLogger())
 	})
 	require.Error(t, err)
 	require.True(t, errors.Is(err, context.DeadlineExceeded), "migration error = %v, want context deadline exceeded", err)
@@ -287,7 +287,7 @@ func TestRunDownTimeoutRollsBackBlockedMigration(t *testing.T) {
 
 	require.NoError(t, blockerTx.Rollback())
 	require.NoError(t, blockerConn.Close())
-	require.NoError(t, RunDown(context.Background(), db, migrationTestSetupTimeout, newRecordingLogger()))
+	require.NoError(t, runLegacyDown(context.Background(), db, migrationTestSetupTimeout, newRecordingLogger()))
 	require.False(t, migrationTimeoutProbeExists(t, sqlDB), "retry must complete the rollback")
 }
 
@@ -297,6 +297,12 @@ func openMigrationIntegrationDB(t testing.TB) *gorm.DB {
 }
 
 func openMigrationProgressDB(t testing.TB, extra ...testcontainers.ContainerCustomizer) (*gorm.DB, string) {
+	t.Helper()
+	db, dsn, _ := openMigrationContainer(t, extra...)
+	return db, dsn
+}
+
+func openMigrationContainer(t testing.TB, extra ...testcontainers.ContainerCustomizer) (*gorm.DB, string, *tcpostgres.PostgresContainer) {
 	t.Helper()
 	ctx := context.Background()
 	containerOptions := []testcontainers.ContainerCustomizer{
@@ -333,7 +339,7 @@ func openMigrationProgressDB(t testing.TB, extra ...testcontainers.ContainerCust
 	t.Cleanup(func() {
 		_ = sqlDB.Close()
 	})
-	return db, dsn
+	return db, dsn, container
 }
 
 func migrationIntegrationDSN(ctx context.Context, container *tcpostgres.PostgresContainer) (string, error) {

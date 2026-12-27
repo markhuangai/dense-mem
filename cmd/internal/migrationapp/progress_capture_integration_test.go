@@ -17,7 +17,7 @@ func testProgressCombinedCaptureFailure(t *testing.T) {
 	for _, outcome := range []string{"committed", "rolled_back"} {
 		t.Run(outcome, func(t *testing.T) {
 			db, dsn := openMigrationProgressDB(t)
-			migrator, err := postgres.NewMigrator(db)
+			migrator, err := postgres.NewLegacyMigrator(db)
 			require.NoError(t, err)
 			require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
 			seedProgressMigration(t, db, 10, 10)
@@ -27,7 +27,7 @@ func testProgressCombinedCaptureFailure(t *testing.T) {
 SELECT pg_advisory_xact_lock(752,1);`
 				return strings.Replace(s, "DO $ontology_reset$", injection+"\nDO $ontology_reset$", 1)
 			})
-			migrator, err = postgres.NewMigrator(db)
+			migrator, err = postgres.NewLegacyMigrator(db)
 			require.NoError(t, err)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)

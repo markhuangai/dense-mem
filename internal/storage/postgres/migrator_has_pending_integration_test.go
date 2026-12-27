@@ -4,6 +4,8 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net/url"
 	"os"
 	"testing"
@@ -30,13 +32,21 @@ func TestMigratorHasPending(t *testing.T) {
 	require.NoError(t, err)
 	defer sqlDB.Close()
 
-	migrator := NewMigratorWithDB(sqlDB)
+	migrator := NewLegacyMigratorWithDB(sqlDB)
+	current := NewMigratorWithDB(sqlDB)
 
 	t.Run("fresh database reports pending without creating goose_db_version", func(t *testing.T) {
 		hasPending, err := migrator.HasPending(ctx)
 		require.NoError(t, err)
 		require.True(t, hasPending)
 
+		stop := errors.New("operator rejected empty target")
+		err = NewMigratorWithDB(sqlDB).WithPreflight(func(pending, empty bool) error {
+			require.True(t, pending)
+			require.True(t, empty)
+			return stop
+		}).RunUp(ctx)
+		require.ErrorIs(t, err, stop)
 		var versionTableExists bool
 		require.NoError(t, sqlDB.QueryRowContext(ctx, `SELECT to_regclass('public.goose_db_version') IS NOT NULL`).Scan(&versionTableExists))
 		require.False(t, versionTableExists, "HasPending must not create goose_db_version on a fresh database")
@@ -45,6 +55,9 @@ func TestMigratorHasPending(t *testing.T) {
 	t.Run("partially migrated database reports pending", func(t *testing.T) {
 		require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
 
+		pending, err := current.HasPending(ctx)
+		require.False(t, pending)
+		require.ErrorIs(t, err, ErrInvalidMigrationState)
 		hasPending, err := migrator.HasPending(ctx)
 		require.NoError(t, err)
 		require.True(t, hasPending)
@@ -63,6 +76,14 @@ func TestMigratorHasPending(t *testing.T) {
 		hasPending, err := migrator.HasPending(ctx)
 		require.NoError(t, err)
 		require.False(t, hasPending)
+
+		// A complete v2 source has exactly one ordinary v3 upgrade pending.
+		// Rehearse incomplete restores without committing any catalog damage.
+		checkIncompleteCheckpoint(t, sqlDB)
+		hasPending, err = current.HasPending(ctx)
+		require.NoError(t, err)
+		require.True(t, hasPending)
+		require.ErrorContains(t, ValidateStartupMigrationState(ctx, sqlDB, MigrationsDir()), "pending v3 migrations")
 	})
 
 	t.Run("custom search_path stays read-only when current schema lacks goose_db_version", func(t *testing.T) {
@@ -85,9 +106,10 @@ func TestMigratorHasPending(t *testing.T) {
 		require.NoError(t, err)
 		defer scopedSQLDB.Close()
 
-		hasPending, err := NewMigratorWithDB(scopedSQLDB).HasPending(ctx)
+		hasPending, err := NewLegacyMigratorWithDB(scopedSQLDB).HasPending(ctx)
 		require.NoError(t, err)
 		require.True(t, hasPending)
+		require.ErrorContains(t, NewMigratorWithDB(scopedSQLDB).Status(ctx), "unshadowed public schema")
 
 		var createdInOther bool
 		require.NoError(t, sqlDB.QueryRowContext(ctx,
@@ -116,6 +138,10 @@ func TestMigratorHasPending(t *testing.T) {
 		hasPending, err := migrator.HasPending(ctx)
 		require.Error(t, err)
 		require.False(t, hasPending)
+		hasPending, err = current.HasPending(ctx)
+		require.ErrorIs(t, err, ErrInvalidMigrationState)
+		require.ErrorContains(t, err, "complete the pinned v2.9.9 route")
+		require.False(t, hasPending)
 	})
 
 	t.Run("database newer than runtime sources reports false from HasPending and fails startup validation", func(t *testing.T) {
@@ -137,6 +163,41 @@ func TestMigratorHasPending(t *testing.T) {
 		hasPending, err := migrator.HasPending(ctx)
 		require.NoError(t, err)
 		require.False(t, hasPending)
-		require.Error(t, ValidateStartupMigrationState(ctx, sqlDB, getMigrationsDir()))
+		require.Error(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, LegacyMigrationsDir()))
 	})
+}
+
+func checkIncompleteCheckpoint(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := t.Context()
+	b, err := loadV3(MigrationsDir())
+	require.NoError(t, err)
+	for _, tc := range []struct{ damage, reason string }{
+		{"CREATE TEMP TABLE goose_db_version(id int)", "unshadowed public schema"},
+		{"CREATE TABLE public.unexpected_restore_table(id int)", "unexpected object (identifier omitted)"},
+		// The journal also identifies the migration owner for every table.
+		{"DROP TABLE goose_db_version", "catalog differs from checkpoint"},
+		{"TRUNCATE goose_db_version", "missing zero row"},
+		{"DELETE FROM goose_db_version WHERE version_id>0", "schema without migration history"},
+		{"UPDATE goose_db_version SET is_applied=false WHERE id=1", "invalid initial row"},
+		{"UPDATE goose_db_version SET id=id+10000 WHERE id=(SELECT max(id) FROM goose_db_version)", "inconsistent Goose sequence"},
+		{"UPDATE goose_db_version SET version_id=20260917010001 WHERE id=2", "misordered or duplicate receipt"},
+		{"UPDATE goose_db_version SET version_id=20261226010000 WHERE id=3", "unexpected origin"},
+		{"INSERT INTO goose_db_version(version_id,is_applied) VALUES (20260917010001,true)", "detached tables and receipt disagree"},
+		{"INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261226010002,true)", "unknown, unordered or newer v3 version"},
+		{"DELETE FROM heading_maintenance", "incomplete defaults"},
+		{"UPDATE private_memory_migration_state SET phase='ready'", "incompatible cutover or data migration receipts"},
+		{"INSERT INTO v2_compatibility_markers(marker_kind,version,status) VALUES('v3_upgrade','premature','compatible')", "origin or entry receipt mismatch"},
+	} {
+		func() {
+			tx, err := db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer tx.Rollback()
+			_, err = tx.ExecContext(ctx, tc.damage)
+			require.NoError(t, err, tc.damage)
+			_, err = b.classify(ctx, tx)
+			require.ErrorIs(t, err, ErrInvalidMigrationState, tc.damage)
+			require.ErrorContains(t, err, tc.reason, tc.damage)
+		}()
+	}
 }

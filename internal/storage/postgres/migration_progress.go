@@ -294,6 +294,9 @@ type MigrationFailure struct {
 }
 
 func (e *MigrationFailure) Error() string {
+	if strings.HasPrefix(e.Reason, "v3 ") {
+		return e.Reason
+	}
 	if strings.HasPrefix(e.Reason, topicMaintenanceCleanupFailurePrefix) {
 		return "topic_maintenance_upgrade_cleanup_failed: " + strings.TrimPrefix(e.Reason, topicMaintenanceCleanupFailurePrefix)
 	}

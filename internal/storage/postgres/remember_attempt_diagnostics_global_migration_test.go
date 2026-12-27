@@ -10,7 +10,7 @@ import (
 
 func TestRememberAttemptDiagnosticsGlobalIndexesMigrationContract(t *testing.T) {
 	const version int64 = 20260829030001
-	migrationFile, err := migrationPath(getMigrationsDir(), version)
+	migrationFile, err := migrationPath(LegacyMigrationsDir(), version)
 	require.NoError(t, err)
 	body, err := os.ReadFile(migrationFile)
 	require.NoError(t, err)

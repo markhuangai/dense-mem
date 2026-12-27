@@ -10,7 +10,7 @@ import (
 
 func TestRememberAttemptDiagnosticsIndexesMigrationContract(t *testing.T) {
 	const version int64 = 20260829020001
-	migrationFile, err := migrationPath(getMigrationsDir(), version)
+	migrationFile, err := migrationPath(LegacyMigrationsDir(), version)
 	require.NoError(t, err)
 	body, err := os.ReadFile(migrationFile)
 	require.NoError(t, err)
@@ -36,7 +36,7 @@ func TestRememberAttemptDiagnosticsIndexesMigrationContract(t *testing.T) {
 }
 
 func TestRememberAttemptDiagnosticsMigrationContract(t *testing.T) {
-	migrationFile, err := migrationPath(getMigrationsDir(), 20260908010001)
+	migrationFile, err := migrationPath(LegacyMigrationsDir(), 20260908010001)
 	require.NoError(t, err)
 	body, err := os.ReadFile(migrationFile)
 	require.NoError(t, err)
@@ -79,7 +79,7 @@ func TestRememberAttemptDiagnosticsMigrationContract(t *testing.T) {
 }
 
 func TestRememberAttemptDiagnosticsUnavailableCaptureMigrationContract(t *testing.T) {
-	migrationFile, err := migrationPath(getMigrationsDir(), 20260919010002)
+	migrationFile, err := migrationPath(LegacyMigrationsDir(), 20260919010002)
 	require.NoError(t, err)
 	body, err := os.ReadFile(migrationFile)
 	require.NoError(t, err)

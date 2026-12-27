@@ -219,6 +219,16 @@ function rejectRetiredSelectors(env) {
   }
 }
 
+// The shared logical bootstrap predates v2.9.9. Only stage a fresh restore
+// through the pinned installer. A resumed volume already ran the selected image.
+export function bootstrapMigration(seed, checkpoint, { runID, network }, pgEnv) {
+  if (checkpoint || seed?.dataset !== "bootstrap" || seed.schema_version < 20261110010000 || seed.schema_version >= 20261223120001) return null;
+  return ["run", "--rm", "--name", `densemem-eval-${runID}-seed`, "--label", `${label}=${runID}`,
+    "--network", network, "--env-file", pgEnv, "--env", "POSTGRES_HOST=postgres",
+    "ghcr.io/markhuangai/dense-mem@sha256:4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f",
+    "/app/server", "private-memory-migrate"];
+}
+
 export async function setup(env, options = {}) {
   rejectRetiredSelectors(env);
   if (env.EVAL_PHASE && !["answers", "retrieval"].includes(env.EVAL_PHASE)) throw new Error("Unsupported evaluation phase");
@@ -394,6 +404,13 @@ export async function setup(env, options = {}) {
     const started = Date.now(); restoreSeed(docker, `${prefix}-postgres`, inputSeedDir); manifest.timings_ms.restore = Date.now() - started;
     await verifySeedCredentialExclusions(docker, `${prefix}-postgres`, inputSeedDir, [password, controlToken, apiKey, state.environment.DENSE_MEM_EVAL_API_KEY, state.environment.DENSE_MEM_EVAL_EMBED_API_KEY]);
   }
+  if (seed && !checkpoint) {
+    docker(["exec", "-i", "--user", "postgres", prefix + "-postgres", "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "densemem", "-d", "densemem"], {
+      input: fs.readFileSync(new URL("./restore-seed-privileges.sql", import.meta.url), "utf8"),
+    });
+  }
+  const migration = bootstrapMigration(seed, checkpoint, state, pgEnv);
+  if (migration) startupStep("bootstrap_migration", () => docker(migration));
   if (seed) Object.assign(state.environment, { EVAL_TEAM_ID: seed.scope.team_id, EVAL_CREDENTIAL_ID: seed.scope.credential_id });
   if (operation === "verify-seed" && !manifest.heading_policy) guardSeedVerification(docker, prefix + "-postgres");
   if (manifest.heading_policy && bootable) {

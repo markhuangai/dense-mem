@@ -369,10 +369,6 @@ func migrationKeySQL(alias string, columns []string) string {
 	}
 	return "jsonb_build_array(" + strings.Join(parts, ",") + ")"
 }
-func migrationID(namespace, identity string) string {
-	return uuid.NewSHA1(uuid.MustParse(namespace), []byte("private-memory.v2.7.0\n"+identity)).String()
-}
-
 func (p *privateMigrationPlan) resolveRoutes() error {
 	indexes := map[string]map[string]*privateMigrationRecord{}
 	for _, t := range p.Tables {
@@ -473,7 +469,7 @@ func (p *privateMigrationPlan) resolveRoutes() error {
 		}
 		for member := range r.Destinations {
 			if p.Destinations[member] == "" {
-				p.Destinations[member] = migrationID(r.Team, "membership:"+member)
+				p.Destinations[member] = privacy.PrivateMigrationID(r.Team, "membership:"+member)
 			}
 		}
 

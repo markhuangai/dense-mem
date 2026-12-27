@@ -3,6 +3,30 @@
   "capability": "migration",
   "cases": [
     {
+      "id": "migration/TestPostgresSchemaEquivalence",
+      "package": "./cmd/internal/migrationapp",
+      "run": "^TestPostgresSchemaEquivalence$",
+      "phase": "precheck",
+      "source": "cmd/internal/migrationapp/schema_equivalence_integration_test.go",
+      "required_subtests": ["fresh", "v280", "v281", "extra_index", "changed_policy", "invalid_index", "schema_only"]
+    },
+    {
+      "id": "migration/TestV3Installer",
+      "package": "./cmd/internal/migrationapp",
+      "run": "^TestV3Installer$",
+      "phase": "precheck",
+      "source": "cmd/internal/migrationapp/v3_installer_integration_test.go",
+      "required_subtests": ["fresh", "checkpoint", "rc", "retired", "subsequent", "readers", "sources"]
+    },
+    {
+      "id": "migration/TestV3Recovery",
+      "package": "./cmd/internal/migrationapp",
+      "run": "^TestV3Recovery$",
+      "phase": "precheck",
+      "source": "cmd/internal/migrationapp/v3_recovery_integration_test.go",
+      "required_subtests": ["refusal", "zero", "interrupted", "concurrent", "fence", "retirement", "restore"]
+    },
+    {
       "id": "migration/TestRunDownTimeoutRollsBackBlockedMigration",
       "package": "./cmd/internal/migrationapp",
       "run": "^TestRunDownTimeoutRollsBackBlockedMigration$",

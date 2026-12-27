@@ -130,7 +130,7 @@ func TestOntologyManagementEditAndUnpinTogether(t *testing.T) {
 
 func TestOntologyManagementRemovesWithdrawnCorrection(t *testing.T) {
 	f := newHistoricalOntologyFixture(t)
-	migrator, err := storage.NewMigrator(f.admin)
+	migrator, err := storage.NewLegacyMigrator(f.admin)
 	require.NoError(t, err)
 	require.NoError(t, migrator.RunUpThroughEvidenceOnly(context.Background()))
 	topic := testTopic("source-lifecycle")

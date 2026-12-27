@@ -18,6 +18,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/settings"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	organization "github.com/markhuangai/dense-mem/internal/topics"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
@@ -433,7 +434,7 @@ func TestOntologyMaintenanceParallelMigrationGuard(t *testing.T) {
 			FROM generate_series(1,2)`, runID, windowID, f.team, f.space, f.generation).Error
 	}))
 	name := "20261021010000_ontology_team_concurrency.sql"
-	source, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "postgres", "v2_6", name))
+	source, err := os.ReadFile(filepath.Join(storage.LegacyMigrationsDir(), "v2_6", name))
 	require.NoError(t, err)
 	db, err := f.admin.DB()
 	require.NoError(t, err)

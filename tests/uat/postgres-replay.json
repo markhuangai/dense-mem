@@ -1,6 +1,9 @@
 {
   "keys": "4d0282a47cd9ef042910527a1b8ddae4e201c119e29b47ccebfa4aa8b5fec710",
   "unobserved": [
+    "migration/TestPostgresSchemaEquivalence",
+    "migration/TestV3Installer",
+    "migration/TestV3Recovery",
     "postgres/TestFixtureCloneCleanup",
     "postgres/TestFixtureCloneIsolation",
     "postgres/TestMigrationRestartPreservesHistory",

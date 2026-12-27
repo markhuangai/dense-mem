@@ -20,7 +20,7 @@ func TestCheckActiveAuthorityRequiresCompatibleMarker(t *testing.T) {
 	compatible := AuthorityBootstrap{
 		Mode: AuthorityActive,
 		Marker: &domain.CompatibilityMarker{
-			MarkerKind: domain.MigrationMarkerKindCutover,
+			MarkerKind: domain.V3Fresh,
 			Version:    CutoverMarkerVersion,
 			Status:     domain.MigrationMarkerCompatible,
 		},
@@ -33,7 +33,7 @@ func TestCheckActiveAuthorityRequiresCompatibleMarker(t *testing.T) {
 		{Mode: AuthorityMode("inactive"), Marker: compatible.Marker},
 		{Mode: AuthorityActive, Marker: &domain.CompatibilityMarker{Status: domain.MigrationMarkerCorrupt}},
 		{Mode: AuthorityActive, Marker: &domain.CompatibilityMarker{
-			MarkerKind: domain.MigrationMarkerKindCutover,
+			MarkerKind: domain.V3Fresh,
 			Version:    "wrong-version",
 			Status:     domain.MigrationMarkerCompatible,
 		}},

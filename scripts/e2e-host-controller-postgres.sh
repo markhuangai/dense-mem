@@ -190,7 +190,25 @@ NODE
   chmod 600 "$identity_file"
 }
 
+# Historical diagnostics are assertions about the released converter. Scope
+# both the Compose reference and the expected container identity to that leg.
+with_v2_checkpoint() {
+  local DENSE_MEM_IMAGE=ghcr.io/markhuangai/dense-mem@sha256:4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f
+  local DENSE_MEM_CI_CANDIDATE_SOURCE=baeca4fab64388f9bd390ac4114de32bc4f68f51 DENSE_MEM_CI_CANDIDATE_IMAGE_ID
+  export DENSE_MEM_IMAGE
+  docker image inspect "$DENSE_MEM_IMAGE" >/dev/null 2>&1 || pull_images docker pull "$DENSE_MEM_IMAGE"
+  DENSE_MEM_CI_CANDIDATE_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$DENSE_MEM_IMAGE")"
+  [[ $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$DENSE_MEM_IMAGE") == "$DENSE_MEM_CI_CANDIDATE_SOURCE" ]] ||
+    fail "v2.9.9 installer revision mismatch"
+  "$@"
+  ci_compose rm -sf server >/dev/null
+}
+
 verify_postgres_runtime_migration_state() {
+  local expected_version=20261226010001
+  if [[ "$DENSE_MEM_IMAGE" == ghcr.io/markhuangai/dense-mem@sha256:4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f ]]; then
+    expected_version=2026080603
+  fi
   local runtime_user runtime_password runtime_database migration_state server_service="${1:-server}" postgres_service="${2:-postgres}"
   runtime_user="$(compose_server_environment_value POSTGRES_USER "$server_service")"
   runtime_password="$(compose_server_environment_value POSTGRES_PASSWORD "$server_service")"
@@ -202,7 +220,7 @@ verify_postgres_runtime_migration_state() {
       -h 127.0.0.1 -U "$runtime_user" -d "$runtime_database" \
       -c "
         SELECT
-          EXISTS (SELECT 1 FROM goose_db_version WHERE version_id = 2026080603 AND is_applied),
+          EXISTS (SELECT 1 FROM goose_db_version WHERE version_id = $expected_version AND is_applied),
           NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dense_mem_portal_session_system'),
           NOT EXISTS (
             SELECT 1 FROM pg_proc AS procedure
@@ -243,7 +261,9 @@ verify_v25_cleanup_catalog() {
   local state
   state="$(identity_postgres_scalar "
     SELECT concat(
-      EXISTS (SELECT 1 FROM goose_db_version WHERE version_id = 2026081602 AND is_applied), '|',
+      (EXISTS (SELECT 1 FROM goose_db_version WHERE version_id = 2026081602 AND is_applied)
+       OR (EXISTS (SELECT 1 FROM v2_compatibility_markers WHERE marker_kind='v3_fresh' AND status='compatible')
+           AND NOT EXISTS (SELECT FROM goose_db_version WHERE version_id BETWEEN 1 AND 20261223120001))), '|',
       to_regclass('public.semantic_team_refs') IS NULL, '|',
       to_regclass('public.semantic_profile_refs') IS NULL, '|',
       to_regclass('public.embedding_config') IS NULL, '|',
@@ -489,12 +509,13 @@ run_identity_cleanup_startup_matrix() {
   seed_identity_cleanup_database "$source_dir" "$project" bridge
   initial_state="$(identity_postgres_scalar "SELECT max(version_id) FROM goose_db_version WHERE is_applied")"
   [[ "$initial_state" == 2026081001 ]] || fail "unexpected populated bridge version"
-  start_identity_cleanup_server_expect_failure "upgrade the existing database through released v2.8.0"
+  with_v2_checkpoint start_identity_cleanup_server_expect_failure "upgrade the existing database through released v2.8.0"
   [[ "$(identity_postgres_scalar "SELECT max(version_id) FROM goose_db_version WHERE is_applied")" == "$initial_state" ]] ||
     fail "below-floor startup changed Goose history"
 
   reset_identity_cleanup_database
   seed_identity_cleanup_database "$source_dir" "$project" released
+  with_v2_checkpoint start_identity_cleanup_server
   start_identity_cleanup_server
   verify_identity_cleanup_seed_upgrade v2.8.0
   stage_identity_cleanup_retirement_preflight

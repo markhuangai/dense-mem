@@ -371,16 +371,43 @@ for each audience.
 
 ## Offline upgrades
 
-Keep deployed migrations immutable. Support fresh installs and resumable
-upgrades from released v2.8.0 onward. Earlier populated databases must pass
-through v2.8.0 first. Stop all application services, verify quiescence and
-take a verified backup before migration.
+Keep deployed migration versions, paths and bytes immutable. The 174 SQL
+files through v2.9.9 are preserved in the [pinned release archive](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres).
+This one-time exception to keeping deployed files in the current tree removes
+obsolete conversions from v3 while retaining a reproducible upgrade history.
+Verify the pinned commit and the complete inventory before using temporary
+copies for regression tests. Preserve all later migrations in place and
+continue checking both individual and cumulative changes.
 
-Use the migration lock and a temporary database write fence. Copy in bounded
-transactions with durable checkpoints. Verify the committed prefix before
-resuming and reconcile identities, counts and fingerprints before lifting
-the fence. Preserve original Evidence, receipts, historical mappings,
-[holds and erasure obligations](domain-model.md#lifecycle-and-privacy).
+For v3, v2.9.9 is the last stable v2 checkpoint. Verify the live catalog,
+complete Goose history and completion receipts. A pre-change release candidate with the same database state also
+qualifies. Keep the historical installer available by source revision and
+image digest for earlier databases. Convert legacy Neo4j through v2.1.2.
+Databases below v2.8.0 must pass through released v2.8.0 before v2.9.9.
+This staged route keeps historical executors and recovery procedures available
+while letting a new installation avoid the entire conversion history.
+
+Stop writers and DDL, verify quiescence and test the backup before proceeding.
+Check admission before any writes and again under the migration lock. Fence
+the transition and verify mutable state under those locks. Install directly
+on a verified empty database or admit the checkpoint in place. Publish the
+origin-specific authority marker and common v3 entry atomically. Record only
+work actually performed. Preserve every prior Goose row and require upgraded
+installations to retain their v2 lineage. Reject unknown or incomplete states.
+Resume only a verified committed prefix. Keep separately approved control
+retirement outside the ordinary sequence.
+
+Both origins install the same assessment placement trigger at v3 entry.
+A legacy assessment can be sealed separately from its parent ingest. Only
+a fenced destination transfer may preserve that placement on insert. Other
+inserts inherit the ingest's space and generation. Verify the original
+trigger at the v2 checkpoint and the corrected trigger on v3. Refuse
+inconsistent placements without rewriting history.
+
+Historical copies use bounded transactions and durable checkpoints. Verify
+the committed prefix and reconcile identities, counts and fingerprints
+before lifting the fence. Preserve original Evidence, receipts, historical
+mappings, [holds and erasure obligations](domain-model.md#lifecycle-and-privacy).
 Refuse incompatible writers or an incomplete cutover.
 
 Before reopening writes, recovery can use the verified backup. After writes

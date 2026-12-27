@@ -189,7 +189,7 @@ func assertSessionContextPlan(t *testing.T, node map[string]any) {
 }
 
 func TestSessionContextIndexMigrationRetainsIntakeAndRepairsInterruptedBuild(t *testing.T) {
-	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+	admin, app, rls, cleanup := setupLedgerRepositoryDBWithInstaller(t, storage.RunLegacyUp)
 	t.Cleanup(cleanup)
 	team := createLedgerTeam(t, admin, rls, "session-context-migration")
 	owner := createLedgerProfile(t, admin, rls, team, "owner")
@@ -207,7 +207,7 @@ func TestSessionContextIndexMigrationRetainsIntakeAndRepairsInterruptedBuild(t *
 	require.NoError(t, admin.Exec(fmt.Sprintf(`GRANT CREATE ON SCHEMA public TO %s`, ledgerTestRole)).Error)
 	require.NoError(t, admin.Exec(fmt.Sprintf(`ALTER TABLE session_events OWNER TO %s`, ledgerTestRole)).Error)
 	const migration = "20261016020000_session_context_index.sql"
-	contents, err := os.ReadFile(filepath.Join("../../../migrations/postgres/v2_6", migration))
+	contents, err := os.ReadFile(filepath.Join(storage.LegacyMigrationsDir(), "v2_6", migration))
 	require.NoError(t, err)
 	sqlDB, err := app.DB()
 	require.NoError(t, err)

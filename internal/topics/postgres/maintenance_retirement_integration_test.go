@@ -146,7 +146,7 @@ func TestOntologyEvidenceOnlyResetRebuildsExistingEvidence(t *testing.T) {
 	var oldRecords int
 	require.NoError(t, f.admin.Raw(`SELECT count(*) FROM ontology_record_revisions`).Row().Scan(&oldRecords))
 	require.Positive(t, oldRecords)
-	migrator, err := storage.NewMigrator(f.admin)
+	migrator, err := storage.NewLegacyMigrator(f.admin)
 	require.NoError(t, err)
 	require.NoError(t, migrator.RunUp(ctx))
 	require.Equal(t, beforeHistory, history("topic_maintenance_"))
@@ -323,7 +323,7 @@ func TestOntologyMaintenanceBudgetRetirementHistoryAndRequeue(t *testing.T) {
 	require.ErrorIs(t, err, goose.ErrAlreadyApplied)
 	_, err = x.provider.ApplyVersion(ctx, budgetRetirementVersion, false)
 	require.ErrorContains(t, err, "recover by rolling forward")
-	current, err := storage.NewMigrator(f.admin)
+	current, err := storage.NewLegacyMigrator(f.admin)
 	require.NoError(t, err)
 	require.NoError(t, current.RunUp(ctx))
 	restarted := NewStore(f.app, f.rls)
@@ -404,7 +404,7 @@ func TestOntologyMaintenanceBudgetRetirementExpiredWindowActivatesImmediately(t 
 	require.NoError(t, f.admin.Raw(`SELECT to_jsonb(row)::text FROM ontology_maintenance_windows AS row WHERE window_id=?::uuid`, legacyID).Row().Scan(&historical))
 	_, err = migrator.ApplyVersion(ctx, budgetRetirementVersion, true)
 	require.NoError(t, err)
-	current, err := storage.NewMigrator(f.admin)
+	current, err := storage.NewLegacyMigrator(f.admin)
 	require.NoError(t, err)
 	require.NoError(t, current.RunUp(ctx))
 	config := maintenanceSettings(t, f)
@@ -463,14 +463,14 @@ func TestOntologyMaintenanceBudgetRetirementRejectsLegacyWriters(t *testing.T) {
 		require.Error(t, err)
 	}
 	oldRoot := t.TempDir()
-	require.NoError(t, filepath.WalkDir("../../../migrations/postgres", func(path string, entry fs.DirEntry, err error) error {
+	require.NoError(t, filepath.WalkDir(storage.LegacyMigrationsDir(), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() || strings.SplitN(entry.Name(), "_", 2)[0] >= "20261023020000" {
 			return nil
 		}
-		relative, err := filepath.Rel("../../../migrations/postgres", path)
+		relative, err := filepath.Rel(storage.LegacyMigrationsDir(), path)
 		if err != nil {
 			return err
 		}

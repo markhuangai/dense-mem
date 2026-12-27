@@ -9,7 +9,7 @@ import (
 )
 
 func TestOperationLogInvocationIndexMigrationContract(t *testing.T) {
-	migrationFile, err := migrationPath(getMigrationsDir(), 20260921010001)
+	migrationFile, err := migrationPath(LegacyMigrationsDir(), 20260921010001)
 	require.NoError(t, err)
 	body, err := os.ReadFile(migrationFile)
 	require.NoError(t, err)

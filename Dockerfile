@@ -30,6 +30,7 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked go mod download
 
 COPY . .
+RUN sh scripts/package-v3-installer.sh /out/migrations/postgres
 
 FROM builder-base AS production-builder
 
@@ -70,7 +71,7 @@ WORKDIR /app
 
 # migrator.go discovers migrations via cwd-relative walk; WORKDIR=/app plus
 # this copy satisfies Strategy 1 in getMigrationsDir().
-COPY --chown=densemem:densemem migrations /app/migrations
+COPY --from=builder-base /out/migrations /app/migrations
 
 COPY --from=web-builder --chown=densemem:densemem /web/dist /app/web/dist
 COPY --from=web-builder --chown=densemem:densemem /web/user-dist /app/web/user-dist
