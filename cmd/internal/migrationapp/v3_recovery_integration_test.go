@@ -511,6 +511,11 @@ func TestV3Recovery(t *testing.T) {
 	t.Run("restore", func(t *testing.T) {
 		db := s.open(t, "stopped", "")
 		fixture := v3Checkpoint(t, db, true)
+		s.setup(t, "stopped", "CREATE EXTENSION hstore")
+		s.refuse(t, "stopped", db, "extensions")
+		s.setup(t, "stopped", "DROP EXTENSION hstore; CREATE SCHEMA other; CREATE EXTENSION pg_prewarm SCHEMA other")
+		s.refuse(t, "stopped", db, "extensions")
+		s.setup(t, "stopped", "ALTER EXTENSION pg_prewarm SET SCHEMA public; DROP SCHEMA other")
 		before := preservedData(t, db, true)
 		file, _ := s.dump(t, "stopped", "--format=plain")
 		restored := s.open(t, "restored_checkpoint", file)

@@ -82,6 +82,11 @@ any partially updated aliases before using `latest` for a full run.
 ### Import a fresh corpus
 
 A fresh import uses the shared empty bootstrap and processes one dataset at a time.
+For a bootstrap at v2.8.0 or later that predates the v2.9.9 checkpoint, the
+builder runs the pinned v2.9.9 installer on the disposable restore before
+starting the selected image. This preserves the shared archive and its
+team identity. Resuming a retained import volume skips that step.
+
 If the bootstrap is missing, the local builder initializes `bootstrap-latest`
 directly after a clean restore. Use a tested source for this operation. The
 dataset publisher does not validate bootstrap initialization.

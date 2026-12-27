@@ -106,8 +106,8 @@ func (b *v3Bundle) readState(ctx context.Context, tx *sql.Tx) (admission, error)
 	var pathOK, extensionsOK, vectorOK bool
 	if err := tx.QueryRowContext(ctx, `SELECT current_schemas(false)=ARRAY['public']::name[]
  AND current_schema()='public' AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace=pg_my_temp_schema()),
- NOT EXISTS (SELECT FROM pg_extension WHERE extname NOT IN ('plpgsql','pgcrypto','vector','pg_trgm','pg_stat_statements')
- OR (extname IN ('pgcrypto','vector','pg_trgm','pg_stat_statements') AND extnamespace<>'public'::regnamespace)),
+ NOT EXISTS (SELECT FROM pg_extension WHERE extname<>'plpgsql'
+ AND (extnamespace<>'public'::regnamespace OR extname NOT IN ('pgcrypto','vector','pg_trgm','pg_stat_statements','pg_prewarm'))),
  EXISTS(SELECT FROM pg_extension WHERE extname='vector') OR
  (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)`).Scan(&pathOK, &extensionsOK, &vectorOK); err != nil {
 		return a, err

@@ -10,7 +10,7 @@ import test from "node:test";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { RegistryClient } from "../../../.github/scripts/oci-registry-client.cjs";
 import { requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
-import { location, setup } from "./workflow.mjs";
+import { bootstrapMigration, location, setup } from "./workflow.mjs";
 import { findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
@@ -204,6 +204,20 @@ test("seed publication resume checks the verified image identity before updating
       assert.deepEqual(mutations, bootstrap && scenario.push ? [["tag", pinned, latest], ["push", "--quiet", latest]] : []);
     });
   }
+});
+
+test("only fresh logical bootstraps in the v2 upgrade range use the pinned v2.9.9 installer", () => {
+  const state = { runID: "local-test", network: "isolated" };
+  const stage = (schema_version, checkpoint = null, dataset = "bootstrap") =>
+    bootstrapMigration({ dataset, schema_version }, checkpoint, state, "postgres.env");
+  const migration = stage(20261114010000); // published bootstrap
+  assert.deepEqual(migration.slice(-3), [
+    "ghcr.io/markhuangai/dense-mem@sha256:4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f",
+    "/app/server", "private-memory-migrate"]);
+  assert.deepEqual(stage(20261110010000), migration);
+  assert.equal(stage(20261114010000, { volume: "resumed" }), null);
+  assert.equal(stage(20261114010000, null, "popqa"), null);
+  for (const version of [20261108010000, 20261223120001, 20261226010001]) assert.equal(stage(version), null);
 });
 
 test("bootstrap export resume reuses only a verified, intact dump", async (t) => {
