@@ -430,7 +430,7 @@ test("approved same-repository prechecks complete the verified automatic plan ex
   const receipt=f.upload("pg-pr-1","source.json",evidence);
   const aggregate=f.job("CI / Aggregate repository CI",1);
   aggregate.steps.push({name:upload.name,status:"completed",conclusion:"success"});
-  f.job("Report repository CI",1);
+  const report=f.job("Report repository CI",1);
   const run={id:77,run_attempt:1,event:"pull_request_target",path:".github/workflows/ci-pr.yml",
     head_sha:trusted,repository,head_repository:repository,status:"completed",conclusion:"success"};
   const status={id:12,context:"Repository CI",creator:{login:"github-actions[bot]"},state:"success",
@@ -489,6 +489,24 @@ test("approved same-repository prechecks complete the verified automatic plan ex
   f.upload("pg-pr-1","source.json",evidence,77);
   await fallback();
   f.artifacts.pop();
+  // Only the status publication failed. GitHub may copy successful jobs
+  // into the retry without running them or producing new artifacts.
+  run.run_attempt=2;
+  report.conclusion="failure";
+  const retry=f.job("Report repository CI",2,77);
+  f.jobs.push({...aggregate,id:1001,run_attempt:2,created_at:"2026-12-10T00:30:00Z"});
+  const retried=await f.issue(opts);
+  assert.deepEqual(retried.reused,plan.reused);
+  assert.deepEqual(retried.rows,plan.rows);
+  f.context.runId=78;
+  assert.equal(await f.check(planned,opts),plan.workers.length);
+  f.context.runId=79;
+  retry.conclusion="failure";
+  await fallback();
+  retry.conclusion="success";
+  f.job("CI / Go coverage core",2,77);
+  await fallback();
+  f.jobs.pop();
   f.artifacts.splice(f.artifacts.indexOf(receipt),1);
   const full=await fallback();
   f.freeze(full);

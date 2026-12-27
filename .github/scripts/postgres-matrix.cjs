@@ -225,14 +225,16 @@ async function automaticPrechecks({github,context,source,log}) {
   const attempt=await getRun();
   if (!attempt) return;
   const jobs=await executions(github,context,runId,attempt);
-  const aggregate="CI / Aggregate repository CI";
-  if (!oneSuccess(jobs,aggregate) || !oneSuccess(jobs,"Report repository CI")) return;
+  const aggregate="CI / Aggregate repository CI", report="Report repository CI";
+  if (!oneSuccess(jobs,aggregate) || !oneSuccess(jobs,report) || jobs.find(j=>j.name===report).run_attempt!==attempt) return;
+  // A retry can publish the status without rerunning the aggregate. Pin its
+  // actual artifact, but verify all producers through the current attempt.
   const job=jobs.find(j=>j.name===aggregate);
-  if (job.run_attempt!==attempt || !oneSuccess(job.steps||[],"Retain verified PR PostgreSQL reference")) return;
-  const matches=(await files(github,context,runId)).filter(a=>a.name==="pg-pr-"+attempt);
+  if (!oneSuccess(job.steps||[],"Retain verified PR PostgreSQL reference")) return;
+  const matches=(await files(github,context,runId)).filter(a=>a.name==="pg-pr-"+job.run_attempt);
   if (matches.length!==1) return;
   const proof=await readArtifact(github,context,matches[0],"source.json",runId);
-  if (proof.run!==runId || proof.attempt!==attempt || proof.source!==source ||
+  if (proof.run!==runId || proof.attempt!==job.run_attempt || proof.source!==source ||
       proof.trusted!==trusted || proof.pull!==pull.number) return;
   const plan=await verifyResults({github,context:{repo:context.repo,runId,runAttempt:attempt},
     ref:proof.ref,lane:"instrumented",source,log,merged:proof.merged},{});
@@ -240,7 +242,7 @@ async function automaticPrechecks({github,context,source,log}) {
   const joined=plan.rows.filter(r=>r.precheck && r.coverageOnly && r.profile)
     .map(({id,name,package:pkg,subs})=>({id,name,package:pkg,subs}));
   if (!joined.length) return;
-  return {joined,ref:{run:runId,attempt,artifact:matches[0].id,hash:digest(plan),covered:digest(joined)}};
+  return {joined,ref:{run:runId,attempt:job.run_attempt,artifact:matches[0].id,hash:digest(plan),covered:digest(joined)}};
 }
 
 function prepare({github,context,core,lane,root,source,image="",candidate=""}) {
