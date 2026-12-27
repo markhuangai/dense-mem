@@ -162,6 +162,23 @@ func TestRunMigrationControlRetirementRejectsInvalidTimeout(t *testing.T) {
 	}
 }
 
+func TestMigrationCommandsRejectMissingDependencies(t *testing.T) {
+	ctx := t.Context()
+	logs := newRecordingLogger()
+	require.ErrorContains(t, RunUp(ctx, nil, 0, nil), "logger is required")
+	require.ErrorContains(t, runWithInterval(ctx, nil, 0, "up", logs, 0, nil), "heartbeat interval")
+	require.Empty(t, logs.entriesSnapshot())
+	for _, command := range []func(context.Context, *gorm.DB, time.Duration, infoLogger) error{
+		RunUp, RunDown, RunMigrationControlRetirement,
+	} {
+		require.ErrorContains(t, command(ctx, nil, 0, logs), "database is required")
+	}
+	require.ErrorContains(t, RunPrivateMemoryMigration(ctx, nil, "", logs), "database is required")
+	for _, entry := range logs.entriesSnapshot() {
+		require.NotEqual(t, "postgres migrations completed", entry.message)
+	}
+}
+
 func TestRunPropagatesMigrationError(t *testing.T) {
 	logger := newRecordingLogger()
 	want := context.DeadlineExceeded
@@ -252,4 +269,19 @@ func TestOperationLogPartitionObserverReportsReclaimedStorage(t *testing.T) {
 	require.EqualValues(t, 3000, record["reclaimed_bytes"])
 	require.EqualValues(t, 500, record["overage_bytes"])
 	require.Equal(t, true, record["budget_omitted_rows"])
+}
+
+func TestMigrationInterruptedPartitionObservationDoesNotInventByteCounts(t *testing.T) {
+	logs := newRecordingLogger()
+	reportOperationLogPartitionMigration(t.Context(), logs, postgres.OperationLogPartitionMigrationSummary{
+		Phase: "failed", State: "already_partitioned", Err: context.Canceled,
+	})
+	entries := logs.entriesSnapshot()
+	require.Len(t, entries, 1)
+	require.Equal(t, "operation_log_partition_migration_failed", entries[0].message)
+	for _, field := range []string{"legacy_bytes", "reclaimed_bytes", "retained_bytes", "overage_bytes"} {
+		require.Contains(t, entries[0].attrs, field)
+		require.Nil(t, entries[0].attrs[field])
+	}
+	require.Equal(t, "verify_backup_and_quiescence_then_resume", entries[0].attrs["recovery_action"])
 }

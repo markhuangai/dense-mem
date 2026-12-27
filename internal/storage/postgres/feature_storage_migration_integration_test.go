@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 
@@ -134,8 +135,11 @@ func TestFeatureStoragePostgresLargeRetainedRows(t *testing.T) {
 					 WHERE team_id=$1::uuid AND invocation_id=$2::uuid`, fixture.team, invocation).Scan(&usesAttemptCapture); err != nil {
 						return err
 					}
-					return tx.QueryRow(`SELECT count(*) FROM data_migration_checkpoints WHERE migration_version=$1
-					 AND phase IN ('snapshot','verify') AND work_unit='remember_invocation_diagnostics' AND row_count=1 AND complete`, FeatureStorageDataVersion).Scan(&complete)
+					if err := tx.QueryRow(`SELECT count(*) FROM data_migration_checkpoints WHERE migration_version=$1
+					 AND phase IN ('snapshot','verify') AND work_unit='remember_invocation_diagnostics' AND row_count=1 AND batch_count>2 AND complete`, FeatureStorageDataVersion).Scan(&complete); err != nil {
+						return err
+					}
+					return VerifyV3Lineage(t.Context(), tx, domain.V3Upgrade)
 				}))
 				require.False(t, usesAttemptCapture)
 				require.Equal(t, 2, complete)

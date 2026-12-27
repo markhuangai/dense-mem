@@ -70,10 +70,15 @@ func TestMigrationProgressNoticeRoutingAndCapture(t *testing.T) {
 	p.Close()
 	o.Sequence = 3
 	receiveMigrationNotice(123, progressNotice(t, p, o))
+	p.Incomplete("late_failure")
+	p.Report("sql_stream", "migration", "progress", "completed", "batches", nil, nil)
 	require.EqualValues(t, 2, p.Snapshot().SQLNotices)
+	require.Equal(t, "complete", p.Snapshot().CaptureState)
+	require.Equal(t, "completed", p.Snapshot().State)
 }
 func TestMigrationProgressRejectsIncompleteOrUnsafeNotices(t *testing.T) {
-	for _, mode := range []string{"missing", "gap", "negative", "unknown_field", "unknown_unit", "oversize", "trailing", "duplicate"} {
+	for _, mode := range []string{"missing", "gap", "negative", "unknown_field", "unknown_unit", "oversize", "trailing", "duplicate",
+		"unknown_state", "unknown_metric", "unknown_measure", "missing_start"} {
 		t.Run(mode, func(t *testing.T) {
 			_, p := ObserveMigration(context.Background(), nil)
 			defer p.Close()
@@ -97,6 +102,18 @@ func TestMigrationProgressRejectsIncompleteOrUnsafeNotices(t *testing.T) {
 			case "unknown_unit":
 				o.WorkUnit = "private_canary"
 				message = progressNotice(t, p, o)
+			case "unknown_state":
+				o.State = "private_canary"
+				message = progressNotice(t, p, o)
+			case "unknown_metric":
+				o.Metric = "private_canary"
+				message = progressNotice(t, p, o)
+			case "unknown_measure":
+				o.Unit = "private_canary"
+				message = progressNotice(t, p, o)
+			case "missing_start":
+				o.State = "completed"
+				message = progressNotice(t, p, o)
 			case "oversize":
 				message += strings.Repeat("private-canary", 400)
 			case "trailing":
@@ -107,6 +124,12 @@ func TestMigrationProgressRejectsIncompleteOrUnsafeNotices(t *testing.T) {
 			receiveMigrationNotice(123, message)
 			p.CaptureFinished()
 			require.Equal(t, "incomplete", p.Snapshot().CaptureState)
+			if mode == "missing_start" {
+				require.Equal(t, "invalid_stream_boundary", p.Snapshot().CaptureReason)
+			} else if strings.HasPrefix(mode, "unknown_") {
+				require.Equal(t, "invalid_notice", p.Snapshot().CaptureReason)
+				require.Zero(t, p.Snapshot().SQLNotices)
+			}
 		})
 	}
 }

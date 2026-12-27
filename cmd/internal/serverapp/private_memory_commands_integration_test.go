@@ -109,6 +109,16 @@ func checkFreshPrivateMemoryCommands(t *testing.T, guardFirstRun bool) {
 	require.Equal(t, "v3 private_memory_migration_state: source fingerprint changed", failure["cause"])
 	require.Contains(t, failure["recovery_action"], "rerun private-memory-preflight")
 	require.NoError(t, RunPrivateMemoryMigration(ctx, []string{"--source-fingerprint", report.SourceFingerprint}, &bytes.Buffer{}))
+	if guardFirstRun {
+		// A completed private preflight grants no authority to retire the
+		// migration tables. Refusal must leave the private command usable.
+		require.ErrorContains(t, RunMigrationControlRetirement(ctx), "latest migration run lacks approved detached-release retirement preflight")
+		require.NoError(t, RunPrivateMemoryMigration(ctx, guarded, &bytes.Buffer{}))
+		var intact bool
+		require.NoError(t, db.Raw(`SELECT to_regclass('public.v2_migration_runs') IS NOT NULL
+ AND NOT EXISTS (SELECT FROM goose_db_version WHERE version_id=?)`, storage.V3RetirementVersion).Row().Scan(&intact))
+		require.True(t, intact)
+	}
 }
 
 func TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers(t *testing.T) {
@@ -185,6 +195,17 @@ func TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers(t *te
 	require.NoError(t, json.Unmarshal(output.Bytes(), &report))
 	require.NotEmpty(t, report.Blockers)
 	require.NotContains(t, output.String(), "private preflight content canary")
+	// Neither startup nor an explicit maintenance command may turn a
+	// pre-checkpoint installation into a new v3 database.
+	for _, err := range []error{
+		RunFromEnvironment(ctx, RuntimeOptions{DisableControlPortal: true}),
+		RunMigrationControlRetirement(ctx),
+		RunPrivateMemoryMigration(ctx, nil, &bytes.Buffer{}),
+	} {
+		require.ErrorIs(t, err, storage.ErrInvalidMigrationState)
+		require.ErrorContains(t, err, "v3 preflight")
+		require.NotContains(t, err.Error(), "private preflight content canary")
+	}
 	require.NoError(t, db.Raw(`SELECT to_regclass('public.private_memory_migration_state') IS NOT NULL`).Row().Scan(&prepared))
 	require.False(t, prepared, "blocked inspection must remain read-only")
 }

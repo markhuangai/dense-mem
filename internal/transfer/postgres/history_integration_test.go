@@ -22,6 +22,7 @@ import (
 	session "github.com/markhuangai/dense-mem/internal/session/contract"
 	sessionpg "github.com/markhuangai/dense-mem/internal/session/postgres"
 	sessionservice "github.com/markhuangai/dense-mem/internal/session/service"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	topics "github.com/markhuangai/dense-mem/internal/topics/postgres"
 	"github.com/markhuangai/dense-mem/internal/transfer"
@@ -83,7 +84,13 @@ func seedTransferSessionHistory(t *testing.T, f *transferDatabaseFixture, key *d
 }
 
 func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
-	a, b := newTransferDatabase(t), newTransferDatabase(t)
+	a := newTransferDatabase(t)
+	b := newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, func(ctx context.Context, db *gorm.DB) error {
+		if err := storage.RunLegacyUp(ctx, db); err != nil {
+			return err
+		}
+		return storage.RunUp(ctx, db)
+	})
 	ctx := t.Context()
 	team, first := a.team(t, "complete-history")
 	second := transferHistoryCredential(t, a, team)
@@ -323,6 +330,8 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	_, err = a.Service.Release(ctx, a.Actor, job.ID, job.Review.Version)
 	require.NoError(t, err)
 	require.True(t, waitTransferPhase(t, b, job.ID, transfer.Completed).Activated)
+	// Imported marker history must not invalidate the destination's v2 snapshot.
+	require.NoError(t, storage.RunUp(ctx, b.App))
 	for _, name := range tables {
 		require.JSONEq(t, snapshots[name], transferRelationSnapshot(t, b, team, name), name)
 	}

@@ -189,7 +189,7 @@ func (e *installation) finish(err error) error {
 		}
 		recovery = "restore the complete matching installer image"
 	} else if e.outcome == "unknown" || e.outcome == "committed" {
-		recovery = "verify committed prefix and resume, repair forward after reopening"
+		recovery = "verify committed prefix and partial effects before resuming, repair forward after reopening"
 	}
 	if e.logger != nil {
 		e.logger.Error("postgres_v3_migration_failed", "migration_execution_id", e.execution, "stage", e.stage, "object", e.object, "migration_version", e.version, "checkpoint", e.checkpoint, "cause", reason, "transaction_outcome", e.outcome, "recovery_action", recovery, "database_detail_omitted", true)
@@ -246,7 +246,13 @@ func (m *Migrator) runV3(ctx context.Context, maintenance, down bool) (err error
 		e.at("lock", "goose_db_version")
 		_, err := provider.ApplyVersion(ctx, version, !down)
 		if err != nil && !(errors.Is(err, goose.ErrAlreadyApplied) && !down) {
-			if e.outcome == "in_transaction" {
+			var partial *goose.PartialError
+			if errors.As(err, &partial) && partial.Failed.Source.Type == goose.TypeSQL {
+				// Goose reports which SQL migration failed, but not whether
+				// it used a transaction or which statements took effect.
+				e.outcome = "unknown"
+				e.at("apply_sql", "v3_migration")
+			} else if e.outcome == "in_transaction" {
 				// A connection failure can hide a commit response. Never promise a
 				// rollback unless the executor failed before returning to Goose.
 				e.outcome = "unknown"

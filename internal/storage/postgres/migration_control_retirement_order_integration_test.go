@@ -41,4 +41,11 @@ func TestMigrationControlRetirementRejectsPendingRuntimePredecessor(t *testing.T
 	for _, table := range migrationControlRetirementTables {
 		require.True(t, tableExists(t, ctx, sqlDB, table), "%s must remain after predecessor rejection", table)
 	}
+
+	// A v2 operator could retire the controls before the feature snapshot.
+	// The later upgrade must not require checkpoints for those eight tables.
+	runGooseUpTo(t, ctx, sqlDB, migrationControlRetirementPredecessorVersion)
+	require.NoError(t, runMigrationControlRetirementOnly(t, ctx, sqlDB))
+	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunUp(ctx))
+	require.NoError(t, NewMigratorWithDB(sqlDB).RunUp(ctx))
 }

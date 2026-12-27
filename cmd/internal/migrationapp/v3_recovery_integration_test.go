@@ -282,6 +282,8 @@ func TestV3Recovery(t *testing.T) {
 					`UPDATE data_migration_runs SET source_fingerprint=left(source_fingerprint,-1) WHERE migration_version=20261125010001`},
 				{`UPDATE data_migration_checkpoints SET complete=false WHERE migration_version=20261125010001 AND phase='verify'`,
 					`UPDATE data_migration_checkpoints SET complete=true WHERE migration_version=20261125010001 AND phase='verify'`},
+				{`UPDATE data_migration_checkpoints SET batch_count=0 WHERE migration_version=20261125010001`,
+					`UPDATE data_migration_checkpoints SET batch_count=1 WHERE migration_version=20261125010001`},
 			} {
 				s.setup(t, "damaged", change[0])
 				s.refuseLineage(t, "damaged", db, installed, cmp.Or(change[2], "v2.9.9"))

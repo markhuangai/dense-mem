@@ -82,7 +82,7 @@ func TestFeatureStoragePostgresLogOnlyFailureAndRecovery(t *testing.T) {
 }
 
 func TestFeatureStoragePostgresRestrictedRuntimeReceipt(t *testing.T) {
-	db, _ := openOntologyUpgradeRuntimeDB(t)
+	db, admin := openOntologyUpgradeRuntimeDB(t)
 	require.NoError(t, runLegacyUp(context.Background(), db, 0, newProgressLog(t).logger))
 	pool, err := db.DB()
 	require.NoError(t, err)
@@ -90,4 +90,38 @@ func TestFeatureStoragePostgresRestrictedRuntimeReceipt(t *testing.T) {
 	var remaining int
 	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_policy WHERE polname IN ('feature_storage_marker_insert','feature_storage_inventory_read')`).Row().Scan(&remaining))
 	require.Zero(t, remaining)
+
+	// An operator racing a second rollback must never roll back the entry
+	// or lose the earlier feature cutover receipt.
+	ctx := t.Context()
+	logs := newRecordingLogger()
+	history := v3History(t, db, topicUpgradeTargetVersion)
+	extraMigration(t)
+	require.NoError(t, RunUp(ctx, db, 0, logs))
+	assertNextMigration(t, db)
+	m, err := postgres.NewMigrator(db)
+	require.NoError(t, err)
+	m.WithPreflight(func(pending, empty bool) error {
+		require.False(t, pending)
+		require.False(t, empty)
+		return RunDown(ctx, db, 0, logs)
+	})
+	require.ErrorContains(t, m.RunDown(ctx), "rollback target changed")
+	require.Equal(t, history, v3History(t, db, topicUpgradeTargetVersion))
+	require.ErrorIs(t, postgres.RunDown(ctx, db), postgres.ErrInvalidMigrationState)
+
+	// A subsequent statement can fail after admission. The protected log
+	// must identify the failed step without exposing its SQL or values.
+	before := v3History(t, db, postgres.V3EntryVersion+1)
+	require.NoError(t, admin.Exec("INSERT INTO app_config(key,value) VALUES ('fixture_next','reserved')").Error)
+	failure := newProgressLog(t)
+	err = RunUp(ctx, db, 0, failure.logger)
+	require.ErrorContains(t, err, "SQLSTATE 23505")
+	require.NotContains(t, err.Error(), "fixture_next")
+	assertV3Failure(t, failure, "apply_sql", "v3_migration", "v3_upgrade/20261226010001", "unknown")
+	require.Equal(t, before, v3History(t, db, postgres.V3EntryVersion+1))
+	require.NoError(t, admin.Exec("DELETE FROM app_config WHERE key='fixture_next' AND value='reserved'").Error)
+	require.NoError(t, RunUp(ctx, db, 0, logs))
+	assertNextMigration(t, db)
+	require.NoError(t, postgres.ValidateStartupMigrationState(ctx, pool, postgres.MigrationsDir()))
 }

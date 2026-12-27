@@ -23,6 +23,34 @@ import (
 )
 
 func TestRunUpAutomaticallyMigratesLegacyPrivateHistory(t *testing.T) {
+	t.Run("empty conversion interrupted before retaining the fingerprint", func(t *testing.T) {
+		ctx := t.Context()
+		db := openMigrationIntegrationDB(t)
+		logs := newRecordingLogger()
+		repo := privacypostgres.NewPrivateMemoryRepository(db, storage.NewRLS())
+		// An archived installation can reach the private schema with no
+		// teams. A stale guard must stop before the first durable receipt.
+		err := RunLegacyPrivateMemoryMigration(ctx, db, "sha256:"+strings.Repeat("0", 64), logs)
+		require.ErrorIs(t, err, privacy.ErrPrivateMemoryMigrationBlocked)
+		require.ErrorContains(t, err, "source fingerprint changed")
+		var unbound bool
+		require.NoError(t, db.Raw("SELECT phase='ready' AND source_fingerprint IS NULL FROM private_memory_migration_state WHERE singleton").Row().Scan(&unbound))
+		require.True(t, unbound)
+		require.ErrorIs(t, RunUp(ctx, db, 0, logs), storage.ErrInvalidMigrationState)
+		before, err := repo.InspectPrivateMemoryMigration(ctx)
+		require.NoError(t, err)
+		require.NotEmpty(t, before.SourceFingerprint)
+		require.NoError(t, RunLegacyPrivateMemoryMigration(ctx, db, before.SourceFingerprint, logs))
+		history := v3History(t, db, topicUpgradeTargetVersion)
+		require.NoError(t, RunLegacyPrivateMemoryMigration(ctx, db, before.SourceFingerprint, logs))
+		require.NoError(t, RunPrivateMemoryMigration(ctx, db, before.SourceFingerprint, logs))
+		require.Equal(t, history, v3History(t, db, topicUpgradeTargetVersion))
+		after, err := repo.InspectPrivateMemoryMigration(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "complete", after.Status)
+		require.Equal(t, before.SourceFingerprint, after.SourceFingerprint)
+		require.ErrorIs(t, RunDown(ctx, db, 0, logs), storage.ErrInvalidMigrationState)
+	})
 	for _, name := range []string{"legacy", "startup_already_failed_at_cutover", "data_move_completed_before_interruption"} {
 		t.Run(name, func(t *testing.T) {
 			db, team, owners, ingests := legacyStartupDatabase(t)
@@ -185,6 +213,7 @@ func TestRunUpBlocksAmbiguousPrivateWriter(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
 	require.ErrorIs(t, migratePrivateMemory(ctx, db, ""), privacy.ErrPrivateMemoryMigrationBlocked)
+	require.ErrorIs(t, RunLegacyPrivateMemoryMigration(ctx, db, "", newRecordingLogger()), privacy.ErrPrivateMemoryMigrationBlocked)
 	require.NoError(t, storage.NewRLS().WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 		var phase string
 		if err := tx.Raw(`SELECT phase FROM private_memory_migration_state WHERE singleton`).Row().Scan(&phase); err != nil {

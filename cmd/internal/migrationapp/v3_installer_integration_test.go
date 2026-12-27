@@ -16,6 +16,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	"github.com/markhuangai/dense-mem/internal/operations"
 	operationspg "github.com/markhuangai/dense-mem/internal/operations/postgres"
+	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	maintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
 	searchpg "github.com/markhuangai/dense-mem/internal/search/postgres"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
@@ -101,11 +102,47 @@ func TestV3Installer(t *testing.T) {
 			var before map[string]string
 			var fixture schemaData
 			var history string
+			checkReceipts := func(installed bool) {
+				t.Helper()
+				if name == "checkpoint" {
+					for _, table := range []string{"private_memory_legal_holds", "private_memory_erasure_idempotency_keys", "historical_topic_marker_dispositions"} {
+						backup, _ := s.dump(t, name, "--exclude-table-data=public."+table)
+						missing := fmt.Sprintf("missing_%s_%t", table, installed)
+						s.refuseLineage(t, missing, s.open(t, missing, backup), installed, "v2.9.9")
+					}
+				}
+				// Preserve the original receipts so each corruption is isolated.
+				s.setup(t, name, `COPY v2_compatibility_markers TO '/tmp/markers';
+                    COPY data_migration_checkpoints TO '/tmp/checkpoints'`)
+				for _, change := range []string{
+					`UPDATE v2_compatibility_markers SET metadata=jsonb_set(metadata,'{retained_counts,evidence_fragments}','0') WHERE marker_kind='evidence_only'`,
+					`UPDATE v2_compatibility_markers SET metadata=jsonb_set(metadata,'{placement_item_hash}',to_jsonb(repeat('a',64)))
+                        WHERE marker_kind='v2_cutover' AND version='dense-mem.v2.6.1.cutover.v1'`,
+					`UPDATE v2_compatibility_markers SET metadata=metadata||jsonb_build_object('quarantine_payload_count',1,'quarantine_payload_hash',repeat('a',64))
+                        WHERE marker_kind='v2_cutover' AND version='dense-mem.v2.6.1.cutover.v1'`,
+					`UPDATE data_migration_checkpoints SET cursor=jsonb_build_array(gen_random_uuid()) WHERE migration_version=20261113010001 AND work_unit='teams' AND phase='verify'`,
+					// Matching phases can still contradict the writer's terminal page.
+					`UPDATE data_migration_checkpoints SET cursor=cursor||'[8388608]'::jsonb WHERE migration_version=20261113010001 AND work_unit='teams'`,
+					`UPDATE data_migration_checkpoints SET cursor='[false]' WHERE migration_version=20261124010001 AND work_unit='recall_capture'`,
+					`UPDATE data_migration_checkpoints SET cursor='[0,0,0,0]' WHERE migration_version=20261125010001`,
+					`UPDATE data_migration_checkpoints SET batch_count=row_count+2 WHERE migration_version=20261113010001 AND work_unit='ontology_record_revisions'`,
+					`UPDATE data_migration_checkpoints SET batch_count=0 WHERE migration_version=20261113010001 AND work_unit='teams'`,
+					`UPDATE data_migration_checkpoints SET batch_count=0 WHERE migration_version=20261124010001 AND work_unit='recall_capture'`,
+					`UPDATE data_migration_checkpoints SET cursor='[]' WHERE migration_version=20261124010001 AND work_unit='recall_capture'`,
+					`UPDATE data_migration_checkpoints SET row_count=0 WHERE migration_version=20261125010001`,
+				} {
+					s.setup(t, name, change)
+					s.refuseLineage(t, name, db, installed, "v2.9.9")
+					s.setup(t, name, `DELETE FROM v2_compatibility_markers; COPY v2_compatibility_markers FROM '/tmp/markers';
+                        DELETE FROM data_migration_checkpoints; COPY data_migration_checkpoints FROM '/tmp/checkpoints'`)
+				}
+			}
 			if name != "fresh" {
 				origin = domain.V3Upgrade
 				fixture = v3Checkpoint(t, db, spans)
 				before = preservedData(t, db, spans)
 				history = v3History(t, db, 20261223120001)
+				checkReceipts(false)
 			}
 			days := v3Startup(t, db, origin)
 			if name == "fresh" {
@@ -114,6 +151,7 @@ func TestV3Installer(t *testing.T) {
 				require.NoError(t, db.Raw("SELECT version_id FROM goose_db_version ORDER BY id").Scan(&versions).Error)
 				require.Equal(t, []int64{0, storage.V3EntryVersion}, versions)
 			} else {
+				checkReceipts(true)
 				require.Equal(t, history, v3History(t, db, 20261223120001))
 				require.Equal(t, before, preservedData(t, db, spans))
 			}
@@ -128,6 +166,15 @@ func TestV3Installer(t *testing.T) {
 			} else {
 				fixture.verify(t, db)
 				require.Equal(t, before, preservedData(t, db, spans))
+				// A release retains the historical hold. A new hold can follow it.
+				p := privacy.NewPrivateMemoryRepository(db, storage.NewRLS())
+				_, released, err := p.ReleaseLegalHold(t.Context(), fixture.a.MemorySpaceID)
+				require.NoError(t, err)
+				require.True(t, released)
+				_, created, err := p.PlaceLegalHold(t.Context(), fixture.a.MemorySpaceID, "new_hold")
+				require.NoError(t, err)
+				require.True(t, created)
+				v3Startup(t, db, origin)
 			}
 		})
 	}
@@ -438,9 +485,15 @@ func assertV3Failure(t *testing.T, logs *progressLog, stage, object, checkpoint,
 		version := storage.V3EntryVersion
 		if object == "v3_retirement" {
 			version = storage.V3RetirementVersion
+		} else if object == "v3_migration" {
+			version = storage.V3EntryVersion + 1
 		}
 		require.EqualValues(t, version, event["migration_version"])
-		if object == "private_memory_migration_state" {
+		if stage == "apply_sql" {
+			require.Equal(t, "database operation failed (SQLSTATE 23505)", event["cause"])
+			require.Contains(t, event["recovery_action"], "verify committed prefix and partial effects")
+			require.NotContains(t, fmt.Sprint(event), "fixture_next")
+		} else if object == "private_memory_migration_state" {
 			require.Equal(t, "v3 private_memory_migration_state: source fingerprint changed", event["cause"])
 			require.Equal(t, "rerun private-memory-preflight and verify the source fingerprint before retrying", event["recovery_action"])
 		} else if stage == "source" {
