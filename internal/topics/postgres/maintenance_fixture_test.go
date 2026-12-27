@@ -59,7 +59,13 @@ func maintenanceEvidence(t *testing.T, f *ontologyFixture, text string) topic.So
 func maintenanceSettings(t *testing.T, f *ontologyFixture) *settings.AppConfigServiceImpl {
 	t.Helper()
 	service := settings.NewAppConfigService(settingspostgres.NewAppConfigRepository(f.app, f.rls), nil)
-	_, err := service.UpdateTopicMaintenanceSettings(context.Background(), map[string]string{domain.AppConfigTopicMaintenanceEnabled: "true", domain.AppConfigTopicMaintenanceModel: "fixture-model", domain.AppConfigTopicMaintenanceContextWindow: "300000"}, "control", "", "")
+	// Start a fresh UTC window so real-time claims can't straddle the default rollover.
+	_, err := service.UpdateTopicMaintenanceSettings(context.Background(), map[string]string{
+		domain.AppConfigTopicMaintenanceEnabled:       "true",
+		domain.AppConfigTopicMaintenanceModel:         "fixture-model",
+		domain.AppConfigTopicMaintenanceContextWindow: "300000",
+		domain.AppConfigTopicMaintenanceStartTime:     time.Now().UTC().Format("15:04"),
+	}, "control", "", "")
 	require.NoError(t, err)
 	_, err = service.UpdateGeneralSettings(context.Background(), map[string]string{domain.AppConfigTimezone: "UTC"}, "control", "", "")
 	require.NoError(t, err)

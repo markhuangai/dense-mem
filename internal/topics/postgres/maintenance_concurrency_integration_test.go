@@ -161,8 +161,10 @@ func TestOntologyMaintenanceParallelClaimsAndLimits(t *testing.T) {
 
 func TestOntologyMaintenanceParallelWindowPolicy(t *testing.T) {
 	f := newOrganizationFixture(t)
+	setupMinute := time.Now().UTC().Truncate(time.Minute)
 	config := concurrencyConfig(t, f, 4, 1)
 	window := maintenanceWindow(t, f, config)
+	require.WithinRange(t, window.StartsAt, setupMinute, time.Now().UTC())
 	ctx := context.Background()
 	var rawBefore string
 	require.NoError(t, f.admin.Raw(`SELECT policy::text FROM topic_maintenance_windows WHERE window_id=?::uuid`, window.ID).Row().Scan(&rawBefore))
@@ -178,6 +180,8 @@ func TestOntologyMaintenanceParallelWindowPolicy(t *testing.T) {
 	var rawAfter string
 	require.NoError(t, f.admin.Raw(`SELECT policy::text FROM topic_maintenance_windows WHERE window_id=?::uuid`, window.ID).Row().Scan(&rawAfter))
 	require.Equal(t, rawBefore, rawAfter)
+	_, err = f.store.ClaimMaintenanceTurn(ctx, window.ID, window.EndsAt, time.Minute)
+	require.ErrorIs(t, err, topic.ErrWindowClosed)
 	next, err := f.store.EnsureMaintenanceWindow(ctx, policy, window.EndsAt)
 	require.NoError(t, err)
 	require.Equal(t, 4, next.Policy.TeamConcurrency(f.team))
