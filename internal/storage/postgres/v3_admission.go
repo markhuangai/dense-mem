@@ -170,6 +170,12 @@ func (b *v3Bundle) readState(ctx context.Context, tx *sql.Tx) (admission, error)
 	}
 	if ordinary[0] != V3EntryVersion {
 		a.origin = domain.V3Upgrade
+		// v1.0 renumbered the v0.1.0 and v0.1.1 migrations. Goose retained
+		// their original rows ahead of the complete renumbered history.
+		v01 := []int64{2024010101, 2024010102, 2024010104, 2024010105, 2024010106, 2024010107, 2024010108}
+		if len(ordinary) >= len(v01) && slices.Equal(ordinary[:len(v01)], v01) {
+			ordinary = ordinary[len(v01):]
+		}
 		if len(ordinary) < len(checkpointVersions) || !slices.Equal(ordinary[:len(checkpointVersions)], checkpointVersions) {
 			return a, refused("goose_db_version", "complete the pinned v2.9.9 route and verify every prior step")
 		}

@@ -510,7 +510,20 @@ func TestV3Recovery(t *testing.T) {
 	})
 	t.Run("restore", func(t *testing.T) {
 		db := s.open(t, "stopped", "")
+		// Goose retained the v0.1 rows when v1 renumbered the migrations.
+		pool, err := db.DB()
+		require.NoError(t, err)
+		_, err = goose.EnsureDBVersionContext(ctx, pool)
+		require.NoError(t, err)
+		require.NoError(t, db.Exec(`INSERT INTO goose_db_version(version_id,is_applied) VALUES
+            (2024010101,true),(2024010102,true),(2024010104,true),(2024010105,true),
+            (2024010106,true),(2024010107,true),(2024010108,true)`).Error)
 		fixture := v3Checkpoint(t, db, true)
+		assertDefaultsAndReceipts(t, db, "https://example.org/dense", 181)
+		history := v3History(t, db, 20261223120001)
+		s.setup(t, "stopped", "UPDATE goose_db_version SET version_id=2024010103 WHERE version_id=2024010104")
+		s.refuse(t, "stopped", db, "goose_db_version")
+		s.setup(t, "stopped", "UPDATE goose_db_version SET version_id=2024010104 WHERE version_id=2024010103")
 		s.setup(t, "stopped", "CREATE EXTENSION hstore")
 		s.refuse(t, "stopped", db, "extensions")
 		s.setup(t, "stopped", "DROP EXTENSION hstore; CREATE SCHEMA other; CREATE EXTENSION pg_prewarm SCHEMA other")
@@ -527,6 +540,8 @@ func TestV3Recovery(t *testing.T) {
 		require.Equal(t, before, preservedData(t, restored, true))
 		v3Startup(t, db, domain.V3Upgrade)
 		v3Startup(t, restored, domain.V3Upgrade)
+		require.Equal(t, history, v3History(t, db, 20261223120001))
+		require.Equal(t, history, v3History(t, restored, 20261223120001))
 		require.Equal(t, before, preservedData(t, restored, true))
 		fixture.verify(t, restored)
 		assertMarkerProtected(t, restored)

@@ -76,7 +76,6 @@ func v3Checkpoint(t *testing.T, db *gorm.DB, spans bool) schemaData {
 		seedOriginalSpans(t, db)
 	}
 	checkStartup(t, db)
-	assertDefaultsAndReceipts(t, db, "https://example.org/dense")
 	return fixture
 }
 
@@ -140,6 +139,7 @@ func TestV3Installer(t *testing.T) {
 			if name != "fresh" {
 				origin = domain.V3Upgrade
 				fixture = v3Checkpoint(t, db, spans)
+				assertDefaultsAndReceipts(t, db, "https://example.org/dense", 174)
 				before = preservedData(t, db, spans)
 				history = v3History(t, db, 20261223120001)
 				checkReceipts(false)

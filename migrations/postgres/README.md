@@ -28,6 +28,12 @@ sets v2.9.9 as the final v2 checkpoint. Its last ordinary version is
 listed scripts. Both scripts in `v2_9` belong to v3. That directory remains
 the destination until stable v3 changes the release policy.
 
+Databases upgraded from v0.1.0 or v0.1.1 can retain all seven
+[original Goose versions](https://github.com/markhuangai/dense-mem/tree/c54fd34173b8be2e4db340133fa23e0bdbfe28a7/migrations/postgres)
+before the versions [renumbered for v1](https://github.com/markhuangai/dense-mem/commit/e4affcd8a086304a925e0a94e0078b521c0d2306).
+Keep those rows in order. The complete v2.9.9 history and receipts are
+still required.
+
 - `20261226010001` is the transactional entry. On an empty database it creates
   the verified schema and initializes settings, security, private state, Topic
   and heading maintenance and the UTC operation-log partitions. It records

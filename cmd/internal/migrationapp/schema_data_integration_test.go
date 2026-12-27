@@ -189,14 +189,14 @@ func assertDefaults(t *testing.T, db *gorm.DB, baseURL string) string {
 	return settings
 }
 
-func assertDefaultsAndReceipts(t *testing.T, db *gorm.DB, baseURL string) {
+func assertDefaultsAndReceipts(t *testing.T, db *gorm.DB, baseURL string, gooseRows int) {
 	t.Helper()
 	assertDefaults(t, db, baseURL)
 	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {
 		var valid bool
 		if err := tx.Raw(`SELECT (SELECT count(*)=3 FROM data_migration_runs WHERE migration_version IN (20261113010001,20261124010001,20261125010001) AND phase='complete' AND inventory_fingerprint<>'' AND schema_fingerprint<>'' AND source_fingerprint IS NOT NULL)
    AND (SELECT count(*)=4 FROM v2_compatibility_markers WHERE status='compatible' AND marker_kind IN ('v2_cutover','evidence_only','feature_storage','topic_storage'))
-   AND (SELECT count(*)=174 AND max(version_id)=20261223120001 AND bool_and(is_applied) FROM goose_db_version)`).Row().Scan(&valid); err != nil {
+   AND (SELECT count(*)=? AND max(version_id)=20261223120001 AND bool_and(is_applied) FROM goose_db_version)`, gooseRows).Row().Scan(&valid); err != nil {
 			return err
 		}
 		require.True(t, valid)

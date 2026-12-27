@@ -188,7 +188,7 @@ func TestPostgresSchemaEquivalence(t *testing.T) {
 	want := s.captureSchema(t, "reference", db, reference)
 	_, data := s.dump(t, "reference", "--data-only")
 	t.Run("fresh", func(t *testing.T) {
-		assertDefaultsAndReceipts(t, db, "")
+		assertDefaultsAndReceipts(t, db, "", 174)
 		checkStartup(t, db)
 		_, restart := s.dump(t, "reference", "--data-only")
 		require.Empty(t, schemaDiff(t, data, restart))
@@ -212,7 +212,7 @@ func TestPostgresSchemaEquivalence(t *testing.T) {
 			}
 			snap := preservedData(t, upgraded, spans)
 			days := checkStartup(t, upgraded)
-			assertDefaultsAndReceipts(t, upgraded, "https://example.org/dense")
+			assertDefaultsAndReceipts(t, upgraded, "https://example.org/dense", 174)
 			require.Equal(t, snap, preservedData(t, upgraded, spans))
 			want.compare(t, s.captureSchema(t, name, upgraded, days))
 			_, after := s.dump(t, name, "--data-only")
