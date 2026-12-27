@@ -23,7 +23,7 @@ const (
 	v3Manifest                = "v3.sha256"
 )
 
-//go:embed v2_checkpoint.txt v2_receipts.sql v3_catalog.sql v3_catalog.sha256 v3schema/*.sql
+//go:embed v2_checkpoint.txt v2_receipts.sql v2_private_mappings.sql v3_catalog.sql v3_catalog.sha256 v3schema/*.sql
 var reference embed.FS
 
 // Use numeric manifest versions and fixed descriptions in protected logs.

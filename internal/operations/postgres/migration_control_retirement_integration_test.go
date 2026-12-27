@@ -18,9 +18,13 @@ import (
 )
 
 func TestAuthorityRepositoryOperationLogRetentionSurvivesRepositoryRestart(t *testing.T) {
-	_, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
+	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()
 	testOperationLogRetentionSurvivesRepositoryRestart(t, appDB, rls)
+
+	// A second fixture startup must accept the reset database with its original history.
+	require.NoError(t, rls.WithSystemTx(t.Context(), adminDB, truncateLedgerFixtures))
+	require.NoError(t, storagepostgres.RunUp(t.Context(), adminDB))
 }
 
 func TestOperationLogRepositoryRetriesStableEventIDWithoutDuplication(t *testing.T) {

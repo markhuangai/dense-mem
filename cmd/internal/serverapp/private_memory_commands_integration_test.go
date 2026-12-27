@@ -38,6 +38,11 @@ func privateCommandDatabase(t *testing.T) *gorm.DB {
 }
 
 func TestPrivateMemoryCommandsInspectFreshDatabaseWithoutStartingOrMigrating(t *testing.T) {
+	t.Run("without fingerprint", func(t *testing.T) { checkFreshPrivateMemoryCommands(t, false) })
+	t.Run("with fingerprint", func(t *testing.T) { checkFreshPrivateMemoryCommands(t, true) })
+}
+
+func checkFreshPrivateMemoryCommands(t *testing.T, guardFirstRun bool) {
 	db := privateCommandDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -58,8 +63,12 @@ func TestPrivateMemoryCommandsInspectFreshDatabaseWithoutStartingOrMigrating(t *
 	}
 	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_tables WHERE schemaname='public'`).Row().Scan(&count))
 	require.Zero(t, count, "invalid maintenance requests must not prepare schema")
+	var firstArgs []string
+	if guardFirstRun {
+		firstArgs = guarded
+	}
 	output.Reset()
-	require.NoError(t, RunPrivateMemoryMigration(ctx, guarded, &output))
+	require.NoError(t, RunPrivateMemoryMigration(ctx, firstArgs, &output))
 	require.JSONEq(t, `{"planner_version":"private-memory.v2.7.0.1","status":"complete"}`, output.String())
 	output.Reset()
 	require.NoError(t, RunPrivateMemoryPreflight(ctx, &output))

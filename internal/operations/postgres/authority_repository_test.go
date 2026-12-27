@@ -28,6 +28,9 @@ func TestAuthorityRepositoryGetLatestMarkerReturnsMarker(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT marker_id::text")).WithArgs(domain.V3Fresh, domain.V3Upgrade).WillReturnRows(sqlmock.NewRows([]string{
 		"marker_id", "marker_kind", "version", "status", "run_id", "corpus_hash", "gate_report_hash", "metadata", "created_at",
 	}).AddRow(id, domain.V3Fresh, testCutoverMarkerVersion, domain.MigrationMarkerCompatible, "", "corpus", "gates", `{"source":"test","fresh_install":true}`, now))
+	mock.ExpectQuery("SELECT EXISTS.*v2_compatibility_markers").WillReturnRows(sqlmock.NewRows([]string{"invented"}).AddRow(false))
+	mock.ExpectQuery("SELECT EXISTS.*team_transfer_jobs").WillReturnRows(sqlmock.NewRows([]string{"invalid"}).AddRow(false))
+	mock.ExpectQuery("FROM private_memory_migration_records m.*SELECT m[.]record_id,m[.]source_space_id,m[.]source_table,m[.]source_key,m[.]destination_space_id").WillReturnRows(sqlmock.NewRows([]string{"record_id", "source_space_id", "source_table", "source_key", "destination_space_id", "original", "destination", "valid"}))
 
 	marker, err := NewAuthorityRepository(db, passthroughRLS{}).GetLatestMarker(context.Background())
 	require.NoError(t, err)

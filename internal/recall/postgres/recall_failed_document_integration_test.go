@@ -218,14 +218,17 @@ func TestRecallEvidenceSearchStateMatchesLegacyAggregate(t *testing.T) {
 	assertState("failed document", "failed")
 
 	t.Run("plan uses the contract state index as a NOBYPASSRLS role", func(t *testing.T) {
-		// At production volume most documents are settled, which makes the
-		// state predicate selective; seed that shape before taking the plan.
+		// Keep most documents settled, but give another contract in this team
+		// pending and failed rows. With one contract the two state indexes can
+		// tie on cost and the plan depends on index creation order.
+		otherContractID := insertSearchTestContract(t, adminDB, rls, "recall-other-contract", 3, "exact", "")
 		require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
 			if err := tx.Exec(`INSERT INTO search_documents (team_id, owner_profile_id, source_kind, source_id, source_version,
 					embedding_contract_id, embedding_dimensions, document_text, document_hash, space_id, search_state)
-				SELECT ?::uuid, ?::uuid, 'evidence', gen_random_uuid(), 1, ?::uuid, 3, 'settled filler ' || g, 'filler-' || g,
-					dense_mem_team_shared_space(?::uuid), 'not_required'
-				FROM generate_series(1, 4000) AS g`, teamID, ownerID, contractID, teamID).Error; err != nil {
+				SELECT ?::uuid, ?::uuid, 'evidence', gen_random_uuid(), 1, ?::uuid, 3, 'filler ' || g, 'filler-' || g,
+					dense_mem_team_shared_space(?::uuid),
+					CASE WHEN g <= 4000 THEN 'not_required' WHEN g <= 4200 THEN 'pending' ELSE 'failed' END
+				FROM generate_series(1, 4400) AS g`, teamID, ownerID, otherContractID, teamID).Error; err != nil {
 				return err
 			}
 			return tx.Exec(`ANALYZE search_documents`).Error

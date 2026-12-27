@@ -114,7 +114,7 @@ func rehearseStagingMigrations(t *testing.T, migrationCtx context.Context, db *g
 	if err := storagepostgres.CheckPGVectorExtension(validationCtx, db); err != nil {
 		t.Fatal("staging migration rehearsal failed pgvector validation; database details suppressed")
 	}
-	assertStagingEvidenceOnlyCatalog(t, validationCtx, db)
+	assertStagingEvidenceOnlyCatalog(t, validationCtx, db, false)
 
 	t.Log("staging migrations and startup migration state validation completed")
 }
@@ -249,19 +249,21 @@ func TestStagingEvidenceFingerprintsNullableLifecycleField(t *testing.T) {
 	require.Equal(t, empty, stagingEvidenceFingerprints(t, ctx, db), "empty tables must remain stable across the schema addition")
 }
 
-func assertStagingEvidenceOnlyCatalog(t *testing.T, ctx context.Context, db *gorm.DB) {
+func assertStagingEvidenceOnlyCatalog(t *testing.T, ctx context.Context, db *gorm.DB, legacy bool) {
 	t.Helper()
 	var remaining int
 	require.NoError(t, db.WithContext(ctx).Raw(`SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace
 		AND relname ~ '^(entity_|value_|relationship_|predicate_|team_predicate_|hypothes|dream_|community_)'
 		AND relname NOT IN ('community_placement_outcomes','community_placement_outcomes_pkey','community_placement_operation_idx','community_placement_topic_idx')`).Row().Scan(&remaining))
 	require.Zero(t, remaining, "factual graph catalog remains after rehearsal")
-	var origin string
-	require.NoError(t, storagepostgres.NewRLS().WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
-		return tx.Raw(`SELECT marker_kind FROM v2_compatibility_markers WHERE marker_kind IN ('v3_fresh','v3_upgrade') AND status='compatible' AND version='dense-mem.v3.entry.v1'`).Row().Scan(&origin)
-	}))
-	if origin == "v3_fresh" {
-		return
+	if !legacy {
+		var origin string
+		require.NoError(t, storagepostgres.NewRLS().WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
+			return tx.Raw(`SELECT marker_kind FROM v2_compatibility_markers WHERE marker_kind IN ('v3_fresh','v3_upgrade') AND status='compatible' AND version='dense-mem.v3.entry.v1'`).Row().Scan(&origin)
+		}))
+		if origin == "v3_fresh" {
+			return
+		}
 	}
 	var metadata []byte
 	require.NoError(t, storagepostgres.NewRLS().WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
@@ -615,6 +617,26 @@ func TestStagingMigrationRehearsalFreshDatabase(t *testing.T) {
 		pendingDB, pendingDSN := stagingMigrationTestDatabase(t, ctx)
 		require.NoError(t, storagepostgres.RunLegacyUp(ctx, pendingDB))
 		require.True(t, stagingPrivateMemoryComplete(t, ctx, pendingDB))
+		checkpoint := storagepostgres.LegacyMigrationsDir()
+		legacy, err := validateStagingImageMigrations(t, ctx, pendingDB, checkpoint)
+		require.NoError(t, err)
+		require.True(t, legacy)
+		assertStagingEvidenceOnlyCatalog(t, ctx, pendingDB, legacy)
+		_, err = validateStagingImageMigrations(t, ctx, pendingDB, storagepostgres.MigrationsDir())
+		require.Error(t, err, "a v3 image must publish its entry")
+		damaged := filepath.Join(t.TempDir(), "migrations", "postgres")
+		require.NoError(t, os.CopyFS(damaged, os.DirFS(checkpoint)))
+		manifest := filepath.Join(damaged, "v3.sha256")
+		require.NoError(t, os.WriteFile(manifest, []byte("broken"), 0600))
+		_, err = validateStagingImageMigrations(t, ctx, pendingDB, damaged)
+		require.ErrorContains(t, err, "manifest")
+		require.NoError(t, os.Remove(manifest))
+		files, err := filepath.Glob(filepath.Join(damaged, "*", "*.sql"))
+		require.NoError(t, err)
+		require.Len(t, files, 174)
+		require.NoError(t, os.WriteFile(files[0], []byte("altered"), 0600))
+		_, err = validateStagingImageMigrations(t, ctx, pendingDB, damaged)
+		require.ErrorContains(t, err, "unverified v2.9.9")
 		migrator, err := storagepostgres.NewMigrator(pendingDB)
 		require.NoError(t, err)
 		hasPending, err := migrator.HasPending(ctx)
@@ -624,6 +646,12 @@ func TestStagingMigrationRehearsalFreshDatabase(t *testing.T) {
 		fingerprintCalls = 0
 		rehearseStagingMigrations(t, ctx, pendingDB, pendingDSN)
 		require.Equal(t, 2, fingerprintCalls, "rehearsal with pending runtime migrations must fingerprint before and after RunUp")
+
+		legacy, err = validateStagingImageMigrations(t, ctx, pendingDB, storagepostgres.MigrationsDir())
+		require.NoError(t, err)
+		require.False(t, legacy)
+		_, err = validateStagingImageMigrations(t, ctx, pendingDB, checkpoint)
+		require.Error(t, err, "a v2 image cannot serve the v3 database")
 
 		fingerprintCalls = 0
 		rehearseStagingMigrations(t, ctx, pendingDB, pendingDSN)
@@ -681,6 +709,33 @@ func openStagingDatabase(t *testing.T, allowedPorts ...uint16) (*gorm.DB, string
 	return db, dsn, connectionConfig.Port
 }
 
+// The trusted staging helper and the selected image can come from different
+// revisions. Only the exact checkpoint inventory can use the v2 verifier.
+func validateStagingImageMigrations(t *testing.T, ctx context.Context, db *gorm.DB, dir string) (legacy bool, err error) {
+	t.Helper()
+	sqlDB, err := db.DB()
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "v3.sha256")); !errors.Is(err, os.ErrNotExist) {
+		return false, storagepostgres.ValidateStartupMigrationState(ctx, sqlDB, dir)
+	}
+	root := filepath.Dir(filepath.Dir(dir))
+	if dir == "" || filepath.Clean(dir) != filepath.Join(root, "migrations", "postgres") {
+		return false, errors.New("expected the selected image's migrations/postgres directory")
+	}
+	check := exec.CommandContext(ctx, "bash", "-c", `
+source scripts/postgres-v2-archive.sh
+postgres_inventory "$1" > "$2"
+verify_v2_inventory "$2"
+`, "verify-checkpoint", root, filepath.Join(t.TempDir(), "inventory"))
+	check.Dir = filepath.Dir(filepath.Dir(storagepostgres.MigrationsDir()))
+	if err := check.Run(); err != nil {
+		return false, fmt.Errorf("missing v3 manifest and unverified v2.9.9 migration inventory: %w", err)
+	}
+	return true, storagepostgres.ValidateLegacyStartupMigrationState(ctx, sqlDB, dir)
+}
+
 func TestStagingImageMigrationVerification(t *testing.T) {
 	db, _, _ := openStagingDatabase(t, stagingPostgresPort)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
@@ -691,11 +746,10 @@ func TestStagingImageMigrationVerification(t *testing.T) {
 		writeStagingEvidenceSnapshot(t, ctx, db, snapshot)
 	case "after":
 		require.NoError(t, compareStagingEvidenceSnapshot(t, ctx, db, snapshot))
-		sqlDB, err := db.DB()
+		legacy, err := validateStagingImageMigrations(t, ctx, db, os.Getenv("DENSE_MEM_STAGE_EXPECTED_MIGRATIONS"))
 		require.NoError(t, err)
-		require.NoError(t, storagepostgres.ValidateStartupMigrationState(ctx, sqlDB, os.Getenv("DENSE_MEM_STAGE_EXPECTED_MIGRATIONS")))
 		require.NoError(t, storagepostgres.CheckPGVectorExtension(ctx, db))
-		assertStagingEvidenceOnlyCatalog(t, ctx, db)
+		assertStagingEvidenceOnlyCatalog(t, ctx, db, legacy)
 	default:
 		t.Fatal("image verification requires a before or after phase")
 	}

@@ -40,6 +40,7 @@ var ownerContractVersion atomic.Int64
 func TestKnowledgeOwnerTerminalReplay(t *testing.T) {
 	adminDB, appDB, rls, cleanup := setupKnowledgeOwnerDB(t)
 	defer cleanup()
+	require.NoError(t, postgres.RunUp(t.Context(), appDB), "the restricted role must be able to restart after fixture setup")
 
 	teamID := createOwnerTeam(t, adminDB, rls, "knowledge-owner-replay")
 	ownerID := createOwnerProfile(t, adminDB, rls, teamID, "knowledge-owner-replay-owner")
@@ -231,7 +232,7 @@ func setupKnowledgeOwnerDB(t *testing.T) (*gorm.DB, *gorm.DB, *postgres.RLS, fun
 			GRANT USAGE ON SCHEMA public TO %[1]s;
 			GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %[1]s;
 			GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %[1]s;
-			GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO %[1]s;
+			GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(UUID, UUID), dense_mem_lock_memory_space(UUID, UUID) TO %[1]s;
 		`, ownerTestRole, ownerTestPassword)).Error
 	}))
 	appURL, err := url.Parse(dsn)
@@ -239,19 +240,14 @@ func setupKnowledgeOwnerDB(t *testing.T) (*gorm.DB, *gorm.DB, *postgres.RLS, fun
 	appURL.User = url.UserPassword(ownerTestRole, ownerTestPassword)
 	appDB, err := gorm.Open(gormpostgres.Open(appURL.String()), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
-		if err := tx.Exec(`TRUNCATE TABLE search_index_generations, embedding_contracts CASCADE`).Error; err != nil {
-			return err
-		}
-		return tx.Exec(`TRUNCATE TABLE teams CASCADE`).Error
-	}))
+	reset := func(tx *gorm.DB) error {
+		return testfixture.TruncateLedgerTables(tx, "search_index_generations", "embedding_contracts", "teams")
+	}
+	require.NoError(t, rls.WithSystemTx(ctx, adminDB, reset))
 	cleanup := func() {
-		_ = rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
-			if err := tx.Exec(`TRUNCATE TABLE search_index_generations, embedding_contracts CASCADE`).Error; err != nil {
-				return err
-			}
-			return tx.Exec(`TRUNCATE TABLE teams CASCADE`).Error
-		})
+		if err := rls.WithSystemTx(ctx, adminDB, reset); err != nil {
+			t.Errorf("reset owner fixtures: %v", err)
+		}
 		if sqlDB, closeErr := appDB.DB(); closeErr == nil {
 			_ = sqlDB.Close()
 		}

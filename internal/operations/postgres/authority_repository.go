@@ -41,10 +41,8 @@ func (r *AuthorityRepository) GetLatestMarker(ctx context.Context) (*domain.Comp
 		if err != nil {
 			return err
 		}
-		if record.MarkerKind == domain.V3Upgrade {
-			if err := postgres.VerifyV2CheckpointReceipts(ctx, tx.Statement.ConnPool); err != nil {
-				return err
-			}
+		if err := postgres.VerifyV3Lineage(ctx, tx.Statement.ConnPool, record.MarkerKind); err != nil {
+			return err
 		}
 		out = record
 		return nil

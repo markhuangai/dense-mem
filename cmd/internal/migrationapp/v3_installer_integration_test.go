@@ -83,8 +83,16 @@ func TestV3Installer(t *testing.T) {
 	s := newSchemaCluster(t)
 	ref := s.open(t, "reference", "")
 	reference := checkStartup(t, ref)
-	_, dump := s.dump(t, "reference", "--schema-only")
-	catalog := schemaCatalog(t, ref)
+	// Apply the one expected v3 change independently to the v2 reference.
+	// Compare every object in both dumps without filtering any triggers.
+	const scope = `CREATE OR REPLACE TRIGGER semantic_assessments_inherited_scope
+        BEFORE INSERT ON public.semantic_assessments FOR EACH ROW `
+	const inherit = `EXECUTE FUNCTION public.dense_mem_inherited_private_scope()`
+	const staging = `WHEN (public.dense_mem_transfer_staging_team(NEW.team_id) IS NOT TRUE) `
+	s.setup(t, "reference", scope+staging+inherit)
+	s.refuse(t, "reference", ref, "semantic_assessments")
+	want := s.captureSchema(t, "reference", ref, reference)
+	s.setup(t, "reference", scope+inherit)
 	for _, name := range []string{"fresh", "checkpoint", "rc"} {
 		t.Run(name, func(t *testing.T) {
 			db := s.open(t, name, "")
@@ -109,14 +117,15 @@ func TestV3Installer(t *testing.T) {
 				require.Equal(t, history, v3History(t, db, 20261223120001))
 				require.Equal(t, before, preservedData(t, db, spans))
 			}
-			_, actual := s.dump(t, name, "--schema-only")
-			require.Empty(t, schemaDiff(t, reference.Replace(dump), days.Replace(actual)))
-			require.Empty(t, schemaDiff(t, reference.Replace(catalog), days.Replace(schemaCatalog(t, db))))
+			want.compare(t, s.captureSchema(t, name, db, days))
 			_, data := s.dump(t, name, "--data-only")
 			v3Startup(t, db, origin)
 			_, restart := s.dump(t, name, "--data-only")
 			require.Empty(t, schemaDiff(t, data, restart))
-			if name != "fresh" {
+			if name == "fresh" {
+				s.setup(t, name, scope+inherit)
+				s.refuse(t, name, db, "semantic_assessments")
+			} else {
 				fixture.verify(t, db)
 				require.Equal(t, before, preservedData(t, db, spans))
 			}
@@ -251,18 +260,34 @@ func (s schemaCluster) verifySeparateRoles(t *testing.T) {
 	db := s.open(t, "roles", "")
 	checkStartup(t, db)
 	s.setup(t, "roles", `CREATE ROLE "Schema_App" LOGIN PASSWORD 'schema-fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ CREATE ROLE app_grants NOLOGIN;
+ CREATE ROLE app_member LOGIN PASSWORD 'schema-fixture';
+ CREATE ROLE direct_member LOGIN PASSWORD 'schema-fixture';
+ GRANT app_grants TO app_member,direct_member WITH INHERIT TRUE;
  CREATE ROLE log_writer LOGIN PASSWORD 'schema-fixture' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`)
 	require.NoError(t, db.Exec("GRANT INSERT ON operation_logs TO log_writer").Error)
 	require.NoError(t, db.Exec(`GRANT EXECUTE ON FUNCTION dense_mem_maintain_operation_log_partitions(integer,bigint,integer,integer),
- dense_mem_measure_operation_log_storage() TO "Schema_App"`).Error)
-	require.NoError(t, db.Exec(`GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO "Schema_App";
- GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO "Schema_App";
- GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(uuid,uuid),dense_mem_lock_memory_space(uuid,uuid) TO "Schema_App"`).Error)
+ dense_mem_measure_operation_log_storage() TO "Schema_App",app_grants`).Error)
+	require.NoError(t, db.Exec(`GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO "Schema_App",app_grants,direct_member;
+ GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO "Schema_App",app_grants,direct_member;
+ GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(uuid,uuid),dense_mem_lock_memory_space(uuid,uuid) TO "Schema_App",app_grants`).Error)
+	member := s.connect(t, "roles", "app_member")
+	require.ErrorContains(t, RunUp(t.Context(), member, time.Minute, newProgressLog(t).logger), "migration owner")
 	app := s.connect(t, "roles", "Schema_App")
 	require.ErrorContains(t, RunUp(t.Context(), app, time.Minute, newProgressLog(t).logger), "migration owner")
 	noPublication(t, db)
 	v3Startup(t, db, domain.V3Upgrade)
 	v3Startup(t, s.connect(t, "roles", "Schema_App"), domain.V3Upgrade)
+	v3Startup(t, member, domain.V3Upgrade)
+	// The login may also have direct relation grants and inherit the function pairs.
+	direct := s.connect(t, "roles", "direct_member")
+	v3Startup(t, direct, domain.V3Upgrade)
+	// Membership alone does not make the group's grants effective.
+	s.setup(t, "roles", `GRANT app_grants TO app_member WITH INHERIT FALSE`)
+	require.ErrorContains(t, RunUp(t.Context(), member, time.Minute, newProgressLog(t).logger), "catalog differs from checkpoint")
+	s.setup(t, "roles", `GRANT app_grants TO direct_member WITH INHERIT FALSE`)
+	require.ErrorContains(t, RunUp(t.Context(), direct, time.Minute, newProgressLog(t).logger), "catalog differs from checkpoint")
+	s.setup(t, "roles", `GRANT app_grants TO direct_member WITH INHERIT TRUE`)
 	writer := s.connect(t, "roles", "log_writer")
 	require.NoError(t, operationspg.NewOperationLogRepository(writer, storage.NewRLS()).ProbeOperationLogSink(t.Context()))
 	require.ErrorContains(t, writer.Exec("DELETE FROM operation_logs").Error, "42501")

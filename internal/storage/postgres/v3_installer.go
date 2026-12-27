@@ -418,6 +418,15 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 			return err
 		}
 	}
+	// A converted assessment can be sealed apart from its parent ingest.
+	// Only a fenced transfer can supply the placement from the source.
+	e.at("entry", "semantic_assessments")
+	if _, err = tx.ExecContext(ctx, `CREATE OR REPLACE TRIGGER semantic_assessments_inherited_scope
+ BEFORE INSERT ON public.semantic_assessments FOR EACH ROW
+ WHEN (public.dense_mem_transfer_staging_team(NEW.team_id) IS NOT TRUE)
+ EXECUTE FUNCTION public.dense_mem_inherited_private_scope()`); err != nil {
+		return err
+	}
 	e.at("publish", "v2_compatibility_markers")
 	if _, err = tx.ExecContext(ctx, `CREATE POLICY v3_publish ON public.v2_compatibility_markers FOR INSERT WITH CHECK (
     current_setting('app.tx_mode',true)='system' AND marker_kind IN ('v3_fresh','v3_upgrade')

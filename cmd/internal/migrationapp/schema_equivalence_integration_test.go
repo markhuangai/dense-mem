@@ -154,26 +154,46 @@ func checkStartup(t *testing.T, db *gorm.DB) *strings.Replacer {
 	return checkPartitions(t, db)
 }
 
+type schemaSnapshot struct {
+	days                                               *strings.Replacer
+	file, dump, catalog, restoredDump, restoredCatalog string
+}
+
+// PG18 reparses nested ANDs and array casts and generates NOT NULL
+// constraint names on restore. Compare live with live and restore with
+// independent restore, without erasing any of those differences.
+func (s schemaCluster) captureSchema(t *testing.T, name string, db *gorm.DB, days *strings.Replacer) schemaSnapshot {
+	t.Helper()
+	file, dump := s.dump(t, name, "--schema-only")
+	restored := s.open(t, name+"_restore", file)
+	_, copyDump := s.dump(t, name+"_restore", "--schema-only")
+	return schemaSnapshot{days: days, file: file, dump: dump, catalog: schemaCatalog(t, db),
+		restoredDump: copyDump, restoredCatalog: schemaCatalog(t, restored)}
+}
+
+func (want schemaSnapshot) compare(t *testing.T, got schemaSnapshot) {
+	t.Helper()
+	for _, pair := range [][2]string{
+		{want.dump, got.dump}, {want.catalog, got.catalog},
+		{want.restoredDump, got.restoredDump}, {want.restoredCatalog, got.restoredCatalog},
+	} {
+		require.Empty(t, schemaDiff(t, want.days.Replace(pair[0]), got.days.Replace(pair[1])))
+	}
+}
+
 func TestPostgresSchemaEquivalence(t *testing.T) {
 	s := newSchemaCluster(t)
 	db := s.open(t, "reference", "")
 	reference := checkStartup(t, db)
-	file, dump := s.dump(t, "reference", "--schema-only")
+	want := s.captureSchema(t, "reference", db, reference)
 	_, data := s.dump(t, "reference", "--data-only")
-	catalog := schemaCatalog(t, db)
-	// PG18 reparses nested ANDs and array casts and generates NOT NULL
-	// constraint names on restore. Compare live with live and restore with
-	// independent restore, without erasing any of those differences.
-	control := s.open(t, "control_restore", file)
-	_, restoredDump := s.dump(t, "control_restore", "--schema-only")
-	restoredCatalog := schemaCatalog(t, control)
 	t.Run("fresh", func(t *testing.T) {
 		assertDefaultsAndReceipts(t, db, "")
 		checkStartup(t, db)
 		_, restart := s.dump(t, "reference", "--data-only")
 		require.Empty(t, schemaDiff(t, data, restart))
-		require.Empty(t, schemaDiff(t, catalog, schemaCatalog(t, db)))
-		s.verifyAdjacentDays(t, reference, file, restoredDump, restoredCatalog)
+		require.Empty(t, schemaDiff(t, want.catalog, schemaCatalog(t, db)))
+		s.verifyAdjacentDays(t, reference, want.file, want.restoredDump, want.restoredCatalog)
 	})
 	for _, name := range []string{"v280", "v281"} {
 		t.Run(name, func(t *testing.T) {
@@ -194,13 +214,7 @@ func TestPostgresSchemaEquivalence(t *testing.T) {
 			days := checkStartup(t, upgraded)
 			assertDefaultsAndReceipts(t, upgraded, "https://example.org/dense")
 			require.Equal(t, snap, preservedData(t, upgraded, spans))
-			upFile, upDump := s.dump(t, name, "--schema-only")
-			require.Empty(t, schemaDiff(t, reference.Replace(dump), days.Replace(upDump)))
-			require.Empty(t, schemaDiff(t, reference.Replace(catalog), days.Replace(schemaCatalog(t, upgraded))))
-			copyDB := s.open(t, name+"_restore", upFile)
-			_, copyDump := s.dump(t, name+"_restore", "--schema-only")
-			require.Empty(t, schemaDiff(t, reference.Replace(restoredDump), days.Replace(copyDump)))
-			require.Empty(t, schemaDiff(t, reference.Replace(restoredCatalog), days.Replace(schemaCatalog(t, copyDB))))
+			want.compare(t, s.captureSchema(t, name, upgraded, days))
 			_, after := s.dump(t, name, "--data-only")
 			checkStartup(t, upgraded)
 			_, restart := s.dump(t, name, "--data-only")
@@ -211,10 +225,10 @@ func TestPostgresSchemaEquivalence(t *testing.T) {
 	}
 	for _, name := range []string{"extra_index", "changed_policy", "invalid_index", "schema_only"} {
 		t.Run(name, func(t *testing.T) {
-			restored := s.open(t, name, file)
+			restored := s.open(t, name, want.file)
 			_, copyDump := s.dump(t, name, "--schema-only")
-			require.Empty(t, schemaDiff(t, restoredDump, copyDump))
-			require.Empty(t, schemaDiff(t, restoredCatalog, schemaCatalog(t, restored)))
+			require.Empty(t, schemaDiff(t, want.restoredDump, copyDump))
+			require.Empty(t, schemaDiff(t, want.restoredCatalog, schemaCatalog(t, restored)))
 			switch name {
 			case "extra_index":
 				require.NoError(t, restored.Exec("CREATE INDEX unexpected ON teams(name)").Error)
@@ -223,7 +237,7 @@ func TestPostgresSchemaEquivalence(t *testing.T) {
 			case "invalid_index":
 				require.NoError(t, restored.Exec("INSERT INTO goose_db_version(version_id,is_applied) VALUES(0,true),(0,true)").Error)
 				require.ErrorContains(t, restored.Exec("CREATE UNIQUE INDEX CONCURRENTLY damaged ON goose_db_version(version_id)").Error, "23505")
-				require.Regexp(t, `"index", "damaged", .*?, false, false, true,`, schemaDiff(t, restoredCatalog, schemaCatalog(t, restored)))
+				require.Regexp(t, `"index", "damaged", .*?, false, false, true,`, schemaDiff(t, want.restoredCatalog, schemaCatalog(t, restored)))
 				return
 			case "schema_only":
 				_, before := s.dump(t, name, "--data-only")
@@ -235,12 +249,12 @@ func TestPostgresSchemaEquivalence(t *testing.T) {
 				require.ErrorIs(t, err, operations.ErrAuthorityBlocked)
 				_, after := s.dump(t, name, "--data-only")
 				require.Empty(t, schemaDiff(t, before, after))
-				require.Empty(t, schemaDiff(t, restoredCatalog, schemaCatalog(t, restored)))
+				require.Empty(t, schemaDiff(t, want.restoredCatalog, schemaCatalog(t, restored)))
 				return
 			}
 			_, modified := s.dump(t, name, "--schema-only")
-			require.NotEmpty(t, schemaDiff(t, restoredDump, modified))
-			require.NotEmpty(t, schemaDiff(t, restoredCatalog, schemaCatalog(t, restored)))
+			require.NotEmpty(t, schemaDiff(t, want.restoredDump, modified))
+			require.NotEmpty(t, schemaDiff(t, want.restoredCatalog, schemaCatalog(t, restored)))
 		})
 	}
 }

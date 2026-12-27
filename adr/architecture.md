@@ -397,6 +397,13 @@ installations to retain their v2 lineage. Reject unknown or incomplete states.
 Resume only a verified committed prefix. Keep separately approved control
 retirement outside the ordinary sequence.
 
+Both origins install the same assessment placement trigger at v3 entry.
+A legacy assessment can be sealed separately from its parent ingest. Only
+a fenced destination transfer may preserve that placement on insert. Other
+inserts inherit the ingest's space and generation. Verify the original
+trigger at the v2 checkpoint and the corrected trigger on v3. Refuse
+inconsistent placements without rewriting history.
+
 Historical copies use bounded transactions and durable checkpoints. Verify
 the committed prefix and reconcile identities, counts and fingerprints
 before lifting the fence. Preserve original Evidence, receipts, historical

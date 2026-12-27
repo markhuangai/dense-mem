@@ -2,6 +2,7 @@ package testfixture
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/url"
 	"os"
@@ -125,4 +126,59 @@ func VerifyLedgerFixture(t testing.TB, app *gorm.DB, want string, cleanup func()
 	}
 	t.Log("ledger application role NOSUPERUSER NOBYPASSRLS")
 	return cleanup
+}
+
+// TruncateLedgerTables resets the package's fixtures in its system transaction.
+// Historical schemas have different tables. Keep installer receipts with Goose.
+func TruncateLedgerTables(tx *gorm.DB, names ...string) error {
+	var tables string
+	var hasHeadings bool
+	if err := tx.Raw(`SELECT string_agg(format('public.%I', tablename), ',' ORDER BY tablename),
+		to_regclass('public.heading_maintenance') IS NOT NULL
+		FROM pg_tables WHERE schemaname = 'public' AND tablename IN ?`, names).Row().Scan(&tables, &hasHeadings); err != nil {
+		return err
+	}
+	if err := tx.Exec("TRUNCATE TABLE " + tables + " CASCADE").Error; err != nil {
+		return err
+	}
+	// The cursor and retry foreign keys to remember_submitted_items cascade
+	// through TRUNCATE, removing the singleton required on the next startup.
+	if hasHeadings {
+		return tx.Exec("INSERT INTO public.heading_maintenance DEFAULT VALUES").Error
+	}
+	return nil
+}
+
+// IsolatedDatabase gives a schema-changing fixture its own empty database
+// on the caller's test server. The caller must authorize the server first.
+func IsolatedDatabase(t testing.TB, dsn string) string {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		t.Fatal("isolated fixture requires a PostgreSQL URL")
+	}
+	parent, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal("open fixture server failed")
+	}
+	t.Cleanup(func() {
+		if err := parent.Close(); err != nil {
+			t.Error("close isolated fixture server connection failed")
+		}
+	})
+	name := fixtureID()
+	if _, err := parent.ExecContext(t.Context(), "CREATE DATABASE "+name+" TEMPLATE template0"); err != nil {
+		t.Fatal("create isolated fixture database failed")
+	}
+	t.Cleanup(func() {
+		if _, err := parent.Exec("DROP DATABASE " + name + " WITH (FORCE)"); err != nil {
+			t.Errorf("drop isolated fixture database %s failed", name)
+		}
+	})
+	parsed.Path, parsed.RawPath = "/"+name, ""
+	query := parsed.Query()
+	query.Del("database")
+	query.Del("dbname")
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
 }

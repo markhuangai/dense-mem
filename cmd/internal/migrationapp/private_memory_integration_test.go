@@ -17,6 +17,7 @@ import (
 	privacypostgres "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -223,45 +224,6 @@ func legacyStartupDatabase(t *testing.T) (*gorm.DB, uuid.UUID, []uuid.UUID, []uu
 	t.Chdir(root)
 	require.NoError(t, storage.RunLegacyUp(context.Background(), db))
 	t.Chdir(cwd)
-	team, owners, ingests := seedPrivateStartupData(t, db)
+	team, owners, ingests := testfixture.SeedLegacyPrivateHistory(t, db, storage.NewRLS(), 2)
 	return db, team, owners, ingests
-}
-
-func seedPrivateStartupData(t *testing.T, db *gorm.DB) (uuid.UUID, []uuid.UUID, []uuid.UUID) {
-	t.Helper()
-	team, owner := uuid.New(), uuid.New()
-	owners := []uuid.UUID{uuid.New(), uuid.New()}
-	ingests := []uuid.UUID{uuid.New(), uuid.New()}
-	require.NoError(t, storage.NewRLS().WithSystemTx(context.Background(), db, func(tx *gorm.DB) error {
-		if err := tx.Exec(`INSERT INTO teams(id,name) VALUES(?,'automatic private migration')`, team).Error; err != nil {
-			return err
-		}
-		for _, actor := range append([]uuid.UUID{owner}, owners...) {
-			if err := tx.Exec(`INSERT INTO actor_identities(id,kind,team_id,active) VALUES(?,'api_client',?,true)`, actor, team).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec(`INSERT INTO team_memberships(team_id,actor_identity_id,status,maximum_grants) VALUES(?,?,'active',ARRAY['read','write'])`, team, actor).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec(`INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id) VALUES(?,?,?)`, team, actor, actor).Error; err != nil {
-				return err
-			}
-		}
-		var space uuid.UUID
-		if err := tx.Raw(`INSERT INTO memory_spaces(team_id,kind,owner_profile_id) VALUES(?,'profile_private',?) RETURNING id`, team, owner).Row().Scan(&space); err != nil {
-			return err
-		}
-		for index, ingest := range ingests {
-			if err := tx.Exec(`INSERT INTO knowledge_ingests(team_id,ingest_id,owner_profile_id,space_id,status,request_hash,source_summary)
- VALUES(?,?,?,?,'completed',?,'original private intake')`, team, ingest, owners[index], space, "original-"+ingest.String()).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec(`INSERT INTO evidence_fragments(team_id,fragment_id,ingest_id,owner_profile_id,space_id,evidence_index,content,content_hash)
- VALUES(?,?,?,?,?,0,'original private evidence',?)`, team, uuid.New(), ingest, owners[index], space, "sha256:"+ingest.String()).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	}))
-	return team, owners, ingests
 }

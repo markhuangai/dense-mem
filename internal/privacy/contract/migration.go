@@ -3,11 +3,29 @@ package contract
 import (
 	"context"
 	"errors"
+
+	"github.com/google/uuid"
 )
 
 const PrivateMemoryPlannerVersion = "private-memory.v2.7.0.1"
 
 var ErrPrivateMemoryMigrationBlocked = errors.New("private memory migration preflight found blockers")
+
+// PrivateMigrationID preserves the v2.7 namespace for a migration's UUID keys.
+// The namespace is an existing UUID from a typed database column.
+func PrivateMigrationID(namespace, identity string) string {
+	return uuid.NewSHA1(uuid.MustParse(namespace), []byte("private-memory.v2.7.0\n"+identity)).String()
+}
+
+// PrivateMigrationRecordID identifies a move by its original table, compact JSON key and spaces.
+func PrivateMigrationRecordID(sourceSpace, table, sourceKey, destination string) string {
+	return PrivateMigrationID(sourceSpace, table+":"+sourceKey+":"+destination)
+}
+
+// PrivateMigrationCopyID binds each supporting copy to its destination and original record.
+func PrivateMigrationCopyID(destination, original string) string {
+	return PrivateMigrationID(destination, "record:"+original)
+}
 
 type PrivateMemoryMigrationReport struct {
 	Status             string                        `json:"status"`

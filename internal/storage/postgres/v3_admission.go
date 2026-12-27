@@ -40,9 +40,10 @@ func referenceText(file string) string {
 }
 
 var (
-	catalogQuery       = referenceText("v3_catalog.sql")
-	receiptQuery       = referenceText("v2_receipts.sql")
-	checkpointVersions = func() []int64 {
+	catalogQuery        = referenceText("v3_catalog.sql")
+	receiptQuery        = referenceText("v2_receipts.sql")
+	privateMappingQuery = referenceText("v2_private_mappings.sql")
+	checkpointVersions  = func() []int64 {
 		var out []int64
 		for _, s := range strings.Fields(referenceText("v2_checkpoint.txt")) {
 			v, err := strconv.ParseInt(s, 10, 64)
@@ -135,7 +136,7 @@ func (b *v3Bundle) readState(ctx context.Context, tx *sql.Tx) (admission, error)
 	if len(observed) == 0 {
 		return admission{origin: domain.V3Fresh, empty: true}, nil
 	}
-	if !observed["goose_db_version"] || !observed["goose_db_version_id_seq"] {
+	if observed["goose_db_version"] == "" || observed["goose_db_version_id_seq"] == "" {
 		return a, refused("goose_db_version", "incomplete catalog")
 	}
 	history, err := readHistory(ctx, tx)
@@ -225,13 +226,17 @@ func readHistory(ctx context.Context, tx *sql.Tx) ([]int64, error) {
 	return history[1:], nil
 }
 
-func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
+// Entry replaces only the assessment placement trigger. The relation must
+// match the exact v2 digest until entry and this exact digest afterwards.
+const v3AssessmentsDigest = "984c8de9eab4a0f618eafbb648bb934c46ab7e275c3fc6827bdd50447ef90e72"
+
+func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 	rows, err := tx.QueryContext(ctx, catalogQuery)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	observed := map[string]bool{}
+	observed := map[string]string{}
 	for rows.Next() {
 		var name, digest string
 		if err := rows.Scan(&name, &digest); err != nil {
@@ -244,24 +249,27 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
 		if !known {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(allowed, digest) {
+		if !slices.Contains(allowed, digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
-		observed[name] = true
+		observed[name] = digest
 	}
 	return observed, rows.Err()
 }
 
-func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]bool, a admission) error {
+func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string, a admission) error {
+	if (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
+		return refused("semantic_assessments", "placement trigger and entry history disagree")
+	}
 	for name := range checkpointCatalog {
 		if name == "operation_logs_pYYYYMMDD" {
 			continue
 		}
 		if strings.HasPrefix(name, "v2_migration_") {
-			if observed[name] == a.retired {
+			if (observed[name] != "") == a.retired {
 				return refused("retirement", "detached tables and receipt disagree")
 			}
-		} else if !observed[name] {
+		} else if observed[name] == "" {
 			return refused(name, "catalog and history disagree")
 		}
 	}
@@ -339,29 +347,91 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]bool, 
 	if !marker {
 		return refused("v3 authority", "origin or entry receipt mismatch")
 	}
-	if a.origin == domain.V3Upgrade {
-		return VerifyV2CheckpointReceipts(ctx, tx)
-	}
-	if a.origin == domain.V3Fresh {
+	return VerifyV3Lineage(ctx, tx, a.origin)
+}
+
+// VerifyV3Lineage checks the same retained history at admission and when
+// reading authority. Team transfers can bring private mappings to either origin.
+func VerifyV3Lineage(ctx context.Context, tx gorm.ConnPool, origin string) error {
+	switch origin {
+	case domain.V3Upgrade:
+		if err := verifyV2CheckpointReceipts(ctx, tx); err != nil {
+			return err
+		}
+	case domain.V3Fresh:
 		var invented bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM v2_compatibility_markers WHERE marker_kind IN ('v2_cutover','feature_storage','topic_storage','evidence_only'))
    OR EXISTS(SELECT FROM data_migration_runs) OR EXISTS(SELECT FROM data_migration_checkpoints)
-   -- Team transfers can bring completed private mappings to either origin.
-   OR EXISTS(SELECT FROM private_memory_migration_records WHERE NOT completed)
    OR EXISTS(SELECT FROM private_memory_migration_constraints)`).Scan(&invented); err != nil {
 			return err
 		}
 		if invented {
 			return refused("v3 authority", "unexpected historical lineage on fresh database")
 		}
+	default:
+		return refused("v3 authority", "unknown origin")
 	}
-	return nil
+	return verifyPrivateMappings(ctx, tx, origin)
 }
 
-// VerifyV2CheckpointReceipts checks upgraded lineage for both startup and
-// authority reads. Recompute the feature receipt in the executor's
-// original pg_class.relname order. Live rows can change after the cutover.
-func VerifyV2CheckpointReceipts(ctx context.Context, tx gorm.ConnPool) error {
+// Activation publishes an imported team's mappings, inventory and fence in
+// one transaction. Purging changes the mappings in place, never their count.
+func verifyPrivateMappings(ctx context.Context, tx gorm.ConnPool, origin string) error {
+	var invalid bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+   SELECT FROM team_transfer_jobs j
+   LEFT JOIN team_transfer_fences f ON f.job_id=j.id AND f.direction='destination' AND f.state='active'
+   WHERE (f.job_id IS NOT NULL OR (j.direction='destination' AND j.body->'activated'='true'::jsonb))
+   AND (j.direction='destination' AND f.team_id=j.team_id AND j.body->'activated'='true'::jsonb
+     AND j.body#>>'{review,inventory,team_id}'=j.team_id::text
+     AND jsonb_typeof(j.body#>'{review,inventory,categories}')='array'
+     AND jsonb_path_query_array(j.body,'$.review.inventory.categories[*] ? (@.name == "private_memory_migration_records").rows')
+       =jsonb_build_array((SELECT count(*) FROM private_memory_migration_records WHERE team_id=j.team_id))
+   ) IS NOT TRUE)
+   -- The v2 checkpoint accounts for every local move. Fresh hosts have
+   -- none, even when a restore loses both the transfer job and its fence.
+   OR ($1 AND EXISTS (SELECT FROM private_memory_migration_records m
+       WHERE NOT m.completed OR NOT EXISTS (SELECT FROM team_transfer_fences f
+         WHERE f.team_id=m.team_id AND f.direction='destination' AND f.state='active')))`, origin == domain.V3Fresh).Scan(&invalid); err != nil {
+		return err
+	}
+	if invalid {
+		return refused("private_memory_migration_records", "incomplete imported private migration inventory")
+	}
+
+	// Erasure selects by original writer, including through a parent ingest or
+	// source. Verify attribution against the same owner aliases as the converter.
+	// Sealing advances the space generation before purge. Erasure deletes the
+	// targeted records and rebases surviving mappings and records together.
+	rows, err := tx.QueryContext(ctx, privateMappingQuery)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, source, table, space string
+		var raw json.RawMessage
+		var original, destination sql.NullString
+		var valid bool
+		if err := rows.Scan(&id, &source, &table, &raw, &space, &original, &destination, &valid); err != nil {
+			return err
+		}
+		// Check every move, including non-Evidence rows. Relabeling a copy
+		// would otherwise hide it from Trace. Use the converter's compact JSON key.
+		key, err := json.Marshal(raw)
+		if err != nil || id != privacy.PrivateMigrationRecordID(source, table, string(key), space) {
+			return refused("private_memory_migration_records", "invalid private migration identity")
+		}
+		if !valid || (original.Valid && privacy.PrivateMigrationCopyID(space, original.String) != destination.String) {
+			return refused("private_memory_migration_records", "invalid private migration destination or owner")
+		}
+	}
+	return rows.Err()
+}
+
+// Recompute the feature receipt in the executor's original pg_class.relname
+// order. Live rows can change after the cutover.
+func verifyV2CheckpointReceipts(ctx context.Context, tx gorm.ConnPool) error {
 	rows, err := tx.QueryContext(ctx, `SELECT work_unit,row_count,fingerprint FROM data_migration_checkpoints
  WHERE migration_version=20261113010001 AND phase='snapshot' ORDER BY work_unit COLLATE "C"`)
 	if err != nil {

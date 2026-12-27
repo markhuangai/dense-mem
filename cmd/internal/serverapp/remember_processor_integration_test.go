@@ -32,6 +32,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/stretchr/testify/require"
 	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -528,10 +529,19 @@ func rememberProcessorActorContext(t *testing.T, ctx context.Context, db *gorm.D
 }
 
 func setupRememberProcessorIntegrationDB(t *testing.T) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
-	return setupRememberProcessorIntegrationDBAtMigration(t, 0)
+	// Compose runs as the bootstrap login alongside a restricted server.
+	// Keep its grants and writes separate. Import admission deliberately
+	// reuses the same database for two teams outside Compose.
+	return setupRememberProcessorFixture(t, 0, os.Getenv("DENSE_MEM_E2E_PRIMITIVES_PROVIDER_URL") != "")
 }
 
 func setupRememberProcessorIntegrationDBAtMigration(t *testing.T, version int64) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
+	// Migration fixtures need a private catalog even at the current version.
+	// Heading probes add triggers and synthetic indexes between startups.
+	return setupRememberProcessorFixture(t, version, true)
+}
+
+func setupRememberProcessorFixture(t *testing.T, version int64, isolated bool) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
 	t.Helper()
 	dsn := strings.TrimSpace(storagepostgres.GetTestDSN())
 	if dsn == "" {
@@ -541,12 +551,8 @@ func setupRememberProcessorIntegrationDBAtMigration(t *testing.T, version int64)
 		withLifecyclePostgres(t, func(t *testing.T) { dsn = os.Getenv("POSTGRES_DSN") })
 	} else if os.Getenv("DENSE_MEM_ALLOW_DESTRUCTIVE_POSTGRES_TESTS") != "1" {
 		t.Skip("set DENSE_MEM_ALLOW_DESTRUCTIVE_POSTGRES_TESTS=1 to test an existing DATABASE_URL")
-	}
-	// The Compose driver connects as the bootstrap login. The live server's
-	// tables belong to a different, restricted role. Keep driver-only grants
-	// and fixture data in their own database, as in TestComposeRememberPrimitives.
-	if version != 0 || os.Getenv("DENSE_MEM_E2E_PRIMITIVES_PROVIDER_URL") != "" {
-		dsn = rememberFixtureDatabase(t, dsn)
+	} else if isolated {
+		dsn = testfixture.IsolatedDatabase(t, dsn)
 	}
 	adminDB, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
@@ -598,25 +604,4 @@ func setupRememberProcessorIntegrationDBAtMigration(t *testing.T, version int64)
 		}
 	}
 	return adminDB, appDB, rls, cleanup
-}
-
-func rememberFixtureDatabase(t *testing.T, dsn string) string {
-	t.Helper()
-	parsed, err := url.Parse(dsn)
-	require.NoError(t, err)
-	require.NotEmpty(t, parsed.Host, "Remember fixture requires a PostgreSQL URL")
-	parent, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
-	parentDB, err := parent.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, parentDB.Close()) })
-	name := "remember_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	_, err = parentDB.ExecContext(t.Context(), "CREATE DATABASE "+name+" TEMPLATE template0")
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, err := parentDB.Exec("DROP DATABASE " + name + " WITH (FORCE)")
-		require.NoError(t, err)
-	})
-	parsed.Path, parsed.RawPath = "/"+name, ""
-	return parsed.String()
 }

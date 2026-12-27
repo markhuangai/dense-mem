@@ -27,7 +27,10 @@ WITH relations AS MATERIALIZED (
         'dense_mem_maintain_operation_log_partitions(integer,bigint,integer,integer)',
         'dense_mem_measure_operation_log_storage()')
 ), app_roles AS (
-    SELECT DISTINCT grantee FROM split_grants WHERE pair_size=2
+    -- Direct table and sequence grants can accompany inherited function
+    -- privileges. Use the same effective role set for ACLs and current_user.
+    SELECT r.oid AS grantee FROM restricted_roles r
+    WHERE EXISTS (SELECT FROM split_grants g WHERE g.pair_size=2 AND pg_has_role(r.oid,g.grantee,'USAGE'))
 ), schema_owner AS (
     -- Every application object belongs to the same migration owner, including
     -- when the service restarts as a separate, unprivileged application login.

@@ -46,6 +46,15 @@ the destination until stable v3 changes the release policy.
   prefix, including supported restore and index shapes. Exercise both origins,
   interrupted startup, status and restart. Down cannot cross the entry.
 
+The shared Go entry replaces `semantic_assessments_inherited_scope` on both
+paths before publishing authority. The existing write fence covers this
+trigger change. It rewrites no rows and leaves RLS and constraints in force.
+A transfer staging the matching team and job keeps each assessment's source
+space and generation, including a sealed archive. All other inserts inherit
+the parent ingest's placement. The catalog check expects the original trigger
+before entry and the corrected trigger thereafter. A rollback restores the
+original definition on upgrade.
+
 ### Historical regressions
 
 The [v2.9.9 archive](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres)
