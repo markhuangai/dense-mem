@@ -199,7 +199,10 @@ on the final head for `automation_clean`. A changed head invalidates prior
 validation. Follow the [review rules](https://github.com/markhuangai/dense-mem/blob/main/AGENTS.md).
 
 For overlapping merges, migration validation checks both the immediate parent
-and the combined changes since the prior successful main revision. If GitHub
+and the combined changes since the prior successful main revision. When that
+revision is retried, migration history can still use the earlier successful
+attempt after verifying its aggregate and migration jobs. A new release still
+requires current successful checks. If GitHub
 cancels the newest run out of order, verify the SHA still equals the tip and
 use **Re-run all jobs** on its CI Push. Missing frozen evidence requires
 operator reconciliation. Never use a canceled result for a new release.
@@ -291,12 +294,18 @@ default branch. Live rollout must verify E2E-only, PostgreSQL-only, combined,
 failed, and cancelled runs together with GHCR cleanup.
 
 For a review-gated owner PR, `deploy-test-image` starts one full PostgreSQL
-plan alongside the preview build. Eligible tests produce both a precheck
-result and atomic coverage. CI checks the latest successful attempts and measures statement coverage
-separately for the historical Go inventory, shipped Go, web, MCP proxy and
-installed Python. The threshold for each enforced gate is strictly above 90%
-before rounding. The two new reports for shipped Go and Python are measured
-before enforcement. Unexecuted files remain in their inventories.
+plan alongside the preview build. Eligible tests run once and provide both the precheck result and
+coverage. These include team service, heading and migration recovery cases.
+Use unit tests for input and policy errors. Use real PostgreSQL for row-level
+security, constraints, rollback and recovery. Timing and lock checks keep
+their dedicated runs.
+
+Each of five statement coverage gates must exceed **90% before rounding**.
+CI checks historical Go, shipped Go, web, the MCP proxy and installed Python
+separately. Shipped Go includes startup and adapters in both Linux server
+builds. Each Python environment includes all shipped modules, even those
+that its tests never import. A high score elsewhere cannot offset a failure.
+
 The image gate also requires the preview scenarios and cleanup. After merge,
 a fresh main CI result must pass before automatic prerelease builds. Each
 candidate still runs its image checks. See [PostgreSQL scheduling](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/README.md#postgresql-scheduling).
