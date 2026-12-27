@@ -516,6 +516,11 @@ func TestV3Recovery(t *testing.T) {
 		s.setup(t, "stopped", "DROP EXTENSION hstore; CREATE SCHEMA other; CREATE EXTENSION pg_prewarm SCHEMA other")
 		s.refuse(t, "stopped", db, "extensions")
 		s.setup(t, "stopped", "ALTER EXTENSION pg_prewarm SET SCHEMA public; DROP SCHEMA other")
+		// A dump can omit explicitly stored default grants. An empty ACL is different.
+		const guard = "guard_search_index_generation_lifecycle()"
+		require.NoError(t, db.Exec("REVOKE EXECUTE ON FUNCTION "+guard+" FROM PUBLIC, CURRENT_USER").Error)
+		s.refuse(t, "stopped", db, "function:"+guard)
+		require.NoError(t, db.Exec("GRANT EXECUTE ON FUNCTION "+guard+" TO CURRENT_USER, PUBLIC").Error)
 		before := preservedData(t, db, true)
 		file, _ := s.dump(t, "stopped", "--format=plain")
 		restored := s.open(t, "restored_checkpoint", file)

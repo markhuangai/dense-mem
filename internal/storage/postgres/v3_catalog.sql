@@ -111,9 +111,16 @@ WITH relations AS MATERIALIZED (
         AND NOT ((SELECT count(*) FROM seed_guards)=2 AND tr.oid IN (SELECT oid FROM seed_guards))
     UNION ALL
     SELECT 'function:'||p.oid::regprocedure,jsonb_build_array('routine',p.proowner=(SELECT id FROM schema_owner),
-        (SELECT jsonb_agg(jsonb_build_array(acl.grantee=p.proowner,acl.grantor=p.proowner,acl.privilege_type,acl.is_grantable)
-                           ORDER BY acl.grantee,acl.privilege_type) FROM aclexplode(p.proacl) acl
-          WHERE NOT EXISTS (SELECT FROM split_grants g WHERE g.oid=p.oid AND g.grantee=acl.grantee AND g.pair_size=2)),
+        -- GRANT can materialize the built-in owner and PUBLIC defaults.
+        -- Preserve an explicit empty ACL when even the owner lost EXECUTE.
+        CASE WHEN p.proacl IS NOT NULL AND NOT (
+            p.proacl @> acldefault('f',p.proowner) AND p.proacl <@ acldefault('f',p.proowner)
+        ) THEN ARRAY(
+            SELECT jsonb_build_array(acl.grantee=p.proowner,acl.grantor=p.proowner,acl.privilege_type,acl.is_grantable)
+            FROM aclexplode(p.proacl) acl
+            WHERE NOT EXISTS (SELECT FROM split_grants g WHERE g.oid=p.oid AND g.grantee=acl.grantee AND g.pair_size=2)
+            ORDER BY acl.grantee,acl.privilege_type
+        ) END,
         CASE WHEN p.prokind<>'a' THEN pg_get_functiondef(p.oid) END)
     FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
         AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e')
