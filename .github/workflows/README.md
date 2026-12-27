@@ -146,8 +146,9 @@ and trusted workflow revision. It verifies the frozen plan, merged profiles
 and worker receipts, then schedules the remaining prechecks. Missing or
 incompatible proof at planning time requires the full precheck inventory.
 Workers check that the two selections cover the exact registry, including
-required subtests. A change to reused proof after planning blocks completion
-and requires fresh validation.
+required subtests. Retries and final verification recheck the CI run recorded
+in the plan, even if another PR updates the status for the same commit.
+A change to reused proof blocks completion and requires fresh validation.
 Fork CI runs coverage upstream. The approved upstream harness signs a v2
 receipt binding the pinned fork plan and every worker after cleanup.
 

@@ -202,19 +202,25 @@ function jobPart(name,lane) {
   return re.exec(name)?.[1];
 }
 
-// The status only locates the run. Recheck the trusted aggregate, frozen plan,
-// merge and producer receipts before counting any joined precheck.
-async function automaticPrechecks({github,context,source,log}) {
+// Commit statuses are shared by all PRs at the same SHA. Use them only to
+// discover a run before the approval plan pins its own producer.
+async function discoverAutomaticRun(github,context,source,repository) {
+  const statuses=await github.paginate(github.rest.repos.listCommitStatusesForRef,{...context.repo,ref:source,per_page:100});
+  const latest=statuses.filter(s=>s.context==="Repository CI").sort((a,b)=>b.id-a.id)[0];
+  if (latest?.state!=="success" || latest.creator?.login!=="github-actions[bot]") return;
+  const runId=Number(latest.target_url?.split("/").at(-1));
+  if (latest.target_url===`${context.serverUrl}/${repository}/actions/runs/${runId}`) return runId;
+}
+
+// Always recheck the trusted aggregate, frozen plan, merge and producer receipts.
+async function automaticPrechecks({github,context,source,log,reused}) {
   const pull=context.payload?.pull_request, repository=context.repo.owner+"/"+context.repo.repo;
   const trusted=process.env.GITHUB_WORKFLOW_SHA;
   if (context.eventName!=="pull_request_target" || pull?.base?.ref!=="main" ||
       pull.head?.repo?.full_name!==repository || pull.head.sha!==source || !positive(pull.number) ||
       !sourceSHA(trusted)) return;
-  const statuses=await github.paginate(github.rest.repos.listCommitStatusesForRef,{...context.repo,ref:source,per_page:100});
-  const latest=statuses.filter(s=>s.context==="Repository CI").sort((a,b)=>b.id-a.id)[0];
-  if (latest?.state!=="success" || latest.creator?.login!=="github-actions[bot]") return;
-  const runId=Number(latest.target_url?.split("/").at(-1));
-  if (!positive(runId) || latest.target_url!==`${context.serverUrl}/${repository}/actions/runs/${runId}`) return;
+  const runId=reused ? reused.run : await discoverAutomaticRun(github,context,source,repository);
+  if (!positive(runId)) return;
   const getRun=async()=>{
     const {data:run}=await github.rest.actions.getWorkflowRun({...context.repo,run_id:runId});
     if (run.id!==runId || run.event!=="pull_request_target" || run.path!==".github/workflows/ci-pr.yml" ||
@@ -242,7 +248,9 @@ async function automaticPrechecks({github,context,source,log}) {
   const joined=plan.rows.filter(r=>r.precheck && r.coverageOnly && r.profile)
     .map(({id,name,package:pkg,subs})=>({id,name,package:pkg,subs}));
   if (!joined.length) return;
-  return {joined,ref:{run:runId,attempt:job.run_attempt,artifact:matches[0].id,hash:digest(plan),covered:digest(joined)}};
+  const ref={run:runId,attempt:job.run_attempt,artifact:matches[0].id,hash:digest(plan),covered:digest(joined)};
+  if (reused && !isDeepStrictEqual(reused,ref)) return;
+  return {joined,ref};
 }
 
 function prepare({github,context,core,lane,root,source,image="",candidate=""}) {
@@ -254,11 +262,18 @@ function prepare({github,context,core,lane,root,source,image="",candidate=""}) {
     const inventory=entries=>digest(entries.toSorted((a,b)=>a.id<b.id?-1:1));
     const identity={environment,lane,source,run,image,generation,candidate:digest(candidate),inventory:inventory(rows),policy:policyDigest()};
     const artifacts=await files(github,context,context.runId);
-    // Never shrink a frozen full plan on retry if automatic CI finished later.
-    if (lane==="precheck" && !candidate && !artifacts.some(a=>a.name==="pg-plan-precheck-"+digest(identity))) {
+    // Find a retry by its original inventory. The plan hash below also binds
+    // the exact selected rows and any evidence used to omit rows.
+    const name="pg-plan-"+lane+"-"+digest(identity);
+    const existing=artifacts.filter(a=>a.name===name);
+    if (existing.length>1) throw Error("ambiguous frozen plan");
+    let plan;
+    if (existing.length) plan=await readArtifact(github,context,existing[0],"plan.json",context.runId);
+    if (lane==="precheck" && !candidate && (!plan || plan.reused)) {
       let prior,reason="missing or incompatible automatic CI";
-      try { prior=await automaticPrechecks({github,context,source,log}); }
+      try { prior=await automaticPrechecks({github,context,source,log,reused:plan?.reused}); }
       catch { reason="could not verify automatic CI evidence"; }
+      if (plan && !prior) throw Error("automatic CI proof changed, request a fresh validation");
       const ids=new Set(prior?.joined.map(r=>r.id));
       if (prior && inventory(rows.filter(r=>ids.has(r.id)))===prior.ref.covered) {
         rows=rows.filter(r=>!ids.has(r.id));
@@ -269,12 +284,7 @@ function prepare({github,context,core,lane,root,source,image="",candidate=""}) {
         log("postgres_reuse_unavailable",{level:"WARN",source,reason:prior?"joined registry changed":reason,action:"require all prechecks"});
       }
     }
-    const name="pg-plan-"+lane+"-"+digest(identity);
-    const existing=artifacts.filter(a=>a.name===name);
-    let plan;
     if (existing.length) {
-      if (existing.length!==1) throw Error("ambiguous frozen plan");
-      plan=await readArtifact(github,context,existing[0],"plan.json",context.runId);
       if (!positive(plan.issued) || plan.issued>=attempt || plan.issued<generation ||
           !isDeepStrictEqual(plan,{...identity,issued:plan.issued,history:plan.history,...schedule(lane,rows,plan.history)}))
         throw Error("previous PostgreSQL plan changed");
@@ -352,8 +362,8 @@ async function verifyResults({github,context,core,ref,lane,source,image="",candi
       !isDeepStrictEqual(schedule(lane,plan.rows,plan.history).workers,plan.workers)) throw Error("wrong frozen plan generation");
   if (plan.reused) {
     Object.assign(fields,{stage:"reuse",reason:"automatic CI proof changed",action:"request a fresh validation"});
-    if (lane!=="precheck" || candidate || !isDeepStrictEqual(plan.reused,
-        (await automaticPrechecks({github,context,source,log}))?.ref)) throw Error("automatic CI proof changed");
+    if (lane!=="precheck" || candidate || !await automaticPrechecks({github,context,source,log,reused:plan.reused}))
+      throw Error("automatic CI proof changed");
   }
   Object.assign(fields,{stage:"jobs",reason:"missing or invalid producer execution",action:"rerun failed or missing producers"});
   const jobs=await executions(github,context,run,attempt);

@@ -438,7 +438,8 @@ test("approved same-repository prechecks complete the verified automatic plan ex
   github.rest.actions.getWorkflowRun=async({run_id})=>({data:run_id===77?run:{}});
   github.rest.repos={listCommitStatusesForRef:"statuses"};
   const paginate=github.paginate;
-  github.paginate=async(method,args)=>method==="statuses"?(args.ref===source?[status]:[]):paginate(method,args);
+  const statuses=[status];
+  github.paginate=async(method,args)=>method==="statuses"?(args.ref===source?statuses:[]):paginate(method,args);
   f.context.runId=78;
   const opts={lane:"precheck",candidate:"",source};
   const plan=await f.issue(opts);
@@ -463,9 +464,27 @@ test("approved same-repository prechecks complete the verified automatic plan ex
   }
   assert.notEqual(select({...plan,reused:{...plan.reused,covered:digest([])}},plan.workers[0].part).status,0);
   assert.equal(await f.check(planned,opts),plan.workers.length);
+  // A different PR on the same commit publishes its own successful status.
+  // Neither verification nor a retry may switch away from our frozen run.
+  statuses.unshift({...status,id:13,target_url:"https://github.com/example/repo/actions/runs/99"});
+  assert.equal(await f.check(planned,opts),plan.workers.length);
+  f.context.runAttempt=2;
+  assert.deepEqual(await f.issue(opts),plan);
+  assert.equal(f.outputs.existing,String(JSON.parse(planned).id));
   run.conclusion="failure";
   await assert.rejects(f.check(planned,opts),/automatic CI proof changed/);
+  await assert.rejects(f.issue(opts),/automatic CI proof changed/);
   run.conclusion="success";
+  const original=f.artifacts.indexOf(receipt);
+  f.artifacts.splice(original,1);
+  f.upload("pg-pr-1","source.json",evidence,77);
+  await assert.rejects(f.check(planned,opts),/automatic CI proof changed/);
+  f.artifacts.pop();
+  f.artifacts.splice(original,0,receipt);
+  f.context.runAttempt=1;
+  pull.number=15;
+  await assert.rejects(f.check(planned,opts),/automatic CI proof changed/);
+  pull.number=14;
   f.context.runId=79;
   const fallback=async()=>{
     const full=await f.issue(opts);
@@ -473,6 +492,8 @@ test("approved same-repository prechecks complete the verified automatic plan ex
     assert.deepEqual(full.rows.map(r=>r.id),rows.map(r=>r.id).sort());
     return full;
   };
+  await fallback();
+  statuses.shift();
   for(const [target,field,value] of [
     [status,"state","pending"],[status,"creator",{login:"other"}],[run,"event","pull_request"],
     [run,"run_attempt",2],[run,"path",".github/workflows/ci-push.yml"],[run,"conclusion","cancelled"],
