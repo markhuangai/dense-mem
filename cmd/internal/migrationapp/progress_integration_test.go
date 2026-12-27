@@ -77,7 +77,7 @@ func progressHas(t testing.TB, l *progressLog, message, phase string) bool {
 func copyProgressMigration(t testing.TB, edit func(string) string) func() {
 	t.Helper()
 	migrationWorkingDirectoryMu.Lock()
-	source := postgres.MigrationsDir()
+	source := postgres.LegacyMigrationsDir()
 	root := t.TempDir()
 	err := filepath.WalkDir(source, func(file string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {

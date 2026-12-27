@@ -19,11 +19,9 @@ while read -r checksum file; do
     cp "$file" "$dest/$file"
 done <v3.sha256
 # A new ordered migration must not silently disappear from both packaged
-# startup and its manifest. The older archive is never copied.
+# startup and its manifest. Historical scripts must stay out of the tree.
 for file in v*_*/*.sql; do
-    name=${file#*/}
-    version=${name%%_*}
-    if [ "$version" -gt 20261223120001 ] && [ ! -f "$dest/$file" ]; then
+    if [ ! -f "$dest/$file" ]; then
         echo "missing from v3.sha256: $file" >&2
         exit 1
     fi

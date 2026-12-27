@@ -15,7 +15,7 @@ func TestAuditExportMigrationPreservesHistoricalRowsAndRollback(t *testing.T) {
 	ctx := context.Background()
 	db, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
-	provider, err := newRuntimeMigrationProvider(getMigrationsDir(), db, false)
+	provider, err := newRuntimeMigrationProvider(LegacyMigrationsDir(), db, false)
 	require.NoError(t, err)
 	_, err = provider.UpTo(ctx, 20261006010002)
 	require.NoError(t, err)

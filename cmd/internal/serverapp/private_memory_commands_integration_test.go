@@ -106,7 +106,7 @@ func TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers(t *te
 	db := privateCommandDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	source := storage.MigrationsDir()
+	source := storage.LegacyMigrationsDir()
 	root := t.TempDir()
 	files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
 	require.NoError(t, err)

@@ -21,7 +21,7 @@ func TestFeatureStoragePostgresFreshAndPopulated(t *testing.T) {
 		db, cleanup := openMigrationSQLDB(t, context.Background())
 		defer cleanup()
 		require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(context.Background()))
-		require.NoError(t, ValidateLegacyStartupMigrationState(context.Background(), db, MigrationsDir()))
+		require.NoError(t, ValidateLegacyStartupMigrationState(context.Background(), db, LegacyMigrationsDir()))
 	})
 	t.Run("populated", func(t *testing.T) {
 		db, _ := featureStorageFixture(t, 210)
@@ -43,7 +43,7 @@ func TestFeatureStoragePostgresFreshAndPopulated(t *testing.T) {
 		}))
 		require.Equal(t, 210, payloads)
 		require.Equal(t, 1, edits)
-		require.NoError(t, ValidateLegacyStartupMigrationState(context.Background(), db, MigrationsDir()))
+		require.NoError(t, ValidateLegacyStartupMigrationState(context.Background(), db, LegacyMigrationsDir()))
 	})
 }
 
@@ -54,7 +54,7 @@ func TestFeatureStoragePostgresSingleConnectionPool(t *testing.T) {
 	defer cancel()
 	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
 	require.Equal(t, 1, db.Stats().MaxOpenConnections)
-	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, MigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, LegacyMigrationsDir()))
 }
 
 func TestFeatureStoragePostgresLargeRetainedRows(t *testing.T) {
@@ -213,7 +213,7 @@ func TestFeatureStoragePostgresOverlappingSingleConnectionStarters(t *testing.T)
 				}
 			}
 			require.Equal(t, 1, db.Stats().MaxOpenConnections)
-			require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, MigrationsDir()))
+			require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, LegacyMigrationsDir()))
 		})
 	}
 }
@@ -222,7 +222,7 @@ func TestFeatureStoragePostgresRestartAndWriterFence(t *testing.T) {
 	db, _ := featureStorageFixture(t, 210)
 	before := featureStorageSnapshot(t, db, "ontology_record_revisions")
 	stopFeatureCopy(t, db, false)
-	require.Error(t, ValidateLegacyStartupMigrationState(context.Background(), db, MigrationsDir()))
+	require.Error(t, ValidateLegacyStartupMigrationState(context.Background(), db, LegacyMigrationsDir()))
 	write := func(layout string) error {
 		return execPostgresTxMode(context.Background(), db, "system", func(tx *sql.Tx) error {
 			if _, err := tx.Exec(`SELECT set_config('app.storage_layout',$1,true)`, layout); err != nil {
@@ -373,7 +373,7 @@ func TestFeatureStoragePostgresConnectionLossResumesCommittedBatch(t *testing.T)
 func TestFeatureStoragePostgresCutoverReceiptRecovery(t *testing.T) {
 	db, _ := featureStorageFixture(t, 3)
 	require.NoError(t, evidenceOnlyMigrationUpTo(context.Background(), db, FeatureStorageDataVersion))
-	data, err := os.ReadFile(filepath.Join(MigrationsDir(), "v2_8", featureStorageCutoverSQLName))
+	data, err := os.ReadFile(filepath.Join(LegacyMigrationsDir(), "v2_8", featureStorageCutoverSQLName))
 	require.NoError(t, err)
 	_, up, _ := strings.Cut(string(data), "-- +goose Up")
 	up, _, _ = strings.Cut(up, "-- +goose Down")
@@ -382,7 +382,7 @@ func TestFeatureStoragePostgresCutoverReceiptRecovery(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=$1 AND is_applied)`, FeatureStorageCutoverVersion).Scan(&recorded))
 	require.False(t, recorded)
 	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(context.Background()))
-	require.NoError(t, ValidateLegacyStartupMigrationState(context.Background(), db, MigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(context.Background(), db, LegacyMigrationsDir()))
 }
 
 func TestFeatureStoragePostgresConcurrentStartersAndCancellation(t *testing.T) {
@@ -428,5 +428,5 @@ func TestFeatureStoragePostgresConcurrentStartersAndCancellation(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("second starter did not resume after cancellation")
 	}
-	require.NoError(t, ValidateLegacyStartupMigrationState(context.Background(), db, MigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(context.Background(), db, LegacyMigrationsDir()))
 }

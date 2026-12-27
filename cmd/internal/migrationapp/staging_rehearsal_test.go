@@ -519,7 +519,7 @@ func TestPrivateMemoryRehearsalFromDeployedSchema(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	db, dsn := stagingMigrationTestDatabase(t, ctx)
-	source := storagepostgres.MigrationsDir()
+	source := storagepostgres.LegacyMigrationsDir()
 	legacyRoot := t.TempDir()
 	files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
 	require.NoError(t, err)

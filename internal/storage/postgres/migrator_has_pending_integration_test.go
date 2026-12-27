@@ -137,6 +137,6 @@ func TestMigratorHasPending(t *testing.T) {
 		hasPending, err := migrator.HasPending(ctx)
 		require.NoError(t, err)
 		require.False(t, hasPending)
-		require.Error(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, getMigrationsDir()))
+		require.Error(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, LegacyMigrationsDir()))
 	})
 }

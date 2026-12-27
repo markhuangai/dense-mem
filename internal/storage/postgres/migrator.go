@@ -166,12 +166,12 @@ func migrationPath(dir string, version int64) (string, error) {
 	return "", fmt.Errorf("migration history: version %d not found", version)
 }
 
-// getMigrationsDir returns the absolute path to the migrations directory.
+// MigrationsDir returns the absolute path to the migrations directory.
 // It checks multiple strategies to find the migrations:
 // 1. If running from project root (migrations/postgres exists relative to cwd)
 // 2. If running from a subdirectory, walks up to find project root
 // 3. Falls back to hardcoded absolute path
-func getMigrationsDir() string {
+func MigrationsDir() string {
 	relDir := "migrations/postgres"
 
 	// Strategy 1: Check if migrations exists relative to current working directory
@@ -198,11 +198,6 @@ func getMigrationsDir() string {
 	return "/app/dense-mem/migrations/postgres"
 }
 
-// MigrationsDir returns the repository migration root used by runtime startup.
-func MigrationsDir() string {
-	return getMigrationsDir()
-}
-
 // NewLegacyMigrator creates a new migrator instance for the given GORM database.
 // Migrations are loaded as one history across the release directories.
 func NewLegacyMigrator(db *gorm.DB) (*LegacyMigrator, error) {
@@ -213,7 +208,7 @@ func NewLegacyMigrator(db *gorm.DB) (*LegacyMigrator, error) {
 
 	return &LegacyMigrator{
 		db:  sqlDB,
-		dir: getMigrationsDir(),
+		dir: LegacyMigrationsDir(),
 	}, nil
 }
 
@@ -221,7 +216,7 @@ func NewLegacyMigrator(db *gorm.DB) (*LegacyMigrator, error) {
 func NewLegacyMigratorWithDB(sqlDB *sql.DB) *LegacyMigrator {
 	return &LegacyMigrator{
 		db:  sqlDB,
-		dir: getMigrationsDir(),
+		dir: LegacyMigrationsDir(),
 	}
 }
 
@@ -360,7 +355,7 @@ func newMigrationProviderWithFilesystem(
 }
 
 func migrationUpTo(ctx context.Context, db *sql.DB, version int64) error {
-	provider, err := newMigrationProvider(getMigrationsDir(), db, false)
+	provider, err := newMigrationProvider(LegacyMigrationsDir(), db, false)
 	if err != nil {
 		return err
 	}
@@ -369,7 +364,7 @@ func migrationUpTo(ctx context.Context, db *sql.DB, version int64) error {
 }
 
 func migrationDownTo(ctx context.Context, db *sql.DB, version int64) error {
-	provider, err := newMigrationProvider(getMigrationsDir(), db, false)
+	provider, err := newMigrationProvider(LegacyMigrationsDir(), db, false)
 	if err != nil {
 		return err
 	}
@@ -378,7 +373,7 @@ func migrationDownTo(ctx context.Context, db *sql.DB, version int64) error {
 }
 
 func migrationDown(ctx context.Context, db *sql.DB) error {
-	provider, err := newMigrationProvider(getMigrationsDir(), db, false)
+	provider, err := newMigrationProvider(LegacyMigrationsDir(), db, false)
 	if err != nil {
 		return err
 	}

@@ -35,6 +35,7 @@ declare -A base_path_by_version=()
 declare -A current_sha_by_version=()
 declare -A current_filename_by_version=()
 declare -A current_path_by_version=()
+declare -A current_file_by_version=()
 declare -A current_release_by_version=()
 declare -A introduced_at=()
 base_max=0
@@ -158,15 +159,44 @@ for repository_path in "${base_paths[@]}"; do
 done
 (( base_max > 0 )) || { echo "base migration history is empty" >&2; exit 1; }
 
+# Resolve the archived side only for the one transition from deployed files to
+# the v3 tree. Later comparisons still verify the pin and use the ordinary
+# introduction/deletion checks for every active version.
+archive_script=scripts/postgres-v2-archive.sh
+migration_roots=("$MIGRATIONS_ROOT")
+archived_base=false
+if git cat-file -e "$merge_base:$archive_script" 2>/dev/null; then
+  archived_base=true
+  diff -u <(git show "$merge_base:$archive_script" | grep '^readonly V2_') \
+    <(grep '^readonly V2_' "$archive_script") || {
+    echo "the v2 archive pin and SQL inventory are immutable" >&2
+    exit 1
+  }
+fi
+if [[ $archived_base == true || -e $archive_script || -e $MIGRATIONS_ROOT/v3.sha256 ]]; then
+  source "$archive_script"
+  staging="$(mktemp -d)"
+  trap 'rm -rf -- "$staging"' EXIT
+  archive_dir="$staging/archive"
+  extract_v2_archive "$archive_dir"
+  sh scripts/package-v3-installer.sh "$staging/bundle" >/dev/null
+  if [[ $archived_base == false ]]; then
+    migration_roots+=("$archive_dir/migrations/postgres")
+  fi
+fi
+
 mapfile -t current_paths < <(
-  find "${MIGRATIONS_ROOT}" -type f -name '*.sql' -printf '%f\t%p\n' |
+  find "${migration_roots[@]}" -type f -name '*.sql' -printf '%f\t%p\n' |
     sort -n -k1,1 |
     cut -f2-
 )
 previous=0
 for absolute_path in "${current_paths[@]}"; do
-  repository_path="${absolute_path#"${ROOT_DIR}/"}"
   relative_path="${absolute_path#"${MIGRATIONS_ROOT}/"}"
+  if [[ "$relative_path" == "$absolute_path" ]]; then
+    relative_path="${absolute_path#"$archive_dir/migrations/postgres/"}"
+  fi
+  repository_path="migrations/postgres/$relative_path"
   if [[ ! "${relative_path}" =~ ^(v[0-9]+_[0-9]+)/([^/]+)$ ]]; then
     echo "migration must be inside one versioned release directory: ${repository_path}" >&2
     exit 1
@@ -186,6 +216,7 @@ for absolute_path in "${current_paths[@]}"; do
   current_filename_by_version["${version}"]="${absolute_path##*/}"
   current_path_by_version["${version}"]="${repository_path}"
   current_release_by_version["${version}"]="${release}"
+  current_file_by_version["$version"]="$absolute_path"
   has_goose_directive Up "${absolute_path}" || { echo "${repository_path} is missing Goose Up" >&2; exit 1; }
   has_goose_directive Down "${absolute_path}" || { echo "${repository_path} is missing Goose Down" >&2; exit 1; }
 done
@@ -239,7 +270,7 @@ for version in "${!current_sha_by_version[@]}"; do
     exit 1
   fi
   for marker in 'Lock/rewrite impact' 'RLS impact' 'Backfill' 'Backward compatibility' 'Rollback'; do
-    grep -qi -- "${marker}" "${ROOT_DIR}/${current_path_by_version[${version}]}" || {
+    grep -qi -- "${marker}" "${current_file_by_version[$version]}" || {
       echo "new migration ${current_path_by_version[${version}]} is missing ${marker} review metadata" >&2
       exit 1
     }

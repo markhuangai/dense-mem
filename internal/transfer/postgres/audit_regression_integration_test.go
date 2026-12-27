@@ -373,7 +373,7 @@ func assertTransferRollbackRefused(t *testing.T, a *transferDatabaseFixture, job
 	// Exercise the transfer guard directly without reversing later migrations.
 	db, err := a.App.DB()
 	require.NoError(t, err)
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS(filepath.Join(storage.MigrationsDir(), "v2_8")), goose.WithDisableGlobalRegistry(true))
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, os.DirFS(filepath.Join(storage.LegacyMigrationsDir(), "v2_8")), goose.WithDisableGlobalRegistry(true))
 	require.NoError(t, err)
 	_, err = provider.ApplyVersion(t.Context(), 20261213030000, false)
 	require.ErrorContains(t, err, "team transfer requires forward recovery for state and copy lineage")

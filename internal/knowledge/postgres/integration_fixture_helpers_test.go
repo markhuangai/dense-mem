@@ -25,21 +25,15 @@ const (
 )
 
 func setupLedgerRepositoryDB(t testing.TB) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
-	return setupLedgerRepositoryDBAtEvidenceOnlyBoundary(t, false)
+	return setupLedgerRepositoryDBWithInstaller(t, storagepostgres.RunUp)
 }
 
-func setupLedgerRepositoryDBAtEvidenceOnlyBoundary(t testing.TB, before bool) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
+func setupLedgerRepositoryDBWithInstaller(t testing.TB, install func(context.Context, *gorm.DB) error) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
 	t.Helper()
 	dsn, baseCleanup := testfixture.LedgerDSN(t, storagepostgres.GetTestDSN())
 	db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
-	if before {
-		migrator, err := storagepostgres.NewLegacyMigrator(db)
-		require.NoError(t, err)
-		require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
-	} else {
-		require.NoError(t, storagepostgres.RunUp(context.Background(), db))
-	}
+	require.NoError(t, install(context.Background(), db))
 
 	rls := storagepostgres.NewRLS()
 	require.NoError(t, rls.WithSystemTx(context.Background(), db, func(tx *gorm.DB) error {

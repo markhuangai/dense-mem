@@ -23,6 +23,5 @@ http.createServer(async (req,res)=>{
   } else {
     result={verdict:"entailed",confidence:1,rationale:"Synthetic readiness probe"};
   }
-  console.log(req.url,name);
   reply({model:request.model,choices:[{index:0,finish_reason:"stop",message:{role:"assistant",content:JSON.stringify(result)}}]});
 }).listen(7070,"0.0.0.0");

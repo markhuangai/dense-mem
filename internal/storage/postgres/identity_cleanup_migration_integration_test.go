@@ -304,7 +304,7 @@ func TestIdentityCleanupUpgradesPopulatedPreBridgeDatabase(t *testing.T) {
 	}
 	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunUp(ctx))
 	require.False(t, migrationControlRetirementApplied(t, ctx, sqlDB))
-	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, getMigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, LegacyMigrationsDir()))
 }
 
 func TestIdentityCleanupReconcilesBridgeWriteBeforeDrop(t *testing.T) {
@@ -397,7 +397,7 @@ func TestIdentityCleanupMismatchRollsBackAndLeavesBridge(t *testing.T) {
 	require.True(t, tableExists(t, ctx, sqlDB, "identity_compatibility_state"))
 	require.True(t, columnExists(t, ctx, sqlDB, "credentials", "legacy_profile_id"))
 	require.False(t, identityCleanupMigrationApplied(t, ctx, sqlDB))
-	state, classifyErr := ClassifyMigrationState(ctx, sqlDB, getMigrationsDir())
+	state, classifyErr := ClassifyMigrationState(ctx, sqlDB, LegacyMigrationsDir())
 	require.NoError(t, classifyErr)
 	require.Equal(t, MigrationStateBridge, state.Kind)
 }

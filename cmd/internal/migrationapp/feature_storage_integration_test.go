@@ -86,7 +86,7 @@ func TestFeatureStoragePostgresRestrictedRuntimeReceipt(t *testing.T) {
 	require.NoError(t, runLegacyUp(context.Background(), db, 0, newProgressLog(t).logger))
 	pool, err := db.DB()
 	require.NoError(t, err)
-	require.NoError(t, postgres.ValidateLegacyStartupMigrationState(context.Background(), pool, postgres.MigrationsDir()))
+	require.NoError(t, postgres.ValidateLegacyStartupMigrationState(context.Background(), pool, postgres.LegacyMigrationsDir()))
 	var remaining int
 	require.NoError(t, db.Raw(`SELECT count(*) FROM pg_policy WHERE polname IN ('feature_storage_marker_insert','feature_storage_inventory_read')`).Row().Scan(&remaining))
 	require.Zero(t, remaining)

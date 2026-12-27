@@ -23,7 +23,7 @@ func runMigrationControlRetirementOnly(t *testing.T, ctx context.Context, db *sq
 	migrationDir := t.TempDir()
 	releaseDir := filepath.Join(migrationDir, "v2_6")
 	require.NoError(t, os.MkdirAll(releaseDir, 0o755))
-	sourcePath := filepath.Join(MigrationsDir(), "v2_6", "20260917010001_retire_migration_control.sql")
+	sourcePath := filepath.Join(LegacyMigrationsDir(), "v2_6", "20260917010001_retire_migration_control.sql")
 	contents, err := os.ReadFile(sourcePath)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(releaseDir, "20260917010001_retire_migration_control.sql"), contents, 0o644))

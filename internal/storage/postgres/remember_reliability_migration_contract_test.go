@@ -10,7 +10,7 @@ import (
 
 func TestRememberReliabilityMigrationContainsFinalV26Contract(t *testing.T) {
 	const finalRememberReliabilityMigrationVersion int64 = 20260823010001
-	migrationFile, err := migrationPath(getMigrationsDir(), finalRememberReliabilityMigrationVersion)
+	migrationFile, err := migrationPath(LegacyMigrationsDir(), finalRememberReliabilityMigrationVersion)
 	require.NoError(t, err)
 	body, err := os.ReadFile(migrationFile)
 	require.NoError(t, err)
@@ -32,6 +32,6 @@ func TestRememberReliabilityMigrationContainsFinalV26Contract(t *testing.T) {
 	require.Equal(t, 1, strings.Count(migration, "CREATE POLICY evidence_fragments_remember_source_bind ON evidence_fragments"))
 	require.Equal(t, 1, strings.Count(migration, "CREATE OR REPLACE FUNCTION prevent_evidence_fragment_mutation()"))
 
-	_, err = migrationPath(getMigrationsDir(), 20260823010002)
+	_, err = migrationPath(LegacyMigrationsDir(), 20260823010002)
 	require.Error(t, err, "the final v2.6 Remember contract must not depend on a follow-up migration")
 }

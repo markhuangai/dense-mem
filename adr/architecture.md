@@ -371,9 +371,16 @@ for each audience.
 
 ## Offline upgrades
 
-Keep deployed migrations immutable. For v3, v2.9.9 is the last stable v2
-checkpoint. Verify the live catalog, complete Goose history and completion
-receipts. A pre-change release candidate with the same database state also
+Keep deployed migration versions, paths and bytes immutable. The 174 SQL
+files through v2.9.9 are preserved in the [pinned release archive](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres).
+This one-time exception to keeping deployed files in the current tree removes
+obsolete conversions from v3 while retaining a reproducible upgrade history.
+Verify the pinned commit and the complete inventory before using temporary
+copies for regression tests. Preserve all later migrations in place and
+continue checking both individual and cumulative changes.
+
+For v3, v2.9.9 is the last stable v2 checkpoint. Verify the live catalog,
+complete Goose history and completion receipts. A pre-change release candidate with the same database state also
 qualifies. Keep the historical installer available by source revision and
 image digest for earlier databases. Convert legacy Neo4j through v2.1.2.
 Databases below v2.8.0 must pass through released v2.8.0 before v2.9.9.

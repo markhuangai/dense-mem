@@ -217,7 +217,7 @@ func testTopicStorageUpgrade(t *testing.T) {
 		require.Equal(t, nestedFingerprint, fingerprint)
 		return nil
 	}))
-	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, MigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, LegacyMigrationsDir()))
 	require.Equal(t, before, featureStorageSnapshot(t, db, "evidence_fragments"))
 	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
 		var migrated int

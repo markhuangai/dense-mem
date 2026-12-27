@@ -33,7 +33,7 @@ import (
 var topicCluster testfixture.Cluster
 
 func TestMain(m *testing.M) {
-	status := m.Run()
+	status := storage.RunLegacyMigrationTests(m.Run)
 	if err := topicCluster.Close(); err != nil {
 		fmt.Fprintln(os.Stderr, "Topic PostgreSQL process cleanup failed")
 		status = 1
@@ -204,7 +204,7 @@ func ontologySchemaSnapshot(t *testing.T, db *gorm.DB) map[string]string {
 // Exercise ontology rollback guards without crossing unrelated irreversible migration boundaries.
 func ontologyMigrationProvider(t *testing.T, db *gorm.DB) *goose.Provider {
 	t.Helper()
-	paths, err := filepath.Glob("../../../migrations/postgres/v2_6/*_ontology_*.sql")
+	paths, err := filepath.Glob(filepath.Join(storage.LegacyMigrationsDir(), "v2_6", "*_ontology_*.sql"))
 	require.NoError(t, err)
 	require.NotEmpty(t, paths)
 	files := fstest.MapFS{}

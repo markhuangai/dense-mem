@@ -52,7 +52,7 @@ func legacyPrivateMigrationFixture(t *testing.T) *privateMigrationFixture {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	source := storage.MigrationsDir()
+	source := storage.LegacyMigrationsDir()
 	root := t.TempDir()
 	files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
 	require.NoError(t, err)

@@ -10,7 +10,7 @@ import (
 )
 
 func TestRememberInvocationDiagnosticsMigrationDefinesAppendOnlyBoundedRLSStore(t *testing.T) {
-	path := filepath.Join("..", "..", "..", "migrations", "postgres", "v2_6", "20260919010001_remember_invocation_diagnostics.sql")
+	path := filepath.Join(LegacyMigrationsDir(), "v2_6", "20260919010001_remember_invocation_diagnostics.sql")
 	migration, err := os.ReadFile(path)
 	require.NoError(t, err)
 	sql := string(migration)

@@ -146,7 +146,7 @@ func TestMigratorRunUp(t *testing.T) {
 		)
 	`).Scan(&retirementApplied))
 	assert.False(t, retirementApplied, "destructive retirement must require its explicit maintenance runner")
-	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, getMigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, LegacyMigrationsDir()))
 	assertEvidenceOnlyCatalog(t, ctx, sqlDB)
 	assert.False(t, indexExists(t, ctx, sqlDB, "idx_credentials_owner_team_active_unique"), "SSO credential ownership must not remain singleton")
 }
@@ -170,7 +170,7 @@ func TestMigratorRunUpAppliesTopicProjectionAfterUpdatedMain(t *testing.T) {
 	ctx := context.Background()
 	db, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
-	filesystem, err := runtimeMigrationFilesystem(getMigrationsDir())
+	filesystem, err := runtimeMigrationFilesystem(LegacyMigrationsDir())
 	require.NoError(t, err)
 	var projectionMigration string
 	for name := range filesystem {
@@ -182,7 +182,7 @@ func TestMigratorRunUpAppliesTopicProjectionAfterUpdatedMain(t *testing.T) {
 	require.NotEmpty(t, projectionMigration)
 	projectionVersion, err := goose.NumericComponent(projectionMigration)
 	require.NoError(t, err)
-	provider, err := newRuntimeMigrationProvider(getMigrationsDir(), db, true)
+	provider, err := newRuntimeMigrationProvider(LegacyMigrationsDir(), db, true)
 	require.NoError(t, err)
 	_, err = provider.UpTo(ctx, projectionVersion-1)
 	require.NoError(t, err)
@@ -197,7 +197,7 @@ func TestMigratorRunUpAppliesTopicProjectionAfterUpdatedMain(t *testing.T) {
 	require.True(t, tableExists(t, ctx, db, "topic_draft_heads"))
 	require.True(t, tableExists(t, ctx, db, "session_submissions"))
 	require.NoError(t, migrator.RunUp(ctx))
-	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, getMigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, LegacyMigrationsDir()))
 }
 
 // TestMigratorRunDownRevertsTelemetryPricingIndexAndRatesBeforeRejectingOrganizationIdentity

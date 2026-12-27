@@ -144,7 +144,7 @@ func checkStartup(t *testing.T, db *gorm.DB) *strings.Replacer {
 	require.True(t, progressHas(t, logs, "postgres migrations completed", ""))
 	pool, err := db.DB()
 	require.NoError(t, err)
-	require.NoError(t, storage.ValidateLegacyStartupMigrationState(ctx, pool, storage.MigrationsDir()))
+	require.NoError(t, storage.ValidateLegacyStartupMigrationState(ctx, pool, storage.LegacyMigrationsDir()))
 	require.NoError(t, storage.CheckPGVectorExtension(ctx, db))
 	var compatible bool
 	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
@@ -230,7 +230,7 @@ func TestPostgresSchemaEquivalence(t *testing.T) {
 				require.ErrorIs(t, runLegacyUp(t.Context(), restored, time.Minute, newProgressLog(t).logger), storage.ErrInvalidMigrationState)
 				pool, err := restored.DB()
 				require.NoError(t, err)
-				require.ErrorIs(t, storage.ValidateLegacyStartupMigrationState(t.Context(), pool, storage.MigrationsDir()), storage.ErrInvalidMigrationState)
+				require.ErrorIs(t, storage.ValidateLegacyStartupMigrationState(t.Context(), pool, storage.LegacyMigrationsDir()), storage.ErrInvalidMigrationState)
 				_, err = operations.ClassifyAuthority(t.Context(), operationspg.NewAuthorityRepository(restored, storage.NewRLS()))
 				require.ErrorIs(t, err, operations.ErrAuthorityBlocked)
 				_, after := s.dump(t, name, "--data-only")

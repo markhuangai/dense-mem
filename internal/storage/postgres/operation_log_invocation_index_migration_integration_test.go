@@ -98,7 +98,7 @@ func assertOperationLogInvocationIndexMigrationSessionReset(t *testing.T, ctx co
 }
 
 func runtimeMigrationUpTo(ctx context.Context, db *sql.DB, version int64) error {
-	provider, err := newRuntimeMigrationProvider(getMigrationsDir(), db, false)
+	provider, err := newRuntimeMigrationProvider(LegacyMigrationsDir(), db, false)
 	if err != nil {
 		return err
 	}
@@ -107,7 +107,7 @@ func runtimeMigrationUpTo(ctx context.Context, db *sql.DB, version int64) error 
 }
 
 func runtimeMigrationDownTo(ctx context.Context, db *sql.DB, version int64) error {
-	provider, err := newRuntimeMigrationProvider(getMigrationsDir(), db, false)
+	provider, err := newRuntimeMigrationProvider(LegacyMigrationsDir(), db, false)
 	if err != nil {
 		return err
 	}

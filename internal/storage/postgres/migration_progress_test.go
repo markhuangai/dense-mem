@@ -22,7 +22,7 @@ import (
 )
 
 func TestEvidenceOnlyMigrationInventoryIdentity(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join(MigrationsDir(), "v2_8", evidenceOnlyMigrationSQLName))
+	body, err := os.ReadFile(filepath.Join(LegacyMigrationsDir(), "v2_8", evidenceOnlyMigrationSQLName))
 	require.NoError(t, err)
 	groups := regexp.MustCompile(`INSERT INTO evidence_only_inventory SELECT unnest\(ARRAY\[(.*?)\]::text\[\]\),'(remove|retain|mixed|reset)';`).FindAllStringSubmatch(string(body), -1)
 	require.Len(t, groups, 4)

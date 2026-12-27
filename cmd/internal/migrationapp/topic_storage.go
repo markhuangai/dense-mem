@@ -39,7 +39,7 @@ func migrateTopicStorage(ctx context.Context, db *gorm.DB, migrator *postgres.Le
 	if err != nil {
 		return err
 	}
-	if err := postgres.ValidateLegacyStartupMigrationState(ctx, sqlDB, postgres.MigrationsDir()); err != nil {
+	if err := postgres.ValidateLegacyStartupMigrationState(ctx, sqlDB, postgres.LegacyMigrationsDir()); err != nil {
 		return err
 	}
 	state, err := service.Complete(ctx)

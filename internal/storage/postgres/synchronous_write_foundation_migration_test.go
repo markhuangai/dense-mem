@@ -10,7 +10,7 @@ import (
 
 func TestSynchronousWriteFoundationMigrationContract(t *testing.T) {
 	const version int64 = 20260828010001
-	migrationFile, err := migrationPath(getMigrationsDir(), version)
+	migrationFile, err := migrationPath(LegacyMigrationsDir(), version)
 	require.NoError(t, err)
 	body, err := os.ReadFile(migrationFile)
 	require.NoError(t, err)

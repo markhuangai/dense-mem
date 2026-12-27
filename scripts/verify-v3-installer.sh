@@ -3,6 +3,7 @@
 # network. Never accept a caller's database, provider or control credentials.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+source scripts/postgres-v2-archive.sh
 mode=${1:-}
 case "$mode" in
   archive) [[ $# == 1 ]] ;;
@@ -41,7 +42,7 @@ while read -r tag revision digest count; do
   [[ $(docker image inspect --format '{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref") == "amd64 $revision" ]]
   mkdir "$work/$tag"
   git archive "$revision" migrations/postgres internal/storage/postgres README.md | tar -x -C "$work/$tag"
-  ( cd "$work/$tag"; find migrations/postgres -name '*.sql' -type f -exec sha256sum {} + | LC_ALL=C sort ) >"$work/source"
+  postgres_inventory "$work/$tag" >"$work/source"
   [[ $(wc -l <"$work/source") == "$count" ]]
   docker run --rm --network none --label "$label" --entrypoint sh "$ref" -ec \
     'cd /app; find migrations/postgres -name "*.sql" -type f -exec sha256sum {} + | LC_ALL=C sort' >"$work/image"
@@ -69,6 +70,7 @@ while read -r tag revision digest count; do
     )
   else
     if [[ $tag == v2.9.9 ]]; then
+      verify_v2_inventory "$work/source"
       checkpoint=$revision
       cp "$work/source" "$work/v2"
     fi
@@ -85,13 +87,12 @@ while read -r tag revision digest count; do
       done
       for op in TransactionDisabled RunTx RunDown Status; do grep -q "$op" internal/storage/postgres/migrator.go; done
     )
-    sha256sum -c --quiet "$work/v2"
   fi
   echo "$tag migration code, tests and recovery guide verified"
-done <<'PINS'
+done <<PINS
 v2.1.2 9c155642b31fd6ceaeb6a8c83172b93bfcbdbac4 e209c2d1781501f3141711c01c2bdf1b59f22e43cc3b1f2f67cc1e2a3e41031f 46
 v2.8.0 cf3b1f73cfc1db0d2733f63727d9a1da7284072f 7ece62ca19b44eebe888ad6a2505238ac03df1e2a55871c133e8fba73effeabf 142
-v2.9.9 baeca4fab64388f9bd390ac4114de32bc4f68f51 4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f 174
+v2.9.9 $V2_REVISION 4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f 174
 v2.9.10-rc.2 9a9d1b3e8d2a8dd669a055919240dd6c4e652e0a 3ea6b7cdca45d8255b50d145e35d8597eac54c0a1c877b7c25fd6e57e812deac 174
 PINS
 diff -u "$work/v2" "$work/source"

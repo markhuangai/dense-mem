@@ -145,7 +145,7 @@ func assertEvidenceOnlyCatalog(t *testing.T, ctx context.Context, db *sql.DB) {
 }
 
 func evidenceOnlyMigrationUpTo(ctx context.Context, db *sql.DB, version int64) error {
-	provider, err := newRuntimeMigrationProvider(MigrationsDir(), db, false)
+	provider, err := newRuntimeMigrationProvider(LegacyMigrationsDir(), db, false)
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func TestEvidenceOnlyPostgresFreshInstall(t *testing.T) {
 	defer cleanup()
 	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
 	assertEvidenceOnlyCatalog(t, ctx, db)
-	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, MigrationsDir()))
+	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, LegacyMigrationsDir()))
 	blocker, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer blocker.Rollback()

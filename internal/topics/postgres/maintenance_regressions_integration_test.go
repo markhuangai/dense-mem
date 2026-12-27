@@ -17,6 +17,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/topics/assignment"
 	topiccontract "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/pressly/goose/v3"
@@ -32,7 +33,7 @@ func TestOntologyMaintenanceIndexMigrationRestoresLockTimeout(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	name := "20261006010002_ontology_maintenance_indexes.sql"
-	source, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "postgres", "v2_6", name))
+	source, err := os.ReadFile(filepath.Join(storage.LegacyMigrationsDir(), "v2_6", name))
 	require.NoError(t, err)
 	provider, err := goose.NewProvider(goose.DialectPostgres, db, fstest.MapFS{name: &fstest.MapFile{Data: source}},
 		goose.WithTableName("ontology_maintenance_timeout_probe"), goose.WithDisableGlobalRegistry(true))

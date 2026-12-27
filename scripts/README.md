@@ -164,11 +164,12 @@ Never place credentials in inputs, PR comments, or committed files.
   verify recovery. The candidate run includes the archive rehearsal.
   See [the migration guide](../migrations/postgres/README.md#v3-installer)
   for authority, maintenance and future schema changes.
-- [new-postgres-migration.sh](new-postgres-migration.sh): ordered migration
-  creation. Follow the [migration directory policy](../migrations/postgres/README.md)
-  and the applicable migration-family guide.
-- [check-postgres-migrations.sh](check-postgres-migrations.sh): deployed-migration
-  immutability checks; pass the correct comparison base.
+- [new-postgres-migration.sh](new-postgres-migration.sh) creates ordered
+  migrations under the [release directory policy](../migrations/postgres/README.md).
+- [check-postgres-migrations.sh](check-postgres-migrations.sh) compares
+  deployed history against the supplied base. It shares the
+  [verified v2 archive](../migrations/postgres/README.md#historical-regressions)
+  with historical fixtures and the installer rehearsal.
 - [static-analysis.sh](static-analysis.sh): Go static analysis and duplication
   checks, assigned to remote full CI during delivery.
 

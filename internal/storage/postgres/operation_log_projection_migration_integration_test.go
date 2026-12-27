@@ -46,7 +46,7 @@ func TestOperationLogProjectionMigrationResumesWithForcedRLS(t *testing.T) {
 	`)
 	require.NoError(t, err)
 
-	provider, err := newRuntimeMigrationProvider(getMigrationsDir(), runtime, true)
+	provider, err := newRuntimeMigrationProvider(LegacyMigrationsDir(), runtime, true)
 	require.NoError(t, err)
 	_, err = provider.UpTo(ctx, operationLogProjectionVersion)
 	require.ErrorContains(t, err, "test interrupted the operation log backfill")

@@ -463,14 +463,14 @@ func TestOntologyMaintenanceBudgetRetirementRejectsLegacyWriters(t *testing.T) {
 		require.Error(t, err)
 	}
 	oldRoot := t.TempDir()
-	require.NoError(t, filepath.WalkDir("../../../migrations/postgres", func(path string, entry fs.DirEntry, err error) error {
+	require.NoError(t, filepath.WalkDir(storage.LegacyMigrationsDir(), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() || strings.SplitN(entry.Name(), "_", 2)[0] >= "20261023020000" {
 			return nil
 		}
-		relative, err := filepath.Rel("../../../migrations/postgres", path)
+		relative, err := filepath.Rel(storage.LegacyMigrationsDir(), path)
 		if err != nil {
 			return err
 		}

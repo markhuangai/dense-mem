@@ -246,7 +246,7 @@ func assertCompletedTopicMaintenanceCleanup(t *testing.T, db, admin *gorm.DB) {
 	t.Helper()
 	pool, err := db.DB()
 	require.NoError(t, err)
-	require.NoError(t, storage.ValidateLegacyStartupMigrationState(t.Context(), pool, storage.MigrationsDir()))
+	require.NoError(t, storage.ValidateLegacyStartupMigrationState(t.Context(), pool, storage.LegacyMigrationsDir()))
 	status, err := topicspostgres.NewStore(db, storage.NewRLS()).MaintenanceStatus(t.Context(), time.Now())
 	require.NoError(t, err)
 	require.Zero(t, status.ActiveWork)
@@ -401,7 +401,7 @@ func testTopicMaintenanceCleanupForwardMigration(t *testing.T) {
 
 	pool, err := db.DB()
 	require.NoError(t, err)
-	provider, err := goose.NewProvider(goose.DialectPostgres, pool, os.DirFS(filepath.Join(storage.MigrationsDir(), "v2_8")),
+	provider, err := goose.NewProvider(goose.DialectPostgres, pool, os.DirFS(filepath.Join(storage.LegacyMigrationsDir(), "v2_8")),
 		goose.WithDisableGlobalRegistry(true))
 	require.NoError(t, err)
 	_, err = provider.ApplyVersion(t.Context(), topicUpgradeCleanupVersion, true)
@@ -471,7 +471,7 @@ func testRelationalTopicPrepareLockRetry(t *testing.T) {
 	}
 	pool, err := db.DB()
 	require.NoError(t, err)
-	require.NoError(t, storage.ValidateLegacyStartupMigrationState(ctx, pool, storage.MigrationsDir()))
+	require.NoError(t, storage.ValidateLegacyStartupMigrationState(ctx, pool, storage.LegacyMigrationsDir()))
 }
 
 func openRelationalTopicPrepareFixture(t *testing.T) (*gorm.DB, *gorm.DB) {
@@ -590,7 +590,7 @@ func testRelationalTopicPrepareDeadlineAfterCommit(t *testing.T) {
 	require.NoError(t, runLegacyUp(ctx, db, time.Minute, newRecordingLogger()))
 	dbPool, err := db.DB()
 	require.NoError(t, err)
-	require.NoError(t, storage.ValidateLegacyStartupMigrationState(ctx, dbPool, storage.MigrationsDir()))
+	require.NoError(t, storage.ValidateLegacyStartupMigrationState(ctx, dbPool, storage.LegacyMigrationsDir()))
 }
 
 func testBelowFloorTopicStartup(t *testing.T) {

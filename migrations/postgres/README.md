@@ -15,8 +15,8 @@ replace the placeholder with the migration. Then validate against the base.
 ./scripts/check-postgres-migrations.sh origin/main
 ```
 
-Keep every released file at its original path with its original name and
-bytes. A new number must be unique and greater than the highest version on
+Keep every active migration at its original path with its original name and
+bytes. The [v2 archive](#historical-regressions) is the sole exception. A new number must be unique and greater than the highest version on
 the base across **all** directories. Goose applies one numeric history.
 The directory affects neither runtime ordering nor the MCP contract.
 
@@ -24,10 +24,9 @@ The directory affects neither runtime ordering nor the MCP contract.
 
 The [offline upgrade decision](../../adr/architecture.md#offline-upgrades)
 sets v2.9.9 as the final v2 checkpoint. Its last ordinary version is
-`20261223120001`. Keep the 174 deployed files and their explicit historical Go
-executors available to regression fixtures and the pinned installer. A v3
-server uses only [the manifest](v3.sha256). The v2.9 directory remains the
-destination until stable v3 changes the release policy.
+`20261223120001`. A v3 server reads only [the manifest](v3.sha256) and its
+listed scripts. Both scripts in `v2_9` belong to v3. That directory remains
+the destination until stable v3 changes the release policy.
 
 - `20261226010001` is the transactional entry. On an empty database it creates
   the verified schema and initializes settings, security, private state, Topic
@@ -46,6 +45,23 @@ destination until stable v3 changes the release policy.
   relative to this directory. Update the catalog checks for each affected
   prefix, including supported restore and index shapes. Exercise both origins,
   interrupted startup, status and restart. Down cannot cross the entry.
+
+### Historical regressions
+
+The [v2.9.9 archive](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres)
+contains all 174 historical SQL files and their release guides. The
+[archive helper](../../scripts/postgres-v2-archive.sh) checks the pinned
+commit and the digest of the sorted paths and SHA-256 checksums. The
+migration check compares the original files against that archive across
+the transition. New deployments retain a single ordered history.
+
+Historical tests extract a private temporary copy on first use and clean it
+up on exit. A full clone with the commit works offline. In a shallow clone
+or source export, the helper can fetch just the pinned revision from the
+public upstream into temporary storage. To use an offline mirror, set
+`DENSE_MEM_V2_ARCHIVE_REPO` to the absolute path of a local Git repository
+containing that commit. An incomplete mirror or checksum mismatch stops the
+test. The v3 server has no archive dependency.
 
 ### Reference and recovery
 

@@ -202,7 +202,7 @@ func TestRunUpBlocksAmbiguousPrivateWriter(t *testing.T) {
 func legacyStartupDatabase(t *testing.T) (*gorm.DB, uuid.UUID, []uuid.UUID, []uuid.UUID) {
 	t.Helper()
 	db := openMigrationIntegrationDB(t)
-	source := storage.MigrationsDir()
+	source := storage.LegacyMigrationsDir()
 	root := t.TempDir()
 	files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
 	require.NoError(t, err)

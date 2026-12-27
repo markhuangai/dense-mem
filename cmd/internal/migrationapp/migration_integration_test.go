@@ -128,7 +128,7 @@ func TestEvidenceOnlyPostgresMigrationRollbackLogs(t *testing.T) {
 			}
 			if mode == "fingerprint" {
 				root := t.TempDir()
-				source := storagepostgres.MigrationsDir()
+				source := storagepostgres.LegacyMigrationsDir()
 				files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
 				require.NoError(t, err)
 				for _, file := range files {

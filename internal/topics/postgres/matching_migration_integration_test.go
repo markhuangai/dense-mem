@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -72,7 +73,7 @@ func TestOntologyMatchingRefreshMigration(t *testing.T) {
 	}
 	assertMigrationTeamScope()
 	name := "20261028010000_ontology_matching_refresh.sql"
-	body, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", "postgres", "v2_6", name))
+	body, err := os.ReadFile(filepath.Join(storage.LegacyMigrationsDir(), "v2_6", name))
 	require.NoError(t, err)
 	provider, err := goose.NewProvider(goose.DialectPostgres, pool, fstest.MapFS{name: &fstest.MapFile{Data: body}},
 		goose.WithTableName("ontology_matching_refresh_probe"), goose.WithDisableGlobalRegistry(true))

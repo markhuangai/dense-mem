@@ -28,7 +28,7 @@ func BenchmarkEvidenceOnlyMigrationProgressOverhead(b *testing.B) {
 	require.NoError(b, err)
 	digest := sha256.Sum256(baseline)
 	require.Equal(b, "269a4d203f7568d06818c96817883db7aa1fe722207dcb32d2547294ada4b104", hex.EncodeToString(digest[:]))
-	candidate, err := os.ReadFile(filepath.Join(postgres.MigrationsDir(), "v2_8", "20261110010000_evidence_only_memory.sql"))
+	candidate, err := os.ReadFile(filepath.Join(postgres.LegacyMigrationsDir(), "v2_8", "20261110010000_evidence_only_memory.sql"))
 	require.NoError(b, err)
 	template, dsn := openMigrationProgressDB(b, testcontainers.WithHostConfigModifier(func(host *container.HostConfig) { host.NanoCPUs = 1_000_000_000; host.Memory = 4 << 30 }))
 	migrator, err := postgres.NewLegacyMigrator(template)
