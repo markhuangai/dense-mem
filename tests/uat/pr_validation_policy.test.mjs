@@ -396,7 +396,7 @@ test("coverage uses only the triggering checkout on main and manual trials", asy
   assert.deepEqual(planning.filter(step=>step.uses?.startsWith("actions/checkout")).map(step=>step.with.path), [".ci-policy"]);
   const plan = planning.find(step=>step.id==="plan");
   assert.match(plan.with.script, /coverageInputs\(.*repository.*source, lane\)/);
-  for (const job of ["coverage", "coverage-merge"]) {
+  for (const job of ["go-tests", "coverage", "coverage-merge"]) {
     const sources = shared.jobs[job].steps.filter(step => step.uses?.startsWith("actions/checkout") && step.with.path === ".ci-source");
     const active = event_name => sources.filter(step => !step.if || evaluateExpression(step.if, { github: { event_name } }));
     for (const event of ["push", "workflow_dispatch"]) {

@@ -1,0 +1,9 @@
+*.local.*
+*.private.*
+*.tgz
+.git/
+*.pem
+*.key
+*.crt
+*.env
+*.bak

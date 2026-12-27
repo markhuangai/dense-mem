@@ -17,6 +17,33 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 )
 
+// PrecheckLabels binds each disposable service to one cleanup scope.
+// Hosted coverage has no controller image. Both routes require all three
+// identifiers used by coverage_services_cleanup.
+func PrecheckLabels() map[string]string {
+	value := func(key string) string {
+		return strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_" + key))
+	}
+	project, runID, attempt := value("PROJECT"), value("RUN_ID"), value("RUN_ATTEMPT")
+	if project == "" || runID == "" || attempt == "" {
+		return nil
+	}
+	labels := map[string]string{
+		"com.docker.compose.project":  project,
+		"io.dense-mem.ci.run-id":      runID,
+		"io.dense-mem.ci.run-attempt": attempt,
+		"io.dense-mem.ci.phase":       "precheck",
+		"io.dense-mem.ci.scenario":    "precheck",
+		"io.dense-mem.ci.created-at":  time.Now().UTC().Format(time.RFC3339),
+	}
+	for _, key := range []string{"CONTRACT", "REPOSITORY", "IMAGE_DIGEST"} {
+		if v := value(key); v != "" {
+			labels["io.dense-mem.ci."+strings.ToLower(strings.ReplaceAll(key, "_", "-"))] = v
+		}
+	}
+	return labels
+}
+
 // Run preserves the caller's container options and retries only published-port collisions.
 func Run(ctx context.Context, image string, options ...testcontainers.ContainerCustomizer) (*postgres.PostgresContainer, error) {
 	if err := ctx.Err(); err != nil {
@@ -36,6 +63,9 @@ func Run(ctx context.Context, image string, options ...testcontainers.ContainerC
 		observability.String("image", image),
 		observability.String("network", os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK")),
 	).(observability.ContextLogProvider)
+	if labels := PrecheckLabels(); len(labels) > 0 {
+		options = append(options, testcontainers.WithLabels(labels))
+	}
 	const maxAttempts = 4
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -51,7 +81,7 @@ func Run(ctx context.Context, image string, options ...testcontainers.ContainerC
 				observability.Int("elapsed_ms", int(time.Since(started).Milliseconds())))
 			return container, nil
 		}
-		retry := publishedPortCollision(startupErr)
+		retry := PublishedPortCollision(startupErr)
 		lastErr = fmt.Errorf("postgres startup attempt=%d elapsed=%s: %w", attempt, time.Since(started), startupErr)
 		containerID := ""
 		if container != nil {
@@ -94,7 +124,8 @@ func Run(ctx context.Context, image string, options ...testcontainers.ContainerC
 	return nil, lastErr
 }
 
-func publishedPortCollision(err error) bool {
+// PublishedPortCollision recognizes retryable Docker host port allocation failures.
+func PublishedPortCollision(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}

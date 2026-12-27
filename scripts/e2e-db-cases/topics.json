@@ -1289,6 +1289,13 @@
       "run": "^TestTopicPolicyScopeEvaluatesOncePerStatement$",
       "phase": "precheck",
       "source": "internal/topics/postgres/topic_query_plans_integration_test.go"
+    },
+    {
+      "id": "repository/TestOrganizationDiagnosticCoverageWitnessResultProtection",
+      "package": "./internal/topics/postgres",
+      "run": "^TestOrganizationDiagnosticCoverageWitnessResultProtection$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/coverage_witness_protection_test.go"
     }
   ]
 }

@@ -11,6 +11,7 @@ import { fixtureChatResponse, fixtureFault, server as providerFixtureServer } fr
 import { discoverCases } from "./runner.mjs";
 import { createHash } from "node:crypto";
 import { recoverDisconnected } from "./cases/progress.mjs";
+import { browserConflictCount } from "./cases/remember.mjs";
 import { diagnoseProviderHTTPLog } from "./cases/diagnostics.mjs";
 
 test("private HTTP diagnostics reconstruct and verify chunks without exporting bodies", () => {
@@ -313,6 +314,12 @@ test("remember case covers cited evidence conflict creation, recurrence, resolut
   assert.match(remember, /cited-evidence-conflict/);
   assert.match(remember, /similarity-only evidence must not create/);
   assert.match(fixture, /evidenceConflictResults/);
+});
+
+test("only the interactive Remember scenario seeds the four browser conflicts", () => {
+  assert.equal(browserConflictCount("synchronous_write"), 4);
+  assert.equal(browserConflictCount("synchronous_write_primitives"), 0);
+  assert.equal(browserConflictCount("synchronous_write_telemetry_disabled"), 0);
 });
 
 test("remember PostgreSQL fixtures use the consolidated production runner handoff", async () => {

@@ -4,7 +4,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 
-const HARNESS_ROOTS = [".github", "scripts", "tests", "cmd/e2e", "web/tests-compose"];
+const HARNESS_ROOTS = [
+  ".github", "scripts", "tests", "cmd/e2e", "web/tests-compose",
+  // The trusted Redis tests import these helpers outside *_test.go.
+  "internal/testfixture/redistest", "internal/storage/postgres/testfixture",
+];
 
 function prepareForkWorkspace(harness, source) {
   harness = fs.realpathSync(harness);
@@ -14,7 +18,11 @@ function prepareForkWorkspace(harness, source) {
   }
   const files = execFileSync("git", ["-C", harness, "ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
   const sourceFiles = execFileSync("git", ["-C", source, "ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
-  for (const name of HARNESS_ROOTS) fs.rmSync(path.join(source, name), { recursive: true, force: true });
+  for (const name of HARNESS_ROOTS) {
+    const target = path.join(source, name);
+    assertSafeParents(source, target);
+    fs.rmSync(target, { recursive: true, force: true });
+  }
   for (const name of sourceFiles.filter((name) => name.endsWith("_test.go"))) {
     const target = path.join(source, name);
     assertSafeParents(source, target);

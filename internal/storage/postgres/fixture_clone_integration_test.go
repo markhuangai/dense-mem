@@ -44,6 +44,12 @@ func TestFixtureCloneIsolation(t *testing.T) {
 	t.Run("roles", func(t *testing.T) {
 		require.NotEqual(t, a.Role, b.Role)
 		for _, pair := range [][2]*testfixture.Clone{{a, b}, {b, a}} {
+			var role string
+			var superuser, bypass bool
+			require.NoError(t, pair[0].App.Raw("SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname=current_user").Row().Scan(&role, &superuser, &bypass))
+			require.Equal(t, pair[0].Role, role)
+			require.False(t, superuser)
+			require.False(t, bypass)
 			require.NoError(t, pair[0].ConnectTo(t.Context(), pair[0]))
 			var denied *pgconn.PgError
 			require.ErrorAs(t, pair[0].ConnectTo(t.Context(), pair[1]), &denied)

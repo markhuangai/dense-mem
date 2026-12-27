@@ -5,11 +5,12 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
 const { SOURCE_RUNNER, schedule, digest, readRegistry, validTime, TARGET, joinInventory, sampleKey } = require("../../scripts/postgres-shards.cjs");
-const { validateReceipt } = require("../../scripts/postgres-proof.cjs");
+const { environment, policyDigest, validateReceipt } = require("../../scripts/postgres-proof.cjs");
 const { executions } = require("./prerelease-history.cjs");
 const { loggedGate } = require("./workflow-events.cjs");
 
-const environment = "linux-amd64-go1.26.12-clones-v3";
+const expanded = require("../../scripts/go-expanded.json");
+const profiled = lane => ["combined","instrumented"].includes(lane);
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const sourceSHA = s => /^[0-9a-f]{40}$/.test(s);
 const support = require("../../scripts/postgres-support.json");
@@ -35,7 +36,7 @@ function validateSample(sample,run,source,lane,attempt) {
   if (sample.environment!==environment || sample.lane!==lane || sample.run!==String(run) || sample.source!==source ||
       sample.attempt!==attempt || !sourceSHA(source) || !sample.times || Array.isArray(sample.times) ||
       !Object.keys(sample.times).length || Object.keys(sample.times).length>10000 ||
-      !Object.entries(sample.times).every(([id,t])=>/^(?:(?:ordinary|evidence_only|session|audit|parallel):)?\.\/[\w/-]{1,400}\/Test\w+$/.test(id)&&validTime(t)) ||
+      !Object.entries(sample.times).every(([id,t])=>/^(?:(?:ordinary|evidence_only|session|audit|parallel|storage):)?\.\/[\w/-]{1,400}\/Test\w+$/.test(id)&&validTime(t)) ||
       !Array.isArray(sample.overheads) || !sample.overheads.length || sample.overheads.length>510 ||
       !sample.overheads.every(validTime) ||
       lane==="combined" && (!Array.isArray(sample.coverageOverheads) || !sample.coverageOverheads.length ||
@@ -103,26 +104,23 @@ function coverageInputs(remote, source, lane) {
 function readCoverageTree(objects, source, root, lane) {
   const git = (...args) => execFileSync("git", ["--git-dir", objects, ...args], {maxBuffer: 8 << 20, stdio: "pipe"});
   let remaining = 32 << 20;
-  const packages = [...require(policyPath).packages];
-  if (lane==="combined" || lane==="instrumented") packages.push(...Object.values(support).flatMap(p=>p.packages));
-  const registry = "scripts/e2e-db-cases";
-  const dirs = ["scripts",...packages.map(pkg=>pkg.slice(2))];
-  if (lane==="combined") dirs.push(registry);
-  for (const dir of new Set(dirs)) {
-    const target = path.join(root, dir);
-    fs.mkdirSync(target, {recursive:true});
-    const entries = git("ls-tree", "-zl", source+":"+dir).toString().split("\0");
-    for (const entry of entries) {
-      if (!entry) continue;
-      const tab = entry.indexOf("\t");
-      const name = entry.slice(tab+1);
-      if (dir==="scripts" ? name!=="postgres-coverage.json" : dir===registry ? !name.endsWith(".json") : !name.endsWith("_test.go")) continue;
-      const [mode, type, oid, size] = entry.slice(0,tab).split(/ +/);
-      if (!["100644","100755"].includes(mode) || type!=="blob" || /[\/\\\uFFFD]/.test(name) ||
-          Number(size) > (dir==="scripts" ? 64000 : 8 << 20) || (remaining -= Number(size)) < 0)
-        throw Error("unsafe or oversized coverage input");
-      fs.writeFileSync(path.join(target, name), git("cat-file", "blob", oid), {flag:"wx"});
-    }
+  const packages = new Set(require(policyPath).packages.map(pkg=>pkg.slice(2)));
+  const entries = git("ls-tree","-rzl",source).toString().split("\0");
+  for (const entry of entries) {
+    if (!entry) continue;
+    const tab=entry.indexOf("\t"), name=entry.slice(tab+1);
+    const selector=name==="scripts/postgres-coverage.json";
+    const registry=profiled(lane) && /^scripts\/e2e-db-cases\/[^/]+\.json$/.test(name);
+    const test=name.endsWith("_test.go") && (profiled(lane) || packages.has(path.posix.dirname(name)));
+    if (!selector && !registry && !test) continue;
+    const [mode,type,oid,size]=entry.slice(0,tab).split(/ +/);
+    if (!["100644","100755"].includes(mode) || type!=="blob" || /[\\\uFFFD]/.test(name) ||
+        name.split("/").some(part=>["",".","..",".git","objects.git"].includes(part)) ||
+        Number(size)>(selector?64000:8<<20) || (remaining-=Number(size))<0)
+      throw Error("unsafe or oversized coverage input");
+    const file=path.join(root,name);
+    fs.mkdirSync(path.dirname(file),{recursive:true});
+    fs.writeFileSync(file,git("cat-file","blob",oid),{flag:"wx"});
   }
   return root;
 }
@@ -138,21 +136,54 @@ function coverageRows(root) {
   return rows;
 }
 
+function testRoots(root,policy) {
+  return JSON.parse(execFileSync("go",["run","postgres-inventory.go","-",path.resolve(root)],{
+    cwd:__dirname,input:JSON.stringify(policy),env:{...process.env,GOWORK:"off",GO111MODULE:"off",GOTOOLCHAIN:"local"},maxBuffer:2_000_000}));
+}
+
 function profileRows(root) {
   const rows=coverageRows(root).map(row=>({...row,profile:"ordinary"}));
   for (const [profile,policy] of Object.entries(support)) {
-    const selected=JSON.parse(execFileSync("go",["run","postgres-inventory.go","-",path.resolve(root)],{
-      cwd:__dirname,input:JSON.stringify(policy),env:{...process.env,GOWORK:"off",GO111MODULE:"off",GOTOOLCHAIN:"local"},maxBuffer:2_000_000}));
+    const selected=testRoots(root,policy);
     if (!selected.length || selected.some(r=>!/^Test\w{1,300}$/.test(r.name))) throw Error("invalid coverage group "+profile);
     rows.push(...selected.map(row=>({...row,profile})));
   }
   return rows;
 }
 
+// Use the same hosted workers for every instrumented root. A joined result
+// also satisfies its registered precheck. Keep distinct modes on source workers.
+function instrumentedInventory(root) {
+  const cases=readRegistry(root,true);
+  // Reconcile every integration-only declaration with the very same runner
+  // as source workers, including ordinary-looking *_test.go in new packages.
+  // Build the trusted, standard-library-only runner outside the snapshot.
+  const listed=execFileSync("go",["run","main.go","--root",path.resolve(root),"--phase","precheck","--list"],{
+    cwd:path.resolve(__dirname,"../../cmd/e2e"),encoding:"utf8",maxBuffer:2_000_000,
+    env:{...process.env,GOWORK:"off",GO111MODULE:"off",GOTOOLCHAIN:"local"}}).trim().split("\n");
+  if (!isDeepStrictEqual(listed.sort(),cases.map(r=>r.id).sort())) throw Error("precheck runner inventory differs");
+  const key=r=>r.package+"/"+r.name;
+  const registered=new Map(cases.map(r=>[key(r),r]));
+  const storage=cases.filter(r=>expanded.storage.packages.includes(r.package));
+  const declared=testRoots(root,expanded.storage);
+  if (registered.size!==cases.length || expanded.version!==1 ||
+      !isDeepStrictEqual(declared.map(key).sort(), [...storage.map(key),...expanded.imageOwned].sort()))
+    throw Error("storage test declarations differ from registered integration and image cases");
+  const profiles=profileRows(root).map(r=>({...r,subs:registered.get(key(r))?.subs||[]}));
+  const existing=new Set(profiles.map(key));
+  const sensitive=new RegExp(expanded.standalone);
+  for (const r of storage) {
+    if (!existing.has(key(r)) && !sensitive.test(r.name))
+      profiles.push({...r,id:key(r),profile:"storage"});
+  }
+  return joinInventory(cases,profiles).map(r=>r.profile && !r.coverageOnly
+    ? {...r,coverageOnly:true,precheck:true} : r);
+}
+
 function inventoryFor(lane,root) {
-  if (lane==="combined" || lane==="instrumented") {
-    const cases=lane==="combined"?readRegistry(root,true):[];
-    return joinInventory(cases,profileRows(root));
+  if (profiled(lane)) {
+    const rows=instrumentedInventory(root);
+    return lane==="combined" ? rows : rows.filter(r=>r.coverageOnly);
   }
   if (lane==="coverage") return coverageRows(root);
   const controller=path.resolve(root,"scripts/e2e-host-controller.sh");
@@ -178,7 +209,7 @@ function prepare({github,context,core,lane,root,source,image="",candidate=""}) {
     const generation=candidate?Number(JSON.parse(candidate).run_attempt):1;
     const rows=inventoryFor(lane,root);
     const identity={environment,lane,source,run,image,generation,candidate:digest(candidate),inventory:digest(rows.toSorted((a,b)=>a.id<b.id?-1:1)),
-      policy:digest([require(policyPath),support,fs.readFileSync(path.resolve(__dirname,"../../scripts/postgres-shards.cjs"),"utf8")])};
+      policy:policyDigest()};
     const name="pg-plan-"+lane+"-"+digest(identity);
     const existing=(await files(github,context,context.runId)).filter(a=>a.name===name);
     let plan;
@@ -257,7 +288,7 @@ async function verifyResults({github,context,core,ref,lane,source,image="",candi
       (plan.runner!==SOURCE_RUNNER || plan.inventory!==digest(plan.rows) || plan.generation!==(candidate?Number(JSON.parse(candidate).run_attempt):1)))
     throw Error("invalid frozen source inventory");
   if (digest(plan)!==hash || plan.run!==String(run) || plan.lane!==lane || plan.source!==source ||
-      plan.image!==image || plan.candidate!==digest(candidate) || plan.environment!==environment ||
+      plan.image!==image || plan.candidate!==digest(candidate) || plan.environment!==environment || plan.policy!==policyDigest() ||
       plan.workers.length!==count || !positive(plan.issued) || plan.issued>attempt ||
       !isDeepStrictEqual(schedule(lane,plan.rows,plan.history).workers,plan.workers)) throw Error("wrong frozen plan generation");
   Object.assign(fields,{stage:"jobs",reason:"missing or invalid producer execution",action:"rerun failed or missing producers"});
@@ -309,4 +340,4 @@ async function verifyResults({github,context,core,ref,lane,source,image="",candi
   return count;
 }
 
-module.exports={files,inventoryFor,profileRows,readArtifact,prepare,verify,executions,producerAttempts,validateSample,coverageRows,coverageInputs,readCoverageTree};
+module.exports={policyDigest,environment,files,inventoryFor,profileRows,readArtifact,prepare,verify,executions,producerAttempts,validateSample,coverageRows,coverageInputs,readCoverageTree};

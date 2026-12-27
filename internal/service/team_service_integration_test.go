@@ -4,12 +4,16 @@ package service
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 
@@ -17,32 +21,55 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 )
+
+var teamCluster testfixture.Cluster
+
+func TestMain(m *testing.M) {
+	status := m.Run()
+	if err := teamCluster.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, "team PostgreSQL fixture cleanup failed")
+		status = 1
+	}
+	os.Exit(status)
+}
+
+func migrateTeams(ctx context.Context, db *gorm.DB) error {
+	m, err := postgres.NewMigrator(db)
+	if err != nil {
+		return err
+	}
+	return m.RunUp(ctx)
+}
+
+func teamDatabase(t *testing.T) (*gorm.DB, *sql.DB) {
+	t.Helper()
+	ctx := t.Context()
+	if postgres.GetTestDSN() == "" && os.Getenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS") == "1" {
+		clone, err := teamCluster.New(ctx, migrateTeams)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, clone.Close()) })
+		admin, err := clone.Admin.DB()
+		require.NoError(t, err)
+		return clone.App, admin
+	}
+	dsn, cleanup := skipIfNoPostgres(t, ctx)
+	t.Cleanup(cleanup)
+	db, err := postgres.Open(ctx, &testConfig{dsn: dsn})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, migrateTeams(ctx, db))
+	return db, sqlDB
+}
 
 // TestTeamServiceCreate verifies profile created, UUID generated server-side, status=active.
 func TestTeamServiceCreate(t *testing.T) {
 	ctx := context.Background()
 
-	dsn, cleanup := skipIfNoPostgres(t, ctx)
-	defer cleanup()
-
-	db, err := postgres.Open(ctx, &testConfig{dsn: dsn})
-	require.NoError(t, err, "Open should succeed")
-	defer func() {
-		sqlDB, _ := db.DB()
-		if sqlDB != nil {
-			sqlDB.Close()
-		}
-	}()
-
-	m, err := postgres.NewMigrator(db)
-	require.NoError(t, err, "NewMigrator should succeed")
-	err = m.RunUp(ctx)
-	require.NoError(t, err, "RunUp should succeed")
-
-	sqlDB, _ := db.DB()
-	sqlDB.Exec("DELETE FROM audit_log WHERE entity_id LIKE 'test-%'")
-	sqlDB.Exec("DELETE FROM teams WHERE name LIKE 'Test %'")
+	db, sqlDB := teamDatabase(t)
 
 	repo := accesspostgres.NewTeamRepository(db, postgres.NewRLS())
 	auditService := newAuditService(db)
@@ -73,26 +100,7 @@ func TestTeamServiceCreate(t *testing.T) {
 func TestTeamServiceCreateDuplicateName(t *testing.T) {
 	ctx := context.Background()
 
-	dsn, cleanup := skipIfNoPostgres(t, ctx)
-	defer cleanup()
-
-	db, err := postgres.Open(ctx, &testConfig{dsn: dsn})
-	require.NoError(t, err, "Open should succeed")
-	defer func() {
-		sqlDB, _ := db.DB()
-		if sqlDB != nil {
-			sqlDB.Close()
-		}
-	}()
-
-	m, err := postgres.NewMigrator(db)
-	require.NoError(t, err, "NewMigrator should succeed")
-	err = m.RunUp(ctx)
-	require.NoError(t, err, "RunUp should succeed")
-
-	sqlDB, _ := db.DB()
-	sqlDB.Exec("DELETE FROM audit_log WHERE entity_id LIKE 'test-%'")
-	sqlDB.Exec("DELETE FROM teams WHERE name LIKE 'Test %'")
+	db, sqlDB := teamDatabase(t)
 
 	repo := accesspostgres.NewTeamRepository(db, postgres.NewRLS())
 	auditService := newAuditService(db)
@@ -127,26 +135,7 @@ func TestTeamServiceCreateDuplicateName(t *testing.T) {
 func TestTeamServiceGet(t *testing.T) {
 	ctx := context.Background()
 
-	dsn, cleanup := skipIfNoPostgres(t, ctx)
-	defer cleanup()
-
-	db, err := postgres.Open(ctx, &testConfig{dsn: dsn})
-	require.NoError(t, err, "Open should succeed")
-	defer func() {
-		sqlDB, _ := db.DB()
-		if sqlDB != nil {
-			sqlDB.Close()
-		}
-	}()
-
-	m, err := postgres.NewMigrator(db)
-	require.NoError(t, err, "NewMigrator should succeed")
-	err = m.RunUp(ctx)
-	require.NoError(t, err, "RunUp should succeed")
-
-	sqlDB, _ := db.DB()
-	sqlDB.Exec("DELETE FROM audit_log WHERE entity_id LIKE 'test-%'")
-	sqlDB.Exec("DELETE FROM teams WHERE name LIKE 'Test %'")
+	db, sqlDB := teamDatabase(t)
 
 	repo := accesspostgres.NewTeamRepository(db, postgres.NewRLS())
 	auditService := newAuditService(db)
@@ -181,26 +170,7 @@ func TestTeamServiceGet(t *testing.T) {
 func TestTeamServiceList(t *testing.T) {
 	ctx := context.Background()
 
-	dsn, cleanup := skipIfNoPostgres(t, ctx)
-	defer cleanup()
-
-	db, err := postgres.Open(ctx, &testConfig{dsn: dsn})
-	require.NoError(t, err, "Open should succeed")
-	defer func() {
-		sqlDB, _ := db.DB()
-		if sqlDB != nil {
-			sqlDB.Close()
-		}
-	}()
-
-	m, err := postgres.NewMigrator(db)
-	require.NoError(t, err, "NewMigrator should succeed")
-	err = m.RunUp(ctx)
-	require.NoError(t, err, "RunUp should succeed")
-
-	sqlDB, _ := db.DB()
-	sqlDB.Exec("DELETE FROM audit_log WHERE entity_id LIKE 'test-%'")
-	sqlDB.Exec("DELETE FROM teams WHERE name LIKE 'Test %'")
+	db, sqlDB := teamDatabase(t)
 
 	repo := accesspostgres.NewTeamRepository(db, postgres.NewRLS())
 	auditService := newAuditService(db)
@@ -243,26 +213,7 @@ func TestTeamServiceList(t *testing.T) {
 func TestTeamServiceUpdate(t *testing.T) {
 	ctx := context.Background()
 
-	dsn, cleanup := skipIfNoPostgres(t, ctx)
-	defer cleanup()
-
-	db, err := postgres.Open(ctx, &testConfig{dsn: dsn})
-	require.NoError(t, err, "Open should succeed")
-	defer func() {
-		sqlDB, _ := db.DB()
-		if sqlDB != nil {
-			sqlDB.Close()
-		}
-	}()
-
-	m, err := postgres.NewMigrator(db)
-	require.NoError(t, err, "NewMigrator should succeed")
-	err = m.RunUp(ctx)
-	require.NoError(t, err, "RunUp should succeed")
-
-	sqlDB, _ := db.DB()
-	sqlDB.Exec("DELETE FROM audit_log WHERE entity_id LIKE 'test-%'")
-	sqlDB.Exec("DELETE FROM teams WHERE name LIKE 'Test %'")
+	db, sqlDB := teamDatabase(t)
 
 	repo := accesspostgres.NewTeamRepository(db, postgres.NewRLS())
 	auditService := newAuditService(db)
@@ -321,26 +272,7 @@ func TestTeamServiceUpdate(t *testing.T) {
 func TestTeamServiceDelete(t *testing.T) {
 	ctx := context.Background()
 
-	dsn, cleanup := skipIfNoPostgres(t, ctx)
-	defer cleanup()
-
-	db, err := postgres.Open(ctx, &testConfig{dsn: dsn})
-	require.NoError(t, err, "Open should succeed")
-	defer func() {
-		sqlDB, _ := db.DB()
-		if sqlDB != nil {
-			sqlDB.Close()
-		}
-	}()
-
-	m, err := postgres.NewMigrator(db)
-	require.NoError(t, err, "NewMigrator should succeed")
-	err = m.RunUp(ctx)
-	require.NoError(t, err, "RunUp should succeed")
-
-	sqlDB, _ := db.DB()
-	sqlDB.Exec("DELETE FROM audit_log WHERE entity_id LIKE 'test-%'")
-	sqlDB.Exec("DELETE FROM teams WHERE name LIKE 'Test %'")
+	db, sqlDB := teamDatabase(t)
 
 	repo := accesspostgres.NewTeamRepository(db, postgres.NewRLS())
 	auditService := newAuditService(db)
@@ -392,26 +324,7 @@ func TestTeamServiceDelete(t *testing.T) {
 func TestTeamServiceDeleteRevokesActiveKeys(t *testing.T) {
 	ctx := context.Background()
 
-	dsn, cleanup := skipIfNoPostgres(t, ctx)
-	defer cleanup()
-
-	db, err := postgres.Open(ctx, &testConfig{dsn: dsn})
-	require.NoError(t, err, "Open should succeed")
-	defer func() {
-		sqlDB, _ := db.DB()
-		if sqlDB != nil {
-			sqlDB.Close()
-		}
-	}()
-
-	m, err := postgres.NewMigrator(db)
-	require.NoError(t, err, "NewMigrator should succeed")
-	err = m.RunUp(ctx)
-	require.NoError(t, err, "RunUp should succeed")
-
-	sqlDB, _ := db.DB()
-	sqlDB.Exec("DELETE FROM audit_log WHERE entity_id LIKE 'test-%'")
-	sqlDB.Exec("DELETE FROM teams WHERE name LIKE 'Test %'")
+	db, sqlDB := teamDatabase(t)
 
 	repo := accesspostgres.NewTeamRepository(db, postgres.NewRLS())
 	auditService := newAuditService(db)

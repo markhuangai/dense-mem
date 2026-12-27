@@ -42,6 +42,11 @@ func runYAMLCommand(t *testing.T, command, body string, env ...string) (string, 
 	child.Env = append([]string{"YAML_TEST_COMMAND=" + command, "DENSE_MEM_CONFIG_FILE=" + path,
 		"POSTGRES_DSN=postgres://operator:synthetic%40private%2Fmarker@127.0.0.1:1/data?sslmode=disable&connect_timeout=1",
 		"AI_VERIFIER_MAX_CONCURRENCY=5"}, env...)
+	// go test gives instrumented children a private counter directory. Without
+	// it, os.Exit also emits a coverage warning on the command's JSON stderr.
+	if dir := os.Getenv("GOCOVERDIR"); testing.CoverMode() != "" && dir != "" {
+		child.Env = append(child.Env, "GOCOVERDIR="+dir)
+	}
 	var stdout, stderr bytes.Buffer
 	child.Stdout, child.Stderr = &stdout, &stderr
 	if err := child.Run(); err == nil || ctx.Err() != nil || child.ProcessState == nil || child.ProcessState.ExitCode() != 1 {

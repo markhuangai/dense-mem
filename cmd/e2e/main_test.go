@@ -897,3 +897,29 @@ func TestPlannedPrecheckAtomicProfile(t *testing.T) {
 		t.Fatalf("profile: %s %v", data, err)
 	}
 }
+
+func TestRegistryFollowsBuildConstraints(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "pkg", "cleanup_test.go")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	src := "// license\n//go:build integration && !disabled\n\npackage pkg\nimport tt \"testing\"\n" +
+		"func TestHidden(t *tt.T) {}\nfunc TestMain(m *tt.M) {}\nfunc Testhelper(t *tt.T) {}\n"
+	if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileCaseRegistry(root, nil); err == nil || !strings.Contains(err.Error(), "TestHidden") {
+		t.Fatalf("missing registration: %v", err)
+	}
+	cases := []databaseCase{{ID: "pkg/TestHidden", Run: "^TestHidden$", Package: "./pkg", Source: "pkg/cleanup_test.go"}}
+	if err := reconcileCaseRegistry(root, cases); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(src, "integration && !disabled", "integration || !disabled", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileCaseRegistry(root, cases); err == nil {
+		t.Fatal("accepted ordinary test as integration-only")
+	}
+}

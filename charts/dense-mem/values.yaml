@@ -1,0 +1,116 @@
+# Start with one writer. Set redis.host before installation.
+replicas: 1
+image:
+  tag: v2.9.9
+  digest: sha256:4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f
+coordination: redis
+redis:
+  host: ""
+  port: 6379
+  caConfigMap: ""
+postgresCaConfigMap: dense-postgres-ca
+
+# Existing Kubernetes Secret names. Fixed keys are listed in README.md.
+secrets:
+  runtime: dense-runtime
+  scrape: dense-scrape
+  verifierKey: false
+  verifierHeaders: false
+  traceHeaders: false
+  metricHeaders: false
+  ssoClients: []
+
+# Nonsecret subset of the server's YAML v2 contract.
+settings:
+  logging:
+    level: INFO
+  app:
+    timezone: UTC
+  postgres:
+    max_open_conns: 25
+    max_idle_conns: 10
+    advisory_lock_concurrency: 4
+    conn_max_lifetime_seconds: 1800
+    migration_timeout_seconds: 3600
+    slow_query_threshold_ms: 200
+  http:
+    max_body_bytes: 1048576
+    auth_verify_max_concurrency: 8
+    rate_limit_per_minute: 100
+  sse:
+    heartbeat_seconds: 30
+    max_duration_seconds: 300
+    max_concurrent_streams: 10
+  ai:
+    embedding:
+      api_url: https://api.openai.com/v1
+      model: text-embedding-3-large
+      dimensions: 3072
+      omit_dimensions: false
+      timeout_seconds: 30
+      max_concurrency: 8
+      max_batch_items: 256
+    verifier:
+      api_url: ""
+      model: gpt-4.1-mini
+      disable_temperature: false
+      timeout_seconds: 60
+      max_concurrency: 5
+      max_input_tokens: 200000
+      max_output_tokens: 65536
+      max_candidate_context_tokens: 50000
+      tokenizer: o200k_base
+    remember:
+      model: ""
+    decision:
+      provider: disabled
+      api_url: ""
+      model: ""
+      max_input_tokens: 64000
+      max_question_input_tokens: 32000
+      timeout_seconds: 10
+      max_concurrency: 4
+      long_context_enabled: false
+  session:
+    ingest_enabled: false
+  recall:
+    expansion_enabled: false
+    disable_query_embedding: false
+  memory:
+    auto_write_confidence_threshold: 0.7
+  telemetry:
+    enabled: false
+    prometheus_url: ""
+    prometheus_job: ""
+    query_timeout_seconds: 5
+  otlp:
+    enabled: false
+    trace_endpoint: ""
+    metric_endpoint: ""
+  exports:
+    audit_enabled: false
+    diagnostic_bundle_enabled: false
+
+ingress:
+  enabled: false
+  className: traefik
+  host: ""
+  tlsSecret: dense-tls
+# Both namespace and pod identity must match. Empty lists admit nobody.
+peers:
+  gateways: []
+  administrators: []
+  monitors: []
+serviceMonitor:
+  enabled: false
+  release: prometheus
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    cpu: "2"
+    memory: 4Gi
+placement:
+  spreadByZone: true
+  preferSeparateNodes: true

@@ -44,7 +44,6 @@ func LedgerDSN(t testing.TB, dsn string) (string, func()) {
 				WithStartupTimeout(30 * time.Second),
 		),
 	}
-	containerOptions = append(containerOptions, precheckContainerLabels()...)
 	containerOptions = append(containerOptions, precheckNetworkOptions(networkAlias)...)
 	container, err := Run(ctx, "pgvector/pgvector:0.8.2-pg18-trixie", containerOptions...)
 	if err != nil {
@@ -88,29 +87,6 @@ func postgresContainerDSN(ctx context.Context, container *tcpostgres.PostgresCon
 	query.Set("sslmode", "disable")
 	connectionURL.RawQuery = query.Encode()
 	return connectionURL.String(), nil
-}
-
-func precheckContainerLabels() []testcontainers.ContainerCustomizer {
-	contract := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_CONTRACT"))
-	repository := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_REPOSITORY"))
-	runID := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_RUN_ID"))
-	attempt := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_RUN_ATTEMPT"))
-	project := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_PROJECT"))
-	imageDigest := strings.TrimSpace(os.Getenv("DENSE_MEM_CI_PRECHECK_IMAGE_DIGEST"))
-	if contract == "" || repository == "" || runID == "" || attempt == "" || project == "" || imageDigest == "" {
-		return nil
-	}
-	return []testcontainers.ContainerCustomizer{testcontainers.WithLabels(map[string]string{
-		"io.dense-mem.ci.contract":     contract,
-		"io.dense-mem.ci.repository":   repository,
-		"io.dense-mem.ci.run-id":       runID,
-		"io.dense-mem.ci.run-attempt":  attempt,
-		"io.dense-mem.ci.phase":        "precheck",
-		"io.dense-mem.ci.scenario":     "precheck",
-		"io.dense-mem.ci.image-digest": imageDigest,
-		"io.dense-mem.ci.created-at":   time.Now().UTC().Format(time.RFC3339),
-		"com.docker.compose.project":   project,
-	})}
 }
 
 func precheckNetworkOptions(networkAlias string) []testcontainers.ContainerCustomizer {

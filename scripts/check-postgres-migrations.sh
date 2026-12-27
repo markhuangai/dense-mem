@@ -5,6 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIGRATIONS_ROOT="${ROOT_DIR}/migrations/postgres"
 source "${ROOT_DIR}/scripts/postgres-migration-release.sh"
 BASE_REF="${1:-origin/main}"
+MODE="${2:-}"
+[[ -z "$MODE" || "$MODE" == --cumulative ]] || exit 2
 KNOWN_EVIDENCE_REPAIR_VERSION="20260902010001"
 KNOWN_EVIDENCE_REPAIR_BASE_SHA="d2fb2b615e840e63e8c0f291d65047869741b3c6ea69a29856cce8f283710eec"
 KNOWN_EVIDENCE_REPAIR_CURRENT_SHA="4c24cbf39d5fd9d81bb8f04cee73e4da2f4436681fc1b4a57a8f9ad1ea6c18f3"
@@ -34,11 +36,13 @@ declare -A current_sha_by_version=()
 declare -A current_filename_by_version=()
 declare -A current_path_by_version=()
 declare -A current_release_by_version=()
+declare -A introduced_at=()
 base_max=0
+readonly migration_filename='^([0-9]{10}|[0-9]{14})_[a-z0-9][a-z0-9_-]*\.sql$'
 
 validate_filename() {
   local filename="${1##*/}"
-  [[ "${filename}" =~ ^([0-9]{10}|[0-9]{14})_[a-z0-9][a-z0-9_-]*\.sql$ ]] || {
+  [[ "${filename}" =~ $migration_filename ]] || {
     echo "malformed migration filename: $1" >&2
     exit 1
   }
@@ -67,6 +71,69 @@ is_approved_migration_repair() {
   [[ "${version}" == "${KNOWN_ONTOLOGY_LOOKUP_REPAIR_VERSION}" &&
      "${base_sha}" == "${KNOWN_ONTOLOGY_RESET_BASE_SHA}" &&
      "${current_sha}" == "${KNOWN_ONTOLOGY_RESET_CURRENT_SHA}" ]]
+}
+
+# A cumulative comparison may span more than one explicitly approved repair.
+# Never execute an earlier branch's scripts or accept an arbitrary hash change.
+approved_change() {
+  local version="$1" prior="$2" final="$3" file="$4" commits revision next
+  is_approved_migration_repair "$version" "$prior" "$final" && return 0
+  [[ "$MODE" == --cumulative ]] || return 1
+  commits="$(git log --first-parent --reverse --format=%H "${merge_base}..HEAD" -- "$file")" || return 1
+  for revision in $commits; do
+    next="$(git show "${revision}:${file}" | sha256sum | cut -d' ' -f1)" || return 1
+    if is_approved_migration_repair "$version" "$prior" "$next"; then
+      prior="$next"
+    fi
+  done
+  [[ "$prior" == "$final" ]]
+}
+
+# Neither endpoint contains a version added and then removed between pushes.
+# Collect first-parent additions once, including the old side of a later rename.
+collect_introductions() {
+  local additions line revision="" version
+  additions="$(git log --first-parent --reverse --no-renames --diff-filter=A --format=%H \
+    --name-only "${merge_base}..HEAD" -- ':(glob)migrations/postgres/**/*.sql')"
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[0-9a-f]{40}$ ]]; then
+      revision="$line"
+      continue
+    fi
+    [[ "${line##*/}" =~ $migration_filename ]] || continue
+    version="${BASH_REMATCH[1]}"
+    if [[ -z "${current_path_by_version[$version]:-}" ]]; then
+      echo "migration version $version introduced at $revision was deleted or renamed" >&2
+      exit 1
+    fi
+    if [[ -z "${introduced_at[$version]:-}" ]]; then
+      introduced_at[$version]="$revision"
+    fi
+  done <<<"$additions"
+}
+
+check_introduction() {
+  local version="$1" file="$2" intro paths prior_max original
+  intro="${introduced_at[$version]:-}"
+  [[ "$intro" =~ ^[0-9a-f]{40}$ ]] || { echo "missing introduction for $file" >&2; exit 1; }
+  paths="$(git ls-tree -r --name-only "$intro" -- migrations/postgres | grep -E "/${version}_[^/]*\.sql$")"
+  [[ "$paths" == "$file" ]] || { echo "ambiguous or moved migration $file" >&2; exit 1; }
+  original="$(git show "${intro}:${file}" | sha256sum | cut -d' ' -f1)"
+  if [[ "$original" != "${current_sha_by_version[$version]}" ]] &&
+     ! approved_change "$version" "$original" "${current_sha_by_version[$version]}" "$file"; then
+    echo "migration $file was modified after introduction" >&2
+    exit 1
+  fi
+  prior_max="$(git ls-tree -r --name-only "$intro^1" -- migrations/postgres |
+    sed -nE 's#^.*/([0-9]{10}|[0-9]{14})_[^/]*\.sql$#\1#p' | sort -n | tail -1)"
+  [[ -n "$prior_max" ]] && (( version > prior_max )) || {
+    echo "migration $file did not advance the version at introduction" >&2; exit 1;
+  }
+  expected_release="$(git show "${intro}:scripts/postgres-migration-release.sh" |
+    sed -nE 's/^readonly CURRENT_RELEASE="(v[0-9]+_[0-9]+)"$/\1/p')"
+  [[ "$expected_release" =~ ^v[0-9]+_[0-9]+$ ]] || {
+    echo "missing or ambiguous release policy at $intro" >&2; exit 1;
+  }
 }
 
 mapfile -t base_paths < <(
@@ -124,6 +191,10 @@ for absolute_path in "${current_paths[@]}"; do
 done
 (( ${#current_paths[@]} > 0 )) || { echo "migration history is empty" >&2; exit 1; }
 
+if [[ "$MODE" == --cumulative ]]; then
+  collect_introductions
+fi
+
 for version in "${!base_sha_by_version[@]}"; do
   if [[ -z "${current_sha_by_version[${version}]:-}" ]]; then
     echo "deployed migration version ${version} was deleted or renamed" >&2
@@ -131,7 +202,7 @@ for version in "${!base_sha_by_version[@]}"; do
   fi
   if [[ "${base_sha_by_version[${version}]}" != "${current_sha_by_version[${version}]}" ]]; then
     # Exact hashes bind maintainer-approved repairs without permitting later history edits.
-    if ! is_approved_migration_repair "${version}" "${base_sha_by_version[${version}]}" "${current_sha_by_version[${version}]}"; then
+    if ! approved_change "$version" "${base_sha_by_version[$version]}" "${current_sha_by_version[$version]}" "${current_path_by_version[$version]}"; then
       echo "deployed migration version ${version} was modified" >&2
       exit 1
     fi
@@ -159,8 +230,12 @@ for version in "${!current_sha_by_version[@]}"; do
     echo "new migration ${current_path_by_version[${version}]} does not advance beyond base version ${base_max}" >&2
     exit 1
   fi
-  if [[ "${current_release_by_version[${version}]}" != "${CURRENT_RELEASE}" ]]; then
-    echo "new migration ${current_path_by_version[${version}]} must be created under ${CURRENT_RELEASE}" >&2
+  expected_release="$CURRENT_RELEASE"
+  if [[ "$MODE" == --cumulative ]]; then
+    check_introduction "$version" "${current_path_by_version[$version]}"
+  fi
+  if [[ "${current_release_by_version[$version]}" != "$expected_release" ]]; then
+    echo "new migration ${current_path_by_version[$version]} must be created under $expected_release" >&2
     exit 1
   fi
   for marker in 'Lock/rewrite impact' 'RLS impact' 'Backfill' 'Backward compatibility' 'Rollback'; do

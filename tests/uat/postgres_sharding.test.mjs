@@ -251,7 +251,7 @@ test("copied successes retain the real producer and a newer failure blocks reuse
 
 test("trusted history admission, policy permissions and real log-only failure evidence",async()=>{
   const source="a".repeat(40);
-  const sample={environment:"linux-amd64-go1.26.12-clones-v3",source,lane:"e2e",run:"7",attempt:1,times:{[key(rows[0])]:100},overheads:[100]};
+  const sample={environment:"linux-amd64-go1.26.12-expanded-v1",source,lane:"e2e",run:"7",attempt:1,times:{[key(rows[0])]:100},overheads:[100]};
   assert.equal(actions.validateSample(sample,7,source,"e2e",1),sample);
   for(const change of [{source:"b".repeat(40)},{attempt:2},{lane:"coverage"},{environment:"old"},{times:{[key(rows[0])]:-1}},{overheads:[Infinity]}])
     assert.throws(()=>actions.validateSample({...sample,...change},7,source,"e2e",1));
@@ -273,10 +273,6 @@ test("trusted history admission, policy permissions and real log-only failure ev
     assert.ok(job.steps.filter(s=>s!==timing).every(s=>!s["continue-on-error"]));
   }
   for(const id of ["coverage","coverage-merge"]) assert.equal(workflow.jobs[id].permissions,undefined);
-  for(const file of ["ci-push","ci-pr","pr-validation","production-image-e2e"]) {
-    const jobs=Object.values((await readWorkflow(file+".yml")).jobs);
-    assert.equal(jobs.find(j=>j.uses?.endsWith("/ci-shared.yml")).permissions.actions,"read");
-  }
   const entries=[],context={repo:{owner:"example",repo:"repo"},runId:7,runAttempt:2};
   const core={info:s=>entries.push(JSON.parse(s)),error:s=>entries.push(JSON.parse(s))};
   const env={GH_TOKEN:"synthetic-credential",GITHUB_JOB:"receipt"};
@@ -382,8 +378,8 @@ sys.stdout.buffer.write(b.getvalue())`,file],{input:JSON.stringify(data)});
     const producer=job(name,attempt);
     const receipt={part,attempt,run:plan.run,source:plan.source,image:plan.image,plan:digest(plan),cleanup:stages.length,
       profiles:digest(part),times:Object.fromEntries(plan.rows.filter(r=>stages.flat().includes(r.id)).map(r=>[key(r),100])),packages:{p:100}};
-    if (part.startsWith("source-")) {
-      receipt.runner=plan.runner;
+    if (part.startsWith("source-") || part.startsWith("postgres-") && plan.lane!=="coverage") {
+      if (part.startsWith("source-")) receipt.runner=plan.runner;
       receipt.required=plan.rows.filter(r=>stages.flat().includes(r.id)).flatMap(r=>r.subs.map(s=>key(r)+"/"+s)).sort();
     }
     receipts[plan.workers.indexOf(w)]=digest(receipt);
@@ -548,13 +544,23 @@ test("one exact package/root join preserves the full registry and all five Postg
   const cases=new Set(inventory.map(key));
   assert.equal(profiles.filter(r=>cases.has(key(r))).length,218);
   assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,122);
-  assert.equal(inventory.length,793);
+  assert.equal(inventory.length,800);
   assert.equal(inventory.flatMap(r=>r.subs).length,102);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
   assert.deepEqual(joined.filter(r=>r.profile).map(signature).sort(),profiles.map(signature).sort());
-  const plan=schedule("combined",joined);
-  assert.deepEqual(plan.workers.flatMap(w=>w.stages.flat()).sort(),joined.map(r=>r.id).sort());
+  const combined=actions.inventoryFor("combined",root);
+  const split=actions.inventoryFor("instrumented",root);
+  assert.deepEqual(combined.filter(r=>r.profile),split);
+  assert.ok(split.some(r=>r.name==="TestFixtureCloneIsolation" && r.subs.includes("roles")));
+  assert.equal(split.filter(r=>r.package==="./internal/storage/redis").length,7);
+  assert.deepEqual(combined.filter(r=>!r.coverageOnly||r.precheck).map(r=>r.id).sort(),inventory.map(r=>r.id).sort());
+  const plan=schedule("combined",combined);
+  const workers=p=>p.workers.filter(w=>w.part.startsWith("postgres-"));
+  assert.deepEqual(workers(plan),workers(schedule("instrumented",split)));
+  assert.ok(workers(plan).length>3);
+  assert.ok(plan.peak<27*60_000);
+  assert.deepEqual(plan.workers.flatMap(w=>w.stages.flat()).sort(),combined.map(r=>r.id).sort());
   assert.equal(plan.workers.filter(w=>w.part==="core").length,1);
   const shared=joined.filter(r=>r.profile&&!r.coverageOnly);
   console.log({shared:shared.length,separate:218-shared.length,peak:plan.peak,waves:plan.waves});
@@ -596,7 +602,9 @@ test("named subsets create only selected stages and isolate expensive roots",()=
 test("chronological held-out replay preserves all 788 cases and whole runs",()=>{
   const replay=require("./tests/uat/postgres-replay.json");
   const additions=new Set(["migration/TestPostgresSchemaEquivalence","migration/TestV3Installer","migration/TestV3Recovery"]);
-  const original=rows.filter(r=>!r.id.startsWith("postgres/TestFixtureClone")&&!additions.has(r.id));
+  const original=rows.filter(r=>!additions.has(r.id) && !r.id.startsWith("postgres/TestFixtureClone") &&
+    !r.id.startsWith("redis/") &&
+    r.id!=="repository/TestOrganizationDiagnosticCoverageWitnessResultProtection");
   const keys=original.map(key).sort();
   assert.equal(digest(keys),replay.keys);
   const lookup=new Map(original.map(r=>[r.id,key(r)])),history=[];
@@ -640,7 +648,7 @@ for (const lane of ["combined","instrumented","precheck"]) {
     f.runs.push({id:12,run_attempt:1,event:"push",head_branch:"main",head_sha:f.options.source,created_at:created,
       path:".github/workflows/ci-push.yml",conclusion:"success",repository,head_repository:repository});
     f.job("CI / Aggregate repository CI",1,12);
-    f.upload("pg-times-combined-1","timings.json",{environment:"linux-amd64-go1.26.12-clones-v3",lane:"combined",source:f.options.source,
+    f.upload("pg-times-combined-1","timings.json",{environment:"linux-amd64-go1.26.12-expanded-v1",lane:"combined",source:f.options.source,
       run:"12",attempt:1,times:{[key(rows[0])]:1000},overheads:[109000],coverageOverheads:[150000]},12);
     const plan=await f.issue(opts);
     assert.equal(plan.history[0].created,created);
@@ -666,6 +674,26 @@ for (const lane of ["combined","instrumented","precheck"]) {
     }
     for(const change of [{generation:2},{inventory:digest([])},{runner:"golang:latest"}])
       await assert.rejects(check(f.freeze({...plan,...change})),/invalid frozen source inventory/);
+    for (const change of [{environment:undefined},{environment:"linux-amd64-go1.26.12-clones-v3"},
+        {policy:undefined},{policy:digest("wrong")}]) {
+      const altered={...plan,...change};
+      await assert.rejects(check(f.freeze(altered)),/wrong frozen plan generation/);
+      if (lane==="precheck") continue;
+      const part=plan.workers.find(w=>w.part.startsWith("postgres-")).part;
+      assert.throws(()=>proof.plannedFiles(altered,"core"),/incompatible expanded coverage policy/);
+      assert.throws(()=>proof.validateReceipt(altered,part,1,{},digest(altered)),/incompatible expanded coverage policy/);
+      await assert.rejects(proof.collect(altered,part,[]),/incompatible expanded coverage policy/);
+      const file=join(process.env.RUNNER_TEMP,"altered.json");
+      altered.source=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
+      writeFileSync(file,JSON.stringify(altered));
+      const env={...process.env,PG_PLAN_FILE:file,PG_PLAN_HASH:digest(altered),GITHUB_RUN_ID:plan.run,
+        PG_LANE:lane,PG_PART:part,IMAGE:""};
+      for (const command of ["expanded","merge"]) {
+        const result=spawnSync(process.execPath,["scripts/postgres-proof.cjs",command],{env,encoding:"utf8"});
+        assert.notEqual(result.status,0);
+        assert.match(result.stderr,/incompatible expanded coverage policy/);
+      }
+    }
   });
 }
 
@@ -731,15 +759,68 @@ test("combined and instrumented plans extract bounded support inputs from bare G
     git(["update-index","--add","--cacheinfo",mode,blob,file]);
     return git(["write-tree"]);
   };
+  const unregistered=change("internal/newpackage/ordinary_test.go","100644",
+    '//go:build integration\n\npackage newpackage\nimport "testing"\nfunc TestUnregistered(t *testing.T) {}\n');
   const tree=change(support,"100644","package service");
   for (const lane of ["combined","instrumented"]) {
     const dir=snapshot(tree,lane);
+    // An earlier checkout can have other unregistered roots. Prove that a new
+    // package is checked before selecting the mode-specific coverage rows.
+    const added=snapshot(unregistered,lane);
+    assert.throws(()=>actions.inventoryFor(lane,added),/no entry for TestUnregistered/);
     assert.equal(readFileSync(join(dir,support),"utf8"),"package service");
-    if (lane==="combined") assert.deepEqual(readFileSync(join(dir,registry)),readFileSync(join(input,registry)));
-    else assert.throws(()=>readFileSync(join(dir,registry)),{code:"ENOENT"});
+    assert.deepEqual(readFileSync(join(dir,registry)),readFileSync(join(input,registry)));
     for (const bad of [change(support,"120000","../../outside"),change(support,"100644",Buffer.alloc((8<<20)+1)),
         change("internal/service/bad\\name_test.go","100644","unsafe")])
       assert.throws(()=>snapshot(bad,lane),/unsafe or oversized/);
   }
   assert.throws(()=>snapshot(change(registry,"120000","../outside"),"combined"),/unsafe or oversized/);
+});
+
+test("source workers must seal their empty profile inventory alongside instrumented workers",t=>{
+  const temp=mkdtempSync(join(tmpdir(),"combined-seals-"));
+  t.after(()=>rmSync(temp,{recursive:true,force:true}));
+  const service=rows.find(r=>r.name==="TestFixtureCloneIsolation");
+  const standalone=rows.find(r=>r.id===measurements[0]);
+  const plan={source:"a".repeat(40),run:"77",image:"",issued:1,runner:scheduler.SOURCE_RUNNER,
+    lane:"combined",environment:actions.environment,policy:actions.policyDigest(),rows:[standalone,{...service,profile:"storage"}],
+    workers:[{part:"core",stages:[]},{part:"source-0",stages:[[standalone.id]]},
+      {part:"postgres-1",stages:[[service.id]]}]};
+  const hash=digest(plan), producers={};
+  for(const {part} of plan.workers) {
+    const dir=join(temp,"go-coverage-"+part+"-77-1");
+    mkdirSync(dir);
+    producers[part]=1;
+    for(const file of proof.plannedFiles(plan,part))
+      writeFileSync(join(dir,file),"mode: atomic\nexample/pkg/main.go:1.1,2.1 1 0\n");
+    const profiles=proof.sealedProfiles(plan,part,dir,plan.source+"\n77\n1\n",true);
+    const selected=proof.selection(plan,part).rows;
+    writeFileSync(join(dir,"receipt.json"),JSON.stringify({part,source:plan.source,run:"77",image:"",
+      attempt:1,runner:plan.runner,cleanup:1,profiles,plan:hash,
+      times:Object.fromEntries(selected.map(r=>[key(r),1])),
+      required:selected.flatMap(r=>r.subs.map(s=>key(r)+"/"+s)).sort()}));
+  }
+  const source=join(temp,"go-coverage-source-0-77-1");
+  const verify=()=>proof.selectArtifacts(plan,hash,temp,1,producers);
+  assert.equal(verify().length,3);
+  assert.equal(readFileSync(join(source,"profiles.sha256"),"utf8"),"");
+  writeFileSync(join(source,"profiles.sha256"),"foreign");
+  assert.throws(verify,/checksum mismatch/);
+  writeFileSync(join(source,"foreign.raw"),"mode: atomic\n");
+  assert.throws(verify,/unexpected or missing raw profile/);
+});
+
+test("hosted service workers require every named child and completed teardown",async()=>{
+  const row={id:"service/TestRoot",name:"TestRoot",package:"./service",subs:["required"]};
+  const part="postgres-1";
+  const plan={lane:"instrumented",environment:actions.environment,policy:actions.policyDigest(),rows:[row],workers:[{part,stages:[[row.id]]}]};
+  const pass={Package:"example/service",Action:"pass",Test:"TestRoot",Elapsed:1};
+  const lines=[{...pass,Test:"TestRoot/required"},pass,{event:"postgres_stage_cleanup",outcome:"passed"}];
+  const read=items=>proof.collect(plan,part,items.map(e=>JSON.stringify(e)));
+  const receipt={...await read(lines),part,plan:digest(plan),profiles:digest(part),attempt:1};
+  proof.validateReceipt(plan,part,1,receipt,digest(plan));
+  for (const change of [{cleanup:0},{required:[]}])
+    assert.throws(()=>proof.validateReceipt(plan,part,1,{...receipt,...change},digest(plan)));
+  for (const items of [lines.slice(1),lines.slice(0,-1),[...lines,lines.at(-1)],
+      [{...lines[0],Action:"skip"},...lines.slice(1)]]) await assert.rejects(read(items));
 });

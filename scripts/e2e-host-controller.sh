@@ -229,6 +229,7 @@ copy_worktree_source() {
       const sourceDir = process.env.DENSE_MEM_CI_WORKTREE_SOURCE_DIR;
       let input = "";
       const blocked = [
+        /^\.ci-harness(?:\/|$)/, // The fork workspace already contains the trusted tests.
         /(?:^|\/)\.env(?:\..*)?$/,
         /(?:^|\/)telemetry-scrape-token$/,
         /(?:^|\/)coverage(?:\.out)?$/,

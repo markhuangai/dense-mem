@@ -242,6 +242,11 @@ async function verifyMainAttempt({ github, repository, workflow, runId, source, 
   const jobs = await jobsThroughAttempt(github, repository, run.id, run.run_attempt);
   if (!oneSuccess(jobs, "CI / Aggregate repository CI")) throw new Error("main CI aggregate is missing or failed");
   const aggregate = jobs.find(job => job.name === "CI / Aggregate repository CI");
+  if (!oneSuccess(jobs,"Check latest main and migration baseline") ||
+      !oneSuccess(jobs,"CI / PostgreSQL migration history") ||
+      !oneSuccess(aggregate.steps || [],"Confirm main before exporting results")) {
+    throw Error("main CI admission, migrations or completion proof is missing");
+  }
   const context = { repo: repository, runId: run.id, runAttempt: run.run_attempt };
   const matrix = require("./postgres-matrix.cjs");
   const artifacts = (await matrix.files(github, context, run.id)).filter(a => a.name === `pg-main-${aggregate.run_attempt}`);
@@ -353,17 +358,7 @@ async function verifyPublicationFence({ github, context, core, source, tag, upst
       throw new Error("Python decision does not match the candidate source");
     }
     if (python.should_publish === "true") {
-      for (const [version, sdk] of [["3.11", "latest"], ["3.12", "latest"], ["3.13", "latest"], ["3.14", "latest"], ["3.12", "minimum"]]) {
-        const name = `Verify changed Python prerelease / Verify stamped Python ${version} (${sdk})`;
-        if (!oneSuccess(jobs, name) || jobs.find(job => job.name === name).run_attempt < Number(python.decision_attempt)) throw new Error(`stamped Python case is missing or stale: ${name}`);
-      }
-      const producer = jobs.find(job => job.name === "Verify changed Python prerelease / Verify Python release artifacts");
-      if (producer.run_attempt !== Number(python.producer_attempt) || producer.run_attempt < Number(python.decision_attempt)) throw new Error("Python artifact producer is stale");
-      const { data: artifact } = await github.rest.actions.getArtifact({ ...context.repo, artifact_id: Number(python.artifact_id) });
-      if (artifact.expired || artifact.workflow_run?.id !== context.runId || artifact.name !== `python-release-${python.producer_attempt}` ||
-          artifact.digest !== python.artifact_hash) throw new Error("Python distribution artifact identity differs");
-      const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, { ...context.repo, run_id: context.runId, per_page: 100 });
-      if (artifacts.some(value => Number(/^python-release-([1-9][0-9]*)$/.exec(value.name)?.[1] || 0) > producer.run_attempt)) throw new Error("newer Python artifact supersedes the verified distribution");
+      await require("./python-evidence.cjs").verifyRelease({github,context,jobs,python});
     } else if (python.should_publish !== "false") throw new Error("Python publication decision is unavailable");
     log({ event: "python_release_evidence", source, tag, ...python, outcome: "success" });
   } });
@@ -401,6 +396,6 @@ async function verifyMainCodeQL({ github, repository, source, wait = delay, atte
   throw new Error("main CodeQL processed evidence was unavailable within 15 minutes");
 }
 
-module.exports = { releaseTargetSha, oneSuccess, isPublicationJob, publicationTag, legacyPublication, successfulPublication,
+module.exports = { requireMainPush, releaseTargetSha, oneSuccess, isPublicationJob, publicationTag, legacyPublication, successfulPublication,
   lastSuccessfulPrerelease, renderNotes, escapeTitle, verifyMainCI, verifyMainCodeQL, authorizeCandidate, retryJobPages, attemptJobs, jobsThroughAttempt, jobsAcrossAttempts,
   executions, verifyProductionJobs, verifyPublicationFence };

@@ -1,0 +1,10 @@
+{{- include "dense.validate" . -}}
+{{- $config := include "dense.config" . -}}
+{{- if gt (len $config) 65536 }}{{ fail "startup configuration exceeds 64 KiB" }}{{ end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-config" .Release.Name | quote }}
+data:
+  config.yaml: |-
+    {{- $config | nindent 4 }}

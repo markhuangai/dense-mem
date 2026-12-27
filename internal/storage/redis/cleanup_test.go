@@ -9,35 +9,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/testfixture/redistest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+func cleanupClient(t *testing.T) (context.Context, *RedisClient) {
+	t.Helper()
+	cfg := redistest.Disposable(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	client, err := NewClient(ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	return ctx, client
+}
+
 // TestCleanupProfileState_DeletesAllPrefixes verifies that all three prefix patterns
 // (cache, session, stream) are purged when PurgeTeamState is called.
 func TestCleanupProfileState_DeletesAllPrefixes(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test in short mode")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	cfg := &mockConfig{
-		redisAddr:     "localhost:6379",
-		redisPassword: "",
-		redisDB:       0,
-	}
-
-	client, err := NewClient(ctx, cfg)
-	if err != nil {
-		t.Skipf("Redis not available: %v", err)
-	}
-	defer client.Close()
+	ctx, client := cleanupClient(t)
 
 	redisClient := client.GetClient()
 	cleanup := NewCleanupRepository(redisClient)
-	profileID := "test-cleanup-prefixes"
+	profileID := uuid.NewString()
 
 	// Create keys in all three categories
 	cacheKey := fmt.Sprintf("profile:%s:cache:test-cache-key", profileID)
@@ -55,7 +51,7 @@ func TestCleanupProfileState_DeletesAllPrefixes(t *testing.T) {
 	require.True(t, redisClient.Exists(ctx, streamKey).Val() > 0)
 
 	// Purge
-	err = cleanup.PurgeTeamState(ctx, profileID)
+	err := cleanup.PurgeTeamState(ctx, profileID)
 	require.NoError(t, err)
 
 	// Verify keys are deleted
@@ -67,30 +63,13 @@ func TestCleanupProfileState_DeletesAllPrefixes(t *testing.T) {
 // TestCleanupProfileState_LeavesOtherProfiles verifies that purging one profile
 // does not affect keys from other profiles.
 func TestCleanupProfileState_LeavesOtherProfiles(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test in short mode")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	cfg := &mockConfig{
-		redisAddr:     "localhost:6379",
-		redisPassword: "",
-		redisDB:       0,
-	}
-
-	client, err := NewClient(ctx, cfg)
-	if err != nil {
-		t.Skipf("Redis not available: %v", err)
-	}
-	defer client.Close()
+	ctx, client := cleanupClient(t)
 
 	redisClient := client.GetClient()
 	cleanup := NewCleanupRepository(redisClient)
 
-	profileID1 := "test-cleanup-profile1"
-	profileID2 := "test-cleanup-profile2"
+	profileID1 := uuid.NewString()
+	profileID2 := uuid.NewString()
 
 	// Create keys for both profiles
 	key1 := fmt.Sprintf("profile:%s:cache:key1", profileID1)
@@ -100,7 +79,7 @@ func TestCleanupProfileState_LeavesOtherProfiles(t *testing.T) {
 	require.NoError(t, redisClient.Set(ctx, key2, "value2", 5*time.Minute).Err())
 
 	// Purge profile1
-	err = cleanup.PurgeTeamState(ctx, profileID1)
+	err := cleanup.PurgeTeamState(ctx, profileID1)
 	require.NoError(t, err)
 
 	// Verify profile1 key is deleted but profile2 key remains
@@ -114,29 +93,12 @@ func TestCleanupProfileState_LeavesOtherProfiles(t *testing.T) {
 // TestCleanupProfileState_IteratesFullScan verifies that SCAN iterates through
 // all pages of keys, not just the first page.
 func TestCleanupProfileState_IteratesFullScan(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test in short mode")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	cfg := &mockConfig{
-		redisAddr:     "localhost:6379",
-		redisPassword: "",
-		redisDB:       0,
-	}
-
-	client, err := NewClient(ctx, cfg)
-	if err != nil {
-		t.Skipf("Redis not available: %v", err)
-	}
-	defer client.Close()
+	ctx, client := cleanupClient(t)
 
 	redisClient := client.GetClient()
 	cleanup := NewCleanupRepository(redisClient)
 
-	profileID := "test-cleanup-fullscan"
+	profileID := uuid.NewString()
 
 	// Create more keys than fit in one SCAN page (SCAN uses small page sizes)
 	// Create 500 keys to ensure multiple pages
@@ -152,7 +114,7 @@ func TestCleanupProfileState_IteratesFullScan(t *testing.T) {
 	}
 
 	// Purge
-	err = cleanup.PurgeTeamState(ctx, profileID)
+	err := cleanup.PurgeTeamState(ctx, profileID)
 	require.NoError(t, err)
 
 	// Verify all keys are deleted by checking a sample
@@ -165,29 +127,12 @@ func TestCleanupProfileState_IteratesFullScan(t *testing.T) {
 // TestInvalidateCredentialSessions_MatchingKeyID verifies that only sessions with
 // matching key_id are deleted.
 func TestInvalidateCredentialSessions_MatchingKeyID(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test in short mode")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	cfg := &mockConfig{
-		redisAddr:     "localhost:6379",
-		redisPassword: "",
-		redisDB:       0,
-	}
-
-	client, err := NewClient(ctx, cfg)
-	if err != nil {
-		t.Skipf("Redis not available: %v", err)
-	}
-	defer client.Close()
+	ctx, client := cleanupClient(t)
 
 	redisClient := client.GetClient()
 	cleanup := NewCleanupRepository(redisClient)
 
-	profileID := "test-invalidate-matching"
+	profileID := uuid.NewString()
 	keyIDToInvalidate := "key-to-invalidate"
 	keyIDToKeep := "key-to-keep"
 
@@ -205,7 +150,7 @@ func TestInvalidateCredentialSessions_MatchingKeyID(t *testing.T) {
 	require.NoError(t, redisClient.Set(ctx, session3, string(payload3), 5*time.Minute).Err())
 
 	// Invalidate sessions for keyIDToInvalidate
-	err = cleanup.InvalidateCredentialSessions(ctx, profileID, keyIDToInvalidate)
+	err := cleanup.InvalidateCredentialSessions(ctx, profileID, keyIDToInvalidate)
 	require.NoError(t, err)
 
 	// Verify sessions with matching key_id are deleted
@@ -221,29 +166,12 @@ func TestInvalidateCredentialSessions_MatchingKeyID(t *testing.T) {
 // TestInvalidateCredentialSessions_MalformedJSON_NocrashContinues verifies that
 // malformed JSON in session payloads is logged and skipped without crashing.
 func TestInvalidateCredentialSessions_MalformedJSON_NocrashContinues(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test in short mode")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	cfg := &mockConfig{
-		redisAddr:     "localhost:6379",
-		redisPassword: "",
-		redisDB:       0,
-	}
-
-	client, err := NewClient(ctx, cfg)
-	if err != nil {
-		t.Skipf("Redis not available: %v", err)
-	}
-	defer client.Close()
+	ctx, client := cleanupClient(t)
 
 	redisClient := client.GetClient()
 	cleanup := NewCleanupRepository(redisClient)
 
-	profileID := "test-invalidate-malformed"
+	profileID := uuid.NewString()
 	keyID := "key-to-invalidate"
 
 	// Create sessions with various payloads
@@ -260,42 +188,25 @@ func TestInvalidateCredentialSessions_MalformedJSON_NocrashContinues(t *testing.
 	require.NoError(t, redisClient.Set(ctx, sessionInvalidJSON, invalidJSONPayload, 5*time.Minute).Err())
 
 	// Invalidate should not crash on malformed JSON
-	err = cleanup.InvalidateCredentialSessions(ctx, profileID, keyID)
+	err := cleanup.InvalidateCredentialSessions(ctx, profileID, keyID)
 	require.NoError(t, err, "InvalidateCredentialSessions should not return error on malformed JSON")
 
 	// Valid session with matching key_id should be deleted
 	assert.Equal(t, int64(0), redisClient.Exists(ctx, sessionValid).Val(), "valid session should be deleted")
-	// Malformed sessions should be left as-is (or could be deleted depending on implementation)
-	// The key point is: no crash and the valid matching key was deleted
+	require.Equal(t, malformedPayload, redisClient.Get(ctx, sessionMalformed).Val())
+	require.Equal(t, invalidJSONPayload, redisClient.Get(ctx, sessionInvalidJSON).Val())
 }
 
 // TestInvalidateCredentialSessions_LeavesOtherKeys verifies that invalidating sessions
 // for one key does not affect sessions from other profiles.
 func TestInvalidateCredentialSessions_LeavesOtherKeys(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test in short mode")
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	cfg := &mockConfig{
-		redisAddr:     "localhost:6379",
-		redisPassword: "",
-		redisDB:       0,
-	}
-
-	client, err := NewClient(ctx, cfg)
-	if err != nil {
-		t.Skipf("Redis not available: %v", err)
-	}
-	defer client.Close()
+	ctx, client := cleanupClient(t)
 
 	redisClient := client.GetClient()
 	cleanup := NewCleanupRepository(redisClient)
 
-	profileID1 := "test-invalidate-profile1"
-	profileID2 := "test-invalidate-profile2"
+	profileID1 := uuid.NewString()
+	profileID2 := uuid.NewString()
 	keyID := "shared-key-id"
 
 	// Create sessions with same key_id in different profiles
@@ -308,7 +219,7 @@ func TestInvalidateCredentialSessions_LeavesOtherKeys(t *testing.T) {
 	require.NoError(t, redisClient.Set(ctx, session2, string(payload), 5*time.Minute).Err())
 
 	// Invalidate sessions for profileID1 only
-	err = cleanup.InvalidateCredentialSessions(ctx, profileID1, keyID)
+	err := cleanup.InvalidateCredentialSessions(ctx, profileID1, keyID)
 	require.NoError(t, err)
 
 	// Verify profileID1 session is deleted

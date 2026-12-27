@@ -1,0 +1,145 @@
+{{- $files := include "dense.files" . | fromYaml -}}
+{{- $budget := add 600 (int .Values.settings.postgres.migration_timeout_seconds) -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name | quote }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name | quote }}
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy:
+    type: Recreate
+  progressDeadlineSeconds: {{ add $budget 600 }}
+  selector:
+    matchLabels:
+      {{- include "dense.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dense.selector" . | nindent 8 }}
+        dense-mem.io/serving: "true"
+      annotations:
+        checksum/config: {{ include "dense.config" . | sha256sum | quote }}
+    spec:
+      serviceAccountName: {{ .Release.Name | quote }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 75
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if .Values.placement.spreadByZone }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "dense.selector" . | nindent 14 }}
+      {{- end }}
+      {{- if .Values.placement.preferSeparateNodes }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "dense.selector" . | nindent 20 }}
+      {{- end }}
+      containers:
+        - name: server
+          image: "ghcr.io/markhuangai/dense-mem:{{ .Values.image.tag }}@{{ .Values.image.digest }}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: control, containerPort: 8090}
+          env:
+            - {name: HTTP_ADDR, value: ":8080"}
+            - {name: DENSE_MEM_CONFIG_FILE, value: /etc/dense/config/config.yaml}
+            {{- if .Values.redis.caConfigMap }}
+            - {name: SSL_CERT_DIR, value: "/etc/ssl/certs:/etc/dense/redis-ca"}
+            {{- end }}
+            {{- range $name, $key := $files }}
+            - name: {{ $name }}
+              value: /etc/dense/files/{{ $key }}
+            {{- end }}
+            - name: CONTROL_PORTAL_TOKEN
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.secrets.runtime | quote }}, key: control-token}
+            {{- if eq .Values.coordination "redis" }}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.secrets.runtime | quote }}, key: redis-password}
+            {{- end }}
+            {{- if .Values.settings.telemetry.enabled }}
+            - name: TELEMETRY_SCRAPE_TOKEN
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.secrets.scrape | quote }}, key: token}
+            {{- end }}
+            {{- range .Values.secrets.ssoClients }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.secrets.runtime | quote }}, key: {{ . | quote }}}
+            {{- end }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/dense/config, readOnly: true}
+            - {name: files, mountPath: /etc/dense/files, readOnly: true}
+            - {name: postgres-ca, mountPath: /etc/dense/postgres-ca, readOnly: true}
+            {{- if .Values.redis.caConfigMap }}
+            - {name: redis-ca, mountPath: /etc/dense/redis-ca, readOnly: true}
+            {{- end }}
+            - {name: scratch, mountPath: /tmp}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sleep", "10"]
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            timeoutSeconds: 10
+            periodSeconds: 10
+            # The first attempt can fail at t=0.
+            failureThreshold: {{ add 2 (div $budget 10) }}
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            timeoutSeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            timeoutSeconds: 10
+            periodSeconds: 10
+      volumes:
+        - name: scratch
+          emptyDir: {sizeLimit: 128Mi}
+        - name: config
+          configMap: {name: {{ printf "%s-config" .Release.Name | quote }}, defaultMode: 0440}
+        - name: files
+          secret:
+            secretName: {{ .Values.secrets.runtime | quote }}
+            defaultMode: 0440
+            items:
+              {{- range $key := $files }}
+              - {key: {{ $key }}, path: {{ $key }}}
+              {{- end }}
+        - name: postgres-ca
+          configMap: {name: {{ .Values.postgresCaConfigMap | quote }}, defaultMode: 0440}
+        {{- if .Values.redis.caConfigMap }}
+        - name: redis-ca
+          configMap: {name: {{ .Values.redis.caConfigMap | quote }}, defaultMode: 0440}
+        {{- end }}
