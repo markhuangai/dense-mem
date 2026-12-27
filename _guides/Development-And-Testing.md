@@ -300,6 +300,12 @@ Use unit tests for input and policy errors. Use real PostgreSQL for row-level
 security, constraints, rollback and recovery. Timing and lock checks keep
 their dedicated runs.
 
+For other authors in the same repository, automatic CI runs the instrumented
+tests first. After approval, the image workflow runs the remaining prechecks
+when it can verify those results for the same PR, commit and trusted workflow
+revision. Otherwise it schedules all prechecks. If the earlier results change
+after scheduling, request fresh validation.
+
 Each of five statement coverage gates must exceed **90% before rounding**.
 CI checks historical Go, shipped Go, web, the MCP proxy and installed Python
 separately. Shipped Go includes startup and adapters in both Linux server
