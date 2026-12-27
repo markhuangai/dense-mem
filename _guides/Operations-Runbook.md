@@ -23,7 +23,8 @@ This session behavior is introduced by [application revision 422d9567](https://g
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart TB
   Config["Validate configuration"] --> Primary["Connect writable PostgreSQL primary"]
-  Primary --> Lock["Acquire migration session lock"]
+  Primary --> Check["Check installer and database state"]
+  Check --> Lock["Acquire migration lock and recheck"]
   Lock --> Migrate["Apply pending ordered migrations"]
   Migrate --> Search["Verify embedding and index contracts"]
   Search --> Compose["Attach required sinks, listeners and workers"]
@@ -49,13 +50,54 @@ Migrations have no overall deadline by default (`postgres.migration_timeout_seco
 
 Before the public URL migration, verify a restore-tested backup and inspect both legacy settings on the old release. A conflict or invalid URL stops migration before the listener opens. The repair and recovery sequence is in the [base path upgrade check]({{ '/Configuration/#base-path-upgrade-check' | relative_url }}).
 
+### V3 Database Entry
+
+This procedure applies to the installer in [#1153](https://github.com/markhuangai/dense-mem/issues/1153). Verify that the image you intend to run includes the change. A `v2.9.10-rc.N` tag alone cannot tell you which installer it contains. The release owner will rehearse the final containing candidate by digest and promote those same images directly to `v3.0.0`. Image labels and the server's build version retain the original RC identity. There is no planned stable `v2.9.10`. The MCP contract remains `dense-mem.v2.8.0`.
+
+~~~mermaid
+flowchart TB
+  Source{"Database state"} -->|Empty| Create["Create the schema and defaults"]
+  Source -->|Earlier| Convert["Complete the pinned v2 route"]
+  Convert --> Checkpoint["Verify the v2.9.9 checkpoint"]
+  Source -->|Completed v2| Checkpoint
+  Checkpoint --> Entry["Record the transition in place"]
+  Create --> Validate["Validate v3 authority and data"]
+  Entry --> Validate
+  Source -->|Verified v3 prefix| Resume["Apply pending versions in order"]
+  Resume --> Validate
+  Source -->|Unknown or inconsistent| Stop["Keep ingress closed and inspect"]
+~~~
+
+1. Close ingress, drain requests and stop every service, worker and schema writer. Keep older binaries stopped throughout the transition. Record image digests, database versions, team and owner counts, Evidence and provenance fingerprints, receipts, audit history, legal holds and sealed erasures. Restore the [backup](#backup) in isolation and verify the recorded state before proceeding. Repeat the backup and restore check at each irreversible boundary.
+2. For an earlier installation, finish the applicable stages below in order. Pin each server as `ghcr.io/markhuangai/dense-mem@sha256:<digest>`. Retain the linked source, its ordered SQL, Go executors, tests and recovery instructions with each backup.
+3. Start one installer against the writable PostgreSQL primary with the application table owner and the unshadowed `public` schema. Keep other processes and DDL stopped. A matching pre-change RC database qualifies by its complete schema, history and receipts. A matching version number alone is insufficient. Never edit Goose rows, create a receipt by hand or start an older image against a database that has crossed the boundary. If you use separate roles, finish pending migrations as the owner before restarting the restricted application login. Preserve its table and sequence privileges and the [operation-log maintenance grants](#operation-log-partition-upgrade).
+4. Check the [schema and authority requirements]({{ '/PostgreSQL-Cluster-Safe-Schema/#migrations-and-proof' | relative_url }}). Compare the recorded fingerprints and verify private and team visibility, replay, Trace, Recall and hold enforcement. Cold-start the same image, check readiness and confirm there is no pending migration before reopening traffic.
+
+| If starting from | Pinned source and stage | Linux amd64 image digest |
+| --- | --- | --- |
+| Legacy v1 | Use the [v2.1.2 guided conversion](https://github.com/markhuangai/dense-mem/tree/9c155642b31fd6ceaeb6a8c83172b93bfcbdbac4). Preserve the source graph offline, verify the restored copy and complete preflight and cutover. | `e209c2d1781501f3141711c01c2bdf1b59f22e43cc3b1f2f67cc1e2a3e41031f` |
+| A database below the Evidence-only cutover | Run [released v2.8.0](https://github.com/markhuangai/dense-mem/tree/cf3b1f73cfc1db0d2733f63727d9a1da7284072f) through `20261110010000`. See [destructive migration boundary](#destructive-migration-boundary). | `7ece62ca19b44eebe888ad6a2505238ac03df1e2a55871c133e8fba73effeabf` |
+| Completed v2.8.0 or later supported v2 | Finish any interrupted private or Topic conversion with its matching installer, then run [v2.9.9](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51) through `20261223120001`. Verify its receipts and restore-tested backup. | `4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f` |
+
+Keep the [v2.9.9 SQL archive and release guides](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres) with the pinned installer and restore-tested backup. The archive holds all 174 historical scripts. Before the maintenance window, run `bash scripts/verify-v3-installer.sh archive` from the source revision containing #1153. This rehearses the upgrade and compares the SQL checksums with the pinned images. A v3 server never fetches these files. Preserve existing Goose records and completion receipts.
+
+If this installation originally ran v0.1.0 or v0.1.1, its seven original Goose rows can precede the full v2.9.9 history. Preserve them through the upgrade. They do not replace any later migration.
+
+#### If Startup Stops
+
+Keep traffic closed. In protected logs, locate `postgres_v3_migration_failed` and use `migration_execution_id` to follow the stage, version, last verified checkpoint, object, cause, transaction outcome and recovery action. Database details can be omitted to protect user data. For a checksum failure, recover the complete image by digest. For a lock or fence failure, identify the competing process and check for unexpected DDL before retrying. A verified empty database, an otherwise empty database with only the initial Goose zero row, a complete checkpoint or a verified committed v3 prefix can resume with the same installer.
+
+If startup reports inconsistent private migration records, verify the original mappings, sealed assessment placements and transfer inventory on both hosts. A fresh v3 destination with imported mappings also needs the activated transfer job and its active destination fence. A previously misplaced assessment still blocks startup. The entry trigger prevents new moves out of the sealed archive during transfer. It cannot repair earlier transfers. Keep both copies protected until recovery preserves the outstanding erasure obligations.
+
+If the outcome is uncertain, check committed history and authority before retrying. Restore the verified stopped-writer backup only while writes remain closed. Once writes resume, repair forward to preserve newly accepted data. The separate `migration-control-retirement` command remains an irreversible maintenance operation. Use it only with its own operator approvals, five recorded gates, matching row counts, dependency checks and a rehearsed restore. A v3 upgrade never requires retirement.
+
 ### Destructive Migration Boundary
 
 For a database that still needs the Evidence-only cutover, use the released v2.8.0 upgrade procedure. Stop its application services and verify a matching restore-tested backup. Migration `20261110010000` removes retired graph data and resets derived organization in one transaction with inventory, hold, dependency, and retained-Evidence checks. A blocked check stops the upgrade; inspect the bounded failure before proceeding.
 
 Before destructive commit, transaction rollback preserves the prior state. After commit, restoration requires the matching backup; after new accepted writes, use forward recovery unless separately authorized. Ordinary rolling changes must remain compatible with the previous supported binary.
 
-For legacy attribution diagnostics and migration, use the commands and procedure shipped with released v2.8.0. Bring the database through that version before starting the current application.
+For legacy attribution diagnostics and migration, use the commands and procedure shipped with released v2.8.0. Continue from that release through the [v2.9.9 checkpoint](#v3-database-entry) before v3 startup.
 
 ### Operation-Log Partition Upgrade
 
@@ -110,7 +152,7 @@ Install the host staging bundle (`setup-rehearsal-dir.sh`, `refresh-base.sh`, `r
 - **Ephemeral CI rehearsals (`rehearsal-db.sh`)**: Copies `base/current/pgdata` with `ionice -c 2 -n 7 cp -a --reflink=auto` into an isolated ephemeral PostgreSQL 18 container on loopback `127.0.0.1:15434` (`--memory=2g --cpus=2 --shm-size=512m`), sets a per-run random SCRAM-SHA-256 password on `denseMemService` (leaving `mark` passwordless), validates `pg_hba.conf` before reloading and probing `127.0.0.1:15434`, and removes both container and clone on exit. CI rehearsals receive no `PGVECTOR_STAGE_DSN` secret and leave persistent `pgvector-stage` (`15433`) running and untouched.
 - **Persistent staging refresh (`sync.sh` and `deploy-staging-copy.sh`)**: `deploy-staging-copy.sh` runs through the protected `staging-migration` environment, acquires `state/stage.lock`, and invokes `sync.sh` (45-minute budget for cold-base refreshes). `sync.sh` preserves `pgvector-stage`'s SCRAM hashes and `pg_hba.conf` (falling back to the validated `0600` copies in `state/` if `pgvector-stage` is stopped), prepares a fresh physical copy offline, stops `pgvector-stage` (`shared_buffers=512MB`, mounted at `/var/lib/postgresql` with `PGDATA=/var/lib/postgresql/pgdata`), atomically exchanges `stage/pgdata`, verifies readiness, and clears old storage only after recovery succeeds.
 
-Validation checks migration state, catalog compatibility, and Evidence preservation. The source database must have reached v2.8.0. Validate retained attribution with its recorded fingerprints. A failed migration or deployment does not restart an older fallback image.
+Validation checks migration state, catalog compatibility, and Evidence preservation. A copy for the v3 installer must meet the [v3 database entry requirements](#v3-database-entry). Validate retained attribution with its recorded fingerprints. A failed migration or deployment does not restart an older fallback image.
 
 After the cited application change merges to `main`, automatic prerelease publication performs a source-based ephemeral rehearsal, full validation of the release-stamped production candidate, demo startup and package verification before publishing the tested artifacts. It creates the public GitHub prerelease after required publication readbacks. The rehearsal does not stop or start the staging application. The [deployment workflow](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/deploy-stage.yml) owns invocation and image selection; [Development And Testing]({{ '/Development-And-Testing/#staging-validation' | relative_url }}) describes the verification boundaries and pre-merge dispatch authorization rules.
 
@@ -238,10 +280,10 @@ See [Configuration]({{ '/Configuration/#topic-maintenance' | relative_url }}) an
 
 ## Topic Storage Upgrade
 
-This procedure applies to images that include the relational Topics cutover and its later hybrid Topic migrations. [Cutover migration](https://github.com/markhuangai/dense-mem/blob/main/migrations/postgres/v2_8/20261125010002_relational_topics_cutover.sql)
+This is the v2 stage of the [offline upgrade](#v3-database-entry). Use the pinned v2.9.9 installer to finish the relational Topics cutover and its later hybrid Topic migrations. See `20261125010002_relational_topics_cutover.sql` in the [v2.9.9 archive](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres/v2_8).
 
-1. Check the database version and source image. This upgrade supports v2.8.0 and later, including interrupted migrations within that range. For a database below the floor, use the released v2.8.0 upgrade procedure first.
-2. Close application ingress, pause the old worker, and drain active requests. Stop every application service and confirm that writers have disconnected. With a server image that includes migration `20261127010000`, startup discards stale in-flight Topic maintenance batches and releases maintenance leases before applying pending migrations. It records orphaned provider attempts as unavailable usage and retains their attempt history. [Maintenance cleanup migration](https://github.com/markhuangai/dense-mem/blob/main/migrations/postgres/v2_8/20261127010000_cleanup_inflight_topic_maintenance.sql)
+1. Check the database version and source image. The v2.9.9 installer supports v2.8.0 through the final v2 checkpoint, including interrupted migrations within that range. For a database below the floor, use the released v2.8.0 upgrade procedure first.
+2. Close application ingress, pause the old worker, and drain active requests. Stop every application service and confirm that writers have disconnected. With a server image that includes migration `20261127010000`, startup discards stale in-flight Topic maintenance batches and releases maintenance leases before applying pending migrations. It records orphaned provider attempts as unavailable usage and retains their attempt history. See `20261127010000_cleanup_inflight_topic_maintenance.sql` in the [v2.9.9 archive](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres/v2_8).
 3. Verify a PostgreSQL backup by restoring it in isolation. Record the source version, scoped counts, canonical fingerprints, legal holds, and historical receipts.
 4. Start one compatible server with ingress held. Follow the protected stdout migration events for the version, phase, batch, row count, fingerprint, and outcome. The database fences writes until the migration reconciles the copy. Startup validates the completed migration before opening listeners.
 5. Check Topic history, direct Recall, and retained settings before reopening traffic. After interruption, resume with the same version and check the new receipts. Use the verified backup for recovery before reopening writes and forward repair afterward.
