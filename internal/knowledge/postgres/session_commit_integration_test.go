@@ -15,6 +15,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	session "github.com/markhuangai/dense-mem/internal/session/contract"
 	sessionservice "github.com/markhuangai/dense-mem/internal/session/service"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -139,17 +140,37 @@ func TestSessionCheckpointAndSuccessfulReceiptAreImmutable(t *testing.T) {
 	owner := createLedgerProfile(t, admin, rls, team, "session-owner")
 	ctx, intake := sessionIntakeFixture(t, admin, app, rls, team, owner, domain.MemorySpacePrivate)
 	store := newSessionFixtureStore(app, rls)
-	submission, err := store.StageSession(ctx, intake)
-	require.NoError(t, err)
+	submission := testfixture.RetriedResult(t, app, func(db *gorm.DB) (*session.Submission, error) {
+		return newSessionFixtureStore(db, rls).StageSession(ctx, intake)
+	})
+	testfixture.AfterInterruptions(t, app, func(db *gorm.DB) error {
+		return newSessionFixtureStore(db, rls).RecordSessionDiagnostic(ctx, intake.Scope, submission.ID, json.RawMessage(`{"capture_state":"captured","payload":{}}`))
+	})
+	testfixture.AfterInterruptions(t, app, func(db *gorm.DB) error {
+		return newSessionFixtureStore(db, rls).RecordSessionFailure(ctx, intake.Scope, submission.ID, session.Result{ContractVersion: domain.ContractVersion, SubmissionID: submission.ID, ProcessingState: "failed", SearchState: "not_required", Errors: []session.Error{{Code: "provider_unavailable", Retryable: true}}})
+	})
+	failed := testfixture.RetriedResult(t, app, func(db *gorm.DB) (*session.Submission, error) {
+		return newSessionFixtureStore(db, rls).LookupSession(ctx, intake.Scope, intake.Request.IdempotencyKey)
+	})
+	require.Equal(t, submission.ID, failed.ID)
+	require.Equal(t, "failed", failed.Result.ProcessingState)
+	require.True(t, failed.Result.Errors[0].Retryable)
+	resumed := testfixture.RetriedResult(t, app, func(db *gorm.DB) (*session.Submission, error) {
+		return newSessionFixtureStore(db, rls).StageSession(ctx, intake)
+	})
+	require.Equal(t, submission.ID, resumed.ID)
 	response := sessionCheckpointFixture(submission.ID, submission.Intake.Windows[0])
 	body, err := json.Marshal(response)
 	require.NoError(t, err)
-	require.NoError(t, store.SaveSessionExtraction(ctx, intake.Scope, submission.ID, 0, body))
+	testfixture.AfterInterruptions(t, app, func(db *gorm.DB) error {
+		return newSessionFixtureStore(db, rls).SaveSessionExtraction(ctx, intake.Scope, submission.ID, 0, body)
+	})
 	require.NoError(t, store.SaveSessionExtraction(ctx, intake.Scope, submission.ID, 0, body))
 	require.ErrorIs(t, store.SaveSessionExtraction(ctx, intake.Scope, submission.ID, 0, json.RawMessage(`{"request_id":"changed"}`)), session.ErrRequestConflict)
 	result := session.Result{ContractVersion: domain.ContractVersion, SubmissionID: submission.ID, SubmissionKind: "session_ingest", CorrelationID: "fixture", AcceptedEventCount: 1, ProcessingState: "completed", MemoryOutcome: "no_memory", SearchState: "not_required", Events: []session.EventResult{{EventID: "one", Disposition: "accepted", ProcessingState: "completed", EvidenceIDs: []string{}}}, Errors: []session.Error{}}
-	completed, err := store.CommitSession(ctx, intake.Scope, submission.ID, nil, result)
-	require.NoError(t, err)
+	completed := testfixture.RetriedResult(t, app, func(db *gorm.DB) (*session.Result, error) {
+		return newSessionFixtureStore(db, rls).CommitSession(ctx, intake.Scope, submission.ID, nil, result)
+	})
 	require.Equal(t, "not_required", completed.SearchState)
 	result.ProcessingState = "failed"
 	require.ErrorIs(t, store.RecordSessionFailure(ctx, intake.Scope, submission.ID, result), session.ErrStale)

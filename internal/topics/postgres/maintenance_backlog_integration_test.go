@@ -9,9 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/markhuangai/dense-mem/internal/domain"
-
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -38,8 +35,6 @@ func TestOntologyMaintenanceLargeBacklogAndFairTurns(t *testing.T) {
 	third := maintenanceOtherTeam(t, f)
 	third.organizationEvidence(t, 0, "Third team's pending work.", nil)
 	config := maintenanceSettings(t, f)
-	_, err := config.UpdateTopicMaintenanceSettings(ctx, map[string]string{domain.AppConfigTopicMaintenanceStartTime: time.Now().UTC().Format("15:04")}, "control", "", "")
-	require.NoError(t, err)
 	window := maintenanceWindow(t, f, config)
 	first, err := f.store.ClaimMaintenanceTurn(ctx, window.ID, time.Now().UTC(), time.Hour)
 	require.NoError(t, err)

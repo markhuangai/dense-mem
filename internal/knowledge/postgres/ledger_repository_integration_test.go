@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 )
 
 func TestEvidenceInsertPreservesDriverFailures(t *testing.T) {
@@ -77,31 +79,37 @@ func TestLedgerSourceRevisionCompareAndSet(t *testing.T) {
 	otherOwnerID := createLedgerProfile(t, adminDB, rls, teamID, "source-other-owner")
 	repo := NewStore(appDB, rls)
 
-	first, err := repo.AdvanceSourceRevision(ctx, AdvanceSourceRevisionInput{
+	advance := func(input AdvanceSourceRevisionInput) *SourceRevisionResult {
+		t.Helper()
+		return testfixture.RetriedResult(t, appDB, func(db *gorm.DB) (*SourceRevisionResult, error) {
+			return NewStore(db, rls).AdvanceSourceRevision(ctx, input)
+		})
+	}
+	first := advance(AdvanceSourceRevisionInput{
 		TeamID: teamID, OwnerProfileID: ownerID, SourceKey: "doc://policy",
 		RevisionToken: "rev-1", ContentHash: "sha256:first",
 	})
-	require.NoError(t, err)
+
 	require.NotEmpty(t, first.SourceID)
 
-	second, err := repo.AdvanceSourceRevision(ctx, AdvanceSourceRevisionInput{
+	second := advance(AdvanceSourceRevisionInput{
 		TeamID: teamID, OwnerProfileID: ownerID, SourceKey: "doc://policy",
 		RevisionToken: "rev-2", ExpectedPreviousRevisionToken: "rev-1",
 		ContentHash: "sha256:second",
 	})
-	require.NoError(t, err)
+
 	assert.Equal(t, first.SourceID, second.SourceID)
 	assert.NotEqual(t, first.SourceRevisionID, second.SourceRevisionID)
 
-	matching, err := repo.AdvanceSourceRevision(ctx, AdvanceSourceRevisionInput{
+	matching := advance(AdvanceSourceRevisionInput{
 		TeamID: teamID, OwnerProfileID: ownerID, SourceKey: "doc://policy",
 		RevisionToken: "rev-2", ExpectedPreviousRevisionToken: "rev-1",
 		ContentHash: "sha256:second",
 	})
-	require.NoError(t, err)
+
 	assert.Equal(t, second.SourceRevisionID, matching.SourceRevisionID)
 
-	_, err = repo.AdvanceSourceRevision(ctx, AdvanceSourceRevisionInput{
+	_, err := repo.AdvanceSourceRevision(ctx, AdvanceSourceRevisionInput{
 		TeamID: teamID, OwnerProfileID: otherOwnerID, SourceKey: "doc://policy",
 		RevisionToken: "rev-2", ExpectedPreviousRevisionToken: "rev-1",
 		ContentHash: "sha256:second",

@@ -19,7 +19,7 @@ function policyDigest() {
 }
 
 function requirePolicy(plan) {
-  if (modern(plan) && (plan.environment!==environment || plan.policy!==policyDigest()))
+  if ((modern(plan) || plan.reused) && (plan.environment!==environment || plan.policy!==policyDigest()))
     throw Error("incompatible expanded coverage policy");
 }
 
@@ -369,7 +369,9 @@ async function main() {
     const actual=readRegistry(process.cwd()).sort((a,b)=>a.id<b.id?-1:1);
     const wanted=plan.rows.filter(r=>!r.coverageOnly || r.precheck).map(({id,name,package:pkg,subs})=>({id,name,package:pkg,subs}));
     const selected=new Set(wanted.map(r=>r.id));
-    const present=plan.lane==="development"?actual.filter(r=>selected.has(r.id)):actual;
+    if (plan.reused && (plan.lane!=="precheck" ||
+        digest(actual.filter(r=>!selected.has(r.id)))!==plan.reused.covered)) throw Error("reused precheck inventory changed");
+    const present=plan.lane==="development" || plan.reused ? actual.filter(r=>selected.has(r.id)) : actual;
     if (part!==process.argv[3] || digest(present)!==digest(wanted)) throw Error("precheck inventory changed");
     console.log(worker.stages.map(s=>"cases:"+s.join(",")).join("|"));
     return;

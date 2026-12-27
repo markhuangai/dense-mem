@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -261,6 +262,13 @@ func TestAuthorizeRedirectsErrorsOnlyAfterClientAndRedirectAreVerified(t *testin
 	require.False(t, authorizeErr.Redirect, "an unverified redirect URI never receives an error redirect")
 	require.Equal(t, "invalid_redirect_uri", authorizeErr.ReasonCode)
 
+	oversized := f.authorizeInput("")
+	oversized.State = strings.Repeat("x", oauthMaxStateBytes+1)
+	_, err = f.service.BeginAuthorization(t.Context(), oversized)
+	require.ErrorAs(t, err, &authorizeErr)
+	require.Equal(t, "state_invalid", authorizeErr.ReasonCode)
+	require.Empty(t, authorizeErr.State, "oversized state must not be reflected")
+
 	cases := []struct {
 		name   string
 		mutate func(*OAuthAuthorizeInput)
@@ -268,6 +276,7 @@ func TestAuthorizeRedirectsErrorsOnlyAfterClientAndRedirectAreVerified(t *testin
 		reason string
 	}{
 		{"plain pkce", func(in *OAuthAuthorizeInput) { in.CodeChallengeMethod = "plain" }, "invalid_request", "pkce_plain_rejected"},
+		{"unsupported method", func(in *OAuthAuthorizeInput) { in.CodeChallengeMethod = "other" }, "invalid_request", "pkce_method_unsupported"},
 		{"omitted pkce method", func(in *OAuthAuthorizeInput) { in.CodeChallengeMethod = "" }, "invalid_request", "pkce_plain_rejected"},
 		{"missing challenge", func(in *OAuthAuthorizeInput) { in.CodeChallenge = "" }, "invalid_request", "pkce_required"},
 		{"malformed challenge", func(in *OAuthAuthorizeInput) { in.CodeChallenge = "short" }, "invalid_request", "pkce_challenge_invalid"},
@@ -295,6 +304,7 @@ func TestAuthorizeRedirectsErrorsOnlyAfterClientAndRedirectAreVerified(t *testin
 	require.Empty(t, f.store.requests)
 
 	duplicate := f.authorizeInput(oauthTestBase + "/mcp")
+	duplicate.RedirectURI = "" // Use the client's single registered callback.
 	duplicate.Resources = append(duplicate.Resources, oauthTestBase+"/mcp")
 	start, err := f.service.BeginAuthorization(t.Context(), duplicate)
 	require.NoError(t, err, "repeating one resource value is not ambiguous")
@@ -328,6 +338,22 @@ func TestTokenExchangeEnforcesPKCEResourceRedirectAndRevokesOnCodeReplay(t *test
 	code := f.codeFrom(redirectURL)
 	request := OAuthTokenRequest{GrantType: oauthGrantAuthorizationCode, Code: code, CodeVerifier: f.verifier, ClientID: f.clientID}
 
+	for _, tc := range []struct {
+		change       func(*OAuthTokenRequest)
+		code, reason string
+	}{
+		{func(r *OAuthTokenRequest) { r.GrantType = "" }, "invalid_request", "grant_type_missing"},
+		{func(r *OAuthTokenRequest) { r.ClientID = "" }, "invalid_request", "client_id_missing"},
+		{func(r *OAuthTokenRequest) { r.Code = "short" }, "invalid_grant", "code_invalid"},
+		{func(r *OAuthTokenRequest) { r.CodeVerifier = f.verifier[:len(f.verifier)-1] + "!" }, "invalid_request", "pkce_verifier_invalid"},
+		{func(r *OAuthTokenRequest) { r.Resources = []string{"https://other.example/mcp"} }, "invalid_target", "invalid_target"},
+	} {
+		invalid := request
+		tc.change(&invalid)
+		got, err := f.service.ExchangeToken(t.Context(), invalid)
+		require.Nil(t, got)
+		requireProtocolError(t, err, tc.code, tc.reason)
+	}
 	wrongVerifier := request
 	wrongVerifier.CodeVerifier = f.verifier[:len(f.verifier)-1] + "B"
 	_, err = f.service.ExchangeToken(t.Context(), wrongVerifier)
@@ -403,6 +429,21 @@ func TestRefreshRotationNarrowsScopesAndReplayRevokesTheFamily(t *testing.T) {
 	_, grantID, err := f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokens.AccessToken, domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault})
 	require.NoError(t, err)
 
+	for _, tc := range []struct {
+		change       func(*OAuthTokenRequest)
+		code, reason string
+	}{
+		{func(r *OAuthTokenRequest) { r.ClientID = "" }, "invalid_request", "client_id_missing"},
+		{func(r *OAuthTokenRequest) { r.RefreshToken = "short" }, "invalid_grant", "refresh_invalid"},
+		{func(r *OAuthTokenRequest) { r.Scope = "write" }, "invalid_scope", "invalid_scope"},
+		{func(r *OAuthTokenRequest) { r.Resources = []string{"https://other.example/mcp"} }, "invalid_target", "invalid_target"},
+	} {
+		invalid := OAuthTokenRequest{GrantType: oauthGrantRefreshToken, RefreshToken: tokens.RefreshToken, ClientID: f.clientID}
+		tc.change(&invalid)
+		got, err := f.service.ExchangeToken(t.Context(), invalid)
+		require.Nil(t, got)
+		requireProtocolError(t, err, tc.code, tc.reason)
+	}
 	_, err = f.service.ExchangeToken(t.Context(), OAuthTokenRequest{GrantType: oauthGrantRefreshToken, RefreshToken: tokens.RefreshToken, ClientID: "dmc_BBBBBBBBBBBBBBBBBBBBBB"})
 	requireProtocolError(t, err, "invalid_grant", "client_mismatch")
 	_, err = f.service.ExchangeToken(t.Context(), OAuthTokenRequest{GrantType: oauthGrantRefreshToken, RefreshToken: tokens.RefreshToken, ClientID: f.clientID, Resources: []string{oauthTestBase + "/mcp/c/x"}})

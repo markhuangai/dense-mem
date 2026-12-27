@@ -661,3 +661,103 @@ func TestAssignmentWithoutCandidatesStillUsesDecisionGate(t *testing.T) {
 	require.Equal(t, 1, decisions)
 	require.Zero(t, generations)
 }
+
+func TestAssignmentRejectsAmbiguousSlices(t *testing.T) {
+	scope := assignment.Scope{TeamID: uuid.NewString(), SpaceID: uuid.NewString(), Generation: 1, OperationID: uuid.NewString()}
+	slice := assignment.Slice{Text: "One observation."}
+	s := NewAssignmentService(testCatalog{}, testConfig(true), nil, nil, assessor.DefaultSemanticAssessmentLimits(), "fixture", nil)
+	check := func(ctx context.Context, scope assignment.Scope, slices ...assignment.Slice) error {
+		results, err := s.Prepare(ctx, scope, slices, nil)
+		require.Nil(t, results)
+		return err
+	}
+	ctx := t.Context()
+	require.NoError(t, check(ctx, scope))
+	require.ErrorContains(t, check(ctx, assignment.Scope{}, slice), "team")
+	require.ErrorContains(t, check(ctx, assignment.Scope{TeamID: scope.TeamID}, slice), "space")
+	require.ErrorContains(t, check(ctx, assignment.Scope{TeamID: scope.TeamID, SpaceID: scope.SpaceID}, slice), "scope")
+	require.ErrorContains(t, check(ctx, scope, slice, slice), "slice")
+	require.ErrorContains(t, check(ctx, scope, assignment.Slice{Text: "  "}), "slice")
+	stopped, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, check(stopped, scope, slice), context.Canceled)
+	s.reader = make(testCatalog, assignment.MaxTopics+1)
+	require.ErrorContains(t, check(ctx, scope, slice), "candidate bound")
+	s.reader = nil
+	require.ErrorIs(t, check(ctx, scope, slice), assignment.ErrStorage)
+}
+
+// Isolate the two places where maintenance can lose a source. Foreground
+// assignment must fail as a unit on the same candidate-read error.
+type interruptedAssignmentStore struct {
+	staleRead, staleCommit contract.SourceHandle
+	failedRead             error
+	commits                []string
+}
+
+func (s *interruptedAssignmentStore) ReadSources(_ context.Context, _ string, handles []contract.SourceHandle) ([]contract.SourceSnapshot, error) {
+	for _, handle := range handles {
+		if handle == s.staleRead {
+			return nil, contract.ErrSourceStale
+		}
+	}
+	if s.failedRead != nil {
+		return nil, s.failedRead
+	}
+	return []contract.SourceSnapshot{{SourceHandle: handles[0], Eligible: true, State: map[string]string{"content": "current observation"}}}, nil
+}
+func (s *interruptedAssignmentStore) ReadAssignmentCandidates(context.Context, assignment.Scope, assignment.Slice) (assignment.Candidates, error) {
+	if s.failedRead != nil {
+		return assignment.Candidates{}, s.failedRead
+	}
+	return assignment.Candidates{Current: true}, nil
+}
+func (s *interruptedAssignmentStore) CommitMaintenanceItemAssignment(_ context.Context, _ contract.MaintenanceClaim, p assignment.Publication) (contract.OrganizationOutcome, error) {
+	s.commits = append(s.commits, p.EvidenceID)
+	if p.EvidenceID == s.staleCommit.ID {
+		return contract.OrganizationOutcome{}, contract.ErrSourceStale
+	}
+	return contract.OrganizationOutcome{Source: contract.SourceHandle{Kind: contract.EvidenceSource, ID: p.EvidenceID, Version: 1}, Status: "unchanged"}, nil
+}
+func TestAssignmentIsolatesStaleMembers(t *testing.T) {
+	source := func() contract.SourceHandle {
+		return contract.SourceHandle{Kind: contract.EvidenceSource, ID: uuid.NewString(), Version: 1}
+	}
+	a, b, c := source(), source(), source()
+	store := &interruptedAssignmentStore{staleRead: a, staleCommit: b}
+	claim := contract.MaintenanceClaim{ID: uuid.NewString(), TeamID: uuid.NewString(), SpaceID: uuid.NewString(), Generation: 1, Sources: []contract.SourceHandle{a, b, c}, PriorAssignmentHashes: map[string]string{contract.SourceKey(b): "b", contract.SourceKey(c): "c"}}
+	assigner := NewAssignmentService(store, testConfig(true), nil, nil, assessor.DefaultSemanticAssessmentLimits(), "fixture", nil)
+	service := (&MaintenanceService{}).WithTopicProcessing(assigner, store, nil, CommunityAssessor{}, nil)
+	run := func() (contract.OrganizationResult, error) {
+		return service.deps.Assign(t.Context(), claim, domain.TopicMaintenanceConfig{}, nil)
+	}
+	result, err := run()
+	require.ErrorIs(t, err, contract.ErrSourceStale)
+	require.Equal(t, []string{b.ID, c.ID}, store.commits)
+	require.Equal(t, []contract.OrganizationOutcome{
+		{Source: a, Status: "pending", Reason: "stale_input"}, {Source: b, Status: "pending", Reason: "stale_input"}, {Source: c, Status: "unchanged"},
+	}, result.Outcomes)
+	claim.Sources = []contract.SourceHandle{a}
+	result, err = run()
+	require.ErrorIs(t, err, contract.ErrSourceStale)
+	require.True(t, result.Current)
+	require.Len(t, result.Outcomes, 1)
+	unavailable := errors.New("snapshot unavailable")
+	store.failedRead = unavailable
+	claim.Sources = []contract.SourceHandle{a, b}
+	_, err = run()
+	require.ErrorIs(t, err, unavailable)
+	claim.Sources = []contract.SourceHandle{b}
+	_, err = run()
+	require.ErrorIs(t, err, unavailable)
+	scope := assignment.Scope{TeamID: claim.TeamID, SpaceID: claim.SpaceID, Generation: 1, OperationID: claim.ID}
+	input := []assignment.Slice{{Text: "A note."}}
+	out, err := assigner.Prepare(t.Context(), scope, input, nil)
+	require.ErrorIs(t, err, assignment.ErrStorage)
+	require.Nil(t, out)
+	out, err = assigner.PrepareMaintenance(t.Context(), scope, input, nil, domain.TopicMaintenanceConfig{}, nil)
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.ErrorIs(t, out[0].Failure, unavailable)
+	require.Equal(t, []string{b.ID, c.ID}, store.commits)
+}

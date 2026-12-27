@@ -3,6 +3,41 @@
   "capability": "access",
   "cases": [
     {
+      "id": "repository/TestOAuthFamilyRecovery",
+      "package": "./internal/access/postgres",
+      "run": "^TestOAuthFamilyRecovery$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/oauth_recovery_integration_test.go"
+    },
+    {
+      "id": "repository/TestSSOAuthorityRecovery",
+      "package": "./internal/access/postgres",
+      "run": "^TestSSOAuthorityRecovery$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/sso_recovery_integration_test.go"
+    },
+    {
+      "id": "repository/TestTeamKeyRevocationRecovery",
+      "package": "./internal/access/postgres",
+      "run": "^TestTeamKeyRevocationRecovery$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/identity_recovery_integration_test.go"
+    },
+    {
+      "id": "repository/TestDirectoryProvisioningRecovery",
+      "package": "./internal/access/postgres",
+      "run": "^TestDirectoryProvisioningRecovery$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/identity_recovery_integration_test.go"
+    },
+    {
+      "id": "repository/TestControlIdentityRecovery",
+      "package": "./internal/access/postgres",
+      "run": "^TestControlIdentityRecovery$",
+      "phase": "precheck",
+      "source": "internal/access/postgres/identity_recovery_integration_test.go"
+    },
+    {
       "id": "repository/TestActiveTeamMutationGuardsAllowConcurrentTransactions",
       "package": "./internal/access/postgres",
       "run": "^TestActiveTeamMutationGuardsAllowConcurrentTransactions$",
