@@ -128,6 +128,32 @@ func VerifyLedgerFixture(t testing.TB, app *gorm.DB, want string, cleanup func()
 	return cleanup
 }
 
+// ResetLedgerFixtures clears the shared ledger and any package-specific tables.
+func ResetLedgerFixtures(tx *gorm.DB, extra ...string) error {
+	tables := []string{
+		"private_memory_retention_runs", "private_memory_erasure_operations",
+		"private_memory_legal_holds", "telemetry_first_disposition_backfill_state",
+		"predicate_registration_events",
+		"recall_feedback_events", "dream_evidence_target_attempts", "dream_evidence_target_evaluations", "hypothesis_evidence_derivation_sources",
+		"remember_attempt_diagnostics", "remember_attempt_events",
+		"remember_attempts", "semantic_assessments", "search_documents",
+		"search_index_generations", "embedding_contracts", "community_sources",
+		"community_memberships", "community_records", "community_snapshot_runs",
+		"hypotheses", "dream_cycle_runs", "review_tasks", "relationship_cross_references",
+		"entity_correction_events", "entity_resolution_events", "relationship_transition_events",
+		"relationship_support_decision_events", "relationship_evidence_supports",
+		"evidence_conflict_events", "evidence_conflict_positions", "evidence_conflict_cases",
+		"verification_events", "relationship_observations", "relationship_records",
+		"value_records", "entity_names", "entity_records", "evidence_exact_aliases",
+		"evidence_occurrences", "evidence_quarantines",
+		"evidence_security_signals", "evidence_security_events", "evidence_fragments",
+		"evidence_source_revisions", "evidence_sources", "knowledge_ingests",
+		"ownership_aliases", "membership_grants", "credentials", "team_memberships",
+		"identity_external_links", "actor_identities", "teams",
+	}
+	return TruncateLedgerTables(tx, append(tables, extra...)...)
+}
+
 // TruncateLedgerTables resets the package's fixtures in its system transaction.
 // Historical schemas have different tables. Keep installer receipts with Goose.
 func TruncateLedgerTables(tx *gorm.DB, names ...string) error {
