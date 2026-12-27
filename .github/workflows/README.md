@@ -115,7 +115,10 @@ independently. CI checks the tip again before reporting success. A canceled
 or stale run cannot authorize a new release or a no-release decision.
 
 The migration job checks the immediate previous main and the net changes since
-the nearest successful main CI ancestor. It checks release placement when
+the nearest successful main CI ancestor. A retry can change the run's current
+status. For migration history, CI verifies the earlier successful attempt for
+that exact commit, including the aggregate and migration jobs. Release
+eligibility still requires current successful checks. CI checks placement when
 each migration first reaches main and accepts only exact approved repairs.
 An unrelated merge cannot hide an edit, deletion or renumbering, even if CI
 for the original addition was canceled. A corrected tree must also satisfy
@@ -137,7 +140,15 @@ owner head alongside the preview build. The controller requires both source
 proof and all scenarios on that preview. On main, CI Push creates a fresh
 plan. Release classification and publication verify its exact run, aggregate,
 plan and producer receipts. Candidate images still run every image scenario.
-When automatic CI already ran, approval schedules only missing prechecks.
+For another same-repository author, automatic CI runs the instrumented tests.
+At approval the planner checks the successful CI run for the same PR, head
+and trusted workflow revision. It verifies the frozen plan, merged profiles
+and worker receipts, then schedules the remaining prechecks. Missing or
+incompatible proof at planning time requires the full precheck inventory.
+Workers check that the two selections cover the exact registry, including
+required subtests. Retries and final verification recheck the CI run recorded
+in the plan, even if another PR updates the status for the same commit.
+A change to reused proof blocks completion and requires fresh validation.
 Fork CI runs coverage upstream. The approved upstream harness signs a v2
 receipt binding the pinned fork plan and every worker after cleanup.
 
@@ -145,7 +156,10 @@ The [planner](../scripts/postgres-matrix.cjs) reads regular test sources as
 data and joins [prechecks](../../scripts/e2e-db-cases) to the
 [ordinary](../../scripts/postgres-coverage.json) and
 [support](../../scripts/postgres-support.json) selectors by package and test.
-Eligible roots emit both real test results and atomic coverage. Measurements,
+Eligible roots emit both real test results and atomic coverage. This includes
+team service tests, heading reads and writes, and migration and storage
+recovery tests. Real PostgreSQL tests verify rollback, authorization, and
+durable state after retries. Input validation runs in unit tests. Measurements,
 pacing and lock recovery checks retain separate modes. The bootstrap seed
 test keeps its instrumented run on the host so the resource monitor can use
 the Docker CLI to sample its PostgreSQL container.
@@ -159,12 +173,13 @@ before reporting success. Separate rootless workers retain the remaining
 plain prechecks. Their receipts contribute to completion without adding hits.
 
 The core job runs ordinary packages shared with coverage once. The ordinary
-Go job runs the remainder. The historical Go inventory, web and MCP proxy
-must each exceed 90% before rounding. During measurement, CI also reports
-shipped Go and installed Python separately. The Go report checks the files
-linked into both server binaries on Linux amd64 and arm64, including startup
-and unexecuted adapter statements. The two new reports must independently
-clear the same strict threshold before this migration can merge.
+Go job runs the remainder. CI requires **more than 90% statement coverage**
+before rounding for each of five inventories. They cover historical Go,
+shipped Go, web, the MCP proxy and installed Python. The shipped Go inventory
+includes files linked into either server binary on Linux amd64 and arm64,
+including startup and unexecuted adapters. Each Python matrix case combines
+its installed suites by source path and counts unimported modules. A failure
+in one inventory blocks CI regardless of the results for the others.
 
 [Development](../../scripts/README.md) accepts names or `all`. The scheduler
 packs the longest cases first, accounts for 40-case package batches and fresh

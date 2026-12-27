@@ -6,7 +6,7 @@ const { execFileSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
 const { SOURCE_RUNNER, schedule, digest, readRegistry, validTime, TARGET, joinInventory, sampleKey } = require("../../scripts/postgres-shards.cjs");
 const { environment, policyDigest, validateReceipt } = require("../../scripts/postgres-proof.cjs");
-const { executions } = require("./prerelease-history.cjs");
+const { executions, oneSuccess } = require("./prerelease-history.cjs");
 const { loggedGate } = require("./workflow-events.cjs");
 
 const expanded = require("../../scripts/go-expanded.json");
@@ -202,20 +202,89 @@ function jobPart(name,lane) {
   return re.exec(name)?.[1];
 }
 
+// Commit statuses are shared by all PRs at the same SHA. Use them only to
+// discover a run before the approval plan pins its own producer.
+async function discoverAutomaticRun(github,context,source,repository) {
+  const statuses=await github.paginate(github.rest.repos.listCommitStatusesForRef,{...context.repo,ref:source,per_page:100});
+  const latest=statuses.filter(s=>s.context==="Repository CI").sort((a,b)=>b.id-a.id)[0];
+  if (latest?.state!=="success" || latest.creator?.login!=="github-actions[bot]") return;
+  const runId=Number(latest.target_url?.split("/").at(-1));
+  if (latest.target_url===`${context.serverUrl}/${repository}/actions/runs/${runId}`) return runId;
+}
+
+// Always recheck the trusted aggregate, frozen plan, merge and producer receipts.
+async function automaticPrechecks({github,context,source,log,reused}) {
+  const pull=context.payload?.pull_request, repository=context.repo.owner+"/"+context.repo.repo;
+  const trusted=process.env.GITHUB_WORKFLOW_SHA;
+  if (context.eventName!=="pull_request_target" || pull?.base?.ref!=="main" ||
+      pull.head?.repo?.full_name!==repository || pull.head.sha!==source || !positive(pull.number) ||
+      !sourceSHA(trusted)) return;
+  const runId=reused ? reused.run : await discoverAutomaticRun(github,context,source,repository);
+  if (!positive(runId)) return;
+  const getRun=async()=>{
+    const {data:run}=await github.rest.actions.getWorkflowRun({...context.repo,run_id:runId});
+    if (run.id!==runId || run.event!=="pull_request_target" || run.path!==".github/workflows/ci-pr.yml" ||
+        run.repository?.full_name!==repository || run.head_repository?.full_name!==repository ||
+        run.status!=="completed" || run.conclusion!=="success" || !positive(run.run_attempt)) return;
+    return run.run_attempt;
+  };
+  const attempt=await getRun();
+  if (!attempt) return;
+  const jobs=await executions(github,context,runId,attempt);
+  const aggregate="CI / Aggregate repository CI", report="Report repository CI";
+  if (!oneSuccess(jobs,aggregate) || !oneSuccess(jobs,report) || jobs.find(j=>j.name===report).run_attempt!==attempt) return;
+  // A retry can publish the status without rerunning the aggregate. Pin its
+  // actual artifact, but verify all producers through the current attempt.
+  const job=jobs.find(j=>j.name===aggregate);
+  if (!oneSuccess(job.steps||[],"Retain verified PR PostgreSQL reference")) return;
+  const matches=(await files(github,context,runId)).filter(a=>a.name==="pg-pr-"+job.run_attempt);
+  if (matches.length!==1) return;
+  const proof=await readArtifact(github,context,matches[0],"source.json",runId);
+  if (proof.run!==runId || proof.attempt!==job.run_attempt || proof.source!==source ||
+      proof.trusted!==trusted || proof.pull!==pull.number) return;
+  const plan=await verifyResults({github,context:{repo:context.repo,runId,runAttempt:attempt},
+    ref:proof.ref,lane:"instrumented",source,log,merged:proof.merged},{});
+  if (await getRun()!==attempt) return;
+  const joined=plan.rows.filter(r=>r.precheck && r.coverageOnly && r.profile)
+    .map(({id,name,package:pkg,subs})=>({id,name,package:pkg,subs}));
+  if (!joined.length) return;
+  const ref={run:runId,attempt:job.run_attempt,artifact:matches[0].id,hash:digest(plan),covered:digest(joined)};
+  if (reused && !isDeepStrictEqual(reused,ref)) return;
+  return {joined,ref};
+}
+
 function prepare({github,context,core,lane,root,source,image="",candidate=""}) {
   return loggedGate({context,core,name:"postgres_plan",fields:{lane,source},operation:async log=>{
     const run=String(context.runId), attempt=Number(context.runAttempt);
     if (!sourceSHA(source) || !positive(attempt)) throw Error("invalid planning source");
     const generation=candidate?Number(JSON.parse(candidate).run_attempt):1;
-    const rows=inventoryFor(lane,root);
-    const identity={environment,lane,source,run,image,generation,candidate:digest(candidate),inventory:digest(rows.toSorted((a,b)=>a.id<b.id?-1:1)),
-      policy:policyDigest()};
+    let rows=inventoryFor(lane,root);
+    const inventory=entries=>digest(entries.toSorted((a,b)=>a.id<b.id?-1:1));
+    const identity={environment,lane,source,run,image,generation,candidate:digest(candidate),inventory:inventory(rows),policy:policyDigest()};
+    const artifacts=await files(github,context,context.runId);
+    // Find a retry by its original inventory. The plan hash below also binds
+    // the exact selected rows and any evidence used to omit rows.
     const name="pg-plan-"+lane+"-"+digest(identity);
-    const existing=(await files(github,context,context.runId)).filter(a=>a.name===name);
+    const existing=artifacts.filter(a=>a.name===name);
+    if (existing.length>1) throw Error("ambiguous frozen plan");
     let plan;
+    if (existing.length) plan=await readArtifact(github,context,existing[0],"plan.json",context.runId);
+    if (lane==="precheck" && !candidate && (!plan || plan.reused)) {
+      let prior,reason="missing or incompatible automatic CI";
+      try { prior=await automaticPrechecks({github,context,source,log,reused:plan?.reused}); }
+      catch { reason="could not verify automatic CI evidence"; }
+      if (plan && !prior) throw Error("automatic CI proof changed, request a fresh validation");
+      const ids=new Set(prior?.joined.map(r=>r.id));
+      if (prior && inventory(rows.filter(r=>ids.has(r.id)))===prior.ref.covered) {
+        rows=rows.filter(r=>!ids.has(r.id));
+        identity.inventory=inventory(rows);
+        identity.reused=prior.ref;
+        log("postgres_reuse",{source,...prior.ref,joined:ids.size,remaining:rows.length});
+      } else {
+        log("postgres_reuse_unavailable",{level:"WARN",source,reason:prior?"joined registry changed":reason,action:"require all prechecks"});
+      }
+    }
     if (existing.length) {
-      if (existing.length!==1) throw Error("ambiguous frozen plan");
-      plan=await readArtifact(github,context,existing[0],"plan.json",context.runId);
       if (!positive(plan.issued) || plan.issued>=attempt || plan.issued<generation ||
           !isDeepStrictEqual(plan,{...identity,issued:plan.issued,history:plan.history,...schedule(lane,rows,plan.history)}))
         throw Error("previous PostgreSQL plan changed");
@@ -270,7 +339,7 @@ async function verify(options) {
   const {log,lane,context}=options;
   const fields={lane,stage:"plan",action:"start a new validation with an intact frozen plan"};
   try {
-    return await verifyResults(options,fields);
+    return (await verifyResults(options,fields)).workers.length;
   } catch (error) {
     log("postgres_rejected",{...fields,run_id:context.runId,attempt:Number(context.runAttempt),
       level:"ERROR",outcome:"failure",reason:fields.reason || "invalid frozen plan or generation"});
@@ -291,6 +360,11 @@ async function verifyResults({github,context,core,ref,lane,source,image="",candi
       plan.image!==image || plan.candidate!==digest(candidate) || plan.environment!==environment || plan.policy!==policyDigest() ||
       plan.workers.length!==count || !positive(plan.issued) || plan.issued>attempt ||
       !isDeepStrictEqual(schedule(lane,plan.rows,plan.history).workers,plan.workers)) throw Error("wrong frozen plan generation");
+  if (plan.reused) {
+    Object.assign(fields,{stage:"reuse",reason:"automatic CI proof changed",action:"request a fresh validation"});
+    if (lane!=="precheck" || candidate || !await automaticPrechecks({github,context,source,log,reused:plan.reused}))
+      throw Error("automatic CI proof changed");
+  }
   Object.assign(fields,{stage:"jobs",reason:"missing or invalid producer execution",action:"rerun failed or missing producers"});
   const jobs=await executions(github,context,run,attempt);
   const attempts=producerAttempts(plan,jobs);
@@ -337,7 +411,7 @@ async function verifyResults({github,context,core,ref,lane,source,image="",candi
       log("postgres_timing_unavailable",{level:"WARN",lane,hash,reason:error.code || "incompatible timing sample"});
     }
   }
-  return count;
+  return plan;
 }
 
 module.exports={policyDigest,environment,files,inventoryFor,profileRows,readArtifact,prepare,verify,executions,producerAttempts,validateSample,coverageRows,coverageInputs,readCoverageTree};

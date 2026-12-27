@@ -3,6 +3,27 @@
   "capability": "postgres",
   "cases": [
     {
+      "id": "postgres/TestMigrationRestartPreservesHistory",
+      "package": "./internal/storage/postgres",
+      "run": "^TestMigrationRestartPreservesHistory$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/migration_restart_integration_test.go"
+    },
+    {
+      "id": "postgres/TestRelationalPreparationRecovery",
+      "package": "./internal/storage/postgres",
+      "run": "^TestRelationalPreparationRecovery$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/startup_recovery_integration_test.go"
+    },
+    {
+      "id": "postgres/TestMigrationStartupRejectsIncompleteHistory",
+      "package": "./internal/storage/postgres",
+      "run": "^TestMigrationStartupRejectsIncompleteHistory$",
+      "phase": "precheck",
+      "source": "internal/storage/postgres/startup_recovery_integration_test.go"
+    },
+    {
       "id": "postgres/TestFixtureCloneIsolation",
       "package": "./internal/storage/postgres",
       "run": "^TestFixtureCloneIsolation$",

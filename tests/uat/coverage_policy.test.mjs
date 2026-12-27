@@ -664,10 +664,11 @@ test("real Go coverage parts retain cross-package and testless execution and rej
     PG_PLAN_HASH:scheduler.digest(combined),COVERAGE_OUTPUT_DIR:modern,COVERAGE_SELECTION_LOG:join(fixture,"combined.log")};
   writeFileSync(combinedEnv.PG_PLAN_FILE,JSON.stringify(combined));
   const artifact=part=>join(archive,`go-coverage-${part}-123-1`);
-  for (const part of ["core","postgres-0"]) {
+  const produceCombined = part => {
     requirePass(run("bash",[coverageScript,"--planned-part",part],{cwd:fixture,env:{...combinedEnv,PG_PART:part}}));
     cpSync(join(modern,part.split("-")[0]),artifact(part),{recursive:true});
-  }
+  };
+  for (const part of ["core","postgres-0"]) produceCombined(part);
   const sourceDir=artifact("source-0");
   mkdirSync(sourceDir);
   const runnerEnv={...combinedEnv,PG_PART:"source-0",PG_RUNNER:combined.runner};
@@ -695,6 +696,18 @@ node "$1/scripts/postgres-proof.cjs" seal "$2"`;
     proof.compareProfiles(readFixture(join(outputDir,old+".raw")),historical(readFixture(join(artifact(part),file+".raw"))));
   }
   proof.compareProfiles(readFixture(join(outputDir,"go-complete.out")),readFixture(join(modern,"go-complete.out")));
+  // Only the shipped inventory includes cmd/server. With eight statements
+  // in main, one in demo and one uncalled, the older gate still passes.
+  const entry=join(fixture,"cmd/server/main.go");
+  const originalMain=readFixture(entry);
+  writeFileSync(entry, originalMain.replace("quit(1)", "_ = 0; ".repeat(7)+"quit(1)")+"func uncalled() int { return 1 }\n");
+  produceCombined("core");
+  const exactShipped=mergeCombined();
+  assert.notEqual(exactShipped.status,0);
+  assert.match(exactShipped.stderr,/shipped Go coverage 9\/10 does not exceed 90%/);
+  writeFileSync(entry,originalMain);
+  produceCombined("core");
+  requirePass(mergeCombined());
   rmSync(join(sourceDir,"audit.raw"));
   assert.notEqual(mergeCombined().status,0);
   renameSync(join(fixture,registrySource),join(fixture,"internal/service/value_test.go"));

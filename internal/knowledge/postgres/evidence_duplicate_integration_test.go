@@ -18,6 +18,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 )
 
 func duplicateRememberInput(teamID, ownerID, label, content string, forceInsert bool) SynchronousRememberCommitInput {
@@ -132,17 +133,20 @@ func TestRememberDuplicateExactReuseCreatesOneCanonicalAndTwoOccurrences(t *test
 	second := duplicateRememberInput(teamID, ownerID, "duplicate-exact-second", content, true)
 	second.SpaceID, second.SpaceGeneration = spaceID, generation
 	duplicateInput := duplicateCandidateInput(second)
-	plan, err := repo.PlanRememberDuplicateEmbeddings(ctx, duplicateInput)
-	require.NoError(t, err)
+	plan := testfixture.RetriedResult(t, appDB, func(d *gorm.DB) (*RememberDuplicateEmbeddingPlan, error) {
+		return NewStore(d, rls).PlanRememberDuplicateEmbeddings(ctx, duplicateInput)
+	})
 	require.Empty(t, plan.Documents, "exact reuse must not request a provider vector")
-	resolved, err := repo.ResolveRememberDuplicateCandidates(ctx, duplicateInput, nil)
-	require.NoError(t, err)
+	resolved := testfixture.RetriedResult(t, appDB, func(d *gorm.DB) (*RememberDuplicateResolutionResult, error) {
+		return NewStore(d, rls).ResolveRememberDuplicateCandidates(ctx, duplicateInput, nil)
+	})
 	require.Len(t, resolved.Exact, 1)
 	require.True(t, resolved.Exact[0].Exact)
 	require.Equal(t, canonicalID, resolved.Exact[0].CandidateFragmentID)
 	second.DuplicateResolutions = resolved.Exact
-	result, err := repo.CommitRememberWithEmbeddings(ctx, second, nil)
-	require.NoError(t, err)
+	result := testfixture.RetriedResult(t, appDB, func(d *gorm.DB) (*SynchronousRememberCommitResult, error) {
+		return NewStore(d, rls).CommitRememberWithEmbeddings(ctx, second, nil)
+	})
 	require.Equal(t, "completed", result.Outcome)
 	evidenceResult := result.Receipt.Evidence
 	require.Len(t, evidenceResult, 1)

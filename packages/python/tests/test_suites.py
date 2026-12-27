@@ -2,6 +2,7 @@ import base64
 import hashlib
 import importlib.util
 import io
+import json
 import runpy
 import sys
 import tarfile
@@ -148,3 +149,20 @@ def test_installed_statements_include_never_imported_modules_and_strict_gate(tmp
         suites.totals([first, {"client.py": ([1], [])}])
     assert not suites.exceeds_threshold(90, 100)
     assert suites.exceeds_threshold(91, 100)
+
+
+@pytest.mark.parametrize("covered", [89, 90, 91])
+def test_installed_gate_precedes_proof(tmp_path, covered):
+    statements = list(range(1, 101))
+    report = {"densemem/module.py": [statements, statements[covered:]]}
+    for suite in suites.SUITES:
+        (tmp_path / f"{suite}-lines.json").write_text(json.dumps(report))
+        (tmp_path / f"{suite}-proof.json").write_text(json.dumps({"passed": True, "reused": False}))
+    proof = tmp_path / "proof.json"
+    if covered <= 90:
+        with pytest.raises(ValueError, match=f"{covered}/100 does not exceed 90%"):
+            suites.finish(tmp_path, "latest")
+        assert not proof.exists()
+    else:
+        suites.finish(tmp_path, "latest")
+        assert json.loads(proof.read_text())["covered"] == covered

@@ -347,7 +347,7 @@ function offlineRun() {
     downloadArtifact:async({artifact_id})=>({data:archives.get(artifact_id)})}},
     paginate:async(endpoint,{run_id,attempt_number})=>endpoint==="files"?
       artifacts.filter(a=>a.workflow_run.id===run_id):jobs.filter(j=>j.run_id===run_id&&j.run_attempt===attempt_number)};
-  function upload(name,file,data,run=77) {
+  function upload(name,file,data,run=context.runId) {
     const bytes=execFileSync("python3",["-c",`import sys,io,zipfile
 b=io.BytesIO()
 with zipfile.ZipFile(b,"w") as z: z.writestr(sys.argv[1],sys.stdin.buffer.read())
@@ -358,7 +358,7 @@ sys.stdout.buffer.write(b.getvalue())`,file],{input:JSON.stringify(data)});
     artifacts.push(artifact);
     return artifact;
   }
-  function job(name,attempt,run=77) {
+  function job(name,attempt,run=context.runId) {
     const j={id:jobs.length+1,name,run_id:run,run_attempt:attempt,status:"completed",runner_id:attempt,conclusion:"success",
       steps:[{name:"tests",conclusion:"success"}],started_at:"2026-12-10T00:01:00Z",completed_at:"2026-12-10T00:21:00Z",
       created_at:"2026-12-10T00:00:00Z"};
@@ -402,6 +402,139 @@ function fixture(t) {
   });
   return offlineRun();
 }
+
+test("approved same-repository prechecks complete the verified automatic plan exactly once",async t=>{
+  const f=fixture(t);
+  const {github,core}=f.options;
+  core.info=()=>{};
+  const source=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
+  const trusted="a".repeat(40),repository={full_name:"example/repo"};
+  const old=process.env.GITHUB_WORKFLOW_SHA;
+  process.env.GITHUB_WORKFLOW_SHA=trusted;
+  t.after(()=>{if(old===undefined) delete process.env.GITHUB_WORKFLOW_SHA; else process.env.GITHUB_WORKFLOW_SHA=old;});
+  const pull={number:14,head:{sha:source,repo:repository},base:{ref:"main"}};
+  Object.assign(f.context,{eventName:"pull_request_target",serverUrl:"https://github.com",payload:{pull_request:pull}});
+  const automatic=await f.issue({lane:"instrumented",source,image:"",candidate:""});
+  const ref=f.freeze(automatic);
+  for(const w of automatic.workers) f.produce(automatic,w,1);
+  const steps=(await readWorkflow("ci-shared.yml")).jobs.result.steps;
+  const code=steps.find(s=>s.id==="verify").with.script;
+  const execute=new Function("require","process","context","core","github",`return (async()=>{${code}})()`);
+  await execute(name=>require(name.replace("./.ci-policy/","./")),{env:{...process.env,
+    SOURCE:source,PLAN_REF:ref,PG_LANE:automatic.lane,FULL_POSTGRES:"false",MERGED:digest(f.receipts),
+    GITHUB_REPOSITORY:repository.full_name}},f.context,core,github);
+  const upload=steps.find(s=>s.with?.name?.startsWith("pg-pr-"));
+  assert.match(upload.if,/pull_request_target/);
+  assert.match(upload.if,/head.repo.full_name == github.repository/);
+  const evidence=JSON.parse(readFileSync(join(process.env.RUNNER_TEMP,"source.json")));
+  const receipt=f.upload("pg-pr-1","source.json",evidence);
+  const aggregate=f.job("CI / Aggregate repository CI",1);
+  aggregate.steps.push({name:upload.name,status:"completed",conclusion:"success"});
+  const report=f.job("Report repository CI",1);
+  const run={id:77,run_attempt:1,event:"pull_request_target",path:".github/workflows/ci-pr.yml",
+    head_sha:trusted,repository,head_repository:repository,status:"completed",conclusion:"success"};
+  const status={id:12,context:"Repository CI",creator:{login:"github-actions[bot]"},state:"success",
+    target_url:"https://github.com/example/repo/actions/runs/77"};
+  github.rest.actions.getWorkflowRun=async({run_id})=>({data:run_id===77?run:{}});
+  github.rest.repos={listCommitStatusesForRef:"statuses"};
+  const paginate=github.paginate;
+  const statuses=[status];
+  github.paginate=async(method,args)=>method==="statuses"?(args.ref===source?statuses:[]):paginate(method,args);
+  f.context.runId=78;
+  const opts={lane:"precheck",candidate:"",source};
+  const plan=await f.issue(opts);
+  assert.equal(plan.reused?.artifact,receipt.id);
+  const combined=actions.inventoryFor("combined",root);
+  const signature=r=>scheduler.sampleKey(r)+":"+r.id;
+  assert.deepEqual([...automatic.rows,...plan.rows].map(signature).sort(),combined.map(signature).sort());
+  assert.deepEqual([...automatic.rows.filter(r=>r.precheck),...plan.rows].map(r=>r.id).sort(),rows.map(r=>r.id).sort());
+  assert.equal(plan.rows.filter(r=>r.name.startsWith("TestTeamService")).length,0);
+  const select=(input,part)=>{
+    const file=join(process.env.RUNNER_TEMP,"selection.json");
+    writeFileSync(file,JSON.stringify(input));
+    return spawnSync(process.execPath,["scripts/postgres-proof.cjs","select",part],{encoding:"utf8",env:{...process.env,
+      PG_PLAN_FILE:file,PG_PLAN_HASH:digest(input),PG_LANE:input.lane,PG_PART:part,GITHUB_RUN_ID:input.run,IMAGE:input.image}});
+  };
+  const planned=f.freeze(plan);
+  for(const w of plan.workers) {
+    const result=select(plan,w.part);
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(result.stdout.trim(),w.stages.map(s=>"cases:"+s.join(",")).join("|"));
+    f.produce(plan,w,1);
+  }
+  assert.notEqual(select({...plan,reused:{...plan.reused,covered:digest([])}},plan.workers[0].part).status,0);
+  assert.equal(await f.check(planned,opts),plan.workers.length);
+  // A different PR on the same commit publishes its own successful status.
+  // Neither verification nor a retry may switch away from our frozen run.
+  statuses.unshift({...status,id:13,target_url:"https://github.com/example/repo/actions/runs/99"});
+  assert.equal(await f.check(planned,opts),plan.workers.length);
+  f.context.runAttempt=2;
+  assert.deepEqual(await f.issue(opts),plan);
+  assert.equal(f.outputs.existing,String(JSON.parse(planned).id));
+  run.conclusion="failure";
+  await assert.rejects(f.check(planned,opts),/automatic CI proof changed/);
+  await assert.rejects(f.issue(opts),/automatic CI proof changed/);
+  run.conclusion="success";
+  const original=f.artifacts.indexOf(receipt);
+  f.artifacts.splice(original,1);
+  f.upload("pg-pr-1","source.json",evidence,77);
+  await assert.rejects(f.check(planned,opts),/automatic CI proof changed/);
+  f.artifacts.pop();
+  f.artifacts.splice(original,0,receipt);
+  f.context.runAttempt=1;
+  pull.number=15;
+  await assert.rejects(f.check(planned,opts),/automatic CI proof changed/);
+  pull.number=14;
+  f.context.runId=79;
+  const fallback=async()=>{
+    const full=await f.issue(opts);
+    assert.equal(full.reused,undefined);
+    assert.deepEqual(full.rows.map(r=>r.id),rows.map(r=>r.id).sort());
+    return full;
+  };
+  await fallback();
+  statuses.shift();
+  for(const [target,field,value] of [
+    [status,"state","pending"],[status,"creator",{login:"other"}],[run,"event","pull_request"],
+    [run,"run_attempt",2],[run,"path",".github/workflows/ci-push.yml"],[run,"conclusion","cancelled"],
+    [pull,"number",15],[pull.head,"repo",{full_name:"fork/repo"}],[pull.head,"sha",trusted],
+    [process.env,"GITHUB_WORKFLOW_SHA","b".repeat(40)],[aggregate.steps.at(-1),"conclusion","skipped"],
+    [f.artifacts.find(a=>a.name.startsWith("pg-proof-instrumented-postgres-")),"digest","invalid"],
+    [receipt,"expired",true],
+  ]) {
+    const previous=target[field];
+    target[field]=value;
+    await fallback();
+    target[field]=previous;
+  }
+  f.upload("pg-pr-1","source.json",evidence,77);
+  await fallback();
+  f.artifacts.pop();
+  // Only the status publication failed. GitHub may copy successful jobs
+  // into the retry without running them or producing new artifacts.
+  run.run_attempt=2;
+  report.conclusion="failure";
+  const retry=f.job("Report repository CI",2,77);
+  f.jobs.push({...aggregate,id:1001,run_attempt:2,created_at:"2026-12-10T00:30:00Z"});
+  const retried=await f.issue(opts);
+  assert.deepEqual(retried.reused,plan.reused);
+  assert.deepEqual(retried.rows,plan.rows);
+  f.context.runId=78;
+  assert.equal(await f.check(planned,opts),plan.workers.length);
+  f.context.runId=79;
+  retry.conclusion="failure";
+  await fallback();
+  retry.conclusion="success";
+  f.job("CI / Go coverage core",2,77);
+  await fallback();
+  f.jobs.pop();
+  f.artifacts.splice(f.artifacts.indexOf(receipt),1);
+  const full=await fallback();
+  f.freeze(full);
+  f.artifacts.push(receipt);
+  f.context.runAttempt=2;
+  assert.deepEqual(await f.issue(opts),full);
+});
 
 test("freeze once, distinguish lost plans from failed planning and require fresh candidate proof",async t=>{
   const f=fixture(t);
@@ -540,11 +673,11 @@ test("one exact package/root join preserves the full registry and all five Postg
   const joined=scheduler.joinInventory(inventory,profiles);
   const policyGroups=Object.groupBy(profiles,r=>r.profile);
   const selected=Object.fromEntries(Object.entries(policyGroups).map(([name,list])=>[name,list.length]));
-  assert.deepEqual(selected,{ordinary:153,evidence_only:34,audit:10,session:38,parallel:20});
+  assert.deepEqual(selected,{ordinary:154,evidence_only:41,audit:17,session:38,parallel:20});
   const cases=new Set(inventory.map(key));
-  assert.equal(profiles.filter(r=>cases.has(key(r))).length,218);
-  assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,122);
-  assert.equal(inventory.length,800);
+  assert.equal(profiles.filter(r=>cases.has(key(r))).length,233);
+  assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,123);
+  assert.equal(inventory.length,823);
   assert.equal(inventory.flatMap(r=>r.subs).length,102);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
@@ -552,6 +685,18 @@ test("one exact package/root join preserves the full registry and all five Postg
   const combined=actions.inventoryFor("combined",root);
   const split=actions.inventoryFor("instrumented",root);
   assert.deepEqual(combined.filter(r=>r.profile),split);
+  const team = combined.filter(r=>r.package==="./internal/service" && r.name.startsWith("TestTeamService"));
+  assert.equal(team.length,7);
+  assert.ok(team.every(r=>r.precheck && r.profile==="audit"));
+  for (const name of [
+    "TestHeadingAtomicRemember","TestHeadingLifecycleAndErasure","TestHeadingRecallAccessPaths",
+    "TestRunUpAutomaticallyMigratesLegacyPrivateHistory","TestRunUpBlocksAmbiguousPrivateWriter",
+    "TestFeatureStoragePostgresLogOnlyFailureAndRecovery","TestFeatureStoragePostgresRestrictedRuntimeReceipt",
+  ]) {
+    const rows=combined.filter(r=>r.name===name);
+    assert.equal(rows.length,1,name);
+    assert.ok(rows[0].precheck && rows[0].profile==="evidence_only",name);
+  }
   assert.ok(split.some(r=>r.name==="TestFixtureCloneIsolation" && r.subs.includes("roles")));
   assert.equal(split.filter(r=>r.package==="./internal/storage/redis").length,7);
   assert.deepEqual(combined.filter(r=>!r.coverageOnly||r.precheck).map(r=>r.id).sort(),inventory.map(r=>r.id).sort());
@@ -563,7 +708,7 @@ test("one exact package/root join preserves the full registry and all five Postg
   assert.deepEqual(plan.workers.flatMap(w=>w.stages.flat()).sort(),combined.map(r=>r.id).sort());
   assert.equal(plan.workers.filter(w=>w.part==="core").length,1);
   const shared=joined.filter(r=>r.profile&&!r.coverageOnly);
-  console.log({shared:shared.length,separate:218-shared.length,peak:plan.peak,waves:plan.waves});
+  console.log({shared:shared.length,separate:233-shared.length,peak:plan.peak,waves:plan.waves});
   assert.ok(shared.every(r=>!(/Measurement|Pacing/).test(r.name)));
   for(const root of [
     "./internal/topics/postgres/TestOntologyMaintenanceFinalizationCancellationAndDiscovery",
@@ -601,10 +746,11 @@ test("named subsets create only selected stages and isolate expensive roots",()=
 
 test("chronological held-out replay preserves all 788 cases and whole runs",()=>{
   const replay=require("./tests/uat/postgres-replay.json");
-  const additions=new Set(["migration/TestPostgresSchemaEquivalence","migration/TestV3Installer","migration/TestV3Recovery"]);
-  const original=rows.filter(r=>!additions.has(r.id) && !r.id.startsWith("postgres/TestFixtureClone") &&
-    !r.id.startsWith("redis/") &&
-    r.id!=="repository/TestOrganizationDiagnosticCoverageWitnessResultProtection");
+  // Preserve the exact historical key digest. New cases run in the current
+  // plan at their forecast cost without borrowing an older case's timing.
+  const unobserved=new Set(replay.unobserved);
+  const original=rows.filter(r=>!unobserved.has(r.id));
+  assert.equal(original.length,788);
   const keys=original.map(key).sort();
   assert.equal(digest(keys),replay.keys);
   const lookup=new Map(original.map(r=>[r.id,key(r)])),history=[];

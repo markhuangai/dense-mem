@@ -155,6 +155,47 @@ func TestControlIdentityServiceAdminGroupsAndOIDCLogin(t *testing.T) {
 	require.NoError(t, svc.Logout(ctx, result.SessionToken))
 	require.Equal(t, HashSSOToken(result.SessionToken), repo.deletedSession)
 
+	failed := errors.New("repository unavailable")
+	for _, tc := range []struct {
+		name    string
+		arrange func(*controlIdentityRepositoryStub, *controlIdentitySSORepositoryStub)
+		want    error
+	}{
+		{"unknown state", func(r *controlIdentityRepositoryStub, _ *controlIdentitySSORepositoryStub) { r.states = nil }, ErrControlAccessDenied},
+		{"state unavailable", func(r *controlIdentityRepositoryStub, _ *controlIdentitySSORepositoryStub) {
+			r.consumeStateErr = failed
+		}, failed},
+		{"provider unavailable", func(_ *controlIdentityRepositoryStub, r *controlIdentitySSORepositoryStub) { r.getProviderErr = failed }, failed},
+		{"provider removed", func(_ *controlIdentityRepositoryStub, r *controlIdentitySSORepositoryStub) { r.providers = nil }, ErrControlAccessDenied},
+		{"nonce mismatch", func(r *controlIdentityRepositoryStub, _ *controlIdentitySSORepositoryStub) {
+			r.states[HashSSOToken(stateToken)].Nonce = "different"
+		}, ErrControlAccessDenied},
+		{"groups unavailable", func(r *controlIdentityRepositoryStub, _ *controlIdentitySSORepositoryStub) { r.listGroupsErr = failed }, failed},
+		{"membership revoked", func(r *controlIdentityRepositoryStub, _ *controlIdentitySSORepositoryStub) { r.groups = nil }, ErrControlAccessDenied},
+		{"identity unavailable", func(_ *controlIdentityRepositoryStub, r *controlIdentitySSORepositoryStub) {
+			r.upsertIdentityErr = failed
+		}, failed},
+		{"cleanup failure", func(r *controlIdentityRepositoryStub, _ *controlIdentitySSORepositoryStub) {
+			r.deleteSessionsErr = failed
+		}, failed},
+		{"session unavailable", func(r *controlIdentityRepositoryStub, _ *controlIdentitySSORepositoryStub) {
+			r.createSessionErr = failed
+		}, failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := *state
+			r := &controlIdentityRepositoryStub{groups: repo.groups, states: map[string]*domain.ControlOAuthState{HashSSOToken(stateToken): &stored}}
+			sso := &controlIdentitySSORepositoryStub{providers: ssoRepo.providers}
+			tc.arrange(r, sso)
+			service := *svc
+			service.repo, service.ssoRepo = r, sso
+			denied, err := service.CompleteLogin(ctx, stateToken, "control-auth-code", "https://control.example.test/control/auth/callback")
+			require.ErrorIs(t, err, tc.want)
+			require.Nil(t, denied)
+			require.Empty(t, r.sessions)
+		})
+	}
+
 	publicURL, err := svc.ControlPublicBaseURL(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "https://control.example.test", publicURL)

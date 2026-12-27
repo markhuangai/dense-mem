@@ -464,14 +464,13 @@ func TestOntologyMaintenancePauseCommandsAndWindows(t *testing.T) {
 	assessment := uuid.NewString()
 	require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, assessment, 1, 100, 100, now))
 	command := domain.TopicMaintenanceCommand{Action: "pause", OperationKey: "durable-pause"}
-	paused, err := f.store.MaintenanceCommand(ctx, command, now, nil)
-	require.NoError(t, err)
+	pause := func(s *Store) (topic.MaintenanceRun, error) { return s.MaintenanceCommand(ctx, command, now, nil) }
+	paused := retryTopic(t, f, pause)
+	replay := retryTopic(t, f, pause)
 	restarted := NewStore(f.app, f.rls)
-	replay, err := restarted.MaintenanceCommand(ctx, command, now, nil)
-	require.NoError(t, err)
 	require.Equal(t, paused, replay)
 	command.Action = "resume"
-	_, err = restarted.MaintenanceCommand(ctx, command, now, nil)
+	_, err := restarted.MaintenanceCommand(ctx, command, now, nil)
 	require.ErrorIs(t, err, topic.ErrConflict)
 	require.ErrorIs(t, restarted.AdmitMaintenanceAttempt(ctx, *claim, assessment, 2, 100, 100, now), topic.ErrMaintenancePaused)
 	require.NoError(t, restarted.ReconcileMaintenanceAttempt(ctx, *claim, assessment, topic.AssessmentAttempt{Number: 1, ReportedInputTokens: 50, ReportedOutputTokens: 50}))

@@ -3,6 +3,34 @@
   "capability": "topics",
   "cases": [
     {
+      "id": "repository/TestEvidenceGroupingRecovery",
+      "package": "./internal/topics/postgres",
+      "run": "^TestEvidenceGroupingRecovery$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/publication_recovery_integration_test.go"
+    },
+    {
+      "id": "repository/TestCommunityPlacementRecovery",
+      "package": "./internal/topics/postgres",
+      "run": "^TestCommunityPlacementRecovery$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/publication_recovery_integration_test.go"
+    },
+    {
+      "id": "repository/TestTopicConsolidationRecovery",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicConsolidationRecovery$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/recovery_integration_test.go"
+    },
+    {
+      "id": "repository/TestTopicAssignmentRecovery",
+      "package": "./internal/topics/postgres",
+      "run": "^TestTopicAssignmentRecovery$",
+      "phase": "precheck",
+      "source": "internal/topics/postgres/recovery_integration_test.go"
+    },
+    {
       "id": "repository/TestTopicPG18AccessPaths",
       "package": "./internal/topics/postgres",
       "run": "^TestTopicPG18AccessPaths$",

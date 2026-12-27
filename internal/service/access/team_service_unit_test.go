@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -205,6 +206,10 @@ func TestTeamServiceValidatesMemoryWriteConfidenceThreshold(t *testing.T) {
 			want:   "must be a number between 0 and 1",
 		},
 		{
+			name:   "invalid JSON number",
+			config: map[string]any{"memory_write": map[string]any{"auto_write_confidence_threshold": json.Number("invalid")}},
+			want:   "must be a number between 0 and 1",
+		}, {
 			name:   "threshold is NaN",
 			config: map[string]any{"memory_write": map[string]any{"auto_write_confidence_threshold": math.NaN()}},
 			want:   "must be a number between 0 and 1",
@@ -225,8 +230,8 @@ func TestTeamServiceValidatesMemoryWriteConfidenceThreshold(t *testing.T) {
 		})
 	}
 
-	for _, threshold := range []float64{0, 1} {
-		t.Run(fmt.Sprintf("accepts threshold %v", threshold), func(t *testing.T) {
+	for _, threshold := range []any{0.0, 1.0, float32(0.5), int(0), int8(1), int16(1), int32(0), int64(1), uint(1), uint8(1), uint16(0), uint32(1), uint64(0), json.Number("0.75")} {
+		t.Run(fmt.Sprintf("accepts threshold %T %v", threshold, threshold), func(t *testing.T) {
 			repo := &unitProfileRepo{}
 			audit := new(MockAuditService)
 			audit.On("TeamCreated", ctx, mock.AnythingOfType("string"), mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)

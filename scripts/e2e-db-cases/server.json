@@ -3,6 +3,13 @@
   "capability": "server",
   "cases": [
     {
+      "id": "server/TestServerLifecycleControlPortalRecovery",
+      "package": "./cmd/internal/serverapp",
+      "run": "^TestServerLifecycleControlPortalRecovery$",
+      "phase": "precheck",
+      "source": "cmd/internal/serverapp/control_recovery_integration_test.go"
+    },
+    {
       "id": "server/TestHeadingRestoredSeedReadiness",
       "package": "./cmd/internal/serverapp",
       "run": "^TestHeadingRestoredSeedReadiness$",

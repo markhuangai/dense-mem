@@ -3,6 +3,13 @@
   "capability": "search",
   "cases": [
     {
+      "id": "repository/TestSearchRepairRecovery",
+      "package": "./internal/knowledge/postgres",
+      "run": "^TestSearchRepairRecovery$",
+      "phase": "precheck",
+      "source": "internal/knowledge/postgres/recovery_integration_test.go"
+    },
+    {
       "id": "repository/TestSearchReconciliationCanonicalSourceSetAndSpaceFence",
       "package": "./internal/knowledge/postgres",
       "run": "^TestSearchReconciliationCanonicalSourceSetAndSpaceFence$",

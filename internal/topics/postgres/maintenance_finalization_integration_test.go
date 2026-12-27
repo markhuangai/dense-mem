@@ -277,15 +277,19 @@ func TestOntologyMaintenanceFinalizationRacesAndFences(t *testing.T) {
 		require.NoError(t, f.store.AdmitMaintenanceAttempt(ctx, *claim, assessment, 1, 100, 100, time.Now()))
 		attempt := topic.AssessmentAttempt{Number: 1, ReportedInputTokens: 31, ReportedOutputTokens: 11, ReportedTotalTokens: 42}
 		require.NoError(t, f.store.ReconcileMaintenanceAttempt(ctx, *claim, assessment, attempt))
-		_, err := f.store.CommitMaintenanceItemAssignment(ctx, *claim, assignment.Publication{EvidenceID: a.ID, ExpectedFingerprint: f.source(t, a).Fingerprint, Outcome: assignment.Outcome{Text: "Current storage observation.", Method: "decision", InputHash: testHash("current storage"), Matches: []assignment.Match{{ID: def.ID, Version: 1}}}})
-		require.NoError(t, err)
+		publication := assignment.Publication{EvidenceID: a.ID, ExpectedFingerprint: f.source(t, a).Fingerprint, Outcome: assignment.Outcome{Text: "Current storage observation.", Method: "decision", InputHash: testHash("current storage"), Matches: []assignment.Match{{ID: def.ID, Version: 1}}}}
+		committed := retryTopic(t, f, func(s *Store) (topic.OrganizationOutcome, error) {
+			return s.CommitMaintenanceItemAssignment(ctx, *claim, publication)
+		})
+		require.Equal(t, "organized", committed.Status)
 		for range 2 {
 			require.NoError(t, f.store.expireOverdueMaintenanceBatches(ctx, claim.LeaseUntil.Add(time.Second)))
 			require.NoError(t, f.store.ReconcileMaintenanceAttempt(ctx, *claim, assessment, attempt))
 		}
 		require.Equal(t, "organized", revalidationQueue(t, f, a).Status)
-		failed, err := f.store.ListTopicWork(ctx, "assignment", claim.RunID, "failed", 0, 10)
-		require.NoError(t, err)
+		failed := retryTopic(t, f, func(s *Store) (topic.WorkPage, error) {
+			return s.ListTopicWork(ctx, "assignment", claim.RunID, "failed", 0, 10)
+		})
 		require.Len(t, failed.Items, 1)
 		require.Equal(t, b.ID, failed.Items[0].ID)
 		require.Equal(t, "uncertain", failed.Items[0].Dispatch)

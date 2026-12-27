@@ -113,7 +113,11 @@ test('latest combined push spans two or three merges, verifies attempts and pagi
   const github = { rest: { actions: {
     getWorkflow: async () => ({data:{id:10}}),
     listWorkflowRuns: async ({page}) => ({data:{workflow_runs: pages[page-1]}}),
-    getWorkflowRun: async () => ({ data: latest }), listJobsForWorkflowRunAttempt: 'jobs',
+    getWorkflowRunAttempt: async ({run_id,attempt_number}) => {
+      assert.equal(run_id, trusted.id);
+      assert.equal(attempt_number, 1);
+      return { data: latest };
+    }, listJobsForWorkflowRunAttempt: 'jobs',
   }, repos: { listReleases: async () => ({data:releases}) } }, paginate: async () => jobs };
   const resolve = () => push.migrationBaseline({github, context, log:()=>{}});
   assert.equal(await resolve(),good);
@@ -121,7 +125,7 @@ test('latest combined push spans two or three merges, verifies attempts and pagi
   pages = [Array(100).fill({ ...trusted, head_sha: second, conclusion:'failure' }),pages[0]];
   assert.equal(await resolve(),good);
   latest = {...trusted, run_attempt:2};
-  await assert.rejects(resolve(), /stale/);
+  await assert.rejects(resolve(), /invalid main CI attempt/);
   latest = {...trusted, conclusion:'cancelled'};
   await assert.rejects(resolve(), /untrusted/);
   latest = trusted;
@@ -136,4 +140,46 @@ test('latest combined push spans two or three merges, verifies attempts and pagi
   assert.equal(await resolve(),good);
   releases[0].draft = true;
   await assert.rejects(resolve(), /no verified/);
+});
+
+test('a retry before or after listing cannot erase a successful migration boundary', async t => {
+  const { commit } = fixture(t);
+  const older = commit('previous success');
+  const before = commit('latest successful migration');
+  const context = { repo:repository, sha:commit('newer main'), payload:{before} };
+  const good = {...run, workflow_id:10, path:'.github/workflows/ci-push.yml', event:'push', head_sha:before};
+  const prior = {...good, id:99, head_sha:older};
+  const calls = [];
+  let listed = good;
+  const github = {rest:{actions:{
+    getWorkflow: async () => ({data:{id:10}}),
+    listWorkflowRuns: async () => ({data:{workflow_runs:[listed,prior]}}),
+    getWorkflowRunAttempt: async ({run_id,attempt_number}) => {
+      calls.push([run_id,attempt_number]);
+      const attempt = run_id === prior.id ? prior : good;
+      return {data:{...attempt,run_attempt:attempt_number,conclusion:attempt_number===2?'failure':'success'}};
+    },
+    listJobsForWorkflowRunAttempt: 'jobs',
+  }},paginate:async (_, {attempt_number}) => {
+    assert.equal(attempt_number, 1);
+    return ['CI / Aggregate repository CI','CI / PostgreSQL migration history'].map(successful);
+  }};
+  const resolve = () => push.migrationBaseline({github,context,log:()=>{}});
+  assert.equal(await resolve(),before);
+  for (const conclusion of [null,'cancelled','failure']) {
+    listed = {...good,run_attempt:3,status:conclusion?'completed':'in_progress',conclusion};
+    assert.equal(await resolve(),before);
+  }
+  assert.deepEqual(calls,[[100,1],[100,2],[100,1],[100,2],[100,1],[100,2],[100,1]]);
+  listed = {...good,run_attempt:2,conclusion:'failure'};
+  github.rest.actions.getWorkflowRunAttempt = async ({run_id}) =>
+    ({data:run_id===prior.id?prior:{...good,conclusion:'cancelled'}});
+  assert.equal(await resolve(),older);
+  for (const change of [{workflow_id:11},{head_sha:older},{id:99},{run_attempt:2},{status:'in_progress'},
+    {head_repository:{full_name:'another/fork'}}]) {
+    github.rest.actions.getWorkflowRunAttempt = async () => ({data:{...good,...change}});
+    await assert.rejects(resolve(), /invalid main CI attempt|untrusted main CI trigger/);
+  }
+  github.rest.actions.getWorkflowRunAttempt = async () => { throw Error('attempt unavailable'); };
+  await assert.rejects(resolve(),/attempt unavailable/);
 });

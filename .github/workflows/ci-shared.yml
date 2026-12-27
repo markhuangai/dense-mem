@@ -534,12 +534,28 @@ jobs:
                 merged:process.env.MERGED,write:context.eventName==='push'
               })
             });
+            const proof = {source:process.env.SOURCE,run:context.runId,attempt:Number(context.runAttempt),
+              ref:process.env.PLAN_REF,merged:process.env.MERGED};
             if (process.env.PG_LANE === "combined") {
               core.setOutput("source_proof", process.env.PLAN_REF);
-              if (context.eventName === "push") require("node:fs").writeFileSync(process.env.RUNNER_TEMP+"/source.json", JSON.stringify({
-                source:process.env.SOURCE,run:context.runId,attempt:Number(context.runAttempt),ref:process.env.PLAN_REF,merged:process.env.MERGED
+              if (context.eventName === "push") require("node:fs").writeFileSync(process.env.RUNNER_TEMP+"/source.json", JSON.stringify(proof));
+            } else if (context.eventName === "pull_request_target" && process.env.PG_LANE === "instrumented" &&
+                context.payload.pull_request.head.repo.full_name === process.env.GITHUB_REPOSITORY) {
+              require("node:fs").writeFileSync(process.env.RUNNER_TEMP+"/source.json", JSON.stringify({
+                ...proof, pull:context.payload.pull_request.number, trusted:process.env.GITHUB_WORKFLOW_SHA
               }));
             }
+      - name: Retain verified PR PostgreSQL reference
+        if: >-
+          success() && !cancelled() && github.event_name == 'pull_request_target' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          needs.coverage-plan.outputs.lane == 'instrumented' && steps.verify.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: pg-pr-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source.json
+          retention-days: 7
+          if-no-files-found: error
       - name: Retain verified main PostgreSQL reference
         if: success() && !cancelled() && github.event_name == 'push' && steps.verify.outcome == 'success'
         uses: actions/upload-artifact@v7
