@@ -31,5 +31,5 @@ frames:
       - ["topic", "Derived organization", "Check existing Topic history", "gate"]
       - ["one", "Operator", "Verify restart and readiness", "result"]
     fields: ["migration-id", "source-item"]
-sources: [["Cutover migration", "migrations/postgres/v2_8/20261110010000_evidence_only_memory.sql"], ["Runtime lifecycle", "cmd/internal/serverapp/server.go#L568"]]
+sources: [["Historical SQL and recovery", "migrations/postgres/README.md"], ["Runtime lifecycle", "cmd/internal/serverapp/server.go#L568"]]
 ---

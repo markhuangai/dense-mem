@@ -11,7 +11,7 @@ fallback: "One committed transaction publishes the two Evidence IDs and their pr
 caption: "The completed receipt marks the point when E1 and E2 exist as searchable shared Evidence."
 question: "What if an embedding or database write fails?"
 details: ["Embedding calls run before the final write transaction. The commit checks mutation authority, duplicate decisions, and the active embedding configuration again. It writes the original item, partition mapping, assessment history, applicable lifecycle or conflict records, eligible direct Topic memberships, search documents, vectors, and terminal receipt together.","A required embedding failure or a failed commit publishes zero new Evidence from this request. A failure record may still explain the attempt. Progress notifications, including waits and retries, acknowledge a stage only. The terminal reply reports the outcome."]
-refs: ["internal/remember/service/remember_preparation.go:169", "internal/knowledge/postgres/remember_commit.go:46", "internal/knowledge/postgres/remember_commit.go:190", "internal/remember/service/progress.go:10", "migrations/postgres/v2_8/20261113020000_remember_partitions.sql:16"]
+refs: ["internal/remember/service/remember_preparation.go:169", "internal/knowledge/postgres/remember_commit.go:46", "internal/knowledge/postgres/remember_commit.go:190", "internal/remember/service/progress.go:10", "internal/knowledge/postgres/remember_partitions.go:29"]
 guide: "/Data-Model-And-Storage/"
 sequences: ["database_commit"]
 ---
