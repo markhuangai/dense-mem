@@ -78,6 +78,11 @@ public upstream into temporary storage. To use an offline mirror, set
 containing that commit. An incomplete mirror or checksum mismatch stops the
 test. The v3 server has no archive dependency.
 
+The 21 conversion cases listed in [#1154](https://github.com/markhuangai/dense-mem/issues/1154)
+belong to [v2.9.9](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51).
+Run the issue’s PostgreSQL command from that complete revision. The current
+registry no longer selects those cases. Other historical tests still use the SQL archive.
+
 ### Reference and recovery
 
 The [embedded SQL sections](../../internal/storage/postgres/v3schema/) form

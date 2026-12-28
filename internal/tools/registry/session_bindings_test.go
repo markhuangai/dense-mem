@@ -37,7 +37,7 @@ func TestSessionPrivateScopeAllowsTeamReadOnlyAndRejectsSharedOrMissingRead(t *t
 }
 func TestSessionDiscoveryAndInvocationUseSameUnavailablePredicate(t *testing.T) {
 	api := service.NewService(service.Dependencies{Enabled: false})
-	tool := bindSessionTool(Tool{Name: ToolIngestSession, InputSchema: sessionInputSchema(), OutputSchema: sessionOutputSchema()}, Dependencies{SessionBindings: SessionBindings{Service: api}})
+	tool := bindSessionTool(toolMap(t)[ToolIngestSession], Dependencies{SessionBindings: SessionBindings{Service: api}})
 	require.False(t, ToolVisible(context.Background(), tool, RuntimeToolPolicy{}))
 	_, err := tool.Invoke(context.Background(), "ignored", map[string]any{})
 	require.ErrorIs(t, err, ErrToolDisabled)

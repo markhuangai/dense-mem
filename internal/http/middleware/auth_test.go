@@ -67,7 +67,7 @@ func (m *mockCredentialRepository) UpdateScopesForTeam(ctx context.Context, prof
 	return 0, nil
 }
 
-func (m *mockCredentialRepository) DeleteForTeam(ctx context.Context, profileID, id uuid.UUID) (int64, error) {
+func (m *mockCredentialRepository) DeleteForTeamWithAudit(context.Context, uuid.UUID, uuid.UUID, accessservice.CredentialDeletionAuditInput) (int64, error) {
 	return 0, nil
 }
 

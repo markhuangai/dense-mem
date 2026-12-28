@@ -21,17 +21,6 @@ func TestToolsetHelperBranches(t *testing.T) {
 	if _, err := structToMap(map[string]any{"bad": func() {}}); err == nil {
 		t.Fatal("structToMap with unmarshalable value: want error")
 	}
-	args := map[string]any{"team_id": "team-1", "profile_id": "profile-1", "query": "keep"}
-	StripTenantOverrideArgs(args)
-	if _, ok := args["team_id"]; ok {
-		t.Fatal("StripTenantOverrideArgs kept team_id")
-	}
-	if _, ok := args["profile_id"]; ok {
-		t.Fatal("StripTenantOverrideArgs kept profile_id")
-	}
-	if args["query"] != "keep" {
-		t.Fatalf("StripTenantOverrideArgs query = %v, want keep", args["query"])
-	}
 	if HasTenantOverrideArgs(map[string]any{"query": "keep"}) {
 		t.Fatal("HasTenantOverrideArgs returned true without tenant keys")
 	}

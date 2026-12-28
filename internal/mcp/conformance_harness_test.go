@@ -24,31 +24,11 @@ func TestConformanceHarness(t *testing.T) {
 	}
 
 	probeCalls := 0
-	probe := registry.Tool{
-		Name: "probe",
-		InputSchema: map[string]any{
-			"type":                 "object",
-			"required":             []string{"value"},
-			"additionalProperties": false,
-			"properties": map[string]any{
-				"value": map[string]any{"type": "string", "minLength": 1},
-			},
-		},
-		OutputSchema: map[string]any{
-			"type":                 "object",
-			"additionalProperties": false,
-			"properties":           map[string]any{"value": map[string]any{"type": "string"}},
-		},
-		RequiredScopes: []string{"read"},
-		Invoke: func(_ context.Context, _ string, input map[string]any) (map[string]any, error) {
-			probeCalls++
-			return map[string]any{"value": input["value"]}, nil
-		},
-	}
 	reg := registry.New()
-	if err := reg.Register(probe); err != nil {
-		t.Fatalf("register probe: %v", err)
-	}
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(_ context.Context, _ string, input map[string]any) (map[string]any, error) {
+		probeCalls++
+		return map[string]any{"value": input["query"]}, nil
+	})
 	server := NewServerWithScopes(reg, "team-a", []string{"read"}, nil)
 
 	list := conformanceRPC(t, server, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
@@ -63,11 +43,11 @@ func TestConformanceHarness(t *testing.T) {
 	if err := json.Unmarshal(list.Result, &listed); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
-	if len(listed.Tools) != 1 || listed.Tools[0].Name != "probe" {
-		t.Fatalf("tools/list = %+v, want probe", listed.Tools)
+	if len(listed.Tools) != 1 || listed.Tools[0].Name != registry.ToolRecallMemory {
+		t.Fatalf("tools/list = %+v, want recall_memory", listed.Tools)
 	}
 
-	call := conformanceRPC(t, server, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"probe","arguments":{"value":"ok"}}}`)
+	call := conformanceRPC(t, server, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"ok"}}}`)
 	if call.Error != nil {
 		t.Fatalf("tools/call error = %+v", call.Error)
 	}
@@ -82,7 +62,7 @@ func TestConformanceHarness(t *testing.T) {
 		t.Fatalf("tools/call result = %+v, calls = %d", result, probeCalls)
 	}
 
-	invalid := conformanceRPC(t, server, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"probe","arguments":{"value":"ok","unexpected":true}}}`)
+	invalid := conformanceRPC(t, server, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"ok","unexpected":true}}}`)
 	if invalid.Error == nil || invalid.Error.Code != errCodeInvalidParams {
 		t.Fatalf("invalid tools/call = %+v, want invalid params", invalid.Error)
 	}
@@ -106,7 +86,7 @@ func TestConformanceHarness(t *testing.T) {
 	if len(unauthorizedPayload.Tools) != 0 {
 		t.Fatalf("unauthorized tools/list = %+v, want empty", unauthorizedPayload.Tools)
 	}
-	unauthorizedCall := conformanceRPC(t, unauthorized, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"probe","arguments":{"value":"ok"}}}`)
+	unauthorizedCall := conformanceRPC(t, unauthorized, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"ok"}}}`)
 	if unauthorizedCall.Error == nil || unauthorizedCall.Error.Code != errCodeToolFailure {
 		t.Fatalf("unauthorized tools/call = %+v, want bounded authorization failure", unauthorizedCall.Error)
 	}
@@ -139,31 +119,23 @@ func testConformanceCancellation(t *testing.T) {
 	started := make(chan struct{})
 	finished := make(chan struct{})
 	reg := registry.New()
-	if err := reg.Register(registry.Tool{
-		Name:           "wait_for_cancel",
-		InputSchema:    map[string]any{"type": "object", "additionalProperties": false},
-		OutputSchema:   map[string]any{"type": "object"},
-		RequiredScopes: []string{"read"},
-		Invoke: func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
-			close(started)
-			<-ctx.Done()
-			close(finished)
-			return nil, ctx.Err()
-		},
-	}); err != nil {
-		t.Fatalf("register cancellation tool: %v", err)
-	}
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
+		close(started)
+		<-ctx.Done()
+		close(finished)
+		return nil, ctx.Err()
+	})
 	server := NewServerWithScopes(reg, "team-a", []string{"read"}, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"wait_for_cancel","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`)).WithContext(ctx)
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"wait"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`)).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	// Request cancellation propagation is defined for the current stateless
 	// protocol, whose POST owns the complete request lifecycle.
 	req.Header.Set("MCP-Protocol-Version", "2026-07-28")
 	req.Header.Set("Mcp-Method", "tools/call")
-	req.Header.Set("Mcp-Name", "wait_for_cancel")
+	req.Header.Set("Mcp-Name", registry.ToolRecallMemory)
 	response := httptest.NewRecorder()
 	done := make(chan struct{})
 	go func() {

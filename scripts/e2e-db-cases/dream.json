@@ -3,39 +3,11 @@
   "capability": "dream",
   "cases": [
     {
-      "id": "postgres/TestHypothesisTeamPredicateMigrationRollsBackBeforeTeamOnlyHypothesesExist",
-      "package": "./internal/storage/postgres",
-      "run": "^TestHypothesisTeamPredicateMigrationRollsBackBeforeTeamOnlyHypothesesExist$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/hypothesis_team_predicate_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestHypothesisTeamPredicateMigrationScopesForeignKeyByTeam",
-      "package": "./internal/storage/postgres",
-      "run": "^TestHypothesisTeamPredicateMigrationScopesForeignKeyByTeam$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/hypothesis_team_predicate_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestDreamDiagnosticsMigrationRetriesAndRejectsRollback",
-      "package": "./internal/storage/postgres",
-      "run": "^TestDreamDiagnosticsMigrationRetriesAndRejectsRollback$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/dream_diagnostics_migration_integration_test.go"
-    },
-    {
       "id": "postgres/TestRetireEvidenceDiscoveryMigrationPreservesHistoryAndGraph",
       "package": "./internal/storage/postgres",
       "run": "^TestRetireEvidenceDiscoveryMigrationPreservesHistoryAndGraph$",
       "phase": "precheck",
       "source": "internal/storage/postgres/retire_evidence_discovery_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestDreamCommunityRetirementMigrationPreservesSettingsAndHistory",
-      "package": "./internal/storage/postgres",
-      "run": "^TestDreamCommunityRetirementMigrationPreservesSettingsAndHistory$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/dream_community_retirement_migration_integration_test.go"
     }
   ]
 }

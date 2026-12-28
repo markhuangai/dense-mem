@@ -547,27 +547,18 @@ func (s *Server) invokeSDKTool(name string, ctx context.Context, req *sdkmcp.Cal
 	defer stopProgress()
 	result, rpcErr := s.invokeTool(ctx, name, args)
 	if rpcErr != nil {
-		tool, toolExists := s.registry.Get(name)
-		if rpcErr.Code == errCodeToolFailure && rpcErr.Data != nil && toolExists && s.isOperationalTool(name, tool) {
+		if rpcErr.Code == errCodeToolFailure && rpcErr.Data != nil {
 			return sdkCallToolErrorResult(rpcErr.Data)
 		}
 		return nil, sdkRPCError(rpcErr)
 	}
 	content, ok := result["content"].([]map[string]any)
 	if !ok || len(content) != 1 {
-		tool, toolExists := s.registry.Get(name)
-		if toolExists && s.isOperationalTool(name, tool) {
-			return sdkCallToolErrorResult(registry.ActionableToolUnavailableData(ctx, name))
-		}
-		return nil, &sdkjsonrpc.Error{Code: errCodeToolFailure, Message: "tool result serialization failed"}
+		return sdkCallToolErrorResult(registry.ActionableToolUnavailableData(ctx, name))
 	}
 	text, ok := content[0]["text"].(string)
 	if !ok {
-		tool, toolExists := s.registry.Get(name)
-		if toolExists && s.isOperationalTool(name, tool) {
-			return sdkCallToolErrorResult(registry.ActionableToolUnavailableData(ctx, name))
-		}
-		return nil, &sdkjsonrpc.Error{Code: errCodeToolFailure, Message: "tool result serialization failed"}
+		return sdkCallToolErrorResult(registry.ActionableToolUnavailableData(ctx, name))
 	}
 	structuredContent := result["structuredContent"]
 	isError, _ := result["isError"].(bool)
@@ -576,10 +567,6 @@ func (s *Server) invokeSDKTool(name string, ctx context.Context, req *sdkmcp.Cal
 		StructuredContent: structuredContent,
 		IsError:           isError,
 	}, nil
-}
-
-func (s *Server) isOperationalTool(name string, tool registry.Tool) bool {
-	return registry.IsContractTool(tool)
 }
 
 func sdkCallToolErrorResult(data any) (*sdkmcp.CallToolResult, error) {

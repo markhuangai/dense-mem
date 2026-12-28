@@ -79,36 +79,43 @@ func TestMCPHandlerPostInitializeUsesResolvedTeamContext(t *testing.T) {
 	require.Contains(t, result["instructions"], "Dense-Mem Project")
 }
 
+func mcpContractTool(t *testing.T, name string) registry.Tool {
+	t.Helper()
+	for _, tool := range registry.ContractTools() {
+		if tool.Name == name {
+			return tool
+		}
+	}
+	t.Fatalf("missing contract tool %q", name)
+	return registry.Tool{}
+}
+
 func TestMCPHandlerPostToolCallUsesAuthenticatedProfile(t *testing.T) {
 	reg := registry.New()
-	profileID := uuid.New()
-	var gotProfile string
-	require.NoError(t, reg.Register(registry.Tool{
-		Name:           "probe",
-		Description:    "captures profile",
-		InputSchema:    map[string]any{"type": "object"},
-		RequiredScopes: []string{"read"},
-		Invoke: func(ctx context.Context, pid string, input map[string]any) (map[string]any, error) {
-			gotProfile = pid
-			_, hasOverride := input["team_id"]
-			return map[string]any{"has_override": hasOverride}, nil
-		},
-	}))
-
+	team := uuid.New()
+	var calls []string
+	tool := mcpContractTool(t, registry.ToolRecallMemory)
+	tool.Invoke = func(_ context.Context, id string, _ map[string]any) (map[string]any, error) {
+		calls = append(calls, id)
+		return map[string]any{"ok": true}, nil
+	}
+	require.NoError(t, reg.Register(tool))
 	h := NewMCPHandler(reg, testMCPLogger())
 	e := echo.New()
-	body := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"probe","arguments":{"team_id":"attacker"}}}`
-	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
-	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	req = req.WithContext(mcpTestContext(req.Context(), profileID, []string{"read"}))
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	err := h.HandlePost(c)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, profileID.String(), gotProfile)
-	require.Contains(t, rec.Body.String(), `\"has_override\":false`)
+	call := func(extra string) string {
+		body := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"hello"` + extra + `}}}`
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		req = req.WithContext(mcpTestContext(req.Context(), team, []string{"read"}))
+		rec := httptest.NewRecorder()
+		require.NoError(t, h.HandlePost(e.NewContext(req, rec)))
+		require.Equal(t, http.StatusOK, rec.Code)
+		return rec.Body.String()
+	}
+	require.Contains(t, call(`,"team_id":"other"`), `"code":"tenant_override"`)
+	require.Empty(t, calls)
+	require.Contains(t, call(""), `"ok":true`)
+	require.Equal(t, []string{team.String()}, calls)
 }
 
 func TestMCPHandlerPostSSE(t *testing.T) {
@@ -185,10 +192,9 @@ func TestMCPHandlerRejectedStreamsDoNotDisableProxyBuffering(t *testing.T) {
 
 func TestMCPHandlerToolsListFiltersByScope(t *testing.T) {
 	reg := registry.New()
-	require.NoError(t, reg.Register(registry.Tool{Name: "read_tool", Description: "read", RequiredScopes: []string{"read"}}))
-	require.NoError(t, reg.Register(registry.Tool{Name: "write_tool", Description: "write", RequiredScopes: []string{"write"}}))
-
-	h := NewMCPHandler(reg, testMCPLogger())
+	require.NoError(t, reg.Register(mcpContractTool(t, registry.ToolRecallMemory)))
+	require.NoError(t, reg.Register(mcpContractTool(t, registry.ToolSubmitRecallSessionFeedback)))
+	h := NewMCPHandlerWithLifecycleAndRuntimeConfig(reg, testMCPLogger(), nil, progressFeedbackConfig{})
 	e := echo.New()
 	profileID := uuid.New()
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
@@ -199,8 +205,8 @@ func TestMCPHandlerToolsListFiltersByScope(t *testing.T) {
 
 	err := h.HandlePost(c)
 	require.NoError(t, err)
-	require.Contains(t, rec.Body.String(), "read_tool")
-	require.NotContains(t, rec.Body.String(), "write_tool")
+	require.Contains(t, rec.Body.String(), `"name":"recall_memory"`)
+	require.NotContains(t, rec.Body.String(), `"name":"submit_recall_session_feedback"`)
 }
 
 func TestMCPHandlerPostValidationBranches(t *testing.T) {
@@ -313,13 +319,11 @@ func TestMCPHandlerSDKPostValidationBranches(t *testing.T) {
 
 func TestMCPHandlerSDKRetriesModernDiscovery(t *testing.T) {
 	reg := registry.New()
-	require.NoError(t, reg.Register(registry.Tool{
-		Name: "probe", RequiredScopes: []string{"read"},
-		InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"},
-		Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
-			return map[string]any{"ok": true}, nil
-		},
-	}))
+	tool := mcpContractTool(t, registry.ToolRecallMemory)
+	tool.Invoke = func(context.Context, string, map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
+	}
+	require.NoError(t, reg.Register(tool))
 	h := NewMCPHandler(reg, testMCPLogger())
 	e := echo.New()
 	team := uuid.New()
@@ -347,7 +351,7 @@ func TestMCPHandlerSDKRetriesModernDiscovery(t *testing.T) {
 	tools, err := session.ListTools(ctx, nil)
 	require.NoError(t, err)
 	require.Len(t, tools.Tools, 1)
-	result, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: tools.Tools[0].Name, Arguments: map[string]any{}})
+	result, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: tools.Tools[0].Name, Arguments: map[string]any{"query": "hello"}})
 	require.NoError(t, err)
 	require.False(t, result.IsError)
 	require.Equal(t, map[string]any{"ok": true}, result.StructuredContent)
@@ -359,11 +363,7 @@ func TestMCPHandlerSDKRetriesModernDiscovery(t *testing.T) {
 func TestMCPHandlerNegotiationDiagnostics(t *testing.T) {
 	const future, current = "2099-01-01", "2026-07-28"
 	reg := registry.New()
-	for _, tool := range []registry.Tool{
-		{Name: "probe", RequiredScopes: []string{"read"}},
-		{Name: registry.ToolIngestSession},
-		{Name: "write_only", RequiredScopes: []string{"write"}},
-	} {
+	for _, tool := range registry.ContractTools() {
 		tool.Invoke = func(context.Context, string, map[string]any) (map[string]any, error) {
 			t.Error("protocol rejection invoked a tool")
 			return nil, nil
@@ -376,10 +376,10 @@ func TestMCPHandlerNegotiationDiagnostics(t *testing.T) {
 	}{
 		{"server/discover", "", future, future, "unsupported_version", -32022},
 		{"tools/list", "", future, future, "unsupported_version", -32022},
-		{"tools/call", "probe", future, future, "unsupported_version", -32022},
+		{"tools/call", registry.ToolRecallMemory, future, future, "unsupported_version", -32022},
 		{"tools/call", "missing", future, future, "unsupported_version", -32022},
 		{"tools/call", registry.ToolIngestSession, future, future, "unsupported_version", -32022},
-		{"tools/call", "write_only", future, future, "unsupported_version", -32022},
+		{"tools/call", registry.ToolSubmitRecallSessionFeedback, future, future, "unsupported_version", -32022},
 		{"tools/call", "missing", future, current, "version_mismatch", -32020},
 		{"tools/call", "missing", "", current, "version_mismatch", -32020},
 		{"tools/call", "missing", current, current, "", -32602},
@@ -388,7 +388,7 @@ func TestMCPHandlerNegotiationDiagnostics(t *testing.T) {
 			for _, level := range []slog.Level{observability.LevelTrace, slog.LevelInfo} {
 				var console bytes.Buffer
 				logger := observability.NewConsoleWithProtector(level, observability.NewCredentialProtector(), &console)
-				h := NewMCPHandler(reg, logger.ContextSlog())
+				h := NewMCPHandlerWithLifecycleAndRuntimeConfig(reg, logger.ContextSlog(), nil, progressFeedbackConfig{})
 				meta := map[string]any{sdkmcp.MetaKeyProtocolVersion: tc.meta, "progressToken": "private-progress-marker"}
 				if tc.code != -32602 {
 					meta[sdkmcp.MetaKeyClientCapabilities] = map[string]any{}

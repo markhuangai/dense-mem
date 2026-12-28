@@ -45,13 +45,6 @@
       "source": "internal/storage/postgres/overdue_conflict_resolution_migration_integration_test.go"
     },
     {
-      "id": "postgres/TestRememberNormalizerMigrationFailsLegacyWorkAndPreservesIndependentWorkflows",
-      "package": "./internal/storage/postgres",
-      "run": "^TestRememberNormalizerMigrationFailsLegacyWorkAndPreservesIndependentWorkflows$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/submission_assessment_migration_integration_test.go"
-    },
-    {
       "id": "postgres/TestSemanticLedgerMigrationGuardedRollbackRejectsCanonicalAuthority",
       "package": "./internal/storage/postgres",
       "run": "^TestSemanticLedgerMigrationGuardedRollbackRejectsCanonicalAuthority$",
@@ -71,13 +64,6 @@
       "run": "^TestSemanticLedgerMigrationUpgradesPopulated1703$",
       "phase": "precheck",
       "source": "internal/storage/postgres/client_integration_test.go"
-    },
-    {
-      "id": "postgres/TestSubmissionAssessmentMigrationReconcilesLegacyRuns",
-      "package": "./internal/storage/postgres",
-      "run": "^TestSubmissionAssessmentMigrationReconcilesLegacyRuns$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/submission_assessment_migration_integration_test.go"
     },
     {
       "id": "repository/TestActiveSpaceGenerationHelperHonorsLifecycleAndExecutionPrivilege",

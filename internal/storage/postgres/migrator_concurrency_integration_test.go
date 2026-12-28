@@ -306,7 +306,7 @@ func TestMigratorRunUpAsRuntimeRoleWithoutCreateRole(t *testing.T) {
 	}))
 
 	require.NoError(t, migrationUpTo(ctx, sqlDB, knownEvidenceSupportOwnershipMigrationBase))
-	knownEvidenceFixture := insertKnownEvidenceSupportOwnershipFixture(t, ctx, sqlDB, teamID, profileID, profileID)
+	supportID := insertKnownEvidenceSupportOwnershipFixture(t, ctx, sqlDB, teamID, profileID)
 	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).PrepareEvidenceOnlyMigration(ctx))
 	var evidenceOwner string
 	require.NoError(t, execPostgresTxMode(ctx, sqlDB, "system", func(tx *sql.Tx) error {
@@ -314,7 +314,7 @@ func TestMigratorRunUpAsRuntimeRoleWithoutCreateRole(t *testing.T) {
 			SELECT evidence_owner_profile_id::text
 			FROM relationship_evidence_supports
 			WHERE team_id = $1::uuid AND support_id = $2::uuid
-		`, teamID, knownEvidenceFixture.supportID).Scan(&evidenceOwner)
+		`, teamID, supportID).Scan(&evidenceOwner)
 	}))
 	require.Equal(t, profileID, evidenceOwner)
 	var revisionCount, sharedRevisionCount int

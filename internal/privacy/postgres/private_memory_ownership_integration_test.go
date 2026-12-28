@@ -84,7 +84,7 @@ func TestPrivateMemoryCredentialRetirementOperationHashesStayStable(t *testing.T
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, NewCredentialDeletionRepository(appDB, rls))
 	target := createOwnedCredential(t, credentialRepo, teamID, ownerID, "delete-hashes")
 
-	rows, err := credentialRepo.DeleteForTeam(ctx, teamID, target.ID)
+	rows, err := credentialRepo.DeleteForTeamWithAudit(ctx, teamID, target.ID, privacycontract.CredentialDeletionAuditInput{ActorRole: "control"})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), rows)
 	operations, err := NewPrivateMemoryRepository(appDB, rls).ListOperations(ctx, 10, 0)

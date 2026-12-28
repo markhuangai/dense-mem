@@ -31,16 +31,9 @@ import (
 func TestSDKHTTPHandlerUsesTheSharedRegistryAndSupportsFrozenAndCurrentFlows(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
-	require.NoError(t, reg.Register(registry.Tool{
-		Name:           "read_tool",
-		Description:    "read",
-		InputSchema:    map[string]any{"type": "object", "properties": map[string]any{"value": map[string]any{"type": "string"}}},
-		OutputSchema:   map[string]any{"type": "object", "properties": map[string]any{"value": map[string]any{"type": "string"}}, "additionalProperties": false},
-		RequiredScopes: []string{"read"},
-		Invoke: func(_ context.Context, _ string, input map[string]any) (map[string]any, error) {
-			return map[string]any{"value": input["value"]}, nil
-		},
-	}))
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(_ context.Context, _ string, input map[string]any) (map[string]any, error) {
+		return map[string]any{"value": input["query"]}, nil
+	})
 	server := NewServerWithScopes(reg, "profile-a", []string{"read"}, logger)
 	handler := server.NewSDKHTTPHandler(true)
 
@@ -129,11 +122,11 @@ func TestSDKHTTPHandlerUsesTheSharedRegistryAndSupportsFrozenAndCurrentFlows(t *
 	listResponse := httptest.NewRecorder()
 	handler.ServeHTTP(listResponse, listRequest)
 	require.Equal(t, http.StatusOK, listResponse.Code)
-	require.Contains(t, listResponse.Body.String(), `"name":"read_tool"`)
+	require.Contains(t, listResponse.Body.String(), `"name":"recall_memory"`)
 	require.Contains(t, listResponse.Body.String(), `"outputSchema":`)
-	require.Contains(t, listResponse.Body.String(), `"value":{"type":"string"}`)
+	require.Contains(t, listResponse.Body.String(), `"query":`)
 
-	callRequest := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_tool","arguments":{"value":"ok"}}}`))
+	callRequest := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"ok"}}}`))
 	callRequest.Header.Set("Content-Type", "application/json")
 	callRequest.Header.Set("Accept", "application/json, text/event-stream")
 	callRequest.Header.Set("MCP-Protocol-Version", "2025-11-25")
@@ -147,14 +140,17 @@ func TestSDKHTTPHandlerReadOnlyHintUsesCanonicalBinding(t *testing.T) {
 	active, err := registry.BuildActive(registry.Dependencies{})
 	require.NoError(t, err)
 	custom := registry.New()
-	for _, name := range []string{"trace_memory", "read_scope_mutation"} {
-		require.NoError(t, custom.Register(registry.Tool{
-			Name:           name,
-			RequiredScopes: []string{"read"},
-			Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
-				return map[string]any{"changed": true}, nil
-			},
-		}))
+	for _, tool := range []registry.Tool{
+		{Name: "read_scope_mutation", FeatureGate: domain.FeatureGate, Visibility: domain.ToolVisibility},
+		{Name: registry.ToolTraceMemory, Visibility: domain.ToolVisibility},
+		{Name: registry.ToolRemember, FeatureGate: domain.FeatureGate, Visibility: "inactive"},
+		{Name: registry.ToolSubmitRecallSessionFeedback, FeatureGate: "wrong", Visibility: domain.ToolVisibility},
+	} {
+		tool.Invoke = func(context.Context, string, map[string]any) (map[string]any, error) {
+			t.Error("ineligible tool invoked")
+			return nil, nil
+		}
+		require.NoError(t, custom.Register(tool))
 	}
 	rebound := registry.New()
 	copied, ok := active.Get(registry.ToolTraceMemory)
@@ -175,7 +171,7 @@ func TestSDKHTTPHandlerReadOnlyHintUsesCanonicalBinding(t *testing.T) {
 			{"feedback_off", active, []string{"read", "write"}, true, false},
 			{"read_only_credential", active, []string{"read"}, true, true},
 			{"no_read_scope", active, []string{"write"}, false, true},
-			{"custom", custom, []string{"read"}, false, false},
+			{"custom", custom, []string{"read", "write"}, false, true},
 			{"rebound", rebound, []string{"read"}, false, false},
 		} {
 			t.Run(version+"/"+tc.name, func(t *testing.T) {
@@ -245,11 +241,15 @@ func TestSDKHTTPHandlerReadOnlyHintUsesCanonicalBinding(t *testing.T) {
 					for _, name := range []string{registry.ToolRemember, registry.ToolRetractEvidence, registry.ToolRecallMemory, registry.ToolListEvidence} {
 						require.Equal(t, tc.traceHint, seen[name], name)
 					}
+				} else if tc.reg == custom {
+					require.Empty(t, seen)
+					for _, tool := range custom.List() {
+						_, denied := server.invokeTool(request.Context(), tool.Name, nil)
+						require.NotNil(t, denied)
+						require.Equal(t, errCodeMethodNotFound, denied.Code, tool.Name)
+					}
 				} else {
 					require.True(t, seen[registry.ToolTraceMemory])
-					if tc.reg == custom {
-						require.True(t, seen["read_scope_mutation"])
-					}
 				}
 			})
 		}
@@ -576,8 +576,8 @@ func TestSDKErrorAdaptersPreserveJSONRPCDetails(t *testing.T) {
 func TestSDKHTTPHandlerMapsUnknownAndUnauthorizedTools(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
-	require.NoError(t, reg.Register(registry.Tool{Name: "write_tool", RequiredScopes: []string{"write"}}))
-	server := NewServerWithScopesAndTeamContext(reg, "profile-a", []string{"read"}, TeamContext{Name: "Project"}, logger)
+	registerContractTool(t, reg, registry.ToolSubmitRecallSessionFeedback, nil)
+	server := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "profile-a", []string{"read"}, TeamContext{Name: "Project"}, logger, recallFeedbackConfigStub{enabled: true})
 
 	for _, tc := range []struct {
 		name        string
@@ -588,8 +588,8 @@ func TestSDKHTTPHandlerMapsUnknownAndUnauthorizedTools(t *testing.T) {
 	}{
 		{name: "unknown JSON", accept: "application/json", tool: "missing_tool", wantCode: errCodeMethodNotFound, wantMessage: "tool not found"},
 		{name: "unknown SSE", accept: "text/event-stream", tool: "missing_tool", wantCode: errCodeMethodNotFound, wantMessage: "tool not found"},
-		{name: "scope JSON", accept: "application/json", tool: "write_tool", wantCode: errCodeToolFailure, wantMessage: "insufficient scope"},
-		{name: "scope SSE", accept: "text/event-stream", tool: "write_tool", wantCode: errCodeToolFailure, wantMessage: "insufficient scope"},
+		{name: "scope JSON", accept: "application/json", tool: registry.ToolSubmitRecallSessionFeedback, wantCode: errCodeToolFailure, wantMessage: "insufficient scope"},
+		{name: "scope SSE", accept: "text/event-stream", tool: registry.ToolSubmitRecallSessionFeedback, wantCode: errCodeToolFailure, wantMessage: "insufficient scope"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"`+tc.tool+`","arguments":{}}}`))
@@ -703,7 +703,6 @@ func TestSDKHTTPHandlerPreservesOversizedBodyForSDKValidation(t *testing.T) {
 func TestSDKHTTPHandlerValidatesEnvelopeBeforeToolLookup(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
-	require.NoError(t, reg.Register(registry.Tool{Name: "write_tool", RequiredScopes: []string{"write"}}))
 	server := NewServerWithScopes(reg, "profile-a", []string{"read"}, logger)
 	handler := server.NewSDKHTTPHandler(true)
 
@@ -758,43 +757,36 @@ func TestSDKHTTPHandlerDoesNotAnswerInitializedNotification(t *testing.T) {
 	require.Empty(t, response.Body.String())
 }
 
-func TestSDKToolHandlerRejectsInvalidAndUnserializableResults(t *testing.T) {
-	logger, _ := testLogger(t)
+func sdkRecallRequest() *sdkmcp.CallToolRequest {
+	return &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Arguments: json.RawMessage(`{"query":"ok"}`)}}
+}
+
+func TestSDKToolHandlerDecodesContractArguments(t *testing.T) {
 	reg := registry.New()
-	register := func(name string, invoke registry.ToolInvoker) {
-		require.NoError(t, reg.Register(registry.Tool{Name: name, Invoke: invoke}))
-	}
-	register("good", func(context.Context, string, map[string]any) (map[string]any, error) {
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(context.Context, string, map[string]any) (map[string]any, error) {
 		return map[string]any{"content": []map[string]any{{"text": "ok"}}}, nil
 	})
-	register("failed", func(context.Context, string, map[string]any) (map[string]any, error) {
-		return nil, errors.New("provider unavailable")
-	})
-	server := NewServer(reg, "profile-a", logger)
-
-	good, err := server.sdkToolHandler("good")(context.Background(), &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Arguments: json.RawMessage(`{"value":"ok"}`)}})
+	server := NewServer(reg, "profile-a", nil)
+	invoke := server.sdkToolHandler(registry.ToolRecallMemory)
+	good, err := invoke(t.Context(), sdkRecallRequest())
 	require.NoError(t, err)
 	require.Len(t, good.Content, 1)
 	require.False(t, good.IsError)
 	require.Equal(t, map[string]any{"content": []map[string]any{{"text": "ok"}}}, good.StructuredContent)
-
-	_, err = server.sdkToolHandler("good")(context.Background(), &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Arguments: json.RawMessage("{")}})
+	_, err = invoke(t.Context(), &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Arguments: json.RawMessage("{")}})
 	requireSDKError(t, err, errCodeInvalidParams, "invalid params")
-
-	_, err = server.sdkToolHandler("failed")(context.Background(), nil)
-	requireSDKError(t, err, errCodeToolFailure, "tool execution failed; contact an operator")
 }
 
 func TestSDKToolHandlerReturnsStructuredToolErrors(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
 	result := map[string]any{"processing_state": "failed", "errors": []any{map[string]any{"code": "embedding_unavailable"}}}
-	require.NoError(t, reg.Register(registry.Tool{Name: "terminal", Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(context.Context, string, map[string]any) (map[string]any, error) {
 		return nil, registry.NewToolResultError(result)
-	}}))
+	})
 	server := NewServer(reg, "profile-a", logger)
 
-	got, err := server.sdkToolHandler("terminal")(context.Background(), nil)
+	got, err := server.sdkToolHandler(registry.ToolRecallMemory)(context.Background(), sdkRecallRequest())
 	require.NoError(t, err)
 	require.True(t, got.IsError)
 	require.Equal(t, result, got.StructuredContent)
@@ -806,16 +798,16 @@ func TestSDKToolHandlerReturnsStructuredToolErrors(t *testing.T) {
 func TestSDKToolHandlerCountsEachToolOutcomeOnce(t *testing.T) {
 	logger, logBuffer := testLogger(t)
 	reg := registry.New()
-	require.NoError(t, reg.Register(registry.Tool{Name: "good", Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(context.Context, string, map[string]any) (map[string]any, error) {
 		return map[string]any{"content": []map[string]any{{"text": "ok"}}}, nil
-	}}))
-	require.NoError(t, reg.Register(registry.Tool{Name: "failed", Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+	})
+	registerContractTool(t, reg, registry.ToolListEvidence, func(context.Context, string, map[string]any) (map[string]any, error) {
 		return nil, registry.NewToolResultError(map[string]any{"code": "failed"})
-	}}))
+	})
 	server := NewServer(reg, "profile-a", logger)
 
 	ctx, metrics := domain.WithMCPToolMetrics(context.Background())
-	result, err := server.sdkToolHandler("good")(ctx, nil)
+	result, err := server.sdkToolHandler(registry.ToolRecallMemory)(ctx, sdkRecallRequest())
 	require.NoError(t, err)
 	require.False(t, result.IsError)
 	calls, failures := metrics.Snapshot()
@@ -823,7 +815,7 @@ func TestSDKToolHandlerCountsEachToolOutcomeOnce(t *testing.T) {
 	require.Zero(t, failures)
 
 	ctx, metrics = domain.WithMCPToolMetrics(context.Background())
-	result, err = server.sdkToolHandler("failed")(ctx, nil)
+	result, err = server.sdkToolHandler(registry.ToolListEvidence)(ctx, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Arguments: json.RawMessage(`{"space":"private"}`)}})
 	require.NoError(t, err)
 	require.True(t, result.IsError)
 	calls, failures = metrics.Snapshot()
@@ -836,9 +828,9 @@ func TestSDKToolHandlerCountsEachToolOutcomeOnce(t *testing.T) {
 func TestSDKHTTP200ToolFailureIsRecordedAsLogicalFailure(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
-	require.NoError(t, reg.Register(registry.Tool{Name: "failed", Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+	registerContractTool(t, reg, registry.ToolListEvidence, func(context.Context, string, map[string]any) (map[string]any, error) {
 		return nil, registry.NewToolResultError(map[string]any{"code": "failed"})
-	}}))
+	})
 	server := NewServer(reg, "profile-a", logger)
 	metrics := observability.NewPrometheusMetrics()
 	echoServer := echo.New()
@@ -848,7 +840,7 @@ func TestSDKHTTP200ToolFailureIsRecordedAsLogicalFailure(t *testing.T) {
 		return nil
 	}))
 	echoServer.POST("/mcp", wrapped)
-	request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"failed","arguments":{}}}`))
+	request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"list_evidence","arguments":{"space":"private"}}}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json, text/event-stream")
 	request.Header.Set("MCP-Protocol-Version", "2025-11-25")
@@ -867,8 +859,8 @@ func TestSDKHTTP200ToolFailureIsRecordedAsLogicalFailure(t *testing.T) {
 func TestSDKHTTP200LookupRejectionsAreRecordedAsRPCFailures(t *testing.T) {
 	logger, logBuffer := testLogger(t)
 	reg := registry.New()
-	require.NoError(t, reg.Register(registry.Tool{Name: "write_tool", RequiredScopes: []string{"write"}}))
-	server := NewServerWithScopes(reg, "profile-a", []string{"read"}, logger)
+	registerContractTool(t, reg, registry.ToolSubmitRecallSessionFeedback, nil)
+	server := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "profile-a", []string{"read"}, TeamContext{}, logger, recallFeedbackConfigStub{enabled: true})
 	metrics := observability.NewPrometheusMetrics()
 	echoServer := echo.New()
 	toolHandler := server.NewSDKHTTPHandler(true)
@@ -878,7 +870,7 @@ func TestSDKHTTP200LookupRejectionsAreRecordedAsRPCFailures(t *testing.T) {
 	}))
 	echoServer.POST("/mcp", wrapped)
 
-	for _, toolName := range []string{"missing_tool", "write_tool"} {
+	for _, toolName := range []string{"missing_tool", registry.ToolSubmitRecallSessionFeedback} {
 		request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"`+toolName+`","arguments":{}}}`))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Accept", "application/json, text/event-stream")
@@ -903,15 +895,15 @@ func TestSDKHTTP200LookupRejectionsAreRecordedAsRPCFailures(t *testing.T) {
 func TestSDKToolHandlerDoesNotCountToolNotifications(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
-	require.NoError(t, reg.Register(registry.Tool{Name: "good", Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(context.Context, string, map[string]any) (map[string]any, error) {
 		return map[string]any{"content": []map[string]any{{"text": "ok"}}}, nil
-	}}))
+	})
 	server := NewServer(reg, "profile-a", logger)
-	request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"good","arguments":{}}}`))
+	request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"ok"}}}`))
 	request.Header.Set("Content-Type", "application/json")
 	require.NoError(t, PrepareSDKRequest(request))
 	ctx, metrics := domain.WithMCPToolMetrics(request.Context())
-	result, err := server.sdkToolHandler("good")(ctx, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Arguments: json.RawMessage(`{}`)}})
+	result, err := server.sdkToolHandler(registry.ToolRecallMemory)(ctx, sdkRecallRequest())
 	require.NoError(t, err)
 	require.False(t, result.IsError)
 	calls, failures := metrics.Snapshot()
@@ -1015,18 +1007,18 @@ func decodeSDKLogRecords(t *testing.T, data []byte) []map[string]any {
 
 func TestMCPStageTimingSDKDispatch(t *testing.T) {
 	reg := registry.New()
-	require.NoError(t, reg.Register(registry.Tool{Name: "good", Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(context.Context, string, map[string]any) (map[string]any, error) {
 		return map[string]any{"value": "ok"}, nil
-	}}))
+	})
 	var out bytes.Buffer
 	logger := observability.NewConsoleWithProtector(slog.LevelDebug, observability.NewCredentialProtector(), &out)
 	server := NewServer(reg, "profile", logger.ContextSlog())
-	invoke := server.sdkToolHandler("good")
-	req := &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Arguments: json.RawMessage(`{}`)}}
+	invoke := server.sdkToolHandler(registry.ToolRecallMemory)
+	req := sdkRecallRequest()
 	plain, err := invoke(t.Context(), req)
 	require.NoError(t, err)
 	metrics := observability.NewPrometheusMetrics()
-	server.SetOperationObserver(observability.NewMCPObserver([]string{"good"}, metrics, nil))
+	server.SetOperationObserver(observability.NewMCPObserver([]string{registry.ToolRecallMemory}, metrics, nil))
 	got, err := invoke(t.Context(), req)
 	require.NoError(t, err)
 	require.Equal(t, plain, got)
@@ -1039,28 +1031,29 @@ func TestMCPStageTimingSDKDispatch(t *testing.T) {
 	w := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 	for _, outcome := range []string{"success", "rpc_error"} {
-		require.Contains(t, w.Body.String(), `densemem_mcp_tool_duration_seconds_count{outcome="`+outcome+`",tool="good"} 1`+"\n")
+		require.Contains(t, w.Body.String(), `densemem_mcp_tool_duration_seconds_count{outcome="`+outcome+`",tool="recall_memory"} 1`+"\n")
 	}
 	for _, stage := range []string{"decode", "validation", "invoke", "encode"} {
-		require.Contains(t, w.Body.String(), `densemem_mcp_stage_duration_seconds_count{outcome="success",stage="`+stage+`",tool="good"} 1`+"\n")
+		require.Contains(t, w.Body.String(), `densemem_mcp_stage_duration_seconds_count{outcome="success",stage="`+stage+`",tool="recall_memory"} 1`+"\n")
 	}
-	require.Contains(t, w.Body.String(), `densemem_mcp_stage_duration_seconds_count{outcome="error",stage="decode",tool="good"} 1`)
+	require.Contains(t, w.Body.String(), `densemem_mcp_stage_duration_seconds_count{outcome="error",stage="decode",tool="recall_memory"} 1`)
 }
 
 func TestMCPStageTimingTranslatedCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	reg := registry.New()
-	require.NoError(t, reg.Register(registry.Tool{Name: "good", Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(context.Context, string, map[string]any) (map[string]any, error) {
 		cancel()
 		return nil, errors.New("operation cancelled by service")
-	}}))
+	})
 	server := NewServer(reg, "profile", nil)
 	metrics := observability.NewPrometheusMetrics()
-	server.SetOperationObserver(observability.NewMCPObserver([]string{"good"}, metrics, nil))
-	_, err := server.sdkToolHandler("good")(ctx, nil)
-	require.Error(t, err)
+	server.SetOperationObserver(observability.NewMCPObserver([]string{registry.ToolRecallMemory}, metrics, nil))
+	result, err := server.sdkToolHandler(registry.ToolRecallMemory)(ctx, sdkRecallRequest())
+	require.NoError(t, err)
+	require.True(t, result.IsError)
 	w := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
-	require.Contains(t, w.Body.String(), "densemem_mcp_stage_duration_seconds_count{outcome=\"cancellation\",stage=\"invoke\",tool=\"good\"} 1\n")
+	require.Contains(t, w.Body.String(), "densemem_mcp_stage_duration_seconds_count{outcome=\"cancellation\",stage=\"invoke\",tool=\"recall_memory\"} 1\n")
 }

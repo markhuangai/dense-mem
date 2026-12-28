@@ -72,8 +72,8 @@ func (m *MockCredentialRepository) UpdateScopesForTeam(ctx context.Context, prof
 	return args.Get(0).(int64), args.Error(1)
 }
 
-func (m *MockCredentialRepository) DeleteForTeam(ctx context.Context, profileID, id uuid.UUID) (int64, error) {
-	args := m.Called(ctx, profileID, id)
+func (m *MockCredentialRepository) DeleteForTeamWithAudit(ctx context.Context, profileID, id uuid.UUID, audit CredentialDeletionAuditInput) (int64, error) {
+	args := m.Called(ctx, profileID, id, audit)
 	return args.Get(0).(int64), args.Error(1)
 }
 
@@ -556,46 +556,20 @@ func TestCredentialServiceUpdateNameForTeamDuplicate(t *testing.T) {
 	}
 }
 
-// TestCredentialServiceDeleteForTeam_CallsSessionInvalidator proves that DeleteForTeam
-// hard-deletes the key and invalidates sessions.
 func TestCredentialServiceDeleteForTeam_CallsSessionInvalidator(t *testing.T) {
 	ctx := context.Background()
-	keyID := uuid.New()
-	profileID := uuid.New()
+	team, key, actor := uuid.New(), uuid.New(), uuid.NewString()
+	input := CredentialDeletionAuditInput{ActorCredentialID: &actor, ActorRole: "manager", ClientIP: "127.0.0.1", CorrelationID: "corr"}
+	repo := new(MockCredentialRepository)
+	sessions := new(MockCredentialSessionInvalidator)
+	service := NewCredentialService(repo, nil, nil, sessions)
+	repo.On("GetByIDForTeam", ctx, team, key).Return(&domain.Credential{ID: key, TeamID: team}, nil).Once()
+	retire := repo.On("DeleteForTeamWithAudit", ctx, team, key, input).Return(int64(1), nil).Once()
+	sessions.On("InvalidateCredentialSessions", ctx, team.String(), key.String()).NotBefore(retire).Return(errors.New("redis unavailable")).Once()
 
-	mockRepo := new(MockCredentialRepository)
-	mockTeamService := new(MockTeamService)
-	mockAuditService := new(MockAuditService)
-	mockSessionInvalidator := new(MockCredentialSessionInvalidator)
-
-	service := NewCredentialService(mockRepo, mockTeamService, mockAuditService, mockSessionInvalidator)
-
-	now := time.Now()
-	key := &domain.Credential{
-		ID:        keyID,
-		TeamID:    profileID,
-		RateLimit: 100,
-		CreatedAt: now,
-	}
-
-	mockRepo.On("GetByIDForTeam", ctx, profileID, keyID).Return(key, nil)
-	mockRepo.On("DeleteForTeam", ctx, profileID, keyID).Return(int64(1), nil)
-	mockSessionInvalidator.On("InvalidateCredentialSessions", ctx, profileID.String(), keyID.String()).Return(nil)
-	mockAuditService.On("Append", ctx, mock.MatchedBy(func(entry AuditLogEntry) bool {
-		return entry.Operation == "DELETE" &&
-			entry.EntityType == "api_key" &&
-			entry.EntityID == keyID.String() &&
-			entry.ProfileID != nil &&
-			*entry.ProfileID == profileID.String()
-	})).Return(nil)
-
-	err := service.DeleteForTeam(ctx, profileID, keyID, nil, "system", "127.0.0.1", "test-correlation")
-
-	require.NoError(t, err)
-	mockSessionInvalidator.AssertCalled(t, "InvalidateCredentialSessions", ctx, profileID.String(), keyID.String())
-	mockRepo.AssertExpectations(t)
-	mockSessionInvalidator.AssertExpectations(t)
-	mockAuditService.AssertExpectations(t)
+	require.NoError(t, service.DeleteForTeam(ctx, team, key, &actor, input.ActorRole, input.ClientIP, input.CorrelationID))
+	repo.AssertExpectations(t)
+	sessions.AssertExpectations(t)
 }
 
 // TestCredentialServiceRevokeForTeam_CallsSessionInvalidator proves that RevokeForTeam
@@ -942,17 +916,21 @@ func TestCredentialServiceRotateRevokeDeleteBranches(t *testing.T) {
 		mockRepo := new(MockCredentialRepository)
 		svc := NewCredentialService(mockRepo, new(MockTeamService), new(MockAuditService), nil)
 		mockRepo.On("GetByIDForTeam", ctx, profileID, keyID).Return(nil, nil).Once()
+		audit := CredentialDeletionAuditInput{ActorRole: "system", ClientIP: "127.0.0.1", CorrelationID: "corr"}
+		var missing *httperr.APIError
 		err := svc.DeleteForTeam(ctx, profileID, keyID, nil, "system", "127.0.0.1", "corr")
-		require.Error(t, err)
+		require.ErrorAs(t, err, &missing)
+		require.Equal(t, httperr.NOT_FOUND, missing.Code)
 
 		key := &domain.Credential{ID: keyID, TeamID: profileID}
 		mockRepo.On("GetByIDForTeam", ctx, profileID, keyID).Return(key, nil).Once()
-		mockRepo.On("DeleteForTeam", ctx, profileID, keyID).Return(int64(0), nil).Once()
+		mockRepo.On("DeleteForTeamWithAudit", ctx, profileID, keyID, audit).Return(int64(0), nil).Once()
 		err = svc.DeleteForTeam(ctx, profileID, keyID, nil, "system", "127.0.0.1", "corr")
-		require.Error(t, err)
+		require.ErrorAs(t, err, &missing)
+		require.Equal(t, httperr.NOT_FOUND, missing.Code)
 
 		mockRepo.On("GetByIDForTeam", ctx, profileID, keyID).Return(key, nil).Once()
-		mockRepo.On("DeleteForTeam", ctx, profileID, keyID).Return(int64(0), errors.New("delete failed")).Once()
+		mockRepo.On("DeleteForTeamWithAudit", ctx, profileID, keyID, audit).Return(int64(0), errors.New("delete failed")).Once()
 		err = svc.DeleteForTeam(ctx, profileID, keyID, nil, "system", "127.0.0.1", "corr")
 		require.ErrorContains(t, err, "failed to delete api credential")
 		mockRepo.AssertExpectations(t)

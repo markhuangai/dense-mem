@@ -207,13 +207,14 @@ func TestToolRegistry_ListReturnsAllRegistered(t *testing.T) {
 
 func TestToolVisibleRuntimeGates(t *testing.T) {
 	ctx := context.Background()
-	if ToolVisible(ctx, Tool{Name: ToolSubmitRecallSessionFeedback}, RuntimeToolPolicy{}) {
+	feedback := toolMap(t)[ToolSubmitRecallSessionFeedback]
+	if ToolVisible(ctx, feedback, RuntimeToolPolicy{}) {
 		t.Fatal("recall feedback tool should fail closed")
 	}
-	if !ToolVisible(ctx, Tool{Name: ToolSubmitRecallSessionFeedback}, RuntimeToolPolicy{RecallFeedback: stubRecallFeedbackConfig{enabled: true}}) {
+	if !ToolVisible(ctx, feedback, RuntimeToolPolicy{RecallFeedback: stubRecallFeedbackConfig{enabled: true}}) {
 		t.Fatal("recall feedback tool should be visible when feedback is enabled")
 	}
-	if !ToolVisible(ctx, Tool{Name: "ordinary_tool"}, RuntimeToolPolicy{}) {
-		t.Fatal("ordinary tools should be visible by default")
+	if ToolVisible(ctx, Tool{Name: "ordinary_tool"}, RuntimeToolPolicy{}) {
+		t.Fatal("a registration outside the contract was visible")
 	}
 }

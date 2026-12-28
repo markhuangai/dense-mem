@@ -41,6 +41,7 @@ import (
 type progressPostgresAssessor struct {
 	rememberProcessorIntegrationAssessor
 	calls         atomic.Int32
+	partitions    atomic.Int32
 	gate          modelprovider.ConcurrencyGate
 	gateOperation string
 	entered       chan string
@@ -51,6 +52,7 @@ func (p *progressPostgresAssessor) Complete(ctx context.Context, r modelprovider
 	if r.SchemaName != assessor.PartitionSchemaName {
 		return p.completeAssessment(ctx, r)
 	}
+	p.partitions.Add(1)
 	if p.gate != nil && p.gateOperation == "partition" {
 		if err := modelprovider.AcquireConcurrency(ctx, p.gate); err != nil {
 			return modelprovider.StructuredResult{}, err

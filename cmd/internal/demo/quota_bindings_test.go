@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	demoservice "github.com/markhuangai/dense-mem/cmd/internal/demo/service"
 	httpmw "github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/httperr"
+	"github.com/markhuangai/dense-mem/internal/mcp"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 )
 
@@ -82,25 +84,37 @@ func TestWrapRegistryConsumesRecallQuota(t *testing.T) {
 	q := demoservice.DefaultQuotas()
 	q.RecallCalls = 1
 	manager := demoservice.NewQuotaManager(&fakeCounterStore{}, q)
-	reg := registry.New()
+	active, err := registry.BuildActive(registry.Dependencies{})
+	require.NoError(t, err)
+	tool, ok := active.Get(registry.ToolRecallMemory)
+	require.True(t, ok)
 	calls := 0
-	require.NoError(t, reg.Register(registry.Tool{
-		Name: "recall_memory",
-		Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
-			calls++
-			return map[string]any{"ok": true}, nil
-		},
-	}))
-
+	tool.Invoke = func(context.Context, string, map[string]any) (map[string]any, error) {
+		calls++
+		return map[string]any{"ok": true}, nil
+	}
+	reg := registry.New()
+	require.NoError(t, reg.Register(tool))
 	wrapped, err := WrapRegistry(reg, manager)
 	require.NoError(t, err)
-	recall, ok := wrapped.Get("recall_memory")
-	require.True(t, ok)
-
-	_, err = recall.Invoke(context.Background(), "team-1", nil)
-	require.NoError(t, err)
-	_, err = recall.Invoke(context.Background(), "team-1", nil)
-	requireAPIErrorCode(t, err, httperr.RATE_LIMITED)
+	handler := mcp.NewServerWithScopes(wrapped, "team-1", []string{"read"}, nil).NewSDKHTTPHandler(true)
+	rpc := func(method, params string) string {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":`+params+`}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", mcp.ProtocolVersion)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		return rec.Body.String()
+	}
+	require.Contains(t, rpc("tools/list", `{}`), `"name":"recall_memory"`)
+	require.Contains(t, rpc("tools/call", `{"name":"unknown","arguments":{}}`), `"code":-32601`)
+	require.Contains(t, rpc("tools/call", `{"name":"recall_memory","arguments":{"query":"demo","team_id":"other"}}`), `"code":"tenant_override"`)
+	require.Zero(t, calls)
+	const valid = `{"name":"recall_memory","arguments":{"query":"demo"}}`
+	require.Contains(t, rpc("tools/call", valid), `"ok":true`)
+	require.Contains(t, rpc("tools/call", valid), `"reason_code":"rate_limited"`)
 	require.Equal(t, 1, calls)
 }
 

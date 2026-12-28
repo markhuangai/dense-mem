@@ -201,20 +201,6 @@
       "source": "internal/storage/postgres/evidence_security_scan_policy_migration_integration_test.go"
     },
     {
-      "id": "postgres/TestHourlyEvidenceDreamsMigrationDownRejectsEvidenceCycleHistory",
-      "package": "./internal/storage/postgres",
-      "run": "^TestHourlyEvidenceDreamsMigrationDownRejectsEvidenceCycleHistory$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/hourly_evidence_dreams_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestHourlyEvidenceDreamsMigrationPreservesGraphClaimArbiter",
-      "package": "./internal/storage/postgres",
-      "run": "^TestHourlyEvidenceDreamsMigrationPreservesGraphClaimArbiter$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/hourly_evidence_dreams_migration_integration_test.go"
-    },
-    {
       "id": "postgres/TestIdentityBridgeBackfillsStableIDsAndLegacyGovernance",
       "package": "./internal/storage/postgres",
       "run": "^TestIdentityBridgeBackfillsStableIDsAndLegacyGovernance$",
@@ -289,34 +275,6 @@
       "phase": "scenario",
       "scenario": "identity_cleanup",
       "source": "internal/storage/postgres/identity_cleanup_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestKnownEvidenceSupportOwnershipMigrationBackfillsForeignKeys",
-      "package": "./internal/storage/postgres",
-      "run": "^TestKnownEvidenceSupportOwnershipMigrationBackfillsForeignKeys$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/known_evidence_support_ownership_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestKnownEvidenceSupportOwnershipMigrationDownRejectsCrossOwnerRows",
-      "package": "./internal/storage/postgres",
-      "run": "^TestKnownEvidenceSupportOwnershipMigrationDownRejectsCrossOwnerRows$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/known_evidence_support_ownership_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestKnownEvidenceSupportOwnershipMigrationPreservesAppendOnlyExceptions",
-      "package": "./internal/storage/postgres",
-      "run": "^TestKnownEvidenceSupportOwnershipMigrationPreservesAppendOnlyExceptions$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/known_evidence_support_ownership_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestKnownEvidenceSupportOwnershipMigrationsRunWithNOBYPASSRLS",
-      "package": "./internal/storage/postgres",
-      "run": "^TestKnownEvidenceSupportOwnershipMigrationsRunWithNOBYPASSRLS$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/known_evidence_support_ownership_migration_integration_test.go"
     },
     {
       "id": "postgres/TestMemorySpaceBackfillPreservesAppendOnlyGuards",
@@ -487,27 +445,6 @@
       "source": "internal/storage/postgres/rls_integration_test.go"
     },
     {
-      "id": "postgres/TestRelationshipIdentityMigrationPreservesValidToCollisionsForReview",
-      "package": "./internal/storage/postgres",
-      "run": "^TestRelationshipIdentityMigrationPreservesValidToCollisionsForReview$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/relationship_identity_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestRelationshipIdentityMigrationRollsBackBeforeAliasesExist",
-      "package": "./internal/storage/postgres",
-      "run": "^TestRelationshipIdentityMigrationRollsBackBeforeAliasesExist$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/relationship_identity_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestRelationshipTelemetryMigrationRecoversInvalidIndexesAndRollsBack",
-      "package": "./internal/storage/postgres",
-      "run": "^TestRelationshipTelemetryMigrationRecoversInvalidIndexesAndRollsBack$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/relationship_telemetry_migration_integration_test.go"
-    },
-    {
       "id": "postgres/TestRememberReliabilityMigrationDownRejectsQueuedV26RememberIngest",
       "package": "./internal/storage/postgres",
       "run": "^TestRememberReliabilityMigrationDownRejectsQueuedV26RememberIngest$",
@@ -655,13 +592,6 @@
       "source": "internal/storage/postgres/synchronous_remember_cutover_migration_integration_test.go"
     },
     {
-      "id": "postgres/TestRemovePlacementAssessmentPromptRevisionMigrationPreservesAssessment",
-      "package": "./internal/storage/postgres",
-      "run": "^TestRemovePlacementAssessmentPromptRevisionMigrationPreservesAssessment$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/v2_4_one_call_assessment_migration_integration_test.go"
-    },
-    {
       "id": "postgres/TestRLSPoliciesAuditLogAppendable",
       "package": "./internal/storage/postgres",
       "run": "^TestRLSPoliciesAuditLogAppendable$",
@@ -725,13 +655,6 @@
       "source": "internal/storage/postgres/remember_attempt_diagnostics_migration_integration_test.go"
     },
     {
-      "id": "postgres/TestSupporterConflictPolicyMigrationRewritesActiveWorkflow",
-      "package": "./internal/storage/postgres",
-      "run": "^TestSupporterConflictPolicyMigrationRewritesActiveWorkflow$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/supporter_conflict_policy_migration_integration_test.go"
-    },
-    {
       "id": "postgres/TestSynchronousWriteFoundationAppendOnlyRowsAndGuardedDown",
       "package": "./internal/storage/postgres",
       "run": "^TestSynchronousWriteFoundationAppendOnlyRowsAndGuardedDown$",
@@ -774,25 +697,11 @@
       "source": "internal/storage/postgres/synchronous_write_foundation_migration_integration_test.go"
     },
     {
-      "id": "postgres/TestTeamOwnedDreamingMigrationCanonicalizesLegacyRows",
-      "package": "./internal/storage/postgres",
-      "run": "^TestTeamOwnedDreamingMigrationCanonicalizesLegacyRows$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/client_dreaming_migration_integration_test.go"
-    },
-    {
       "id": "postgres/TestTeamOwnedDreamingRepairHandlesLegacyTelemetryVersionSkip",
       "package": "./internal/storage/postgres",
       "run": "^TestTeamOwnedDreamingRepairHandlesLegacyTelemetryVersionSkip$",
       "phase": "precheck",
       "source": "internal/storage/postgres/telemetry_pricing_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestOperationalTelemetryWindowIndexMigrationRecoversInvalidBuildsAndRollsBack",
-      "package": "./internal/storage/postgres",
-      "run": "^TestOperationalTelemetryWindowIndexMigrationRecoversInvalidBuildsAndRollsBack$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/relationship_telemetry_migration_integration_test.go"
     },
     {
       "id": "postgres/TestTelemetryFirstDispositionMigrationPreservesValidConcurrentIndex",
@@ -842,20 +751,6 @@
       "run": "^TestTransitionalSchemaCleanupPreservesSemanticOwnersAndInstallsDirectForeignKeys$",
       "phase": "precheck",
       "source": "internal/storage/postgres/transitional_schema_cleanup_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestV24OneCallAssessmentDownMigrationNormalizesExpiredReviewTasks",
-      "package": "./internal/storage/postgres",
-      "run": "^TestV24OneCallAssessmentDownMigrationNormalizesExpiredReviewTasks$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/v2_4_one_call_assessment_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestV24OneCallAssessmentMigrationPreservesPopulatedSemanticAndSearchState",
-      "package": "./internal/storage/postgres",
-      "run": "^TestV24OneCallAssessmentMigrationPreservesPopulatedSemanticAndSearchState$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/v2_4_one_call_assessment_migration_integration_test.go"
     },
     {
       "id": "postgres/TestWithSystemTx",

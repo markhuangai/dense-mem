@@ -75,8 +75,12 @@ func WithRuntimeToolPolicy(ctx context.Context, policy RuntimeToolPolicy) contex
 	return context.WithValue(ctx, runtimeToolFeaturesContextKey{}, *policy.resolved)
 }
 
-// ToolVisible reports whether a registered tool should be visible for a request.
+// ToolVisible admits only active contract tools to discovery and invocation.
+// A custom binding cannot opt in by copying a name alone.
 func ToolVisible(ctx context.Context, tool Tool, policy RuntimeToolPolicy) bool {
+	if !IsContractTool(tool) || tool.Visibility != domain.ToolVisibility {
+		return false
+	}
 	if tool.Name == ToolRemember || tool.Name == ToolRetractEvidence {
 		actor, ok := requestctx.ActorFromContext(ctx)
 		if !ok {
@@ -91,12 +95,6 @@ func ToolVisible(ctx context.Context, tool Tool, policy RuntimeToolPolicy) bool 
 	policy = ResolveRuntimeToolPolicy(ctx, policy, tool)
 	if tool.Name == ToolSubmitRecallSessionFeedback {
 		return policy.resolved.recallFeedbackEnabled
-	}
-	if IsContractTool(tool) {
-		return true
-	}
-	if tool.FeatureGate == domain.FeatureGate && tool.Visibility == domain.ToolVisibility {
-		return false
 	}
 	return true
 }
