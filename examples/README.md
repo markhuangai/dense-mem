@@ -13,6 +13,10 @@ password available to Compose. Keep private files outside Git and the build cont
 | [docker-compose.telemetry.yml](docker-compose.telemetry.yml) | Optional Prometheus overlay |
 | [docker-compose.grafana.yml](docker-compose.grafana.yml) | [Private dashboards](grafana/README.md) |
 
+The base, demo and expert Compose examples still forward an explicit
+`MEMORY_AUTO_WRITE_CONFIDENCE_THRESHOLD` from the shell or an environment file.
+You can omit it. The setting has no effect on which memories are written.
+
 ## YAML startup configuration
 
 The Compose file mounts `config.yaml` read-only and selects it with

@@ -191,7 +191,10 @@ func TestMCPHandlerRememberProgressCapsAndRestoresWriteDeadline(t *testing.T) {
 
 func TestMCPHandlerProgressIsRequestLocalAcrossTools(t *testing.T) {
 	server := newProgressHTTPServer(t, nil, func(ctx context.Context, _ string, input map[string]any) (map[string]any, error) {
-		count := int(input["count"].(float64))
+		var count int
+		if _, err := fmt.Sscanf(correlation.FromContext(ctx), "progress-%d", &count); err != nil {
+			return nil, err
+		}
 		for _, stage := range progressStages[:count] {
 			rememberapp.ReportProgress(ctx, stage)
 		}
@@ -373,17 +376,9 @@ func (progressFeedbackConfig) RecallFeedbackRuntimeConfig(context.Context) (doma
 func newProgressHTTPServer(t *testing.T, logger *observability.Logger, invoke registry.ToolInvoker, wrappers ...func(http.Handler) http.Handler) *progressHTTPServer {
 	t.Helper()
 	reg := registry.New()
-	for _, name := range []string{"list_evidence", "remember", "ingest_session", "recall_memory", "trace_memory", "retract_evidence", "submit_recall_session_feedback"} {
-		tool := registry.Tool{Name: name, InputSchema: map[string]any{"type": "object"}, Invoke: invoke,
-			Available: func(context.Context) bool { return true }}
-		if name == registry.ToolListEvidence {
-			for _, contract := range registry.ContractTools() {
-				if contract.Name == name {
-					tool = contract
-					tool.Invoke = invoke
-				}
-			}
-		}
+	for _, tool := range registry.ContractTools() {
+		tool.Invoke = invoke
+		tool.Available = func(context.Context) bool { return true }
 		require.NoError(t, reg.Register(tool))
 	}
 	limiter := inmem.NewInMemoryConcurrencyLimiter(3, time.Hour)
@@ -436,13 +431,14 @@ func TestMCPHandlerRememberProgressUnsupportedWriterKeepsRequiredFailure(t *test
 	sink := &progressOperationSink{}
 	require.NoError(t, logger.AttachSink(sink))
 	reg := registry.New()
-	require.NoError(t, reg.Register(registry.Tool{Name: "remember", InputSchema: map[string]any{"type": "object"},
-		Invoke: func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
-			for _, stage := range progressStages {
-				rememberapp.ReportProgress(ctx, stage)
-			}
-			return nil, registry.NewToolResultError(map[string]any{"code": "provider_unavailable"})
-		}}))
+	tool := mcpContractTool(t, registry.ToolRemember)
+	tool.Invoke = func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
+		for _, stage := range progressStages {
+			rememberapp.ReportProgress(ctx, stage)
+		}
+		return nil, registry.NewToolResultError(map[string]any{"code": "provider_unavailable"})
+	}
+	require.NoError(t, reg.Register(tool))
 	h := NewMCPHandler(reg, logger.ContextSlog())
 	request := progressRequest(t, "http://example/mcp", "2025-11-25", "text/event-stream", "0", "remember", "1")
 	teamID := uuid.New()
@@ -467,12 +463,16 @@ func progressRequest(t *testing.T, url, version, accept, token, name, id string)
 	if token != "" {
 		meta["progressToken"] = json.RawMessage(token)
 	}
-	arguments := map[string]any{"count": json.RawMessage(id)}
-	if name == registry.ToolListEvidence {
-		arguments = map[string]any{
-			"space": "team_shared", "page_size": 1, "cursor": "11111111-1111-1111-1111-111111111111",
-		}
-	}
+	arguments := map[string]json.RawMessage{
+		registry.ToolRemember:                    json.RawMessage(`{"target_space":"team_shared","idempotency_key":"progress","evidence":[{"content":"Progress fixture."}]}`),
+		registry.ToolIngestSession:               json.RawMessage(`{"framework":"test","app_name":"test","user_id":"u","session_id":"s","idempotency_key":"progress","events":[{"event_id":"1","text":"Progress fixture."}]}`),
+		registry.ToolRecallMemory:                json.RawMessage(`{"query":"progress"}`),
+		registry.ToolTraceMemory:                 json.RawMessage(`{"evidence_id":"11111111-1111-1111-1111-111111111111"}`),
+		registry.ToolRetractEvidence:             json.RawMessage(`{"evidence_ids":["11111111-1111-1111-1111-111111111111"],"reason":"fixture","idempotency_key":"retract"}`),
+		registry.ToolSubmitRecallSessionFeedback: json.RawMessage(`{"recalls":[{"recall_event_id":"event","used":true,"answer_supported":true,"quality":"high"}]}`),
+		registry.ToolListEvidence:                json.RawMessage(`{"space":"team_shared","page_size":1,"cursor":"11111111-1111-1111-1111-111111111111"}`),
+	}[name]
+	require.NotEmpty(t, arguments)
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(id), "method": "tools/call",
 		"params": map[string]any{"name": name, "arguments": arguments, "_meta": meta}})
 	require.NoError(t, err)

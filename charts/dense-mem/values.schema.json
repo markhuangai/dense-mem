@@ -185,7 +185,6 @@
         "ai",
         "session",
         "recall",
-        "memory",
         "telemetry",
         "otlp",
         "exports"
@@ -546,9 +545,6 @@
         "memory": {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "auto_write_confidence_threshold"
-          ],
           "properties": {
             "auto_write_confidence_threshold": {
               "type": "number",

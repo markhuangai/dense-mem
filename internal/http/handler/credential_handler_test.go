@@ -233,7 +233,7 @@ func TestCredentialHandlerCreateListGetRotateDelete(t *testing.T) {
 		}
 	})
 
-	t.Run("update rejects manager profile targets", func(t *testing.T) {
+	t.Run("update and delete reject manager profile targets", func(t *testing.T) {
 		managerKey := *key
 		managerKey.Role = accessservice.CredentialRoleManager
 		updateSvc := &apiKeyHandlerService{key: &managerKey}
@@ -245,6 +245,11 @@ func TestCredentialHandlerCreateListGetRotateDelete(t *testing.T) {
 		if updateSvc.updatedName != "" {
 			t.Fatalf("updated name = %q; want no delegated update", updateSvc.updatedName)
 		}
+		_, err = runCredentialHandlerWithPrincipalTeam(t, http.MethodDelete, "/ui/api/team/credentials/"+keyID.String(), "/ui/api/team/credentials/:credentialId", []string{"credentialId"}, []string{keyID.String()}, profileID, h.Delete)
+		var denied *httperr.APIError
+		require.ErrorAs(t, err, &denied)
+		require.Equal(t, httperr.FORBIDDEN, denied.Code)
+		require.Equal(t, uuid.Nil, updateSvc.deletedKeyID)
 	})
 
 	t.Run("mutations return not found for missing profile targets", func(t *testing.T) {

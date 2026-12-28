@@ -19,7 +19,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
-	"github.com/markhuangai/dense-mem/internal/tools"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 )
 
@@ -132,32 +131,20 @@ func (s *Server) invokeTool(ctx context.Context, name string, args map[string]an
 	if args == nil {
 		args = map[string]any{}
 	}
-	if registry.IsContractTool(tool) {
-		validation := registry.ValidateContractInputIssues(tool, args, s.validationScopes(tool))
-		if len(validation.Issues) > 0 {
-			reasonCode := "contract_validation_failed"
-			if registry.HasTenantOverrideArgs(args) {
-				reasonCode = "tenant_override_rejected"
-			}
-			s.logToolInputRejected(ctx, tool.Name, reasonCode)
-			return nil, &rpcError{
-				Code:    errCodeInvalidParams,
-				Message: boundedRPCText(validation.Issues[0].Message),
-				Data:    registry.ContractValidationErrorData(ctx, validation),
-			}
+	validation := registry.ValidateContractInputIssues(tool, args, s.validationScopes(tool))
+	if len(validation.Issues) > 0 {
+		reasonCode := "contract_validation_failed"
+		if registry.HasTenantOverrideArgs(args) {
+			reasonCode = "tenant_override_rejected"
 		}
-		ctx = registry.WithValidatedContractInput(ctx, tool)
-	} else {
-		// Strip tenant IDs to prevent callers from overriding the fixed server
-		// team. The HTTP API derives scope from the bearer key; local registries
-		// may still receive a construction-time team for tests.
-		registry.StripTenantOverrideArgs(args)
-		if err := registry.ValidateInput(tool, args); err != nil {
-			s.logToolInputRejected(ctx, tool.Name, "input_validation_failed")
-			actionable := registry.ActionableInvalidInputData(ctx, tool.Name, "invalid_request", "The evaluation tool arguments failed validation.", "Correct the identified evaluation arguments and submit the request again.")
-			return nil, &rpcError{Code: errCodeInvalidParams, Message: boundedRPCText(fmt.Sprint(actionable["message"])), Data: actionable}
+		s.logToolInputRejected(ctx, tool.Name, reasonCode)
+		return nil, &rpcError{
+			Code:    errCodeInvalidParams,
+			Message: boundedRPCText(validation.Issues[0].Message),
+			Data:    registry.ContractValidationErrorData(ctx, validation),
 		}
 	}
+	ctx = registry.WithValidatedContractInput(ctx, tool)
 	ctx = registry.WithRuntimeToolPolicy(ctx, policy)
 	validated = true
 	validationStage.Finish(nil)
@@ -197,9 +184,6 @@ func (s *Server) invokeTool(ctx context.Context, name string, args map[string]an
 		}
 		actionable := registry.ActionableErrorData(ctx, tool.Name, err)
 		safeMessage := fmt.Sprint(actionable["message"])
-		if !registry.IsContractTool(tool) {
-			safeMessage = tools.SanitizeError(err)
-		}
 		if s.logger != nil {
 			s.logger.LogAttrs(ctx, slog.LevelError, "mcp: tool invocation failed", slog.String("error", safeMessage),
 				slog.String("tool", name),

@@ -179,132 +179,61 @@ func TestMCP_InitializeIncludesTeamContext(t *testing.T) {
 	}
 }
 
+func registerContractTool(t *testing.T, reg registry.Registry, name string, invoke registry.ToolInvoker) {
+	t.Helper()
+	tool := contractToolByName(t, name)
+	tool.Invoke = invoke
+	require.NoError(t, reg.Register(tool))
+}
+
 func TestMCP_ToolsListMirrorsRegistry(t *testing.T) {
-	logger, _ := testLogger(t)
 	reg := registry.New()
-	_ = reg.Register(registry.Tool{
-		Name:        "remember",
-		Description: "store",
-		InputSchema: map[string]any{"type": "object"},
-	})
-	_ = reg.Register(registry.Tool{
-		Name:        "recall_memory",
-		Description: "recall",
-		InputSchema: map[string]any{"type": "object"},
-	})
-	s := NewServer(reg, "pA", logger)
-
-	out := runRPC(t, s, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
-	if !strings.Contains(out, `"remember"`) {
-		t.Errorf("tools/list missing remember; got %s", out)
+	for _, name := range []string{registry.ToolRemember, registry.ToolRecallMemory} {
+		registerContractTool(t, reg, name, nil)
 	}
-	if !strings.Contains(out, `"recall_memory"`) {
-		t.Errorf("tools/list missing recall_memory; got %s", out)
-	}
-
-	var resp rpcResp
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
+	resp := conformanceRPC(t, NewServer(reg, "pA", nil), `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	require.Nil(t, resp.Error)
 	var payload struct {
 		Tools []map[string]any `json:"tools"`
 	}
-	if err := json.Unmarshal(resp.Result, &payload); err != nil {
-		t.Fatalf("result unmarshal: %v", err)
-	}
-	if len(payload.Tools) != 2 {
-		t.Fatalf("tools count = %d; want 2", len(payload.Tools))
-	}
-	// Registry.List is sorted, so remember comes after recall_memory.
-	if payload.Tools[0]["name"] != "recall_memory" || payload.Tools[1]["name"] != "remember" {
-		t.Errorf("unsorted: %v", payload.Tools)
-	}
-	if _, ok := payload.Tools[0]["inputSchema"]; !ok {
-		t.Errorf("missing inputSchema")
+	require.NoError(t, json.Unmarshal(resp.Result, &payload))
+	require.Len(t, payload.Tools, 2)
+	for i, want := range []string{registry.ToolRecallMemory, registry.ToolRemember} {
+		require.Equal(t, want, payload.Tools[i]["name"])
+		require.Contains(t, payload.Tools[i], "inputSchema")
 	}
 }
 
-func TestMCP_ToolsListHidesRecallFeedbackWhenRuntimeDisabled(t *testing.T) {
-	logger, _ := testLogger(t)
-	reg := registry.New()
-	_ = reg.Register(registry.Tool{
-		Name:        registry.ToolSubmitRecallSessionFeedback,
-		Description: "feedback",
-		InputSchema: map[string]any{"type": "object"},
-		Invoke: func(ctx context.Context, profileID string, input map[string]any) (map[string]any, error) {
-			return nil, registry.ErrToolDisabled
-		},
-	})
-	s := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "pA", []string{"read"}, TeamContext{}, logger, recallFeedbackConfigStub{enabled: false})
-
-	out := runRPC(t, s, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
-	var listResp rpcResp
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &listResp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if listResp.Error != nil {
-		t.Fatalf("tools/list error = %+v", listResp.Error)
-	}
-	var listPayload struct {
-		Tools []struct {
-			Name string `json:"name"`
-		} `json:"tools"`
-	}
-	if err := json.Unmarshal(listResp.Result, &listPayload); err != nil {
-		t.Fatalf("result unmarshal: %v", err)
-	}
-	found := false
-	for _, tool := range listPayload.Tools {
-		if tool.Name == registry.ToolSubmitRecallSessionFeedback {
-			found = true
-			break
-		}
-	}
-	if found {
-		t.Fatalf("tools/list exposed disabled recall feedback tool: %s", out)
-	}
-
-	out = runRPC(t, s, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"submit_recall_session_feedback","arguments":{}}}`)
-	var resp rpcResp
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp.Error == nil || resp.Error.Code != errCodeMethodNotFound {
-		t.Fatalf("tools/call error = %+v; want method not found", resp.Error)
-	}
-}
+const feedbackCall = `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"submit_recall_session_feedback","arguments":{"recalls":[{"recall_event_id":"event","used":true,"answer_supported":true,"quality":"high"}]}}}`
 
 func TestMCP_ToolsCallMapsDisabledInvokeToNotFound(t *testing.T) {
-	logger, _ := testLogger(t)
-	reg := registry.New()
-	_ = reg.Register(registry.Tool{
-		Name:        registry.ToolSubmitRecallSessionFeedback,
-		Description: "feedback",
-		InputSchema: map[string]any{"type": "object"},
-		Invoke: func(ctx context.Context, profileID string, input map[string]any) (map[string]any, error) {
+	for _, enabled := range []bool{false, true} {
+		reg := registry.New()
+		calls := 0
+		registerContractTool(t, reg, registry.ToolSubmitRecallSessionFeedback, func(context.Context, string, map[string]any) (map[string]any, error) {
+			calls++
 			return nil, registry.ErrToolDisabled
-		},
-	})
-	s := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "pA", []string{"read"}, TeamContext{}, logger, recallFeedbackConfigStub{enabled: true})
-
-	out := runRPC(t, s, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"submit_recall_session_feedback","arguments":{}}}`)
-	var resp rpcResp
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp.Error == nil || resp.Error.Code != errCodeMethodNotFound {
-		t.Fatalf("tools/call error = %+v; want method not found", resp.Error)
+		})
+		s := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "pA", []string{"write"}, TeamContext{}, nil, recallFeedbackConfigStub{enabled: enabled})
+		list := conformanceRPC(t, s, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+		require.Nil(t, list.Error)
+		require.Equal(t, enabled, strings.Contains(string(list.Result), registry.ToolSubmitRecallSessionFeedback))
+		call := conformanceRPC(t, s, feedbackCall)
+		require.NotNil(t, call.Error)
+		require.Equal(t, errCodeMethodNotFound, call.Error.Code)
+		if enabled {
+			require.Equal(t, 1, calls)
+		} else {
+			require.Zero(t, calls)
+		}
 	}
 }
 
 func TestMCP_ToolsListIncludesTeamContextWithoutMutatingRegistry(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
-	_ = reg.Register(registry.Tool{
-		Name:        "remember",
-		Description: "Store durable memory.",
-		InputSchema: map[string]any{"type": "object"},
-	})
+	original := contractToolByName(t, registry.ToolRemember)
+	require.NoError(t, reg.Register(original))
 	s := NewServerWithScopesAndTeamContext(reg, "pA", nil, TeamContext{
 		Name:        "Dense-Mem Project",
 		Description: "Project memory only",
@@ -326,7 +255,7 @@ func TestMCP_ToolsListIncludesTeamContextWithoutMutatingRegistry(t *testing.T) {
 	}
 
 	description, _ := payload.Tools[0]["description"].(string)
-	for _, want := range []string{"Dense-Mem team scope: Dense-Mem Project", "Project memory only", "Store durable memory."} {
+	for _, want := range []string{"Dense-Mem team scope: Dense-Mem Project", "Project memory only", original.Description} {
 		if !strings.Contains(description, want) {
 			t.Errorf("tool description missing %q: %q", want, description)
 		}
@@ -336,7 +265,7 @@ func TestMCP_ToolsListIncludesTeamContextWithoutMutatingRegistry(t *testing.T) {
 	if !ok {
 		t.Fatal("remember not registered")
 	}
-	if tool.Description != "Store durable memory." {
+	if tool.Description != original.Description {
 		t.Fatalf("registry description was mutated: %q", tool.Description)
 	}
 }
@@ -344,27 +273,16 @@ func TestMCP_ToolsListIncludesTeamContextWithoutMutatingRegistry(t *testing.T) {
 func TestMCP_ToolsCallInvokesRegistry(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
-	var gotProfile string
+	var gotTeam string
 	var gotArgs map[string]any
-	_ = reg.Register(registry.Tool{
-		Name:        "remember",
-		Description: "store",
-		InputSchema: map[string]any{"type": "object"},
-		Invoke: func(ctx context.Context, profileID string, input map[string]any) (map[string]any, error) {
-			gotProfile = profileID
-			gotArgs = input
-			return map[string]any{"id": "abc", "status": "created"}, nil
-		},
+	registerContractTool(t, reg, registry.ToolRemember, func(_ context.Context, team string, input map[string]any) (map[string]any, error) {
+		gotTeam, gotArgs = team, input
+		return map[string]any{"id": "abc", "status": "created"}, nil
 	})
 	s := NewServer(reg, "pA", logger)
-
-	out := runRPC(t, s, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"remember","arguments":{"text":"hello"}}}`)
-	if gotProfile != "pA" {
-		t.Errorf("profileID = %q; want pA", gotProfile)
-	}
-	if gotArgs["text"] != "hello" {
-		t.Errorf("arguments.text = %v; want hello", gotArgs["text"])
-	}
+	out := runRPC(t, s, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"remember","arguments":{"target_space":"private","idempotency_key":"hello","evidence":[{"content":"hello"}]}}}`)
+	require.Equal(t, "pA", gotTeam)
+	require.Equal(t, []any{map[string]any{"content": "hello"}}, gotArgs["evidence"])
 
 	var resp rpcResp
 	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &resp); err != nil {
@@ -406,61 +324,18 @@ func TestMCP_ToolsCallUnknownToolReturnsError(t *testing.T) {
 	}
 }
 
-func TestMCP_ToolsCallProviderErrorReturnsError(t *testing.T) {
-	logger, _ := testLogger(t)
-	reg := registry.New()
-	_ = reg.Register(registry.Tool{
-		Name:        "recall_memory",
-		Description: "recall",
-		InputSchema: map[string]any{"type": "object"},
-		Invoke: func(ctx context.Context, profileID string, input map[string]any) (map[string]any, error) {
-			return nil, errors.New("embedding provider unavailable")
-		},
-	})
-	s := NewServer(reg, "pA", logger)
-
-	out := runRPC(t, s, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"recall_memory","arguments":{}}}`)
-	var resp rpcResp
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp.Error == nil || resp.Error.Code != errCodeToolFailure {
-		t.Errorf("expected tool failure code; got %+v", resp.Error)
-	}
-	if resp.Error.Message != "tool execution failed; contact an operator" {
-		t.Errorf("error message should use the bounded operator-contact reason; got %q", resp.Error.Message)
-	}
-}
-
 func TestMCP_ToolErrorSurfacesWithoutLeak(t *testing.T) {
 	logger, logBuf := testLogger(t)
 	reg := registry.New()
-	_ = reg.Register(registry.Tool{
-		Name:        "boom",
-		Description: "broken",
-		InputSchema: map[string]any{"type": "object"},
-		Invoke: func(ctx context.Context, profileID string, input map[string]any) (map[string]any, error) {
-			return nil, errors.New("recall: embedding provider unavailable")
-		},
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(context.Context, string, map[string]any) (map[string]any, error) {
+		return nil, errors.New("private upstream failure detail")
 	})
-	s := NewServer(reg, "pA", logger)
-
-	out := runRPC(t, s, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"boom","arguments":{}}}`)
-	var resp rpcResp
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp.Error == nil || resp.Error.Code != errCodeToolFailure {
-		t.Fatalf("expected tool failure; got %+v", resp.Error)
-	}
-	if resp.Error.Message != "tool execution failed; contact an operator" {
-		t.Errorf("error message should use the bounded operator-contact reason; got %q", resp.Error.Message)
-	}
-	if logBuf.Len() == 0 {
-		t.Errorf("expected tool failure to be logged to the provided logger")
-	}
-	require.NotContains(t, logBuf.String(), "embedding provider unavailable")
-	require.Contains(t, logBuf.String(), "tool execution failed; contact an operator")
+	out := runRPC(t, NewServer(reg, "pA", logger), `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"hello"}}}`)
+	require.Contains(t, out, `"isError":true`)
+	require.Contains(t, out, `"reason_code":"read_unavailable"`)
+	require.Contains(t, out, `"code":"provider_unavailable"`)
+	require.Contains(t, logBuf.String(), "mcp: tool invocation failed")
+	require.NotContains(t, out+logBuf.String(), "private upstream failure detail")
 }
 
 func TestSDKMalformedPayloadReturnsBoundedHTTPError(t *testing.T) {
@@ -540,22 +415,16 @@ func TestSDKProtocolFixturesFollowOfficialDecoder(t *testing.T) {
 }
 
 func TestMCP_HandlePayloadProducesOnlyJSONRPC(t *testing.T) {
-	logger, logBuf := testLogger(t)
 	reg := registry.New()
-	_ = reg.Register(registry.Tool{
-		Name:        "noop",
-		Description: "noop",
-		InputSchema: map[string]any{"type": "object"},
-		Invoke: func(ctx context.Context, profileID string, input map[string]any) (map[string]any, error) {
-			return map[string]any{"ok": true}, nil
-		},
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(context.Context, string, map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
 	})
-	s := NewServer(reg, "pA", logger)
+	s := NewServer(reg, "pA", nil)
 
 	requests := []string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"noop","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"ok"}}}`,
 	}
 	for _, request := range requests {
 		out := runRPC(t, s, request)
@@ -568,56 +437,30 @@ func TestMCP_HandlePayloadProducesOnlyJSONRPC(t *testing.T) {
 		}
 	}
 
-	_ = logBuf
 }
 
 func TestMCP_ToolsListDefaultsNilSchemaAndFiltersScopes(t *testing.T) {
-	logger, _ := testLogger(t)
 	reg := registry.New()
-	_ = reg.Register(registry.Tool{Name: "public", Description: "public"})
-	_ = reg.Register(registry.Tool{Name: "write_only", Description: "write", RequiredScopes: []string{"write"}})
-	s := NewServerWithScopes(reg, "pA", []string{"read"}, logger)
-
+	tool := contractToolByName(t, registry.ToolTraceMemory)
+	tool.InputSchema = nil
+	require.NoError(t, reg.Register(tool))
+	registerContractTool(t, reg, registry.ToolSubmitRecallSessionFeedback, nil)
+	s := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "pA", []string{"read"}, TeamContext{}, nil, recallFeedbackConfigStub{enabled: true})
 	out := runRPC(t, s, `{"jsonrpc":"2.0","id":8,"method":"tools/list"}`)
-
-	if !strings.Contains(out, `"public"`) {
-		t.Fatalf("tools/list missing public tool: %s", out)
-	}
-	if strings.Contains(out, `"write_only"`) {
-		t.Fatalf("tools/list exposed insufficient-scope tool: %s", out)
-	}
-	if !strings.Contains(out, `"inputSchema":{"type":"object"}`) {
-		t.Fatalf("nil schema was not defaulted: %s", out)
-	}
+	require.Contains(t, out, `"name":"trace_memory"`)
+	require.NotContains(t, out, registry.ToolSubmitRecallSessionFeedback)
+	require.Contains(t, out, `"inputSchema":{"type":"object"}`)
 }
 
 func TestMCP_ToolsCallRejectsInvalidParamsAndScope(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
-	_ = reg.Register(registry.Tool{
-		Name:           "write_tool",
-		Description:    "needs write",
-		RequiredScopes: []string{"write"},
-		Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
-			return map[string]any{"ok": true}, nil
-		},
+	registerContractTool(t, reg, registry.ToolSubmitRecallSessionFeedback, nil)
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(context.Context, string, map[string]any) (map[string]any, error) {
+		t.Fatal("invalid request reached invocation")
+		return nil, nil
 	})
-	_ = reg.Register(registry.Tool{
-		Name:        "needs_text",
-		Description: "validates input",
-		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []any{"text"},
-			"properties": map[string]any{
-				"text": map[string]any{"type": "string"},
-			},
-		},
-		Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
-			return map[string]any{"ok": true}, nil
-		},
-	})
-	_ = reg.Register(registry.Tool{Name: "metadata_only", Description: "no invoker"})
-	s := NewServerWithScopes(reg, "pA", []string{"read"}, logger)
+	s := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "pA", []string{"read"}, TeamContext{}, logger, recallFeedbackConfigStub{enabled: true})
 
 	cases := []struct {
 		name string
@@ -627,9 +470,8 @@ func TestMCP_ToolsCallRejectsInvalidParamsAndScope(t *testing.T) {
 		{"missing params", `{"jsonrpc":"2.0","id":1,"method":"tools/call"}`, errCodeInvalidParams},
 		{"invalid params", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":42}`, errCodeInvalidParams},
 		{"missing tool name", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{}}}`, errCodeInvalidParams},
-		{"insufficient scope", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write_tool","arguments":{}}}`, errCodeToolFailure},
-		{"not executable", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"metadata_only","arguments":{}}}`, errCodeToolFailure},
-		{"validation error", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"needs_text","arguments":{}}}`, errCodeInvalidParams},
+		{"insufficient scope", feedbackCall, errCodeToolFailure},
+		{"validation error", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"recall_memory","arguments":{}}}`, errCodeInvalidParams},
 	}
 
 	for _, tc := range cases {
@@ -653,45 +495,19 @@ func TestMCP_ToolsCallRejectsInvalidParamsAndScope(t *testing.T) {
 }
 
 func TestMCP_ToolsCallHandlesNilArgumentsAndMarshalFailure(t *testing.T) {
-	logger, _ := testLogger(t)
 	reg := registry.New()
-	var gotArgs map[string]any
-	_ = reg.Register(registry.Tool{
-		Name:        "nil_args",
-		Description: "captures nil args",
-		Invoke: func(ctx context.Context, profileID string, input map[string]any) (map[string]any, error) {
-			gotArgs = input
-			return map[string]any{"ok": true}, nil
-		},
-	})
-	_ = reg.Register(registry.Tool{
-		Name:        "bad_result",
-		Description: "returns unmarshalable value",
-		Invoke: func(ctx context.Context, profileID string, input map[string]any) (map[string]any, error) {
-			return map[string]any{"bad": make(chan int)}, nil
-		},
-	})
-	s := NewServer(reg, "pA", logger)
-
-	out := runRPC(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nil_args"}}`)
-	var resp rpcResp
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
+	tool := contractToolByName(t, registry.ToolTraceMemory)
+	tool.InputSchema = nil
+	tool.Invoke = func(_ context.Context, _ string, args map[string]any) (map[string]any, error) {
+		require.NotNil(t, args)
+		require.Empty(t, args)
+		return map[string]any{"bad": make(chan int)}, nil
 	}
-	if resp.Error != nil {
-		t.Fatalf("unexpected error: %+v", resp.Error)
-	}
-	if gotArgs == nil || len(gotArgs) != 0 {
-		t.Fatalf("nil arguments were not normalized to empty map: %v", gotArgs)
-	}
-
-	out = runRPC(t, s, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bad_result","arguments":{}}}`)
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp.Error == nil || resp.Error.Code != errCodeToolFailure {
-		t.Fatalf("expected marshal failure, got %+v", resp.Error)
-	}
+	require.NoError(t, reg.Register(tool))
+	s := NewServer(reg, "pA", nil)
+	out := runRPC(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"trace_memory"}}`)
+	require.Contains(t, out, `"isError":true`)
+	require.Contains(t, out, `"reason_code":"tool_result_serialization_failed"`)
 }
 
 func TestMCPScopeDiscoveryAndInvocationPreserveNilCompatibility(t *testing.T) {
@@ -706,14 +522,14 @@ func TestMCPScopeDiscoveryAndInvocationPreserveNilCompatibility(t *testing.T) {
 			logger, _ := testLogger(t)
 			reg := registry.New()
 			calls := 0
-			require.NoError(t, reg.Register(registry.Tool{Name: "scoped_tool", RequiredScopes: []string{"write"}, Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+			registerContractTool(t, reg, registry.ToolSubmitRecallSessionFeedback, func(context.Context, string, map[string]any) (map[string]any, error) {
 				calls++
 				return map[string]any{"ok": true}, nil
-			}}))
-			s := NewServerWithScopes(reg, "team", tc.scopes, logger)
+			})
+			s := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "team", tc.scopes, TeamContext{}, logger, recallFeedbackConfigStub{enabled: true})
 			listed := runRPC(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
-			require.Equal(t, tc.allowed, strings.Contains(listed, `"scoped_tool"`))
-			called := runRPC(t, s, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scoped_tool","arguments":{}}}`)
+			require.Equal(t, tc.allowed, strings.Contains(listed, registry.ToolSubmitRecallSessionFeedback))
+			called := runRPC(t, s, feedbackCall)
 			if tc.allowed {
 				require.Equal(t, 1, calls)
 				require.Contains(t, called, `"ok":true`)

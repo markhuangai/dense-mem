@@ -212,16 +212,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestHypothesisTeamPredicateMigrationRollsBackBeforeTeamOnlyHypothesesExist",
-      "run": "^TestHypothesisTeamPredicateMigrationRollsBackBeforeTeamOnlyHypothesesExist$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestHypothesisTeamPredicateMigrationScopesForeignKeyByTeam",
-      "run": "^TestHypothesisTeamPredicateMigrationScopesForeignKeyByTeam$",
-      "phase": "precheck"
-    },
-    {
       "id": "http/TestSSOOIDCCallbackSkipsArchivedTeamMappingIntegration",
       "run": "^TestSSOOIDCCallbackSkipsArchivedTeamMappingIntegration$",
       "phase": "precheck"
@@ -257,11 +247,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestRememberNormalizerMigrationFailsLegacyWorkAndPreservesIndependentWorkflows",
-      "run": "^TestRememberNormalizerMigrationFailsLegacyWorkAndPreservesIndependentWorkflows$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestSemanticLedgerMigrationGuardedRollbackRejectsCanonicalAuthority",
       "run": "^TestSemanticLedgerMigrationGuardedRollbackRejectsCanonicalAuthority$",
       "phase": "precheck"
@@ -274,11 +259,6 @@
     {
       "id": "postgres/TestSemanticLedgerMigrationUpgradesPopulated1703",
       "run": "^TestSemanticLedgerMigrationUpgradesPopulated1703$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestSubmissionAssessmentMigrationReconcilesLegacyRuns",
-      "run": "^TestSubmissionAssessmentMigrationReconcilesLegacyRuns$",
       "phase": "precheck"
     },
     {
@@ -397,16 +377,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestHourlyEvidenceDreamsMigrationDownRejectsEvidenceCycleHistory",
-      "run": "^TestHourlyEvidenceDreamsMigrationDownRejectsEvidenceCycleHistory$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestHourlyEvidenceDreamsMigrationPreservesGraphClaimArbiter",
-      "run": "^TestHourlyEvidenceDreamsMigrationPreservesGraphClaimArbiter$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestIdentityBridgeBackfillsStableIDsAndLegacyGovernance",
       "run": "^TestIdentityBridgeBackfillsStableIDsAndLegacyGovernance$",
       "phase": "precheck"
@@ -461,26 +431,6 @@
       "run": "^TestIdentityCleanupUpgradesPopulatedPreBridgeDatabase$",
       "phase": "scenario",
       "scenario": "identity_cleanup"
-    },
-    {
-      "id": "postgres/TestKnownEvidenceSupportOwnershipMigrationBackfillsForeignKeys",
-      "run": "^TestKnownEvidenceSupportOwnershipMigrationBackfillsForeignKeys$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestKnownEvidenceSupportOwnershipMigrationDownRejectsCrossOwnerRows",
-      "run": "^TestKnownEvidenceSupportOwnershipMigrationDownRejectsCrossOwnerRows$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestKnownEvidenceSupportOwnershipMigrationPreservesAppendOnlyExceptions",
-      "run": "^TestKnownEvidenceSupportOwnershipMigrationPreservesAppendOnlyExceptions$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestKnownEvidenceSupportOwnershipMigrationsRunWithNOBYPASSRLS",
-      "run": "^TestKnownEvidenceSupportOwnershipMigrationsRunWithNOBYPASSRLS$",
-      "phase": "precheck"
     },
     {
       "id": "postgres/TestMemorySpaceBackfillPreservesAppendOnlyGuards",
@@ -593,21 +543,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestRelationshipIdentityMigrationPreservesValidToCollisionsForReview",
-      "run": "^TestRelationshipIdentityMigrationPreservesValidToCollisionsForReview$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRelationshipIdentityMigrationRollsBackBeforeAliasesExist",
-      "run": "^TestRelationshipIdentityMigrationRollsBackBeforeAliasesExist$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRelationshipTelemetryMigrationRecoversInvalidIndexesAndRollsBack",
-      "run": "^TestRelationshipTelemetryMigrationRecoversInvalidIndexesAndRollsBack$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestRememberReliabilityMigrationDownRejectsQueuedV26RememberIngest",
       "run": "^TestRememberReliabilityMigrationDownRejectsQueuedV26RememberIngest$",
       "phase": "precheck"
@@ -713,11 +648,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestRemovePlacementAssessmentPromptRevisionMigrationPreservesAssessment",
-      "run": "^TestRemovePlacementAssessmentPromptRevisionMigrationPreservesAssessment$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestRLSPoliciesAuditLogAppendable",
       "run": "^TestRLSPoliciesAuditLogAppendable$",
       "phase": "precheck"
@@ -758,11 +688,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestSupporterConflictPolicyMigrationRewritesActiveWorkflow",
-      "run": "^TestSupporterConflictPolicyMigrationRewritesActiveWorkflow$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestSynchronousWriteFoundationAppendOnlyRowsAndGuardedDown",
       "run": "^TestSynchronousWriteFoundationAppendOnlyRowsAndGuardedDown$",
       "phase": "precheck"
@@ -793,11 +718,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestTeamOwnedDreamingMigrationCanonicalizesLegacyRows",
-      "run": "^TestTeamOwnedDreamingMigrationCanonicalizesLegacyRows$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestTeamOwnedDreamingRepairHandlesLegacyTelemetryVersionSkip",
       "run": "^TestTeamOwnedDreamingRepairHandlesLegacyTelemetryVersionSkip$",
       "phase": "precheck"
@@ -825,16 +745,6 @@
     {
       "id": "postgres/TestTransitionalSchemaCleanupPreservesSemanticOwnersAndInstallsDirectForeignKeys",
       "run": "^TestTransitionalSchemaCleanupPreservesSemanticOwnersAndInstallsDirectForeignKeys$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestV24OneCallAssessmentDownMigrationNormalizesExpiredReviewTasks",
-      "run": "^TestV24OneCallAssessmentDownMigrationNormalizesExpiredReviewTasks$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestV24OneCallAssessmentMigrationPreservesPopulatedSemanticAndSearchState",
-      "run": "^TestV24OneCallAssessmentMigrationPreservesPopulatedSemanticAndSearchState$",
       "phase": "precheck"
     },
     {
@@ -1410,16 +1320,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestDreamCommunityRetirementMigrationPreservesSettingsAndHistory",
-      "run": "^TestDreamCommunityRetirementMigrationPreservesSettingsAndHistory$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestDreamDiagnosticsMigrationRetriesAndRejectsRollback",
-      "run": "^TestDreamDiagnosticsMigrationRetriesAndRejectsRollback$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestMigrationControlDetachmentAcquiresDDLLocksBeforeValidationLocks",
       "run": "^TestMigrationControlDetachmentAcquiresDDLLocksBeforeValidationLocks$",
       "phase": "precheck"
@@ -1567,11 +1467,6 @@
     {
       "id": "postgres/TestOperationLogPoolMakesProgressWhileApplicationPoolIsHeld",
       "run": "^TestOperationLogPoolMakesProgressWhileApplicationPoolIsHeld$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestOperationalTelemetryWindowIndexMigrationRecoversInvalidBuildsAndRollsBack",
-      "run": "^TestOperationalTelemetryWindowIndexMigrationRecoversInvalidBuildsAndRollsBack$",
       "phase": "precheck"
     },
     {

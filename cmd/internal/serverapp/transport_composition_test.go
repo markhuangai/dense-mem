@@ -174,16 +174,20 @@ func TestTransportCompositionWiresPostHeartbeat(t *testing.T) {
 			defer unblock()
 			entered := make(chan struct{})
 			reg := registry.New()
-			require.NoError(t, reg.Register(registry.Tool{Name: "heartbeat_probe", RequiredScopes: []string{"read"},
-				InputSchema: map[string]any{"type": "object"}, Invoke: func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
-					close(entered)
-					select {
-					case <-release:
-						return map[string]any{"completed": true}, nil
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					}
-				}}))
+			active, err := registry.BuildActive(registry.Dependencies{})
+			require.NoError(t, err)
+			tool, ok := active.Get(registry.ToolRecallMemory)
+			require.True(t, ok)
+			tool.Invoke = func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
+				close(entered)
+				select {
+				case <-release:
+					return map[string]any{"completed": true}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			require.NoError(t, reg.Register(tool))
 			composition, err := buildTransportComposition(transportCompositionInputs{
 				cfg: cfg, pgDB: &postgres.DB{}, backend: backend, logger: observability.New(slog.LevelError),
 				credentialLookupPrefixes: crypto.GetLookupPrefixes, toolRegistry: reg,
@@ -209,7 +213,7 @@ func TestTransportCompositionWiresPostHeartbeat(t *testing.T) {
 				}
 			})
 			require.NoError(t, clientConn.SetDeadline(time.Now().Add(4*time.Second)))
-			request, err := http.NewRequest(http.MethodPost, "http://pipe/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"heartbeat_probe","arguments":{}}}`))
+			request, err := http.NewRequest(http.MethodPost, "http://pipe/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"wait"}}}`))
 			require.NoError(t, err)
 			request.Header.Set("Authorization", "Bearer dm_live_transport-test-key-1234567890")
 			request.Header.Set("MCP-Protocol-Version", "2025-06-18")

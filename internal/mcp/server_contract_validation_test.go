@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -27,69 +26,30 @@ func (s *recordingMCPLogSink) WriteLog(_ context.Context, record observability.L
 	return nil
 }
 
-func TestServerIgnoresProfileOverride(t *testing.T) {
-	logger, _ := testLogger(t)
+func TestServerRejectsTenantOverridesBeforeInvocation(t *testing.T) {
+	logger, logs := testLogger(t)
 	reg := registry.New()
-	var gotProfile string
-	var gotArgs map[string]any
-	_ = reg.Register(registry.Tool{
-		Name:        "probe",
-		Description: "captures invocation context",
-		InputSchema: map[string]any{"type": "object"},
-		Invoke: func(ctx context.Context, profileID string, input map[string]any) (map[string]any, error) {
-			gotProfile = profileID
-			gotArgs = input
-			return map[string]any{"ok": true}, nil
-		},
+	calls := 0
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(_ context.Context, team string, input map[string]any) (map[string]any, error) {
+		calls++
+		require.Equal(t, "team-a", team)
+		require.Equal(t, "hello", input["query"])
+		return map[string]any{"ok": true}, nil
 	})
-	s := NewServer(reg, "pA", logger)
-
-	out := runRPC(t, s, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"probe","arguments":{"profile_id":"pB","text":"hello"}}}`)
-	var resp rpcResp
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &resp); err != nil {
-		t.Fatalf("unmarshal: %v — out=%q", err, out)
+	s := NewServer(reg, "team-a", logger)
+	for _, extra := range []string{`,"team_id":"other"`, `,"profile_id":"peer"`, `,"team_id":"other","profile_id":"peer"`} {
+		resp := conformanceRPC(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"hello"`+extra+`}}}`)
+		require.NotNil(t, resp.Error)
+		require.Equal(t, errCodeInvalidParams, resp.Error.Code)
+		data, err := json.Marshal(resp.Error.Data)
+		require.NoError(t, err)
+		require.Contains(t, string(data), `"code":"tenant_override"`)
 	}
-	if resp.Error != nil {
-		t.Fatalf("unexpected error: %+v", resp.Error)
-	}
-	if gotProfile != "pA" {
-		t.Errorf("profileID = %q; want pA (override not stripped)", gotProfile)
-	}
-	if _, present := gotArgs["profile_id"]; present {
-		t.Errorf("profile_id was not stripped from tool arguments; args = %v", gotArgs)
-	}
-	if gotArgs["text"] != "hello" {
-		t.Errorf("text arg = %v; want hello", gotArgs["text"])
-	}
-}
-
-func TestSanitizeToolError(t *testing.T) {
-	logger, _ := testLogger(t)
-	reg := registry.New()
-	_ = reg.Register(registry.Tool{
-		Name:        "leaky",
-		Description: "returns error with secrets",
-		InputSchema: map[string]any{"type": "object"},
-		Invoke: func(ctx context.Context, profileID string, input map[string]any) (map[string]any, error) {
-			return nil, errors.New("upstream call failed: Bearer sk-abc123secret — retry later")
-		},
-	})
-	s := NewServer(reg, "pA", logger)
-
-	out := runRPC(t, s, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"leaky","arguments":{}}}`)
-	var resp rpcResp
-	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &resp); err != nil {
-		t.Fatalf("unmarshal: %v — out=%q", err, out)
-	}
-	if resp.Error == nil || resp.Error.Code != errCodeToolFailure {
-		t.Fatalf("expected tool failure; got %+v", resp.Error)
-	}
-	if strings.Contains(resp.Error.Message, "sk-abc123secret") {
-		t.Errorf("secret leaked in error message: %q", resp.Error.Message)
-	}
-	if !strings.Contains(resp.Error.Message, "upstream call failed") {
-		t.Errorf("non-secret context stripped from error message: %q", resp.Error.Message)
-	}
+	require.Zero(t, calls)
+	require.Equal(t, 3, strings.Count(logs.String(), `"reason_code":"tenant_override_rejected"`))
+	control := conformanceRPC(t, s, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"hello"}}}`)
+	require.Nil(t, control.Error)
+	require.Equal(t, 1, calls)
 }
 
 func TestServerLogsContractInputRejectionWithoutArgumentsOrValidationText(t *testing.T) {

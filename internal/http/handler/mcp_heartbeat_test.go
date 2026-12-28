@@ -25,7 +25,7 @@ import (
 )
 
 func TestMCPHandlerIdlePostHeartbeat(t *testing.T) {
-	for _, outcome := range []string{"success", "rpc_error", "disconnect", "disabled", "json", "default"} {
+	for _, outcome := range []string{"success", "rpc_error", "tool_error", "disconnect", "disabled", "json", "default"} {
 		t.Run(outcome, func(t *testing.T) {
 			release := make(chan struct{})
 			var once sync.Once
@@ -36,24 +36,28 @@ func TestMCPHandlerIdlePostHeartbeat(t *testing.T) {
 			var logs progressLogBuffer
 			logger := observability.NewWithHandler(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 			reg := registry.New()
-			require.NoError(t, reg.Register(registry.Tool{
-				Name: "probe", InputSchema: map[string]any{"type": "object"}, RequiredScopes: []string{"read"},
-				Invoke: func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
-					close(entered)
-					select {
-					case <-ctx.Done():
-						close(cancelled)
-						logger.ContextSlog().ErrorContext(ctx, "heartbeat_fixture_failure", "error", heartbeatTestSecret)
-						return nil, registry.NewToolResultError(map[string]any{"reason_code": "request_cancelled"})
-					case <-release:
-					}
+			tool := mcpContractTool(t, registry.ToolRecallMemory)
+			tool.Invoke = func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
+				close(entered)
+				select {
+				case <-ctx.Done():
+					close(cancelled)
+					logger.ContextSlog().ErrorContext(ctx, "heartbeat_fixture_failure", "error", heartbeatTestSecret)
+					return nil, registry.NewToolResultError(map[string]any{"reason_code": "request_cancelled"})
+				case <-release:
+				}
+				if outcome == "rpc_error" || outcome == "tool_error" {
+					logger.ContextSlog().ErrorContext(ctx, "heartbeat_fixture_failure", "error", heartbeatTestSecret)
 					if outcome == "rpc_error" {
-						logger.ContextSlog().ErrorContext(ctx, "heartbeat_fixture_failure", "error", heartbeatTestSecret)
-						return nil, errors.New("provider unavailable")
+						return nil, &registry.ContractValidationFailure{Result: registry.ContractValidationResult{
+							Issues: []registry.ContractValidationIssue{{Path: "/query", Code: "unavailable", Message: "query unavailable"}},
+						}}
 					}
-					return map[string]any{"completed": true}, nil
-				},
-			}))
+					return nil, errors.New("provider unavailable")
+				}
+				return map[string]any{"completed": true}, nil
+			}
+			require.NoError(t, reg.Register(tool))
 			teamID := uuid.New()
 			limiter := inmem.NewInMemoryConcurrencyLimiter(1, time.Hour)
 			h := NewMCPHandlerWithLifecycle(reg, logger.ContextSlog(), sse.NewStreamLifecycle(limiter))
@@ -71,7 +75,7 @@ func TestMCPHandlerIdlePostHeartbeat(t *testing.T) {
 			if outcome == "json" {
 				accept = "application/json"
 			}
-			req := heartbeatRequest(t, `{"jsonrpc":"2.0","id":9007199254740993,"method":"tools/call","params":{"name":"probe","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`, accept, "2026-07-28")
+			req := heartbeatRequest(t, `{"jsonrpc":"2.0","id":9007199254740993,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"wait"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`, accept, "2026-07-28")
 			require.NoError(t, req.Write(clientConn))
 			select {
 			case <-entered:
@@ -143,8 +147,13 @@ func TestMCPHandlerIdlePostHeartbeat(t *testing.T) {
 						Data json.RawMessage `json:"data"`
 					}
 					require.NoError(t, json.Unmarshal(terminals[0]["error"], &rpcError))
-					require.Equal(t, -32000, rpcError.Code)
+					require.Equal(t, -32602, rpcError.Code)
 					require.NotEmpty(t, rpcError.Data)
+				} else if outcome == "tool_error" {
+					require.Empty(t, terminals[0]["error"])
+					require.Contains(t, string(terminals[0]["result"]), `"isError":true`)
+					require.Contains(t, string(terminals[0]["result"]), `"reason_code":"read_unavailable"`)
+					require.NotContains(t, string(body), "provider unavailable")
 				} else {
 					require.Empty(t, terminals[0]["error"])
 					require.Contains(t, string(terminals[0]["result"]), `"completed":true`)
@@ -230,17 +239,17 @@ func TestMCPHandlerIdlePostHeartbeatEarlyResponses(t *testing.T) {
 		{name: "malformed JSON", payload: `{`, version: "2026-07-28", status: http.StatusBadRequest, contentType: "text/plain; charset=utf-8"},
 		{name: "unsupported version", payload: `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`, version: "2099-01-01", status: http.StatusBadRequest, contentType: "application/json", rpcCode: -32600},
 		{name: "unsupported modern version", payload: `{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2099-01-01","io.modelcontextprotocol/clientCapabilities":{}}}}`, version: "2099-01-01", status: http.StatusBadRequest, contentType: "application/json", rpcCode: -32022},
-		{name: "invalid arguments", payload: `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"probe","arguments":{"count":"invalid"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`, version: "2026-07-28", status: http.StatusBadRequest, contentType: "application/json", rpcCode: -32602},
+		{name: "invalid arguments", payload: `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"wait","limit":"invalid"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`, version: "2026-07-28", status: http.StatusBadRequest, contentType: "application/json", rpcCode: -32602},
 		{name: "notification", payload: `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`, version: "2026-07-28", status: http.StatusAccepted},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			reg := registry.New()
-			require.NoError(t, reg.Register(registry.Tool{Name: "probe", InputSchema: map[string]any{
-				"type": "object", "required": []string{"count"}, "properties": map[string]any{"count": map[string]any{"type": "integer"}},
-			}, Invoke: func(context.Context, string, map[string]any) (map[string]any, error) {
+			tool := mcpContractTool(t, registry.ToolRecallMemory)
+			tool.Invoke = func(context.Context, string, map[string]any) (map[string]any, error) {
 				t.Error("an early rejection or notification must not invoke a tool")
 				return nil, errors.New("unexpected invocation")
-			}}))
+			}
+			require.NoError(t, reg.Register(tool))
 			h := NewMCPHandler(reg, testMCPLogger())
 			h.SetStreamKeepAlive(time.Minute)
 			conn, finished := heartbeatPipe(t, h, uuid.New())

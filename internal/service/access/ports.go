@@ -72,7 +72,7 @@ type CredentialStore interface {
 	GetSSOOwnedCredentialByID(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (*domain.Credential, error)
 	GetActiveByPrefix(context.Context, string) (*domain.Credential, error)
 	RevokeForTeam(context.Context, uuid.UUID, uuid.UUID) (int64, error)
-	DeleteForTeam(context.Context, uuid.UUID, uuid.UUID) (int64, error)
+	DeleteForTeamWithAudit(context.Context, uuid.UUID, uuid.UUID, CredentialDeletionAuditInput) (int64, error)
 	UpdateNameForTeam(context.Context, uuid.UUID, uuid.UUID, string) (int64, error)
 	UpdateRoleForTeam(context.Context, uuid.UUID, uuid.UUID, string, []string) (int64, error)
 	UpdateScopesForTeam(context.Context, uuid.UUID, uuid.UUID, []string) (int64, error)
@@ -90,12 +90,6 @@ type CredentialActivityStore interface {
 	TouchLastUsed(context.Context, uuid.UUID) error
 }
 
-// CredentialDeletionAuditStore is the legacy optional extension on the Access
-// repository. Its implementation delegates the transaction to Privacy while
-// preserving the existing service fallback for lightweight test stores.
-type CredentialDeletionAuditStore interface {
-	DeleteForTeamWithAudit(context.Context, uuid.UUID, uuid.UUID, CredentialDeletionAuditInput) (int64, error)
-}
 type CredentialDeletionAuditInput = privacycontract.CredentialDeletionAuditInput
 
 type SSOStore interface {

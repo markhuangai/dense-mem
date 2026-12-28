@@ -163,7 +163,7 @@ type CredentialService interface {
 	GetSSOOwnedCredentialByID(ctx context.Context, teamID, identityID, credentialID uuid.UUID) (*domain.Credential, error)
 	// RevokeForTeam revokes the credential only when it belongs to teamID; NOT_FOUND otherwise.
 	RevokeForTeam(ctx context.Context, teamID, id uuid.UUID, actorCredentialID *string, actorRole, clientIP, correlationID string) error
-	// DeleteForTeam hard-deletes the credential only when it belongs to teamID; NOT_FOUND otherwise.
+	// DeleteForTeam retires the credential only when it belongs to teamID; NOT_FOUND otherwise.
 	DeleteForTeam(ctx context.Context, teamID, id uuid.UUID, actorCredentialID *string, actorRole, clientIP, correlationID string) error
 	// UpdateNameForTeam renames the credential without changing credential material.
 	UpdateNameForTeam(ctx context.Context, teamID, id uuid.UUID, name string, actorCredentialID *string, actorRole, clientIP, correlationID string) (*domain.Credential, error)
@@ -715,40 +715,18 @@ func (s *CredentialServiceImpl) RevokeForTeam(ctx context.Context, teamID, id uu
 	return nil
 }
 
-// DeleteForTeam hard-deletes an API credential scoped to the caller's team.
-// Returns NOT_FOUND when the id/team combination does not match.
-// Invalidates active sessions and writes an append-only audit event.
+// DeleteForTeam retires the credential and records its audit in one transaction.
+// Invalidate sessions only after retirement and actor reconciliation succeed.
 func (s *CredentialServiceImpl) DeleteForTeam(ctx context.Context, teamID, id uuid.UUID, actorCredentialID *string, actorRole, clientIP, correlationID string) error {
-	credential, err := s.repo.GetByIDForTeam(ctx, teamID, id)
-	if err != nil {
-		return fmt.Errorf("failed to get api credential for team: %w", err)
+	if _, err := s.GetByIDForTeam(ctx, teamID, id); err != nil {
+		return err
 	}
-	if credential == nil {
-		return httperr.New(httperr.NOT_FOUND, fmt.Sprintf("api credential with id '%s' not found", id.String()))
-	}
-
-	beforePayload := map[string]interface{}{
-		"id":           credential.ID.String(),
-		"team_id":      credential.TeamID.String(),
-		"rate_limit":   credential.RateLimit,
-		"last_used_at": credential.LastUsedAt,
-		"expires_at":   credential.ExpiresAt,
-		"created_at":   credential.CreatedAt,
-		"revoked_at":   credential.RevokedAt,
-	}
-
-	atomicAuditRepo, hasAtomicAudit := s.repo.(CredentialDeletionAuditStore)
-	var rows int64
-	if hasAtomicAudit {
-		rows, err = atomicAuditRepo.DeleteForTeamWithAudit(ctx, teamID, id, CredentialDeletionAuditInput{
-			ActorCredentialID: actorCredentialID,
-			ActorRole:         actorRole,
-			ClientIP:          clientIP,
-			CorrelationID:     correlationID,
-		})
-	} else {
-		rows, err = s.repo.DeleteForTeam(ctx, teamID, id)
-	}
+	rows, err := s.repo.DeleteForTeamWithAudit(ctx, teamID, id, CredentialDeletionAuditInput{
+		ActorCredentialID: actorCredentialID,
+		ActorRole:         actorRole,
+		ClientIP:          clientIP,
+		CorrelationID:     correlationID,
+	})
 	if err != nil {
 		return fmt.Errorf("failed to delete api credential for team: %w", err)
 	}
@@ -758,30 +736,7 @@ func (s *CredentialServiceImpl) DeleteForTeam(ctx context.Context, teamID, id uu
 
 	if s.sessionInvalidator != nil {
 		if err := s.sessionInvalidator.InvalidateCredentialSessions(ctx, teamID.String(), id.String()); err != nil {
-			s.logger.Warn("session_invalidation_failed", slog.String("error", err.Error()), slog.String("key_id", id.String()))
-		}
-	}
-
-	if !hasAtomicAudit {
-		teamIDStr := teamID.String()
-		var memorySpaceID *string
-		if credential.MemorySpaceID != uuid.Nil {
-			value := credential.MemorySpaceID.String()
-			memorySpaceID = &value
-		}
-		if err := s.auditService.Append(ctx, AuditLogEntry{
-			ProfileID:     &teamIDStr,
-			MemorySpaceID: memorySpaceID,
-			Operation:     "DELETE",
-			EntityType:    "api_key",
-			EntityID:      credential.ID.String(),
-			BeforePayload: beforePayload,
-			ActorKeyID:    actorCredentialID,
-			ActorRole:     actorRole,
-			ClientIP:      clientIP,
-			CorrelationID: correlationID,
-		}); err != nil {
-			s.logAuditError(err, "DELETE", credential.ID.String(), correlationID)
+			s.logger.Warn("session_invalidation_failed", slog.String("key_id", id.String()))
 		}
 	}
 

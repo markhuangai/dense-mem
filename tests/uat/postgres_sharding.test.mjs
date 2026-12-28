@@ -678,7 +678,7 @@ test("one exact package/root join preserves the full registry and all five Postg
   const cases=new Set(inventory.map(key));
   assert.equal(profiles.filter(r=>cases.has(key(r))).length,233);
   assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,123);
-  assert.equal(inventory.length,823);
+  assert.equal(inventory.length,802);
   assert.equal(inventory.flatMap(r=>r.subs).length,102);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
@@ -750,7 +750,14 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
   // Preserve the exact historical key digest. New cases run in the current
   // plan at their forecast cost without borrowing an older case's timing.
   const unobserved=new Set(replay.unobserved);
-  const original=rows.filter(r=>!unobserved.has(r.id));
+  // The v2.9.9 conversion tests remain in the historic runs only. The seed
+  // preserves their package names. Later observed cases come from the registry.
+  const seed=require("./scripts/postgres-timing-seed.json").milliseconds;
+  const live=new Set(rows.map(r=>r.id));
+  const archived=Object.entries(seed).filter(([id])=>!live.has(id))
+    .map(([id,[pkg]])=>({id,name:id.split("/")[1],package:pkg,subs:[]}));
+  assert.equal(archived.length,21);
+  const original=[...rows.filter(r=>!unobserved.has(r.id)),...archived];
   assert.equal(original.length,788);
   const keys=original.map(key).sort();
   assert.equal(digest(keys),replay.keys);
@@ -760,7 +767,7 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
   for (const [run,values] of Object.entries(replay.runs)) {
     assert.equal(values.length,keys.length);
     const times=Object.fromEntries(keys.map((id,i)=>[id,values[i]]));
-    const forecast=plan=>{
+    const forecast=(plan,expected=original)=>{
       const observed=plan.workers.map(worker=>{
         const assigned=worker.stages.flat();
         // Reserve the forecast cost of new tests absent from the historical
@@ -770,13 +777,13 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
           : worker.setup;
         return overhead+assigned.reduce((n,id)=>n+(lookup.has(id)?times[lookup.get(id)]:plan.times[id]),0);
       });
-      const matched=plan.workers.flatMap(w=>w.stages.flat()).filter(id=>lookup.has(id));
-      assert.deepEqual(matched.sort(),original.map(r=>r.id).sort());
+      const matched=plan.workers.flatMap(w=>w.stages.flat());
+      assert.deepEqual(matched.sort(),expected.map(r=>r.id).sort());
       assert.ok(observed.every(Number.isFinite));
       return {jobs:plan.workers.length,predicted:plan.peak,observed:Math.max(...observed),waves:plan.waves};
     };
     const before=forecast(schedule("e2e",original,[],true));
-    const manual=forecast(pinned);
+    const manual=forecast(pinned,rows);
     const production=forecast(schedule("precheck",original,history.slice(-3)));
     console.log({run,before,manual,production});
     assert.ok(manual.observed<27*60000 && production.observed<27*60000);

@@ -47,7 +47,9 @@ ingress:
   tlsSecret: dense-tls-public
 ```
 
-The [closed schema](values.schema.json) requires the Redis host in normal mode. Keep schema validation enabled. `settings` maps directly to the [YAML v2 reader](../../internal/config/yaml.go), with the same nested keys for pools, lock concurrency, migration timeout, slow queries, timezone, HTTP/SSE limits, embedding, verifier and Remember models, Decisions, session intake, recall, confidence, telemetry, OTLP and exports. Review provider limits in [decision.go](../../internal/config/decision.go). Keep dimensions and tokenizer compatible with existing data. Managed identity Decisions and ZITADEL-specific bindings are outside this chart.
+The [closed schema](values.schema.json) requires the Redis host in normal mode. Keep schema validation enabled. `settings` maps directly to the [YAML v2 reader](../../internal/config/yaml.go), with the same nested keys for pools, lock concurrency, migration timeout, slow queries, timezone, HTTP/SSE limits, embedding, verifier and Remember models, Decisions, session intake, recall, telemetry, OTLP and exports. Review provider limits in [decision.go](../../internal/config/decision.go). Keep dimensions and tokenizer compatible with existing data. Managed identity Decisions and ZITADEL-specific bindings are outside this chart.
+
+The chart now omits `settings.memory.auto_write_confidence_threshold` by default. Existing values remain valid. Removing the default can change the ConfigMap checksum and restart pods on upgrade.
 
 `DENSE_MEM_CONFIG_FILE` points to a checksummed nonsecret ConfigMap limited to 64 KiB. YAML wins over environment even for an empty value. File and environment credentials are deliberately absent from YAML. The chart fixes root hosting, `HTTP_ADDR=:8080`, private `control.http_addr=:8090`, INFO by default and distributed coordination when Redis is selected. Never skip schema checks or inject environment overrides. Use CPU units or millicores and Mi/Gi memory quantities. Keep requests within limits. Check capacity across hosts and zones including a terminating pod.
 

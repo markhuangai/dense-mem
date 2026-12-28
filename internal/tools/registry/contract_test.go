@@ -149,7 +149,7 @@ func TestContractExcludesStandaloneCommunityTool(t *testing.T) {
 }
 
 func TestToolVisibleExposesCutoverContractTools(t *testing.T) {
-	if !ToolVisible(context.Background(), Tool{Name: "recall_memory"}, RuntimeToolPolicy{}) {
+	if !ToolVisible(context.Background(), toolMap(t)[ToolRecallMemory], RuntimeToolPolicy{}) {
 		t.Fatal("ordinary tools should remain visible")
 	}
 	remember, err := requireTool(toolMap(t), ToolRemember)

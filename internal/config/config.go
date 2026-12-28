@@ -178,32 +178,31 @@ type Config struct {
 	AIVerifierModel       string
 	AIRememberModel       string
 
-	AIVerifierDisableTemperature          bool
-	AIVerifierTimeoutSeconds              int
-	AIVerifierMaxConcurrency              int
-	AIVerifierMaxInputTokens              int
-	AIVerifierMaxOutputTokens             int
-	AIVerifierMaxCandidateContextTokens   int
-	AIVerifierTokenizer                   string
-	MemoryAutoWriteConfidenceThreshold    float64
-	memoryAutoWriteConfidenceThresholdSet bool
-	ControlHTTPAddr                       string
-	ControlPortalToken                    string `json:"-"`
-	TelemetryEnabled                      bool
-	TelemetryPrometheusURL                string
-	TelemetryPrometheusJob                string
-	TelemetryQueryTimeoutSeconds          int
-	TelemetryScrapeToken                  string `json:"-"`
-	OTLPEnabled                           bool
-	OTLPTraceEndpoint                     string
-	OTLPMetricEndpoint                    string
-	OTLPTraceHeadersFile                  string            `json:"-"`
-	OTLPMetricHeadersFile                 string            `json:"-"`
-	OTLPTraceHeaders                      map[string]string `json:"-"`
-	OTLPMetricHeaders                     map[string]string `json:"-"`
-	AuditExportEnabled                    bool
-	DiagnosticBundleEnabled               bool
-	AppTimezone                           string
+	AIVerifierDisableTemperature        bool
+	AIVerifierTimeoutSeconds            int
+	AIVerifierMaxConcurrency            int
+	AIVerifierMaxInputTokens            int
+	AIVerifierMaxOutputTokens           int
+	AIVerifierMaxCandidateContextTokens int
+	AIVerifierTokenizer                 string
+	MemoryAutoWriteConfidenceThreshold  float64
+	ControlHTTPAddr                     string
+	ControlPortalToken                  string `json:"-"`
+	TelemetryEnabled                    bool
+	TelemetryPrometheusURL              string
+	TelemetryPrometheusJob              string
+	TelemetryQueryTimeoutSeconds        int
+	TelemetryScrapeToken                string `json:"-"`
+	OTLPEnabled                         bool
+	OTLPTraceEndpoint                   string
+	OTLPMetricEndpoint                  string
+	OTLPTraceHeadersFile                string            `json:"-"`
+	OTLPMetricHeadersFile               string            `json:"-"`
+	OTLPTraceHeaders                    map[string]string `json:"-"`
+	OTLPMetricHeaders                   map[string]string `json:"-"`
+	AuditExportEnabled                  bool
+	DiagnosticBundleEnabled             bool
+	AppTimezone                         string
 }
 
 // Ensure Config implements ConfigProvider
@@ -621,7 +620,6 @@ func (in inputs) load(postgresDSN string) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	cfg.memoryAutoWriteConfidenceThresholdSet = true
 	cfg.AppTimezone = in.valueOrDefault("APP_TIMEZONE", "Local")
 	cfg.ControlHTTPAddr = in.valueOrDefault("CONTROL_HTTP_ADDR", ":8090")
 	cfg.ControlPortalToken = in.get("CONTROL_PORTAL_TOKEN")

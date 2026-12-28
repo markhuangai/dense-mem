@@ -489,7 +489,7 @@ func TestOAuthASLifecycleRevocationUnderForcedRLS(t *testing.T) {
 	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, revokeGrant.ID, domain.OAuthRevokedKeyRevoked)
 	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: revokeGrant.ID, ClientID: clientID, TeamID: team, Reason: domain.OAuthRevokedKeyRevoked})
 
-	rows, err = credentials.DeleteForTeam(ctx, team, uuid.MustParse(retireKey))
+	rows, err = credentials.DeleteForTeamWithAudit(ctx, team, uuid.MustParse(retireKey), accessservice.CredentialDeletionAuditInput{ActorRole: "control"})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), rows)
 	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, retireGrant.ID, domain.OAuthRevokedKeyRetired)

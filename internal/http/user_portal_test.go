@@ -63,7 +63,7 @@ func (r *userPortalAuthRepo) GetActiveByPrefix(_ context.Context, prefix string)
 func (r *userPortalAuthRepo) RevokeForTeam(context.Context, uuid.UUID, uuid.UUID) (int64, error) {
 	return 0, nil
 }
-func (r *userPortalAuthRepo) DeleteForTeam(context.Context, uuid.UUID, uuid.UUID) (int64, error) {
+func (r *userPortalAuthRepo) DeleteForTeamWithAudit(context.Context, uuid.UUID, uuid.UUID, accessservice.CredentialDeletionAuditInput) (int64, error) {
 	return 0, nil
 }
 func (r *userPortalAuthRepo) UpdateNameForTeam(context.Context, uuid.UUID, uuid.UUID, string) (int64, error) {

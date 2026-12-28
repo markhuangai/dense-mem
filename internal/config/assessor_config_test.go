@@ -1,9 +1,6 @@
 package config
 
-import (
-	"math"
-	"testing"
-)
+import "testing"
 
 type assessorConfigProviderStub struct {
 	ConfigProvider
@@ -12,7 +9,6 @@ type assessorConfigProviderStub struct {
 	candidateContextTokens int
 	predicateOptions       int
 	tokenizer              string
-	confidenceThreshold    float64
 }
 
 type legacyAssessorConfigProviderStub struct {
@@ -55,26 +51,23 @@ func (s assessorConfigProviderStub) GetAIVerifierTokenizer() string {
 	return s.tokenizer
 }
 
-func (s assessorConfigProviderStub) GetMemoryAutoWriteConfidenceThreshold() float64 {
-	return s.confidenceThreshold
-}
-
 func TestMemoryAutoWriteConfidenceThresholdDefaultsOnlyWhenUnset(t *testing.T) {
-	if got := (&Config{}).GetMemoryAutoWriteConfidenceThreshold(); got != DefaultMemoryAutoWriteConfidenceThreshold {
-		t.Fatalf("zero-value threshold = %v, want default %v", got, DefaultMemoryAutoWriteConfidenceThreshold)
-	}
-	if got := (&Config{MemoryAutoWriteConfidenceThreshold: 0.5}).GetMemoryAutoWriteConfidenceThreshold(); got != 0.5 {
-		t.Fatalf("configured threshold = %v, want 0.5", got)
-	}
-
 	clearEnv()
 	setRequiredEnv()
-	t.Setenv("MEMORY_AUTO_WRITE_CONFIDENCE_THRESHOLD", "0")
 	cfg, err := Load()
 	if err != nil {
-		t.Fatalf("Load() error = %v", err)
+		t.Fatal(err)
 	}
-	if got := cfg.GetMemoryAutoWriteConfidenceThreshold(); got != 0 {
+	if got := cfg.MemoryAutoWriteConfidenceThreshold; got != DefaultMemoryAutoWriteConfidenceThreshold {
+		t.Fatalf("omitted threshold = %v, want %v", got, DefaultMemoryAutoWriteConfidenceThreshold)
+	}
+
+	t.Setenv("MEMORY_AUTO_WRITE_CONFIDENCE_THRESHOLD", "0")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.MemoryAutoWriteConfidenceThreshold; got != 0 {
 		t.Fatalf("explicit zero threshold = %v, want 0", got)
 	}
 }
@@ -124,7 +117,7 @@ func TestLoadAssessorTokenBudgetAndRejectsObsoleteVariables(t *testing.T) {
 	}
 }
 
-func TestAssessorConfigFallbacksAndConfidenceValidation(t *testing.T) {
+func TestAssessorConfigFallbacks(t *testing.T) {
 	budget := AIVerifierAssessmentBudgetFor(assessorConfigProviderStub{
 		inputTokens:            -1,
 		outputTokens:           0,
@@ -149,24 +142,6 @@ func TestAssessorConfigFallbacksAndConfidenceValidation(t *testing.T) {
 	})
 	if budget != (AIVerifierAssessmentBudget{MaxInputTokens: 10, MaxOutputTokens: 20, MaxCandidateContextTokens: 30, Tokenizer: "custom"}) {
 		t.Fatalf("configured budget = %#v", budget)
-	}
-
-	for _, value := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.01, 1.01} {
-		if got := MemoryAutoWriteConfidenceThresholdFor(assessorConfigProviderStub{confidenceThreshold: value}); got != DefaultMemoryAutoWriteConfidenceThreshold {
-			t.Fatalf("threshold %v = %v, want default %v", value, got, DefaultMemoryAutoWriteConfidenceThreshold)
-		}
-	}
-	if got := MemoryAutoWriteConfidenceThresholdFor(assessorConfigProviderStub{confidenceThreshold: 0}); got != 0 {
-		t.Fatalf("explicit zero threshold = %v, want 0", got)
-	}
-
-	for _, value := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.01, 1.01} {
-		if got := (&Config{MemoryAutoWriteConfidenceThreshold: value}).GetMemoryAutoWriteConfidenceThreshold(); got != DefaultMemoryAutoWriteConfidenceThreshold {
-			t.Fatalf("Config threshold %v = %v, want default %v", value, got, DefaultMemoryAutoWriteConfidenceThreshold)
-		}
-	}
-	if got := (&Config{MemoryAutoWriteConfidenceThreshold: 0, memoryAutoWriteConfidenceThresholdSet: true}).GetMemoryAutoWriteConfidenceThreshold(); got != 0 {
-		t.Fatalf("explicit Config zero threshold = %v, want 0", got)
 	}
 }
 

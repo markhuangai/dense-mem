@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -304,7 +305,30 @@ func TestMCPToolProgressPostgres(t *testing.T) {
 			require.True(t, found, stage)
 		}
 	}
-	seed := content(stream(a, "remember", map[string]any{"target_space": "private", "idempotency_key": uuid.NewString(), "evidence": []any{map[string]any{"content": "private canary PostgreSQL progress", "source_type": "manual", "force_insert": true}}}))
+	seedArgs := map[string]any{"target_space": "private", "idempotency_key": uuid.NewString(), "evidence": []any{map[string]any{"content": "private canary PostgreSQL progress", "source_type": "manual", "force_insert": true}}}
+	t.Run("tenant overrides rejected before providers or publication", func(t *testing.T) {
+		for _, extra := range []map[string]any{
+			{"profile_id": b}, {"team_id": actors[c].TeamID}, {"team_id": actors[c].TeamID, "profile_id": c},
+		} {
+			args := maps.Clone(seedArgs)
+			maps.Copy(args, extra)
+			req := request(t.Context(), a, "remember", args, "", "application/json, text/event-stream")
+			resp, err := server.Client().Do(req)
+			require.NoError(t, err)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, resp.Body.Close())
+			require.NoError(t, err)
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			require.Contains(t, string(body), `"code":-32602`)
+			require.Contains(t, string(body), `"code":"tenant_override"`)
+		}
+		require.Zero(t, provider.partitions.Load())
+		require.Zero(t, provider.calls.Load())
+		require.Zero(t, embedder.calls.Load())
+		assertRememberProcessorIntegrationCanonicalCounts(t, admin, rls, actors[a].TeamID, 0)
+		assertRememberProcessorIntegrationCanonicalCounts(t, admin, rls, actors[c].TeamID, 0)
+	})
+	seed := content(stream(a, "remember", seedArgs))
 	id := seed["evidence"].([]any)[0].(map[string]any)["evidence_id"].(string)
 	sessionArgs := session.Request{Framework: "progress", AppName: "integration", UserID: "private canary", SessionID: uuid.NewString(), IdempotencyKey: uuid.NewString(), Events: []session.Event{{EventID: "one", Text: "I use PostgreSQL. [tool:regenerate]"}}}
 	ingested := stream(a, "ingest_session", sessionArgs)

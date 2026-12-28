@@ -4,7 +4,6 @@ package postgres
 
 import (
 	"context"
-	privacypostgres "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +16,9 @@ import (
 	"github.com/markhuangai/dense-mem/internal/audit"
 	auditpostgres "github.com/markhuangai/dense-mem/internal/audit/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/httperr"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
+	privacypostgres "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
@@ -121,7 +122,7 @@ func TestDeleteForTeamRetiresPromotedSSOCredentialPrivateSpace(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), rows)
 
-	rows, err = credentialRepo.DeleteForTeam(ctx, teamID, target.ID)
+	rows, err = credentialRepo.DeleteForTeamWithAudit(ctx, teamID, target.ID, privacycontract.CredentialDeletionAuditInput{ActorRole: "control"})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), rows)
 
@@ -161,6 +162,13 @@ func TestDeleteForTeamRetiresPromotedSSOCredentialPrivateSpace(t *testing.T) {
 	}))
 }
 
+type credentialInvalidations [][2]string
+
+func (calls *credentialInvalidations) InvalidateCredentialSessions(_ context.Context, team, key string) error {
+	*calls = append(*calls, [2]string{team, key})
+	return nil
+}
+
 func TestDeleteForTeamWithAuditCommitsBeforePrivateErasureQueue(t *testing.T) {
 	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()
@@ -168,36 +176,81 @@ func TestDeleteForTeamWithAuditCommitsBeforePrivateErasureQueue(t *testing.T) {
 	ctx := context.Background()
 	teamID := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "canonical-delete-audit-order"))
 	ownerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
-	credentialRepo := NewCredentialRepository(appDB, rls, privacypostgres.NewCredentialDeletionRepository(appDB, rls))
+	reported := &oauthASRevocationRecorder{}
+	deletion := privacypostgres.NewCredentialDeletionRepository(appDB, rls).WithOAuthGrantRevocationObserver(reported)
+	credentialRepo := NewCredentialRepository(appDB, rls, deletion)
+	var calls credentialInvalidations
+	service := accessservice.NewCredentialService(credentialRepo, nil, nil, &calls)
+	oauth := NewOAuthASRepository(appDB, rls)
+	clientID := createOAuthASTestClient(t, ctx, oauth)
+	actor := createLedgerProfile(t, adminDB, rls, teamID.String(), "delete-actor")
 	target := createOwnedCredential(t, credentialRepo, teamID, ownerID, "audit-order")
-	rollbackTarget := createOwnedCredential(t, credentialRepo, teamID, ownerID, "audit-rollback")
 	seedPrivateMemoryIngest(t, adminDB, rls, teamID, target.ID, target.MemorySpaceID, "audit-order private content")
 
-	rows, err := credentialRepo.DeleteForTeamWithAudit(ctx, teamID, target.ID, privacycontract.CredentialDeletionAuditInput{
-		ActorRole:     "manager",
-		ClientIP:      "127.0.0.1",
-		CorrelationID: "corr-delete-audit-order",
-	})
-	require.NoError(t, err)
-	require.Equal(t, int64(1), rows)
+	checkState := func(t *testing.T, id uuid.UUID, wantStatus, wantMembership string, wantCount int) {
+		t.Helper()
+		var status, membership string
+		var audits, queued int
+		require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+			return tx.Raw(`
+				SELECT c.status, m.status,
+				       (SELECT count(*) FROM audit_log WHERE team_id=c.team_id AND entity_type='api_key' AND entity_id=c.id::text AND operation='DELETE'),
+				       (SELECT count(*) FROM private_memory_erasure_operations WHERE team_id=c.team_id AND target_credential_id=c.id)
+				FROM credentials c JOIN team_memberships m ON m.team_id=c.team_id AND m.actor_identity_id=c.actor_identity_id
+				WHERE c.team_id=? AND c.id=?
+			`, teamID, id).Row().Scan(&status, &membership, &audits, &queued)
+		}))
+		require.Equal(t, wantStatus, status)
+		require.Equal(t, wantMembership, membership)
+		require.Equal(t, wantCount, audits)
+		require.Equal(t, wantCount, queued)
+	}
 
-	var queuedCount, auditCount int64
+	foreign := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "canonical-delete-foreign"))
+	var missing *httperr.APIError
+	require.ErrorAs(t, service.DeleteForTeam(ctx, foreign, target.ID, nil, "control", "127.0.0.1", ""), &missing)
+	require.Equal(t, httperr.NOT_FOUND, missing.Code)
+	require.Empty(t, calls)
+	checkState(t, target.ID, "active", "active", 0)
+
+	for _, failure := range []string{"audit", "queue"} {
+		t.Run(failure+" failure rolls back retirement", func(t *testing.T) {
+			key := createOwnedCredential(t, credentialRepo, teamID, ownerID, failure+"-rollback")
+			grant, _ := issueOAuthASTestGrant(t, ctx, oauth, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID.String(), key.ID.String()))
+			ip := "not-an-ip"
+			if failure == "queue" {
+				ip = "127.0.0.1"
+				require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+					return tx.Exec(`UPDATE memory_spaces SET lifecycle_state='retired', retired_at=NOW()
+						WHERE id=? AND team_id=? AND owner_membership_id=?`, key.MemorySpaceID, teamID, key.MembershipID).Error
+				}))
+			}
+			err := service.DeleteForTeam(ctx, teamID, key.ID, &actor, "manager", ip, "corr-"+failure)
+			if failure == "queue" {
+				require.ErrorIs(t, err, privacypostgres.ErrPrivateMemoryNotFound)
+			} else {
+				require.ErrorContains(t, err, "append credential deletion audit")
+			}
+			checkState(t, key.ID, "active", "active", 0)
+			requireOAuthASFamilyActive(t, ctx, adminDB, rls, grant.ID)
+			reported.requireOnly(t)
+			require.Empty(t, calls)
+		})
+	}
+
+	require.NoError(t, service.DeleteForTeam(ctx, teamID, target.ID, &actor, "manager", "127.0.0.1", "corr-delete-audit-order"))
+	checkState(t, target.ID, "disabled", "revoked", 1)
+	require.Equal(t, credentialInvalidations{{teamID.String(), target.ID.String()}}, calls)
 	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
-		if err := tx.Raw(`
-			SELECT COUNT(*)
-			FROM private_memory_erasure_operations
-			WHERE team_id = ? AND target_credential_id = ?
-		`, teamID, target.ID).Row().Scan(&queuedCount); err != nil {
+		var matches bool
+		if err := tx.Raw(`SELECT actor_profile_id=? AND actor_role='manager' AND correlation_id='corr-delete-audit-order' AND memory_space_id=?
+			FROM audit_log WHERE team_id=? AND entity_type='api_key' AND entity_id=? AND operation='DELETE'`,
+			actor, target.MemorySpaceID, teamID, target.ID.String()).Row().Scan(&matches); err != nil {
 			return err
 		}
-		return tx.Raw(`
-			SELECT COUNT(*)
-			FROM audit_log
-			WHERE team_id = ? AND entity_type = 'api_key' AND entity_id = ? AND operation = 'DELETE'
-		`, teamID, target.ID.String()).Row().Scan(&auditCount)
+		require.True(t, matches)
+		return nil
 	}))
-	require.Equal(t, int64(1), queuedCount)
-	require.Equal(t, int64(1), auditCount)
 
 	privateMemoryRepo := privacypostgres.NewPrivateMemoryRepository(appDB, rls)
 	require.NoError(t, privateMemoryRepo.Prepare(ctx))
@@ -218,66 +271,6 @@ func TestDeleteForTeamWithAuditCommitsBeforePrivateErasureQueue(t *testing.T) {
 	require.Nil(t, beforePayload)
 	require.Nil(t, afterPayload)
 	require.JSONEq(t, privateMemoryAuditMetadataJSON, string(metadata))
-
-	_, err = credentialRepo.DeleteForTeamWithAudit(ctx, teamID, rollbackTarget.ID, privacycontract.CredentialDeletionAuditInput{
-		ActorRole: "manager",
-		ClientIP:  "not-an-ip",
-	})
-	require.Error(t, err)
-	var status string
-	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
-		return tx.Raw(`SELECT status FROM credentials WHERE id = ?`, rollbackTarget.ID).Row().Scan(&status)
-	}))
-	require.Equal(t, "active", status)
-
-	t.Run("credential-private queue failure rolls back credential membership audit and queue", func(t *testing.T) {
-		queueFailureTarget := createOwnedCredential(t, credentialRepo, teamID, ownerID, "audit-queue-rollback")
-		require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
-			return tx.Exec(`
-				UPDATE memory_spaces
-				SET lifecycle_state = 'retired', retired_at = NOW()
-				WHERE id = ? AND team_id = ? AND owner_membership_id = ?
-			`, queueFailureTarget.MemorySpaceID, teamID, queueFailureTarget.MembershipID).Error
-		}))
-
-		_, err := credentialRepo.DeleteForTeamWithAudit(ctx, teamID, queueFailureTarget.ID, privacycontract.CredentialDeletionAuditInput{
-			ActorRole:     "manager",
-			ClientIP:      "127.0.0.1",
-			CorrelationID: "corr-delete-queue-rollback",
-		})
-		require.Error(t, err)
-
-		var status, membershipStatus string
-		var auditCount, queuedCount int64
-		require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
-			if err := tx.Raw(`SELECT status FROM credentials WHERE id = ?`, queueFailureTarget.ID).Row().Scan(&status); err != nil {
-				return err
-			}
-			if err := tx.Raw(`
-				SELECT status
-				FROM team_memberships
-				WHERE team_id = ? AND actor_identity_id = ?
-			`, teamID, queueFailureTarget.ID).Row().Scan(&membershipStatus); err != nil {
-				return err
-			}
-			if err := tx.Raw(`
-				SELECT COUNT(*)
-				FROM audit_log
-				WHERE team_id = ? AND entity_type = 'api_key' AND entity_id = ? AND operation = 'DELETE'
-			`, teamID, queueFailureTarget.ID.String()).Row().Scan(&auditCount); err != nil {
-				return err
-			}
-			return tx.Raw(`
-				SELECT COUNT(*)
-				FROM private_memory_erasure_operations
-				WHERE team_id = ? AND target_credential_id = ?
-			`, teamID, queueFailureTarget.ID).Row().Scan(&queuedCount)
-		}))
-		require.Equal(t, "active", status)
-		require.Equal(t, "active", membershipStatus)
-		require.Zero(t, auditCount)
-		require.Zero(t, queuedCount)
-	})
 }
 
 func createLedgerSSOIdentity(t *testing.T, db *gorm.DB, rls *storagepostgres.RLS, teamID uuid.UUID) uuid.UUID {
@@ -612,7 +605,7 @@ func TestCanonicalCredentialLifecycleRetainsDisabledIdentity(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, rotation)
 
-	rows, err = repo.DeleteForTeam(ctx, teamID, keyID)
+	rows, err = repo.DeleteForTeamWithAudit(ctx, teamID, keyID, privacycontract.CredentialDeletionAuditInput{ActorRole: "control"})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), rows)
 	count, err := repo.CountByTeam(ctx, teamID)
@@ -714,7 +707,7 @@ func TestCanonicalCredentialRevocationPreservesSharedActorAcrossTeams(t *testing
 	rotation, err := repo.RotateForTeam(ctx, teamA, keyA, "shared-actor-hash-a-restored", "dm_"+keyA.String()[:20], "restor", nil)
 	require.NoError(t, err)
 	require.Nil(t, rotation)
-	rows, err = repo.DeleteForTeam(ctx, teamA, keyA)
+	rows, err = repo.DeleteForTeamWithAudit(ctx, teamA, keyA, privacycontract.CredentialDeletionAuditInput{ActorRole: "control"})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), rows)
 	var teamBCredentialStatus string

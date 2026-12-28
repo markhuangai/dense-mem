@@ -1,7 +1,6 @@
 package config
 
 import (
-	"math"
 	"strings"
 
 	"github.com/markhuangai/dense-mem/internal/assessor"
@@ -12,10 +11,6 @@ type aiVerifierAssessmentConfig interface {
 	GetAIVerifierMaxOutputTokens() int
 	GetAIVerifierMaxCandidateContextTokens() int
 	GetAIVerifierTokenizer() string
-}
-
-type memoryAutoWriteConfidenceConfig interface {
-	GetMemoryAutoWriteConfidenceThreshold() float64
 }
 
 // AIVerifierAssessmentBudget contains the semantic limits applied to a single
@@ -57,23 +52,6 @@ func AIVerifierAssessmentBudgetFor(cfg ConfigProvider) AIVerifierAssessmentBudge
 	return budget
 }
 
-// MemoryAutoWriteConfidenceThresholdFor returns the global bootstrap threshold
-// used when a team has no valid memory_write override.
-func MemoryAutoWriteConfidenceThresholdFor(cfg ConfigProvider) float64 {
-	if cfg == nil {
-		return DefaultMemoryAutoWriteConfidenceThreshold
-	}
-	thresholdConfig, ok := cfg.(memoryAutoWriteConfidenceConfig)
-	if !ok {
-		return DefaultMemoryAutoWriteConfidenceThreshold
-	}
-	value := thresholdConfig.GetMemoryAutoWriteConfidenceThreshold()
-	if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 1 {
-		return DefaultMemoryAutoWriteConfidenceThreshold
-	}
-	return value
-}
-
 func (c *Config) GetAIVerifierMaxInputTokens() int {
 	if c.AIVerifierMaxInputTokens <= 0 {
 		return DefaultAIVerifierMaxInputTokens
@@ -100,17 +78,6 @@ func (c *Config) GetAIVerifierTokenizer() string {
 		return tokenizer
 	}
 	return DefaultAIVerifierTokenizer
-}
-
-func (c *Config) GetMemoryAutoWriteConfidenceThreshold() float64 {
-	if (!c.memoryAutoWriteConfidenceThresholdSet && c.MemoryAutoWriteConfidenceThreshold == 0) ||
-		math.IsNaN(c.MemoryAutoWriteConfidenceThreshold) ||
-		math.IsInf(c.MemoryAutoWriteConfidenceThreshold, 0) ||
-		c.MemoryAutoWriteConfidenceThreshold < 0 ||
-		c.MemoryAutoWriteConfidenceThreshold > 1 {
-		return DefaultMemoryAutoWriteConfidenceThreshold
-	}
-	return c.MemoryAutoWriteConfidenceThreshold
 }
 
 // SemanticAssessmentLimitsForConfig maps the configured assessor budget into the

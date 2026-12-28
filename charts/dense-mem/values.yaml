@@ -76,8 +76,6 @@ settings:
   recall:
     expansion_enabled: false
     disable_query_embedding: false
-  memory:
-    auto_write_confidence_threshold: 0.7
   telemetry:
     enabled: false
     prometheus_url: ""
