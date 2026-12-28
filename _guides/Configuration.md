@@ -74,6 +74,10 @@ Dots in the reference indicate nesting. For example, `ai.verifier.max_concurrenc
 | `otlp` | `enabled`, `trace_endpoint`, `metric_endpoint`, `trace_headers_file`, `metric_headers_file` |
 | `exports` | `audit_enabled`, `diagnostic_bundle_enabled` |
 
+For compatibility, YAML `memory.auto_write_confidence_threshold` and `MEMORY_AUTO_WRITE_CONFIDENCE_THRESHOLD` still accept finite numbers from 0 to 1 inclusive. YAML takes precedence, explicit zero is preserved and the application default remains `0.7`. Neither this value nor the team setting `memory_write.auto_write_confidence_threshold` affects which memories are written.
+
+The updated Compose examples forward explicit values and the Helm chart accepts `settings.memory.auto_write_confidence_threshold` without supplying a default. Older templates may still supply `0.7`. Check the template revision you deploy.
+
 Keep image pins, published ports, proxy configuration, database provisioning and PostgreSQL tuning in the deployment manifest. PostgreSQL owns runtime policy including the public URL, general timezone and Decision overrides.
 
 #### Private credentials
