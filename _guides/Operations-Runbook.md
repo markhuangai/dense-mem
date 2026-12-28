@@ -52,7 +52,7 @@ Before the public URL migration, verify a restore-tested backup and inspect both
 
 ### V3 Database Entry
 
-This procedure applies to the installer in [#1153](https://github.com/markhuangai/dense-mem/issues/1153). Verify that the image you intend to run includes the change. A `v2.9.10-rc.N` tag alone cannot tell you which installer it contains. The release owner will rehearse the final containing candidate by digest and promote those same images directly to `v3.0.0`. Image labels and the server's build version retain the original RC identity. There is no planned stable `v2.9.10`. The MCP contract remains `dense-mem.v2.8.0`.
+This procedure applies to the installer merged in [#1178](https://github.com/markhuangai/dense-mem/pull/1178) for [#1153](https://github.com/markhuangai/dense-mem/issues/1153). Verify that the image you intend to run includes the change. A `v2.9.10-rc.N` tag alone cannot tell you which installer it contains. The release owner will rehearse the final containing candidate by digest and promote those same images directly to `v3.0.0`. Image labels and the server's build version retain the original RC identity. There is no planned stable `v2.9.10`. The MCP contract remains `dense-mem.v2.8.0`.
 
 ~~~mermaid
 flowchart TB
@@ -82,6 +82,27 @@ flowchart TB
 Keep the [v2.9.9 SQL archive and release guides](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres) with the pinned installer and restore-tested backup. The archive holds all 174 historical scripts. Before the maintenance window, run `bash scripts/verify-v3-installer.sh archive` from the source revision containing #1153. This rehearses the upgrade and compares the SQL checksums with the pinned images. A v3 server never fetches these files. Preserve existing Goose records and completion receipts.
 
 If this installation originally ran v0.1.0 or v0.1.1, its seven original Goose rows can precede the full v2.9.9 history. Preserve them through the upgrade. They do not replace any later migration.
+
+#### V3 integrity migration
+
+The installer on `main` and in `v2.9.10-rc.6` through `v2.9.10-rc.8` contains
+only the entry and retirement scripts. The proposed [integrity migration and
+startup checks]({{ '/PostgreSQL-Cluster-Safe-Schema/#migrations-and-proof' | relative_url }})
+are pending merge to `main` and have not been released.
+
+For a future release, confirm the selected image digest and look for
+`20261228010000_v3_integrity.sql` in its `migrations/postgres/v3.sha256`
+before scheduling the maintenance window. The following instructions apply
+only to images containing that step.
+
+The operator must stop all instances, workers and schema changes, verify a
+restorable backup, and run one installer on the writable primary. A database
+that already completed v3 entry resumes at the integrity migration. If the
+step fails, keep traffic closed. Verify the last committed step and retry
+with the same complete image after correcting the cause. Confirm the integrity
+record and journal entry on cold restart before reopening. Never use an older
+image to reverse the step. Restore a verified backup only before reopening
+writes. Afterward, repair forward.
 
 #### If Startup Stops
 
