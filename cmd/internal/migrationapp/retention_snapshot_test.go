@@ -5,7 +5,9 @@ package migrationapp
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
@@ -107,4 +109,38 @@ func RetentionSnapshot(t *testing.T, ctx context.Context, db *gorm.DB) Retention
 		t.Fatal("retention inventory failed validation")
 	}
 	return out
+}
+
+type stageHook struct {
+	infoLogger
+	hook func(string)
+}
+
+func (l stageHook) Info(message string, args ...any) {
+	l.infoLogger.Info(message, args...)
+	if message != "postgres_v3_migration" {
+		return
+	}
+	for i := 0; i+1 < len(args); i += 2 {
+		if args[i] == "stage" {
+			l.hook(args[i+1].(string))
+			return
+		}
+	}
+}
+
+// StopAtV3Entry leaves exactly the committed prefix shipped by RC.6–8.
+func StopAtV3Entry(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := RunUp(ctx, db, time.Minute, stageHook{slog.New(slog.DiscardHandler), func(stage string) {
+		if stage == "committed" {
+			cancel()
+		}
+	}})
+	var version int64
+	if err == nil || db.Raw("SELECT max(version_id) FROM goose_db_version").Row().Scan(&version) != nil || version != storage.V3EntryVersion {
+		t.Fatal("installer did not stop at committed entry")
+	}
 }

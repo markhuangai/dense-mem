@@ -77,7 +77,7 @@ func TestMigratorHasPending(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, hasPending)
 
-		// A complete v2 source has exactly one ordinary v3 upgrade pending.
+		// A complete v2 source has entry and integrity migrations pending.
 		// Rehearse incomplete restores without committing any catalog damage.
 		checkIncompleteCheckpoint(t, sqlDB)
 		hasPending, err = current.HasPending(ctx)
@@ -184,7 +184,7 @@ func checkIncompleteCheckpoint(t *testing.T, db *sql.DB) {
 		{"UPDATE goose_db_version SET version_id=20260917010001 WHERE id=2", "misordered or duplicate receipt"},
 		{"UPDATE goose_db_version SET version_id=20261226010000 WHERE id=3", "unexpected origin"},
 		{"INSERT INTO goose_db_version(version_id,is_applied) VALUES (20260917010001,true)", "detached tables and receipt disagree"},
-		{"INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261226010002,true)", "unknown, unordered or newer v3 version"},
+		{"INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261228010001,true)", "unknown, unordered or newer v3 version"},
 		{"DELETE FROM heading_maintenance", "incomplete defaults"},
 		{"UPDATE private_memory_migration_state SET phase='ready'", "incompatible cutover or data migration receipts"},
 		{"INSERT INTO v2_compatibility_markers(marker_kind,version,status) VALUES('v3_upgrade','premature','compatible')", "origin or entry receipt mismatch"},

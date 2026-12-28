@@ -217,6 +217,7 @@ func (m *Migrator) runV3(ctx context.Context, maintenance, down bool) (err error
 	}
 	b.event = e
 	b.privateFingerprint = m.privateFingerprint
+	b.historical = maintenance || m.privateFingerprint != "" || m.before != nil
 	e.at("preflight", "catalog")
 	a, err := b.inspect(ctx, m.db)
 	if err != nil {
@@ -228,8 +229,8 @@ func (m *Migrator) runV3(ctx context.Context, maintenance, down bool) (err error
 			return err
 		}
 	}
-	if down && a.applied <= 1 {
-		return refused("entry", "cannot roll back across v3 entry")
+	if down && a.applied <= 2 {
+		return refused("entry", "cannot roll back across v3 integrity")
 	}
 	locker, err := gooselock.NewPostgresSessionLocker()
 	if err != nil {
@@ -352,7 +353,7 @@ func (l *admissionLock) SessionLock(ctx context.Context, conn *sql.Conn) (err er
 		return l.b.validate(a)
 	}
 	if l.down {
-		if a.applied <= 1 || l.b.versions[a.applied-1] != e.version {
+		if a.applied <= 2 || l.b.versions[a.applied-1] != e.version {
 			return refused("goose_db_version", "rollback target changed")
 		}
 	} else if a.applied < len(l.b.versions) && l.b.versions[a.applied] < e.version {
@@ -385,14 +386,19 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout='5s'; SET LOCAL TRANSACTION ISOLATION LEVEL READ COMMITTED`); err != nil {
 		return err
 	}
-	// Lock parents only. LOCK TABLE without ONLY includes the partitions.
-	// All identifiers are quoted by PostgreSQL, never supplied by a request.
-	var tables string
-	if err := tx.QueryRowContext(ctx, `SELECT string_agg(format('public.%I',relname),',' ORDER BY relname)
- FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p') AND NOT relispartition`).Scan(&tables); err != nil {
+	// Never upgrade a weaker fence in a second pass. Include partitions
+	// with their parent. All identifiers are quoted by PostgreSQL.
+	var locks string
+	if err := tx.QueryRowContext(ctx, `SELECT string_agg(format('LOCK TABLE public.%I IN %s MODE;',relname,
+ CASE WHEN relname='v2_compatibility_markers' OR
+ ($1 AND relname IN ('evidence_fragments','remember_attempt_events','remember_attempt_diagnostics',
+ 'private_memory_migration_records','sso_identities','topic_draft_heads')) OR
+ ($2 AND starts_with(relname,'v2_migration_')) THEN 'ACCESS EXCLUSIVE'
+ ELSE 'SHARE ROW EXCLUSIVE' END),E'\n' ORDER BY relname COLLATE "C")
+ FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p') AND NOT relispartition`, version == V3IntegrityVersion, version == V3RetirementVersion).Scan(&locks); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "LOCK TABLE "+tables+" IN SHARE ROW EXCLUSIVE MODE"); err != nil {
+	if _, err = tx.ExecContext(ctx, locks); err != nil {
 		return err
 	}
 	e.at("fenced_admission", "catalog")
@@ -407,6 +413,17 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 		e.at("retire", "v2_migration_runs")
 		_, err = tx.ExecContext(ctx, body)
 		return err
+	}
+	if version == V3IntegrityVersion {
+		if a.applied != 1 {
+			return refused("v3_integrity", "entry required before integrity migration")
+		}
+		e.at("integrity", "v3_integrity")
+		if err = publishIntegrity(ctx, tx, a.origin, body); err != nil {
+			return err
+		}
+		a.applied++
+		return verifyTransition(ctx, tx, a)
 	}
 	if a.applied != 0 {
 		return refused("entry", "already applied")
@@ -446,10 +463,16 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 	if _, err = tx.ExecContext(ctx, "DROP POLICY v3_publish ON public.v2_compatibility_markers"); err != nil {
 		return err
 	}
+	a.applied = 1
+	return verifyTransition(ctx, tx, a)
+}
+
+// Goose appends the journal row after the callback. Check the intended
+// catalog and receipts here, and the actual committed history in runV3.
+func verifyTransition(ctx context.Context, tx *sql.Tx, a admission) error {
 	observed, err := readCatalog(ctx, tx)
 	if err != nil {
 		return err
 	}
-	a.applied = 1
 	return verifyInstalled(ctx, tx, observed, a)
 }

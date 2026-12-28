@@ -98,6 +98,9 @@ func TestV3RetentionMeasurement(t *testing.T) {
 		grown := RetentionSnapshot(t, ctx, db)
 		require.EqualValues(t, 1, grown.ActiveHolds)
 		require.EqualValues(t, 2, grown.Tables["private_memory_legal_holds"].Rows)
+		// The historical check above deliberately accepts this same-count loss.
+		// Both current entry points must instead block it before serving.
+		s.refuseLineage(t, "upgrade", db, true, "private_memory_legal_holds")
 	})
 }
 
@@ -106,7 +109,7 @@ func TestV3RetentionMeasurement(t *testing.T) {
 func measureRestarts(t *testing.T, db *gorm.DB, origin string) {
 	t.Helper()
 	ctx := t.Context()
-	history := v3History(t, db, storage.V3EntryVersion)
+	history := v3History(t, db, storage.V3IntegrityVersion)
 	repo := operationspg.NewAuthorityRepository(db, storage.NewRLS())
 	logger := slog.New(slog.DiscardHandler)
 	hosted := os.Getenv("DENSE_MEM_CI_PRECHECK_RUN_ID") != "" && os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK") != "" && testing.CoverMode() == ""
@@ -131,7 +134,7 @@ func measureRestarts(t *testing.T, db *gorm.DB, origin string) {
 		require.NoError(t, err)
 		require.NoError(t, operations.CheckActiveAuthority(authority))
 		require.Equal(t, origin, authority.Marker.MarkerKind)
-		require.Equal(t, history, v3History(t, db, storage.V3EntryVersion))
+		require.Equal(t, history, v3History(t, db, storage.V3IntegrityVersion))
 		if !hosted {
 			return
 		}

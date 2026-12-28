@@ -634,6 +634,49 @@ func TestStagingMigrationRehearsalFreshDatabase(t *testing.T) {
 	require.Zero(t, fingerprintCalls, "second rehearsal pass with no pending migrations must skip Evidence fingerprinting")
 	require.NoError(t, compareStagingEvidenceSnapshot(t, ctx, db, snapshot))
 
+	t.Run("changed current image with recomputed checksum", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "migrations", "postgres")
+		require.NoError(t, os.CopyFS(dir, os.DirFS(storagepostgres.MigrationsDir())))
+		_, err := validateStagingImageMigrations(t, ctx, db, dir)
+		require.NoError(t, err)
+		script := filepath.Join(dir, "v2_9", "20261228010000_v3_integrity.sql")
+		body, err := os.ReadFile(script)
+		require.NoError(t, err)
+		modified := append([]byte("-- altered\n"), body...)
+		require.NoError(t, os.WriteFile(script, modified, 0600))
+		manifest := filepath.Join(dir, "v3.sha256")
+		data, err := os.ReadFile(manifest)
+		require.NoError(t, err)
+		updated := bytes.Replace(data, fmt.Appendf(nil, "%x", sha256.Sum256(body)), fmt.Appendf(nil, "%x", sha256.Sum256(modified)), 1)
+		require.NotEqual(t, data, updated)
+		require.NoError(t, os.WriteFile(manifest, updated, 0600))
+		_, err = validateStagingImageMigrations(t, ctx, db, dir)
+		require.ErrorContains(t, err, "differs from the trusted installer")
+	})
+	t.Run("selected RC image requires exact entry state", func(t *testing.T) {
+		entry, _ := stagingMigrationTestDatabase(t, ctx)
+		migrationapp.StopAtV3Entry(t, entry)
+		current := storagepostgres.MigrationsDir()
+		old := filepath.Join(t.TempDir(), "migrations", "postgres")
+		require.NoError(t, os.CopyFS(old, os.DirFS(current)))
+		data, err := os.ReadFile(filepath.Join(old, "v3.sha256"))
+		require.NoError(t, err)
+		lines := strings.SplitAfter(string(data), "\n")
+		require.NoError(t, os.WriteFile(filepath.Join(old, "v3.sha256"), []byte(lines[0]+lines[1]), 0600))
+		require.NoError(t, os.Remove(filepath.Join(old, "v2_9", "20261228010000_v3_integrity.sql")))
+		_, err = validateStagingImageMigrations(t, ctx, entry, old)
+		require.NoError(t, err)
+		_, err = validateStagingImageMigrations(t, ctx, entry, current)
+		require.Error(t, err)
+		_, err = validateStagingImageMigrations(t, ctx, db, old)
+		require.Error(t, err)
+		pool, err := entry.DB()
+		require.NoError(t, err)
+		require.ErrorContains(t, storagepostgres.ValidateStartupMigrationState(ctx, pool, old), "missing manifest")
+		require.NoError(t, os.WriteFile(filepath.Join(old, "v2_9", "20261226010001_v3_entry.sql"), []byte("changed"), 0600))
+		_, err = validateStagingImageMigrations(t, ctx, entry, old)
+		require.Error(t, err)
+	})
 	t.Run("pending post-private-memory migrations verify fingerprints twice then skip", func(t *testing.T) {
 		pendingDB, pendingDSN := stagingMigrationTestDatabase(t, ctx)
 		require.NoError(t, storagepostgres.RunLegacyUp(ctx, pendingDB))
@@ -739,7 +782,7 @@ func validateStagingImageMigrations(t *testing.T, ctx context.Context, db *gorm.
 		return false, err
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "v3.sha256")); !errors.Is(err, os.ErrNotExist) {
-		return false, storagepostgres.ValidateStartupMigrationState(ctx, sqlDB, dir)
+		return false, storagepostgres.ValidateSelectedImage(ctx, sqlDB, dir)
 	}
 	root := filepath.Dir(filepath.Dir(dir))
 	if dir == "" || filepath.Clean(dir) != filepath.Join(root, "migrations", "postgres") {

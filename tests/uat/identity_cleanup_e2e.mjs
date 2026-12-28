@@ -154,6 +154,11 @@ const retirementApplied = postgresRow(`
   ) AND EXISTS (
     SELECT FROM v2_compatibility_markers WHERE marker_kind = 'v3_upgrade'
       AND status = 'compatible' AND version = 'dense-mem.v3.entry.v1'
+  ) AND EXISTS (
+    SELECT FROM goose_db_version WHERE version_id = 20261228010000 AND is_applied
+  ) AND EXISTS (
+    SELECT FROM v2_compatibility_markers WHERE marker_kind = 'v3_integrity'
+      AND status = 'compatible' AND version = 'dense-mem.v3.integrity.v1' AND metadata->>'origin' = 'v3_upgrade'
   );
 `);
 if (retirementApplied[0] !== "true" && retirementApplied[0] !== "t") {
