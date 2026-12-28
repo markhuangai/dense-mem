@@ -19,6 +19,14 @@
       "required_subtests": ["fresh", "checkpoint", "rc", "retired", "subsequent", "readers", "sources"]
     },
     {
+      "id": "migration/TestV3RetentionMeasurement",
+      "package": "./cmd/internal/migrationapp",
+      "run": "^TestV3RetentionMeasurement$",
+      "phase": "precheck",
+      "source": "cmd/internal/migrationapp/v3_retention_integration_test.go",
+      "required_subtests": ["fresh", "upgrade"]
+    },
+    {
       "id": "migration/TestV3Recovery",
       "package": "./cmd/internal/migrationapp",
       "run": "^TestV3Recovery$",

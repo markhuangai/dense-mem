@@ -4,6 +4,7 @@
     "migration/TestPostgresSchemaEquivalence",
     "migration/TestV3Installer",
     "migration/TestV3Recovery",
+    "migration/TestV3RetentionMeasurement",
     "postgres/TestFixtureCloneCleanup",
     "postgres/TestFixtureCloneIsolation",
     "postgres/TestMigrationRestartPreservesHistory",
