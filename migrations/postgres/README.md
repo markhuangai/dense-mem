@@ -25,7 +25,7 @@ The directory affects neither runtime ordering nor the MCP contract.
 The [offline upgrade decision](../../adr/architecture.md#offline-upgrades)
 sets v2.9.9 as the final v2 checkpoint. Its last ordinary version is
 `20261223120001`. A v3 server reads only [the manifest](v3.sha256) and its
-listed scripts. All three scripts in `v2_9` belong to v3. That directory remains
+listed scripts. All four scripts in `v2_9` belong to v3. That directory remains
 the destination until stable v3 changes the release policy.
 
 Databases upgraded from v0.1.0 or v0.1.1 can retain all seven
@@ -75,7 +75,8 @@ required through integrity publication.
 - Add future Goose SQL to the manifest in numeric order with SHA-256 hashes
   relative to this directory. Update the catalog checks for each affected
   prefix, including supported restore and index shapes. Exercise both origins,
-  interrupted startup, status and restart. Down cannot cross the integrity step or entry.
+  interrupted startup, status and restart. Down cannot cross OAuth retirement,
+  the integrity step or entry.
 
 The shared Go entry replaces `semantic_assessments_inherited_scope` on both
 paths before publishing authority. The existing write fence covers this

@@ -151,6 +151,7 @@ func TestOnboardingSeparatesInventorySelectionAndSessionType(t *testing.T) {
 	require.False(t, install.Required)
 	require.Equal(t, "unverified", install.State)
 	require.Equal(t, "installation_not_checked", install.Reason)
+	require.Contains(t, install.NextAction, "No Dense-Mem package is required")
 	connection := onboardingStepByID(t, member.Steps, "client")
 	require.True(t, connection.Required)
 	require.Equal(t, "client_not_run", connection.Reason)
@@ -255,7 +256,7 @@ func TestOnboardingVerifiedSettingsDistinguishOptionalProviders(t *testing.T) {
 	}
 }
 
-func TestOnboardingSeparatesKeyRotationFromPrivateExamplePermission(t *testing.T) {
+func TestOnboardingSeparatesKeyRotationFromPrivateWrite(t *testing.T) {
 	id := uuid.New()
 	for _, tc := range []struct {
 		name                 string
@@ -273,14 +274,7 @@ func TestOnboardingSeparatesKeyRotationFromPrivateExamplePermission(t *testing.T
 			if tc.privateWrite {
 				actor.AllowedSpaces = append(actor.AllowedSpaces, domain.MemorySpaceAccess{ID: uuid.New(), Kind: domain.MemorySpacePrivate, Generation: 1})
 			}
-			reads := 0
-			examples := map[string]map[string]any{"recall_memory": {"query": "fixture"}}
-			s := &OnboardingService{Examples: func(_ context.Context, scopes []string, privateWrite bool) map[string]map[string]any {
-				reads++
-				require.Equal(t, tc.grants, scopes)
-				require.Equal(t, tc.privateWrite, privateWrite)
-				return examples
-			}}
+			s := &OnboardingService{}
 			view, err := s.User(requestctx.WithActor(t.Context(), actor))
 			require.NoError(t, err)
 			require.Equal(t, tc.rotate, view.CanRotateKey)
@@ -291,8 +285,6 @@ func TestOnboardingSeparatesKeyRotationFromPrivateExamplePermission(t *testing.T
 				require.Equal(t, "A valid portal key does not prove an MCP connection. Ask the administrator who issued your key about rotation.", credential.NextAction)
 			}
 			require.Equal(t, tc.privateWrite, view.MemoryAccess.Private.Write)
-			require.Equal(t, examples, view.Connection.Requests)
-			require.Equal(t, 1, reads)
 		})
 	}
 }

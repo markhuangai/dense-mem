@@ -11,8 +11,7 @@ const base = "https://memory.example.test";
 const view:UserOnboarding={viewer:"key",memory_access:{private:{read:true,write:true},team_shared:{read:true,write:false}},
   can_manage_personal:false,can_manage_team:true,can_rotate_key:false,
   steps:[{id:"employee_sso",required:false,state:"missing",reason:"no_employee_provider",next_action:"Ask your private Control operator for a team credential."}],
-  connection:{contract:"dense-mem.v2.8.0",resource:base+"/mcp",allow_browser_key_fallback:false,allow_oauth:false,oauth_mode:"unavailable",
-    requests:{ recall_memory:{query:"test"},trace_memory:{evidence_id:"<returned_evidence_id>"} }}};
+  connection:{resource:base+"/mcp",allow_browser_key_fallback:false,allow_oauth:false,oauth_mode:"unavailable"}};
 
 describe("user onboarding connection",()=>{
   it("guides a signed-out first-time user to their private operator without a Control URL", async () => {
@@ -45,15 +44,12 @@ describe("user onboarding connection",()=>{
     render(<OnboardingConnection api={api} ordinaryBase={base} canShowCredential={true} onClose={vi.fn()}/>);
     expect(await screen.findByRole("link",{name:"Open ordinary team administration"})).toHaveAttribute("href","?section=team");
     expect(screen.queryByRole("link",{name:"Open My credentials"})).not.toBeInTheDocument();
-    expect(screen.getByRole("option",{name:"Caller OAuth access token"})).toBeDisabled();
-    const copy=screen.getByTestId("onboarding-copy-text").textContent;
-    await userEvent.click(screen.getByRole("button",{name:"Copy client example"}));
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(copy);
-    expect(copy).not.toContain("dmoa_");
+    expect(screen.getByText(/Use an API key/)).toBeVisible();
+    expect(screen.queryByText(/Sign in with OAuth/)).not.toBeInTheDocument();
     expect(screen.getByText(/ask your private Control operator/i)).toHaveTextContent("team credential");
   });
 
-  it("copies the exact named resource for an independently authorized connection", async () => {
+  it("shows the exact named resource and its separate authorization requirement", async () => {
     const configured = "https://Memory.Example.test:443";
     const resource = configured + "/mcp";
     const named = resource + "/c/dense-mem-setup";
@@ -64,46 +60,46 @@ describe("user onboarding connection",()=>{
     render(<OnboardingConnection api={api} ordinaryBase={configured} canShowCredential onClose={vi.fn()} />);
 
     expect(await screen.findByText(/Each alias signs in separately/)).toHaveTextContent("issued for that exact resource");
-    await userEvent.selectOptions(screen.getByLabelText("Integration authorization"), "oauth");
-    await userEvent.selectOptions(screen.getByLabelText("Integration resource"), "named");
-    const copy = screen.getByTestId("onboarding-copy-text").textContent;
-    expect(copy).toContain(`const endpoint = new URL("${named}");`);
-    await userEvent.click(screen.getByRole("button", { name: "Copy client example" }));
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(copy);
+    await userEvent.click(screen.getByText("Named connection"));
+    expect(screen.getByLabelText("Named MCP URL")).toHaveTextContent(named);
+    await userEvent.click(screen.getByRole("button", { name: "Copy MCP URL" }));
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(resource);
   });
 
-  it("only prompts for keys that the selected example can use", async () => {
-    const requests = {
-      ...view.connection.requests,
-      remember: { target_space: "private" },
-      ingest_session: { events: [{ text: "Ari uses Go." }] },
-    };
+  it("uses direct setup with a legacy server and ignores program inputs", async () => {
     const api = { onboarding: vi.fn().mockResolvedValue({
-      ...view, connection: { ...view.connection, requests },
+      ...view,
+      steps: [{ id: "client_installation", state: "unverified", required: false,
+        reason: "installation_not_checked", next_action: "Follow the instructions for the selected example." }],
+      connection: { ...view.connection, contract: "dense-mem.v2.8.0",
+        requests: { recall_memory: { query: "legacy fixture" }, trace_memory: {} } },
     }) } as unknown as UserApi;
     render(<OnboardingConnection api={api} ordinaryBase={base} canShowCredential onClose={vi.fn()} />);
-
-    expect(await screen.findByText(/set and retain DENSEMEM_REMEMBER_KEY/)).toHaveTextContent("DENSEMEM_SESSION_KEY");
-    await userEvent.selectOptions(screen.getByLabelText("Integration client"), "adk");
-    expect(screen.getByText(/set and retain DENSEMEM_SESSION_KEY/)).not.toHaveTextContent("DENSEMEM_REMEMBER_KEY");
-    await userEvent.selectOptions(screen.getByLabelText("Integration client"), "langchain");
-    expect(screen.getByText(/This example only reads/)).not.toHaveTextContent(/DENSEMEM_(REMEMBER|SESSION)_KEY/);
+    expect(await screen.findByText(/No Dense-Mem package is required/)).toBeVisible();
+    expect(screen.queryByText(/selected example|legacy fixture/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy client example" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "MCP Clients" })).toHaveAttribute("href", "https://markhuang.ai/docs/dense-mem/guides/mcp-clients");
+    expect(screen.getByRole("link", { name: "Framework Integrations" })).toHaveAttribute("href", "https://markhuang.ai/docs/dense-mem/guides/framework-integrations");
   });
 
-  it("copies a configured HTTP localhost URL but hides aliases and runnable auth choices", async () => {
+  it("copies a configured HTTP localhost URL but withholds alias and OAuth instructions", async () => {
     const local = "http://localhost:80/mcp";
     const api = { onboarding: vi.fn().mockResolvedValue({
       ...view,
+      steps: [{ id: "oauth", state: "configured", required: false, reason: "builtin_authority_configured",
+        next_action: "Authorize the exact resource." }],
       connection: { ...view.connection, resource: local, named_resource: local + "/c/dense-mem-setup", allow_oauth: true },
     }) } as unknown as UserApi;
     render(<OnboardingConnection api={api} ordinaryBase="http://localhost:80" canShowCredential onClose={vi.fn()} />);
 
-    expect(await screen.findByText("Runnable client examples require HTTPS or a literal loopback IP address.")).toBeVisible();
+    expect(await screen.findByText(/Copy only the default URL for this local address/)).toBeVisible();
     expect(screen.getByLabelText("MCP URL")).toHaveTextContent(local);
     await userEvent.click(screen.getByRole("button", { name: "Copy MCP URL" }));
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(local);
     expect(screen.queryByLabelText("MCP connection alias URL")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Integration authorization")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Authorize the exact resource|Sign in with OAuth/)).not.toBeInTheDocument();
+    expect(screen.getByText(/could not be verified for sign-in/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Copy client example" })).not.toBeInTheDocument();
   });
 
@@ -133,42 +129,35 @@ describe("user onboarding connection",()=>{
     },
   );
 
-  it("copies exact multiline code by selection and shows manual instructions if neither copy method works", async () => {
+  it("copies the exact URL by selection and shows manual instructions if neither copy method works", async () => {
     const api = { onboarding: vi.fn().mockResolvedValue(view) } as unknown as UserApi;
     const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("clipboard unavailable"));
     const priorCommand = Object.getOwnPropertyDescriptor(document, "execCommand");
     const selected: string[] = [];
     const fallback = vi.fn((_command: string) => {
       const active = document.activeElement;
-      selected.push(active instanceof HTMLTextAreaElement
-        ? active.value.slice(active.selectionStart, active.selectionEnd)
+      selected.push(active instanceof HTMLInputElement
+        ? active.value.slice(active.selectionStart ?? 0, active.selectionEnd ?? 0)
         : "");
       return selected.length === 1;
     });
     Object.defineProperty(document, "execCommand", { configurable: true, value: fallback });
     try {
       render(<OnboardingConnection api={api} ordinaryBase={base} canShowCredential onClose={vi.fn()} />);
-      const displayed = await screen.findByTestId("onboarding-copy-text");
-      const example = displayed.textContent ?? "";
-      expect(example).toContain("\n\nconst endpoint");
-      expect(example).toMatch(/\n +await client\.connect\(/);
-      const button = screen.getByRole("button", { name: "Copy client example" });
+      await screen.findByRole("list", { name: "Setup checklist" });
+      const url = base + "/mcp";
+      const button = screen.getByRole("button", { name: "Copy MCP URL" });
+      fireEvent.click(button);
+      expect(await screen.findByRole("button", { name: "MCP URL copied" })).toBeVisible();
+      expect(clipboard).toHaveBeenCalledWith(url);
+      expect(fallback).toHaveBeenCalledWith("copy");
+      expect(selected).toEqual([url]);
 
       fireEvent.click(button);
-      expect(await screen.findByText("Client example copied.")).toBeVisible();
-      expect(clipboard).toHaveBeenNthCalledWith(1, example);
-      expect(fallback).toHaveBeenNthCalledWith(1, "copy");
-      expect(selected).toEqual([example]);
-      expect(document.querySelector("textarea")).toBeNull();
-
-      fireEvent.click(button);
-      expect(await screen.findByRole("alert")).toHaveTextContent("Could not copy the client example. Select the code above and copy it manually.");
-      expect(clipboard).toHaveBeenNthCalledWith(2, example);
-      expect(fallback).toHaveBeenNthCalledWith(2, "copy");
-      expect(selected).toEqual([example, example]);
-      expect(screen.queryByText("Client example copied.")).not.toBeInTheDocument();
-      expect(displayed.textContent).toBe(example);
-      expect(document.querySelector("textarea")).toBeNull();
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not copy the MCP URL. Select the displayed URL and copy it manually.");
+      expect(selected).toEqual([url, url]);
+      expect(screen.getByLabelText("MCP URL")).toHaveTextContent(url);
+      expect(screen.getByRole("button", { name: "Copy MCP URL" })).toBeEnabled();
     } finally {
       clipboard.mockRestore();
       if (priorCommand) Object.defineProperty(document, "execCommand", priorCommand);

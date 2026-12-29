@@ -1,5 +1,9 @@
 # densemem Python client
 
+Already have a remote MCP client? Copy the exact URL from **Connect**, choose
+Streamable HTTP and follow [MCP Clients](https://markhuang.ai/docs/dense-mem/guides/mcp-clients)
+to sign in and check access without writing memory. No Python package is required for that path.
+
 The Dense-Mem Python core client uses the official MCP SDK. It supports Python
 3.11–3.14 and MCP SDK 1.30 through the compatible 1.x line. Install the published
 core client from the official [densemem PyPI project](https://pypi.org/project/densemem/):
@@ -33,14 +37,11 @@ it does not acquire or refresh OAuth credentials. Use the URL from the portal’
 the exact MCP resource, including its mount path and any named target.
 Reconnect company-token clients through browser consent with a team key or
 mapped employee sign-in. Choose the intended team and minimum permissions.
-In source versions with guided setup, choose **Connect** and copy a Python,
-Google ADK or LangChain example for the default or named MCP resource.
-Supply `DENSEMEM_API_KEY` or `DENSEMEM_OAUTH_ACCESS_TOKEN` privately in the
-environment. The examples do not obtain tokens or use refresh tokens as
-bearers. Read the selected client's copy instructions and actual tool list:
-Python and ADK can write private memory when allowed; LangChain reads previously
-written visible Evidence. Retain the complete write request with its original
-operation key or immutable ADK events and session ID before a retry.
+
+Never use a refresh token, browser cookie or Control token as the bearer.
+Check the connected client's actual tool list. A team reader can still write
+private memory. Retain the complete request and original operation key or
+immutable ADK events and session ID before retrying a write.
 
 The API key or grant supplies the team. Keep credentials in the bearer header. Configure
 transport trust through the environment's certificate store when using a private CA.
@@ -338,8 +339,14 @@ uses the wheel they verified. The two adapter scenarios build their own wheels
 without repeating the package suite. Include `python_client` when you need the
 full Ubuntu package checks alongside an adapter test.
 
-The example scripts require DENSEMEM_ENDPOINT, DENSEMEM_TOKEN and a retained
-DENSEMEM_OPERATION_KEY. Keep the exact request unchanged when rerunning them.
+The [source examples](https://github.com/markhuangai/dense-mem/tree/main/packages/python/examples)
+read the full URL from `DENSEMEM_ENDPOINT` and a key or access token from
+`DENSEMEM_TOKEN`. Supply them privately. Only `remember.py` and `session.py`
+require `DENSEMEM_OPERATION_KEY`. Use a distinct retained key for each write
+and repeat the exact request on retry. Both scripts write private memory.
+`adk_memory.py` submits a fixed session and searches as its bound user.
+`langchain_retriever.py` reads and prints visible documents. Run examples
+only with an intended identity and a private output destination.
 
 The root [dependency exception policy](../../dependency-exceptions.json) is the
 sole source of approved Go and Python vulnerability exceptions. It records exact

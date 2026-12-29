@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID, X509Certificate } from "node:crypto";
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { expectPageContained } from "../tests-support/portal";
@@ -19,7 +19,7 @@ const spki = createHash("sha256").update(cert.publicKey.export({ type: "spki", f
 
 test.use({ launchOptions: { args: [`--ignore-certificate-errors-spki-list=${spki}`] } });
 
-test("desktop first boot repairs its provider and executes eight actual copies", async ({ page, context, request, browser }) => {
+test("desktop first boot repairs its provider and connects real clients", async ({ page, context, request, browser }) => {
   const privateDiagnostics = await import("/workspace/tests/uat/onboarding-diagnostics.mjs");
   const secrets = [controlToken, "dense-mem-synchronous-write-e2e-key", "entra-claims-fixture-secret",
     process.env.DENSE_MEM_E2E_TELEMETRY_TOKEN, process.env.DENSE_MEM_E2E_POSTGRES_PASSWORD, process.env.DENSE_MEM_E2E_OAUTH_FIXTURE_TOKEN];
@@ -181,80 +181,8 @@ test("desktop first boot repairs its provider and executes eight actual copies",
       expect([404,405]).toContain(impostor.status());
     });
 
-    await test.step("malformed_resource_mismatch_and_canonical_ingress", async () => {
-      await setBase(request, "http://example.test/lab", 422);
-      await setBase(request, new URL(base).origin);
-      const mismatch = await request.get(base + "/ui/api/onboarding", { headers: teamHeaders });
-      expect(mismatch.status()).toBe(200);
-      const data = (await mismatch.json()).data;
-      expect(step(data.steps,"ingress").reason).toBe("portal_prefix_mismatch");
-      expect(Boolean(data.connection.resource || data.connection.allow_oauth || data.connection.allow_browser_key_fallback)).toBe(false);
-      publicEvidence.push(JSON.stringify(data));
-
-      // These configured fixture hosts are copy targets, not live client endpoints.
-      const publicBases = [
-        { configured: "https://Memory.Example.test/lab" },
-        { configured: "https://[2001:0db8:0:0:0:0:0:1]/lab" },
-        { configured: "http://[::ffff:127.0.0.1]/lab", copyOnly: "Runnable client examples require HTTPS or a literal loopback IP address." },
-        { configured: "https://का.example./lab", canonical: "https://%E0%A4%95%E0%A4%BE.example./lab",
-          copyOnly: "You can copy this MCP URL. Runnable examples don't support this hostname spelling." },
-      ];
-      const exampleHosts = new Set(publicBases.map(({ configured }) => new URL(configured).hostname));
-      try {
-        const preview = await browser.newContext();
-        try {
-          let contactedExampleHost = false;
-          await preview.route((url) => exampleHosts.has(url.hostname), async (route) => {
-            contactedExampleHost = true;
-            await route.abort();
-          });
-          await preview.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(base).origin });
-          const previewPage = await preview.newPage();
-          for (const [index, { configured, canonical = configured, copyOnly }] of publicBases.entries()) {
-            const defaultResource = canonical + "/mcp";
-            const namedResource = defaultResource + "/c/dense-mem-setup";
-            await setBase(request, configured);
-            const checked = await request.get(base + "/ui/api/onboarding", { headers: teamHeaders });
-            expect(checked.status()).toBe(200);
-            const projection = await checked.text();
-            publicEvidence.push(projection);
-            const { connection } = JSON.parse(projection).data;
-            expect(connection.resource === defaultResource).toBe(true);
-            expect(connection.named_resource === namedResource).toBe(true);
-            if (!copyOnly) expect(connection.allow_oauth).toBe(true);
-
-            if (index === 0) {
-              await signInWithKey(previewPage, teamKey);
-              secrets.push(...(await preview.cookies(base + "/ui/")).map(({ value }) => value));
-            }
-            const dialog = await openConnect(previewPage, copyOnly ? "url-only" : "examples");
-            await expect(dialog.getByLabel("MCP URL", { exact: true })).toHaveText(defaultResource);
-            await dialog.getByRole("button", { name: "Copy MCP URL", exact: true }).click();
-            await expect(dialog.getByRole("button", { name: "MCP URL copied", exact: true })).toBeVisible();
-            const copiedURL = await previewPage.evaluate(() => navigator.clipboard.readText());
-            privateDiagnostics.assertPublicOnboarding(copiedURL, secrets);
-            expect(copiedURL).toBe(defaultResource);
-            if (copyOnly) {
-              await expect(dialog.getByText(copyOnly, { exact: true })).toBeVisible();
-              await expect(dialog.getByLabel("MCP connection alias URL")).toHaveCount(0);
-              await expect(dialog.getByRole("combobox", { name: /^Integration (client|authorization|resource)$/ })).toHaveCount(0);
-              await expect(dialog.getByRole("button", { name: "Copy client example", exact: true })).toHaveCount(0);
-              await expect(dialog.getByTestId("onboarding-copy-text")).toHaveCount(0);
-            } else {
-              const namedCopy = await takeCopy(previewPage, "node", "oauth", "named");
-              privateDiagnostics.assertPublicOnboarding(namedCopy, secrets);
-              expect(namedCopy.includes(JSON.stringify(namedResource))).toBe(true);
-            }
-            await previewPage.keyboard.press("Escape");
-            await expect(dialog).toBeHidden();
-          }
-          expect(contactedExampleHost).toBe(false);
-        } finally {
-          await preview.close();
-        }
-      } finally {
-        await setBase(request, base);
-      }
+    await test.step("desktop_direct_connection_and_fallbacks", async () => {
+      await checkConnect(page, request, teamKey, secrets);
       expect(await readiness(request)).toEqual(before);
     });
 
@@ -323,10 +251,12 @@ test("desktop first boot repairs its provider and executes eight actual copies",
 
           await test.step("oauth_alias_guidance_for_builtin_authority", async () => {
             const exactAlias = /Each alias signs in separately.*issued for that exact resource/;
+            const externalAudience = /configured issuer with the required MCP audience and scopes\. A named path does not create a separate audience/;
             const aliasGuidance = /A path does not grant access/;
             const builtin = await openConnect(keyPage);
             const builtinGuidance = builtin.getByText(aliasGuidance);
             await expect(builtinGuidance).toContainText(exactAlias);
+            await expect(builtinGuidance).not.toContainText(externalAudience);
             await keyPage.keyboard.press("Escape");
             await expect(builtin).toBeHidden();
           });
@@ -390,8 +320,6 @@ test("desktop first boot repairs its provider and executes eight actual copies",
 
     const authorizer = await browser.newContext();
     const grants = new Map<string, Awaited<ReturnType<typeof authorizeKey>>>();
-    const adkGrants: Array<Awaited<ReturnType<typeof authorizeKey>>> = [];
-    const adkEvidence = new Set<string>();
     try {
       await test.step("oauth_browser_consent_exact_resource_and_denial", async () => {
         const consentPage = await authorizer.newPage();
@@ -404,125 +332,64 @@ test("desktop first boot repairs its provider and executes eight actual copies",
         expect(cannotPortal.status()).toBe(401);
         publicEvidence.push(await cannotPortal.text());
       });
-      await signInWithKey(page,teamKey);
-      secrets.push(...(await context.cookies(base + "/ui/")).map(({ value }) => value));
-      const [setup] = await Promise.all([
-        page.waitForResponse((response) => response.url() === base + "/ui/api/onboarding" && response.request().method() === "GET"),
-        openConnect(page),
-      ]);
-      expect(setup.status()).toBe(200);
-      const setupBody = await setup.text();
-      publicEvidence.push(setupBody);
-      const { remember, ingest_session: intake } = JSON.parse(setupBody).data.connection.requests;
-      expect(intake.events.length).toBe(1);
-      const [sessionEvent] = intake.events;
-      const note = remember.evidence[0].content;
-      const seenAttempts = new Set((await completedRememberAttempts(request, team.id)).map(({ attempt_id }) => attempt_id));
+      const endpoints = [[resource, teamKey], [named, grants.get(named)!.access_token]] as const;
+      await test.step("installed_sdk_read_only_connection", async () => {
+        for (const [url, token] of endpoints) runClient("check", url, token, secrets, privateDiagnostics.assertPublicOnboarding);
+        expect((await onboardingPrivateEvidence(request, resource, teamKey)).evidence).toEqual([]);
+      });
 
-      for (const client of ["node","python","adk","langchain"]) {
-        for (const auth of ["key","oauth"]) {
-          const selection = auth === "key" ? "default" : "named";
-          await test.step("unmodified_copy_" + client + "_" + auth, async () => {
-            const url = selection === "default" ? resource : named;
-            if (client !== "adk") {
-              const copy = await takeCopy(page, client, auth, selection);
-              privateDiagnostics.assertPublicOnboarding(copy, secrets);
-              expect(copy.includes(url)).toBe(true);
-              const token = auth === "key" ? teamKey : grants.get(url)?.access_token ?? "";
-              const seed = client === "langchain" ? await onboardingPrivateEvidence(request, url, token) : undefined;
-              if (seed) {
-                expect(seed.next_cursor).toBeUndefined();
-                expect(seed.evidence.some(({ preview }) => preview === note)).toBe(true);
-              }
-              const copied = runCopy(client, auth, copy, token, privateDiagnostics.assertPublicOnboarding, secrets);
-              const inventory = await onboardingPrivateEvidence(request, url, token);
-              expect(inventory.next_cursor).toBeUndefined();
-              expect(inventory.evidence.some(({ evidence_id }) => evidence_id === copied.traceID)).toBe(true);
-              const trace = await traceCopiedEvidence(request, url, token, copied.traceID);
-              if (seed) {
-                const ids = (rows: typeof inventory.evidence) => rows.map(({ evidence_id }) => evidence_id).join(",");
-                expect(ids(inventory.evidence) === ids(seed.evidence)).toBe(true);
-                return;
-              }
-
-              if (!copied.rememberID || !copied.sessionID || copied.sessionOutcome !== "stored") {
-                throw new Error("copied writing client did not report both expected fixture writes");
-              }
-              const remembered = copied.rememberID === copied.traceID
-                ? trace : await traceCopiedEvidence(request, url, token, copied.rememberID);
-              const completed = await completedRememberAttempts(request, team.id);
-              // Exact deduplication can reuse an Evidence ID, but every
-              // completed Remember write has its own attempt and occurrence.
-              const attempt = completed.find((attempt) => !seenAttempts.has(attempt.attempt_id) &&
-                remembered.occurrences.some((occurrence) => occurrence.ingest_id === attempt.attempt_id
-                  && occurrence.occurrence_owner_profile_id === attempt.owner_profile_id && occurrence.content === note));
-              if (!attempt) throw new Error("copied Remember output has no new completed private attempt");
-              completed.forEach(({ attempt_id }) => seenAttempts.add(attempt_id));
-
-              let stored = false;
-              for (const { evidence_id } of inventory.evidence.filter(({ preview }) => preview === sessionEvent.text)) {
-                const sessionTrace = evidence_id === copied.traceID ? trace : await traceCopiedEvidence(request, url, token, evidence_id);
-                stored = sessionTrace.occurrences.some(({ content, occurrence_owner_profile_id, session }) =>
-                  occurrence_owner_profile_id === attempt.owner_profile_id && content === sessionEvent.text
-                  && session !== undefined && session.session_id === copied.sessionID && session.event_id === sessionEvent.event_id
-                  && session.occurred_at === sessionEvent.occurred_at && session.framework === intake.framework
-                  && session.app_name === intake.app_name && session.user_id === intake.user_id);
-                if (stored) break;
-              }
-              expect(stored).toBe(true);
-              return;
-            }
-
-            // ADK can correctly return a terminal no_memory. Give each
-            // copied variant a fresh ordinary private owner so old Node,
-            // Python, or ADK evidence cannot make a failed write pass.
-            const ownerResponse = await request.post(base + "/ui/api/team/credentials", {
-              headers: teamHeaders, data: { name: "Onboarding ADK " + auth, role: "member", scopes: ["read"], rate_limit: 120 },
-            });
-            expect(ownerResponse.status()).toBe(201);
-            const ownerKey: string = (await ownerResponse.json()).data.api_key;
-            expect(Boolean(ownerKey)).toBe(true);
-            secrets.push(ownerKey);
-            let token = ownerKey;
-            if (auth === "oauth") {
-              const consentPage = await authorizer.newPage();
-              try {
-                const grant = await authorizeKey(consentPage, ownerKey, url, secrets);
-                adkGrants.push(grant);
-                token = grant.access_token;
-              } finally { await consentPage.close(); }
-            }
-
-            const isolatedBrowser = await browser.newContext();
-            try {
-              await isolatedBrowser.grantPermissions(["clipboard-read", "clipboard-write"]);
-              const isolatedPage = await isolatedBrowser.newPage();
-              await signInWithKey(isolatedPage, ownerKey);
-              secrets.push(...(await isolatedBrowser.cookies(base + "/ui/")).map(({ value }) => value));
-              await openConnect(isolatedPage);
-              const copy = await takeCopy(isolatedPage, client, auth, selection);
-              privateDiagnostics.assertPublicOnboarding(copy, secrets);
-              expect(copy.includes(url)).toBe(true);
-
-              const before = await onboardingPrivateEvidence(request, url, token);
-              expect(before.evidence).toEqual([]);
-              expect(before.next_cursor).toBeUndefined();
-              const copied = runCopy(client, auth, copy, token, privateDiagnostics.assertPublicOnboarding, secrets);
-              if (!copied.sessionID) throw new Error("ADK copy has no fixture session identifier");
-              const id = await verifyADKPrivateEvidence(request, url, token, copied.sessionID, copied.traceID);
-              // With OAuth, independently confirm this is the owner's
-              // private evidence, not an unrelated authorized connection.
-              if (auth === "oauth") {
-                const viaKey = await onboardingPrivateEvidence(request, resource, ownerKey);
-                expect(viaKey.evidence.map((row) => row.evidence_id)).toEqual([id]);
-              }
-              expect(adkEvidence.has(id)).toBe(false);
-              adkEvidence.add(id);
-            } finally { await isolatedBrowser.close(); }
-          });
+      await test.step("sdk_private_writes_reuse_and_provenance", async () => {
+        const seen = new Set((await completedRememberAttempts(request, team.id)).map((row) => row.attempt_id));
+        let canonical: string | undefined;
+        for (const [url, token] of endpoints) {
+          const receipt = JSON.parse(runClient("write", url, token, secrets, privateDiagnostics.assertPublicOnboarding));
+          const { rememberID, sessionID, sessionEvidenceID, traceID } = receipt;
+          const inventory = await onboardingPrivateEvidence(request, url, token);
+          expect(inventory.next_cursor).toBeUndefined();
+          const ids = inventory.evidence.map((row) => row.evidence_id);
+          for (const id of [rememberID, sessionEvidenceID, traceID]) expect(ids).toContain(id);
+          canonical ??= rememberID;
+          expect(rememberID).toBe(canonical);
+          const fresh = (await completedRememberAttempts(request, team.id)).filter((row) => !seen.has(row.attempt_id));
+          // The stored session and the direct write both commit a Remember attempt.
+          expect(fresh).toHaveLength(2);
+          for (const row of fresh) seen.add(row.attempt_id);
+          const saved = await traceEvidence(request, url, token, rememberID);
+          const noteAttempt = fresh.find((row) => saved.occurrences.some((occurrence) =>
+            occurrence.ingest_id === row.attempt_id && occurrence.occurrence_owner_profile_id === row.owner_profile_id &&
+            occurrence.content === "Dense-Mem stores durable knowledge in PostgreSQL."));
+          if (!noteAttempt) throw new Error("No fresh attempt matched the private note");
+          const sessionAttempt = fresh.find((row) => row.attempt_id !== noteAttempt.attempt_id);
+          if (!sessionAttempt) throw new Error("Missing distinct session attempt");
+          expect(sessionAttempt.owner_profile_id).toBe(noteAttempt.owner_profile_id);
+          const session = await traceEvidence(request, url, token, sessionEvidenceID);
+          expect(session.occurrences).toContainEqual(expect.objectContaining({
+            ingest_id: sessionAttempt.attempt_id, occurrence_owner_profile_id: sessionAttempt.owner_profile_id,
+            content: "Ari uses Go.",
+            session: expect.objectContaining({ framework: "generic", app_name: "notes", user_id: "external-user",
+              event_id: "user-event-1", session_id: sessionID, occurred_at: "2026-10-10T10:00:00Z" }),
+          }));
         }
-      }
-      expect(adkEvidence.size).toBe(2);
+      });
+
+      await test.step("installed_adk_named_oauth_replay", async () => {
+        const grant = await authorizeKey(await authorizer.newPage(), memberKey, named, secrets);
+        grants.set("adk", grant);
+        const token = grant.access_token;
+        expect((await onboardingPrivateEvidence(request, named, token)).evidence).toEqual([]);
+        const { postgresQuery } = await import("/workspace/tests/uat/synchronous_write/cases/remember.mjs");
+        let firstID: string | undefined;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const result = JSON.parse(runClient("adk", named, token, secrets, privateDiagnostics.assertPublicOnboarding));
+          const id = result.memories[0].id;
+          firstID ??= id;
+          expect(id).toBe(firstID);
+          await verifyADKPrivateEvidence(request, named, token, id);
+          const viaKey = await onboardingPrivateEvidence(request, resource, memberKey);
+          expect(viaKey.evidence.map((row) => row.evidence_id)).toEqual([id]);
+          expect(postgresQuery("SELECT count(*) FROM session_events WHERE framework='google-adk' AND session_id='retained-session-1'")).toBe("1");
+        }
+      });
       await test.step("private_profile_team_boundaries_and_readiness", async () => {
         const listed = await mcp(request,resource,teamKey,"tools/call",{ name:"list_evidence",arguments:{space:"private",page_size:1} });
         expect(listed.status()).toBe(200);
@@ -553,7 +420,7 @@ test("desktop first boot repairs its provider and executes eight actual copies",
       });
     } finally {
       await authorizer.close();
-      for (const grant of [...grants.values(), ...adkGrants]) {
+      for (const grant of grants.values()) {
         const revoke = await request.post(base+"/oauth/revoke",{
           form:{ token:grant.refresh_token,token_type_hint:"refresh_token",client_id:grant.client_id },
         });
@@ -570,22 +437,27 @@ test("mobile setup keeps real prefix and denial UI contained", async ({ page, co
   const diagnostics = await import("/workspace/tests/uat/onboarding-diagnostics.mjs");
   const before = await readiness(request);
   const since = new Date().toISOString();
-  const secrets = [controlToken, "dense-mem-synchronous-write-e2e-key", process.env.DENSE_MEM_E2E_POSTGRES_PASSWORD];
+  const secrets = [controlToken, "dense-mem-synchronous-write-e2e-key", "entra-claims-fixture-secret",
+    process.env.DENSE_MEM_E2E_TELEMETRY_TOKEN, process.env.DENSE_MEM_E2E_POSTGRES_PASSWORD, process.env.DENSE_MEM_E2E_OAUTH_FIXTURE_TOKEN];
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   try {
     await test.step("pixel_7_mounted_connection_and_copy", async () => {
       const team = await createTeam(request, "Onboarding mobile");
       const key = await makeManager(request, team.id); secrets.push(key);
-      await signInWithKey(page, key);
-      secrets.push(...(await context.cookies(base + "/ui/")).map(({ value }) => value));
-      const dialog = await openConnect(page);
-      await expect(dialog.getByLabel("MCP URL", { exact: true })).toHaveText(resource);
-      await expectPageContained(page);
-      const code = await takeCopy(page, "node", "key", "default");
-      diagnostics.assertPublicOnboarding(code,secrets);
-      expect(code.includes(resource)).toBe(true);
-      await page.keyboard.press("Escape");
-      await expect(dialog).not.toBeVisible();
+      await checkConnect(page, request, key, secrets);
+      const grant = await authorizeKey(page, key, named, secrets);
+      try {
+        const listed = await mcp(request, named, grant.access_token, "tools/list", {});
+        expect(listed.status()).toBe(200);
+        expect((await listed.json()).result.tools.map(({ name }) => name)).toContain("list_evidence");
+        const denied = await mcp(request, resource, grant.access_token, "tools/list", {});
+        expect(denied.status()).toBe(401);
+        diagnostics.assertPublicOnboarding(await denied.text(), secrets);
+      } finally {
+        expect((await request.post(base + "/oauth/revoke", {
+          form: { token: grant.refresh_token, token_type_hint: "refresh_token", client_id: grant.client_id },
+        })).status()).toBe(200);
+      }
       expect(await readiness(request)).toEqual(before);
     });
   } finally {
@@ -605,22 +477,135 @@ async function signInWithKey(page: Page, key: string) {
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByLabel("Current workspace")).toBeVisible();
 }
-async function openConnect(page: Page, mode: "examples" | "url-only" = "examples") {
+async function openConnect(page: Page) {
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Connect to Dense-Mem" });
-  await expect(mode === "examples" ? dialog.getByLabel("Integration client") : dialog).toBeVisible();
+  await expect(dialog.getByRole("list", { name: "Setup checklist" }).or(dialog.getByRole("alert"))).toBeVisible();
   return dialog;
 }
-async function takeCopy(page: Page, client: string, authorization: string, connection: string) {
-  const dialog = page.getByRole("dialog", { name: "Connect to Dense-Mem" });
-  await dialog.getByLabel("Integration client").selectOption(client);
-  await dialog.getByLabel("Integration authorization").selectOption(authorization);
-  await dialog.getByLabel("Integration resource").selectOption(connection);
-  await dialog.getByRole("button", { name: "Copy client example" }).click();
-  await expect(dialog.getByText("Client example copied.")).toBeVisible();
-  const copied = await page.evaluate(() => navigator.clipboard.readText());
-  expect(Boolean(copied) && copied === await dialog.getByTestId("onboarding-copy-text").textContent()).toBe(true);
-  return copied;
+
+async function checkConnect(page: Page, request: APIRequestContext, key: string, secrets: Array<string | undefined>) {
+  const { assertPublicOnboarding } = await import("/workspace/tests/uat/onboarding-diagnostics.mjs");
+  const { postgresQuery } = await import("/workspace/tests/uat/synchronous_write/cases/remember.mjs");
+  // Only stable state in the exclusive, disposable stack. Authentication may update last-used times.
+  const snapshot = () => postgresQuery(`SELECT jsonb_build_array(
+    (SELECT jsonb_agg(jsonb_build_array(id,status,scopes,expires_at,revoked_at) ORDER BY id) FROM credentials),
+    (SELECT count(*) FROM evidence_occurrences), (SELECT count(*) FROM remember_attempts),
+    (SELECT count(*) FROM session_events))`);
+  await setBase(request, base);
+  await signInWithKey(page, key);
+  secrets.push(...(await page.context().cookies(base + "/ui/")).map(({ value }) => value));
+  const before = snapshot();
+  const unsafe = "http://example.test/lab";
+  const targets = [
+    { configured: "https://Memory.Example.test/lab" },
+    { configured: "https://[2001:0db8:0:0:0:0:0:1]/lab" },
+    { configured: "http://[::ffff:127.0.0.1]/lab", notice: "Copy only the default URL for this local address." },
+    { configured: "https://का.example./lab", canonical: "https://%E0%A4%95%E0%A4%BE.example./lab",
+      notice: "Copy only the default URL for this hostname spelling." },
+    { configured: base },
+  ];
+  const sampleHosts = new Set([unsafe, ...targets.map((t) => t.configured)].map((url) => new URL(url).hostname));
+  sampleHosts.delete(new URL(base).hostname);
+  let contactedSample = false;
+  let mutation = false;
+  await page.route((url) => sampleHosts.has(url.hostname), async (route) => {
+    contactedSample = true;
+    await route.abort();
+  });
+  page.on("request", (req) => {
+    if (req.url().startsWith(base + "/ui/api/") && !["GET", "HEAD"].includes(req.method())) mutation = true;
+  });
+  const setupURL = base + "/ui/api/onboarding";
+  const close = async () => {
+    await expectPageContained(page);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Connect to Dense-Mem" })).toBeHidden();
+  };
+  try {
+    await setBase(request, unsafe, 422);
+    await setBase(request, new URL(base).origin);
+    const mismatch = await request.get(setupURL, { headers: { Authorization: "Bearer " + key } });
+    expect(mismatch.status()).toBe(200);
+    assertPublicOnboarding(await mismatch.text(), secrets);
+    const data = (await mismatch.json()).data;
+    expect(step(data.steps, "ingress").reason).toBe("portal_prefix_mismatch");
+    expect(Boolean(data.connection.resource || data.connection.allow_oauth || data.connection.allow_browser_key_fallback)).toBe(false);
+    const withheld = await openConnect(page);
+    await expect(withheld.getByText(/No verified configuration to copy/)).toBeVisible();
+    await expect(withheld.getByRole("button", { name: "Copy MCP URL" })).toHaveCount(0);
+    await close();
+
+    for (const { configured, canonical = configured, notice } of targets) {
+      await setBase(request, configured);
+      const response = page.waitForResponse(setupURL);
+      const dialog = await openConnect(page);
+      const checked = await response;
+      expect(checked.status()).toBe(200);
+      assertPublicOnboarding(await checked.text(), secrets);
+      const { connection } = (await checked.json()).data;
+      const url = canonical + "/mcp";
+      expect(connection.resource).toBe(url);
+      expect(connection.named_resource).toBe(url + "/c/dense-mem-setup");
+      expect(connection).not.toHaveProperty("contract");
+      expect(connection).not.toHaveProperty("requests");
+      await expect(dialog.getByLabel("MCP URL", { exact: true })).toHaveText(url);
+      await expect(dialog.getByRole("combobox")).toHaveCount(0);
+      await expect(dialog.getByTestId("onboarding-copy-text")).toHaveCount(0);
+      await expect(dialog.getByRole("button", { name: "Copy client example" })).toHaveCount(0);
+      await dialog.getByRole("button", { name: "Copy MCP URL", exact: true }).click();
+      await expect(dialog.getByRole("button", { name: "MCP URL copied" })).toBeVisible();
+      const copied = await page.evaluate(() => navigator.clipboard.readText());
+      assertPublicOnboarding(copied, secrets);
+      expect(copied).toBe(url);
+      if (notice) {
+        await expect(dialog).toContainText(notice);
+        await expect(dialog.getByLabel("Named MCP URL")).toHaveCount(0);
+        await expect(dialog).not.toContainText(/Sign in with OAuth|Authorize the exact resource/);
+      } else {
+        expect(connection.allow_oauth).toBe(true);
+        await expect(dialog).toContainText("Streamable HTTP");
+        await expect(dialog).toContainText("Each alias signs in separately");
+        await dialog.getByText("Named connection", { exact: true }).click();
+        await expect(dialog.getByLabel("Named MCP URL")).toHaveText(connection.named_resource);
+      }
+      assertPublicOnboarding(await dialog.innerText(), secrets);
+      await close();
+    }
+
+    // Separate browser faults from real setting rejection, mount mismatch and authorization above.
+    await page.route(setupURL, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.data.connection.resource = unsafe + "/mcp";
+      await route.fulfill({ response, json });
+    }, { times: 1 });
+    const invalid = await openConnect(page);
+    await expect(invalid.getByLabel("MCP URL", { exact: true })).toHaveCount(0);
+    await expect(invalid.getByText(/No verified configuration to copy/)).toBeVisible();
+    await close();
+
+    await page.route(setupURL, (route) => route.fulfill({ status: 503, json: { message: "Unavailable" } }), { times: 1 });
+    const dialog = await openConnect(page);
+    await expect(dialog.getByText(/Current connection settings could not be verified/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Retry setup status" }).click();
+    await expect(dialog.getByRole("list", { name: "Setup checklist" })).toBeVisible();
+    await expect(dialog.getByRole("link", { name: "MCP Clients" })).toHaveAttribute("href", "https://markhuang.ai/docs/dense-mem/guides/mcp-clients");
+    await expect(dialog.getByRole("link", { name: "Framework Integrations" })).toHaveAttribute("href", "https://markhuang.ai/docs/dense-mem/guides/framework-integrations");
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+      document.execCommand = () => false;
+    });
+    await dialog.getByRole("button", { name: "Copy MCP URL" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("copy it manually");
+    await expect(dialog.getByLabel("MCP URL", { exact: true })).toHaveText(resource);
+    await close();
+    expect(contactedSample).toBe(false);
+    expect(mutation).toBe(false);
+    expect(snapshot() === before).toBe(true);
+  } finally {
+    await setBase(request, base);
+  }
 }
 
 function step(steps: Array<{ id: string; reason: string }>, id: string) {
@@ -722,7 +707,7 @@ async function completedRememberAttempts(request: APIRequestContext, teamID: str
   return summaries.filter(({ submission_kind }) => submission_kind === "remember");
 }
 
-async function traceCopiedEvidence(request: APIRequestContext, endpoint: string, token: string, id: string) {
+async function traceEvidence(request: APIRequestContext, endpoint: string, token: string, id: string) {
   const trace = await onboardingTool<{
     evidence: { evidence_id: string; content: string };
     occurrences: Array<{
@@ -742,7 +727,7 @@ async function onboardingPrivateEvidence(request: APIRequestContext, endpoint: s
   return data;
 }
 
-async function verifyADKPrivateEvidence(request: APIRequestContext, endpoint: string, token: string, sessionID: string, traceID: string) {
+async function verifyADKPrivateEvidence(request: APIRequestContext, endpoint: string, token: string, traceID: string) {
   const text = "Ari uses Go.";
   const inventory = await onboardingPrivateEvidence(request, endpoint, token);
   expect(inventory.evidence).toHaveLength(1);
@@ -756,53 +741,30 @@ async function verifyADKPrivateEvidence(request: APIRequestContext, endpoint: st
   );
   const [first] = recall.results;
   expect(first?.evidence_id === traceID && first.context.includes(text)).toBe(true);
-  const trace = await traceCopiedEvidence(request, endpoint, token, traceID);
+  const trace = await traceEvidence(request, endpoint, token, traceID);
   expect(trace.evidence.content).toBe(text);
   expect(trace.occurrences).toHaveLength(1);
   const [occurrence] = trace.occurrences;
   expect(occurrence.content).toBe(text);
   expect(occurrence.session).toMatchObject({
-    framework: "google-adk", app_name: "dense-mem-setup", user_id: "example-user",
-    event_id: "setup-user-event", session_id: sessionID,
+    framework: "google-adk", app_name: "adk-example", user_id: "alice",
+    event_id: "retained-user-event-1", session_id: "retained-session-1", span_start: 2, span_end: 14,
   });
   expect(Date.parse(occurrence.session?.occurred_at ?? "")).toBe(1792497600 * 1000);
-  return traceID;
 }
 
-function runCopy(client: string, auth: string, copy: string, token: string,
-  scan: (value:string,secrets:Array<string|undefined>)=>void,secrets:Array<string|undefined>) {
-  const dir = join(work,client);
-  const file = join(dir,client === "node" ? "copied.mjs" : "copied.py");
-  const exec = client === "node" ? process.execPath : join(dir,"bin","python");
-  const directWrites = client === "node" || client === "python";
-  const sessionID = directWrites || client === "adk" ? randomUUID() : undefined;
-  const env = { PATH:process.env.PATH,HOME:work,
-    [auth === "key" ? "DENSEMEM_API_KEY" : "DENSEMEM_OAUTH_ACCESS_TOKEN"]:token,
-    ...(directWrites ? { DENSEMEM_REMEMBER_KEY: randomUUID() } : {}),
-    ...(sessionID ? { DENSEMEM_SESSION_KEY: sessionID } : {}),
-  };
-  writeFileSync(file,copy,{flag:"wx",mode:0o600});
-  try {
-    const parse = client === "node" ? ["--check",file] : ["-c","import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read())",file];
-    const checked = spawnSync(exec,parse,{env:{PATH:process.env.PATH,HOME:work},encoding:"utf8",timeout:15_000});
-    scan(checked.stdout + checked.stderr,secrets);
-    expect(checked.status).toBe(0);
-    expect(readFileSync(file,"utf8") === copy).toBe(true);
-    const ran = spawnSync(exec,[file],{env,encoding:"utf8",timeout:60_000});
-    scan(ran.stdout + ran.stderr,secrets);
-    expect(ran.status).toBe(0);
-    expect(readFileSync(file,"utf8") === copy).toBe(true);
-    const output = ran.stdout.trim();
-    const evidenceID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-    const traceID = output.match(/^Trace evidence: (\S+)$/m)?.[1];
-    const rememberID = output.match(/^Remember evidence: (\S+)$/m)?.[1];
-    const sessionOutcome = output.match(/^Session intake: (stored|no_memory)$/m)?.[1];
-    expect(output.split(/\r?\n/).length).toBe(directWrites ? 3 : 1);
-    if (!traceID || !evidenceID.test(traceID) || (directWrites && (!rememberID || !evidenceID.test(rememberID) || !sessionOutcome))) {
-      throw new Error("copied program did not report the expected bounded outcomes");
-    }
-    return { traceID, rememberID, sessionOutcome, sessionID };
-  } finally { unlinkSync(file); }
+function runClient(mode: "check" | "write" | "adk", endpoint: string, token: string, secrets: Array<string | undefined>,
+  scan: (value: string, secrets: Array<string | undefined>) => void) {
+  const adk = mode === "adk";
+  const executable = adk ? join(work, "adk/bin/python") : process.execPath;
+  const args = adk ? ["/workspace/packages/python/examples/adk_memory.py"] : [join(work, "node/onboarding-sdk.mjs"), mode];
+  const result = spawnSync(executable, args, {
+    env: { PATH: process.env.PATH, HOME: work, DENSEMEM_TOKEN: token, DENSEMEM_ENDPOINT: endpoint },
+    encoding: "utf8", timeout: 60_000,
+  });
+  scan(result.stdout + result.stderr, secrets);
+  expect(result.status).toBe(0);
+  return result.stdout;
 }
 
 function required(name: string) {

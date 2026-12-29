@@ -480,6 +480,15 @@ async def main():
     assert_fidelity(documents, direct, TEAM)
     assert {document.id for document in documents} == {private_oauth, shared_a}
     assert len(resolutions) == 1
+    # A caller can trace a retrieved handle with the same identity. The retriever only reads.
+    for token, retrieved in ((token_a, sync), (oauth_token, documents)):
+        client = DenseMemClient(ENDPOINT, token=token)
+        for document in retrieved:
+            evidence_id = document.metadata["densemem"]["evidence_id"]
+            trace = await client.trace_memory(
+                {"evidence_id": evidence_id, "include_evidence_content": True}
+            )
+            assert trace["evidence"] and trace["evidence"]["evidence_id"] == evidence_id
     supplied[0] = token_a
     documents = await oauth.ainvoke(QUERY)
     assert {document.id for document in documents} == {private_a, shared_a} and len(

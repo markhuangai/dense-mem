@@ -11,13 +11,11 @@ export type OnboardingStep = {
 
 export type ControlOnboarding = { viewer: string; selection: string; steps: OnboardingStep[] };
 export type OnboardingConnection = {
-  contract: string;
   resource?: string;
   named_resource?: string;
   allow_browser_key_fallback: boolean;
   oauth_mode: OAuthAuthorityMode;
   allow_oauth: boolean;
-  requests: Partial<Record<"remember" | "ingest_session" | "recall_memory" | "trace_memory", Record<string, unknown>>>;
 };
 export type UserOnboarding = {
   viewer: "key" | "sso";
