@@ -7,7 +7,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/lifecycle"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
-	operations "github.com/markhuangai/dense-mem/internal/operations"
 	"github.com/markhuangai/dense-mem/internal/recall"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	remembercontract "github.com/markhuangai/dense-mem/internal/remember/contract"
@@ -49,7 +48,6 @@ type applicationCompositionDependencies struct {
 	DiagnosticProtector         observability.DiagnosticProtector
 	Audit                       securityRejectionAuditAppender
 	AppConfig                   settings.AppConfigService
-	TelemetryPrometheus         *operations.PrometheusTelemetryService
 }
 
 type applicationBundle struct {
@@ -99,7 +97,6 @@ func buildApplicationBundle(deps applicationCompositionDependencies) application
 		Port: deps.Knowledge,
 	})
 	contextService := buildContextApplication(deps.TraceStore, deps.Logger)
-	configureTelemetryFeatures(deps.TelemetryPrometheus, deps.AppConfig)
 	return applicationBundle{
 		Remember:       rememberService,
 		Session:        sessionService,
@@ -108,8 +105,4 @@ func buildApplicationBundle(deps applicationCompositionDependencies) application
 		Context:        contextService,
 		RecallFeedback: buildRecallFeedbackApplication(recallFeedbackApplicationDependencies{Events: deps.RecallFeedbackEvents, Config: deps.AppConfig}),
 	}
-}
-
-func configureTelemetryFeatures(prometheus *operations.PrometheusTelemetryService, appConfig settings.AppConfigService) {
-	operations.ConfigureTelemetryFeatures(prometheus, appConfig)
 }

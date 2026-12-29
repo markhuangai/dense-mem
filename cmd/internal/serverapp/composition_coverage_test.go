@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -23,9 +25,9 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	densehttp "github.com/markhuangai/dense-mem/internal/http"
 	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	"github.com/markhuangai/dense-mem/internal/observability"
-	"github.com/markhuangai/dense-mem/internal/operations"
 	searchapp "github.com/markhuangai/dense-mem/internal/search"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
@@ -96,14 +98,14 @@ func TestBootstrapWrappersAndEarlyServerGuards(t *testing.T) {
 func TestCompositionHelpersCoverTelemetryAndMaintenanceBranches(t *testing.T) {
 	logger := observability.New(0)
 	disabled, err := buildTelemetryApplication(context.Background(), config.Config{}, telemetryPricingStub{}, nil, logger, nil)
-	if err != nil || disabled.PricingRefreshEnabled || disabled.Reader != nil || disabled.Metrics == nil {
+	if err != nil || disabled.PricingRefreshEnabled || disabled.ScrapeHandler != nil || disabled.HTTPMetrics != nil || disabled.Metrics == nil {
 		t.Fatalf("disabled telemetry composition = %+v, %v", disabled, err)
 	}
 	unavailable, err := buildTelemetryApplication(context.Background(), config.Config{
 		TelemetryEnabled: true,
 		AIVerifierModel:  "configured-verifier",
 	}, telemetryPricingStub{err: errors.New("pricing unavailable")}, nil, logger, observability.NewCredentialProtector())
-	if err != nil || !unavailable.PricingRefreshEnabled || unavailable.Reader == nil || unavailable.ScrapeHandler == nil || unavailable.Prometheus == nil {
+	if err != nil || !unavailable.PricingRefreshEnabled || unavailable.HTTPMetrics == nil || unavailable.ScrapeHandler == nil {
 		t.Fatalf("telemetry composition with unavailable pricing = %+v, %v", unavailable, err)
 	}
 	rate := 2.0
@@ -111,7 +113,7 @@ func TestCompositionHelpersCoverTelemetryAndMaintenanceBranches(t *testing.T) {
 		TelemetryEnabled: true,
 		AIVerifierModel:  "configured-verifier",
 	}, telemetryPricingStub{config: domain.TelemetryPricingRuntimeConfig{VerifierInputUSDPerMillionTokens: &rate}}, nil, logger, observability.NewCredentialProtector())
-	if err != nil || !enabled.PricingRefreshEnabled || enabled.Reader == nil || enabled.ScrapeHandler == nil || enabled.Prometheus == nil {
+	if err != nil || !enabled.PricingRefreshEnabled || enabled.HTTPMetrics == nil || enabled.ScrapeHandler == nil {
 		t.Fatalf("enabled telemetry composition = %+v, %v", enabled, err)
 	}
 	for _, model := range []string{"configured-verifier", "remember-override"} {
@@ -413,50 +415,67 @@ func coveragePostgresDB(t *testing.T) (*postgres.DB, sqlmock.Sqlmock, func()) {
 	return wrapped, mock, func() { _ = sqlDB.Close() }
 }
 
-func TestTelemetryCompositionUsesConfiguredQueryAdapter(t *testing.T) {
-	for _, partial := range []bool{false, true} {
-		t.Run(fmt.Sprint(partial), func(t *testing.T) {
-			var requests atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
-				query := r.FormValue("query")
-				if !strings.Contains(query, `job="composition-job"`) {
-					t.Errorf("configured job missing from %q", query)
-				}
-				if partial && strings.Contains(query, "status_class") {
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				if r.URL.Path == "/api/v1/query_range" {
-					_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[{"values":[[1770000000,"7"]]}]}}`))
-					return
-				}
-				_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1770000000,"7"]}]}}`))
-			}))
-			defer server.Close()
-			composed, err := buildTelemetryApplication(context.Background(), config.Config{TelemetryEnabled: true, TelemetryPrometheusURL: " " + server.URL + "/ ", TelemetryPrometheusJob: "composition-job", TelemetryQueryTimeoutSeconds: 1}, telemetryPricingStub{}, nil, observability.New(0), observability.NewCredentialProtector())
-			if err != nil {
-				t.Fatal(err)
-			}
-			snapshot, err := composed.Reader.Snapshot(context.Background(), operations.TelemetryFilter{Window: "15m", Scope: "system"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if requests.Load() == 0 {
-				t.Fatal("composed reader did not use HTTP adapter")
-			}
-			var found bool
-			for _, card := range snapshot.WindowedCards {
-				if card.ID == "http_requests" {
-					found = card.Status == operations.TelemetryItemReady && card.Value == 7
-				}
-				if partial && card.ID == "http_errors" && card.ReasonCode != "query_failed" {
-					t.Fatalf("partial failure lost: %+v", card)
-				}
-			}
-			if !found {
-				t.Fatalf("HTTP adapter result missing: %+v", snapshot)
-			}
-		})
+type localUsageSnapshot struct{}
+
+func (localUsageSnapshot) Snapshot(context.Context, domain.UsageMetricsFilter) (*domain.UsageMetricsSnapshot, error) {
+	return &domain.UsageMetricsSnapshot{System: domain.UsageMetricTotal{Requests: 7}}, nil
+}
+
+func TestTelemetryPublishesWithoutQueryingPrometheus(t *testing.T) {
+	var queries atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		queries.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer target.Close()
+	t.Chdir(t.TempDir())
+	assets := filepath.Join("web", "dist")
+	require.NoError(t, os.MkdirAll(assets, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(assets, "index.html"), []byte("<html>Control</html>"), 0o600))
+	t.Setenv("POSTGRES_DSN", "postgres://localhost/densemem")
+	t.Setenv("CONTROL_PORTAL_TOKEN", "operator-test-token")
+	t.Setenv("TELEMETRY_ENABLED", "true")
+	t.Setenv("TELEMETRY_SCRAPE_TOKEN", "test-scrape-token")
+	t.Setenv("TELEMETRY_PROMETHEUS_URL", target.URL)
+	t.Setenv("TELEMETRY_PROMETHEUS_JOB", "retired-job")
+	t.Setenv("TELEMETRY_QUERY_TIMEOUT_SECONDS", "2")
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	composed, err := buildTelemetryApplication(t.Context(), cfg, telemetryPricingStub{}, nil, observability.New(0), observability.NewCredentialProtector())
+	require.NoError(t, err)
+	control, err := densehttp.NewControlPortalServerWithServices(&cfg, nil, nil, localUsageSnapshot{}, densehttp.ControlPortalServices{
+		HTTPMetrics:   composed.HTTPMetrics,
+		ScrapeHandler: composed.ScrapeHandler,
+		ScrapeToken:   cfg.GetTelemetryScrapeToken(),
+	}, densehttp.HealthConfig{}, nil)
+	require.NoError(t, err)
+	get := func(path, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		control.ServeHTTP(w, req)
+		return w
 	}
+	require.Contains(t, get("/", "").Body.String(), "<html>Control</html>")
+	unknown := get("/control/api/unknown", "")
+	require.Equal(t, http.StatusUnauthorized, unknown.Code)
+	for _, path := range []string{"/control/api/telemetry", "/control/api/telemetry?window=15m&scope=system&series=http_rps"} {
+		missing := get(path, cfg.GetControlPortalToken())
+		require.Equal(t, http.StatusNotFound, missing.Code)
+		require.Contains(t, missing.Header().Get("Content-Type"), "application/json")
+		require.NotContains(t, missing.Body.String(), `"data":`)
+		denied := get(path, "")
+		require.Equal(t, unknown.Code, denied.Code)
+		require.Contains(t, denied.Header().Get("Content-Type"), "application/json")
+		require.NotContains(t, denied.Body.String(), `"data":`)
+	}
+	summary := get("/control/api/metrics?window_minutes=60", cfg.GetControlPortalToken())
+	require.Equal(t, http.StatusOK, summary.Code)
+	require.Contains(t, summary.Body.String(), `"requests":7`)
+	scrape := get("/metrics", cfg.GetTelemetryScrapeToken())
+	require.Equal(t, http.StatusOK, scrape.Code)
+	require.Contains(t, scrape.Body.String(), "densemem_http_requests_total")
+	require.Zero(t, queries.Load())
 }

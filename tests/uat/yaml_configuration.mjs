@@ -57,6 +57,7 @@ export async function verifyYAMLConfiguration(project, sourceID, dsn) {
   const files = {
     key, dsn, literal: JSON.stringify(yaml), mixed: JSON.stringify(mixed),
     preflight: "version: 2\npostgres: {dsn_file: /run/private/dsn, migration_timeout_seconds: 15}",
+    retired: 'version: 2\ntelemetry:\n  enabled: false\n  prometheus_url: ""',
     malformed: "version: 2\nai: [" + key,
     invalid: "version: 2\nai: {verifier: {max_concurrency: 0}}",
     conflict: "version: 2\nai: {embedding: {api_key_file: /run/private/key}}",
@@ -89,6 +90,10 @@ export async function verifyYAMLConfiguration(project, sourceID, dsn) {
             const event = parse(logs.stderr);
             assert(event.msg === "config.rejected" && event.level === "FATAL" && event.source === "yaml" &&
               event.field === check[0] && event.reason.includes(check[1]) && event.repair, "wrong YAML rejection");
+            if (file === "retired") {
+              assert(event.line === 4 && event.column === 3 && event.repair.includes("unknown setting under telemetry"),
+                "retired telemetry key was not identified at its source");
+            }
           } else {
             const report = parse(logs.stdout);
             assert(status === "0" && report.planner_version === "private-memory.v2.7.0.1" && Array.isArray(report.tables) &&
@@ -133,6 +138,7 @@ export async function verifyYAMLConfiguration(project, sourceID, dsn) {
     await probe("mixed", inherited);
     await probe("preflight", {});
     await probe("missing", complete, ["DENSE_MEM_CONFIG_FILE", "mount a readable"]);
+    await probe("retired", complete, ["DENSE_MEM_CONFIG_FILE", "unknown setting under telemetry"]);
     await probe("malformed", complete, ["DENSE_MEM_CONFIG_FILE", "valid YAML"]);
     await probe("invalid", complete, ["AI_VERIFIER_MAX_CONCURRENCY", "greater than 0"]);
     await probe("conflict", complete, ["AI_API_KEY_FILE", "choose one credential source"]);

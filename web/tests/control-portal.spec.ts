@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { navigate, openNavigation, confirmAction, expectPageContained } from "../tests-support/portal";
+import { trackRetiredTelemetry, navigate, openNavigation, confirmAction, expectPageContained } from "../tests-support/portal";
 import { checkControlLayout } from "../tests-support/control-layout";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { TopicMaintenanceConfig, TopicMaintenanceStatus } from "../src/api";
@@ -83,7 +83,6 @@ const metrics = {
     { name: "postgres", status: "ok", latency_ms: 3 },
     { name: "verifier", status: "ok", latency_ms: 52 },
     { name: "embeddings", status: "ok", latency_ms: 41 },
-    { name: "telemetry", status: "ok", latency_ms: 6 },
     { name: "search_readiness", status: "error", reason_code: "check_failed", latency_ms: 161 },
     { name: "redis", status: "degraded", reason_code: "single_node_mode", latency_ms: null },
   ],
@@ -96,66 +95,6 @@ const metrics = {
   routes: [
     { route: "/ui/api/evidence/:id", method: "GET", status_class: "2xx", requests: 39, errors: 0, avg_latency_ms: 16, max_latency_ms: 70 },
   ],
-};
-
-const telemetryCards = [
-  { id: "http_requests", label: "HTTP requests", unit: "requests", value: 42, status: "ready", available: true },
-  { id: "http_errors", label: "HTTP errors", unit: "requests", value: 2, status: "ready", available: true },
-  { id: "verifier_tokens", label: "Verifier tokens", unit: "tokens", value: 1200, status: "ready", available: true },
-  { id: "embedding_tokens", label: "Embedding tokens", unit: "tokens", value: 3200, status: "ready", available: true },
-  { id: "recalls", label: "Recall requests", unit: "requests", value: 9, status: "ready", available: true },
-  { id: "avg_recall_results", label: "Avg recall results", unit: "results", value: 3.2, status: "ready", available: true },
-  { id: "llm_recall_used_rate", label: "LLM recall used", unit: "percent", value: 80, status: "ready", available: true },
-  { id: "llm_recall_answer_supported_rate", label: "LLM answer supported", unit: "percent", value: 70, status: "ready", available: true },
-  { id: "llm_recall_quality_score", label: "LLM recall quality", unit: "percent", value: 75, status: "ready", available: true },
-  { id: "llm_recall_missing_context_rate", label: "LLM missing context", unit: "percent", value: 10, status: "ready", available: true },
-  { id: "llm_recall_irrelevant_rate", label: "LLM irrelevant recall", unit: "percent", value: 5, status: "ready", available: true },
-  { id: "avg_http_latency", label: "Avg HTTP latency", unit: "ms", value: 18.5, status: "ready", available: true },
-  { id: "avg_embedding_latency", label: "Avg embedding latency", unit: "ms", value: 44.2, status: "ready", available: true },
-  { id: "avg_verifier_latency", label: "Avg verifier latency", unit: "ms", value: 112.8, status: "ready", available: true },
-  { id: "avg_conflict_review_duration", label: "Avg conflict review", unit: "ms", value: 210.4, status: "ready", available: true },
-  { id: "ai_cost_usd", label: "AI cost", unit: "USD", value: 0, status: "unavailable", available: false, reason_code: "pricing_missing", reason: "Pricing is not configured for this usage." },
-];
-
-const telemetrySeries = [
-  { id: "http_rps", label: "HTTP requests", unit: "rps" },
-  { id: "http_errors_rps", label: "HTTP errors", unit: "rps" },
-  { id: "embedding_tokens", label: "Embedding tokens", unit: "tokens/s" },
-  { id: "verifier_tokens", label: "Verifier tokens", unit: "tokens/s" },
-  { id: "recalls", label: "Recall requests", unit: "requests/s" },
-  { id: "recall_results", label: "Recall results", unit: "results" },
-  { id: "llm_recall_used_rate", label: "LLM recall used", unit: "percent" },
-  { id: "llm_recall_answer_supported_rate", label: "LLM answer supported", unit: "percent" },
-  { id: "llm_recall_quality_score", label: "LLM recall quality", unit: "percent" },
-  { id: "llm_recall_missing_context_rate", label: "LLM missing context", unit: "percent" },
-  { id: "llm_recall_irrelevant_rate", label: "LLM irrelevant recall", unit: "percent" },
-].map((series, index) => ({
-  ...series,
-  status: "ready",
-  points: [
-    { timestamp: "2026-05-02T12:00:00Z", value: index / 10 },
-    { timestamp: "2026-05-02T13:00:00Z", value: index / 10 + 0.4 },
-  ],
-}));
-
-const telemetry = {
-  available: true,
-  window: {
-    key: "1h",
-    from: "2026-05-02T12:00:00Z",
-    to: "2026-05-02T13:00:00Z",
-    step_seconds: 60,
-    retention_days: 30,
-  },
-  scope: { type: "system" },
-  cards: telemetryCards,
-  windowed_cards: telemetryCards,
-  current_cards: [],
-  series: telemetrySeries,
-  activity_series: telemetrySeries,
-  state_series: [],
-  status: "degraded",
-  generated_at: "2026-05-02T13:00:00Z",
 };
 
 const operationLogs = [
@@ -274,8 +213,10 @@ for (const width of [1440, 768, 390]) for (const theme of ["light", "dark"] as c
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.setViewportSize({ width, height: 1000 });
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    const expectNoTelemetry = trackRetiredTelemetry(page);
     await mockApi(page, { teams: [team], keys: [key] });
     await checkControlLayout(page, testInfo, width, theme);
+    expectNoTelemetry();
     expect(pageErrors).toEqual([]);
   });
 }
@@ -429,6 +370,7 @@ test("IP ban request omission and legacy states", async ({ page }) => {
 });
 
 test("team overview keeps request metrics after the Metrics tab is retired", async ({ page }) => {
+  const expectNoTelemetry = trackRetiredTelemetry(page);
   const calls = await mockApi(page, { teams: [team], keys: [key] });
   await openPortal(page);
   await navigate(page, "Overview");
@@ -438,7 +380,11 @@ test("team overview keeps request metrics after the Metrics tab is retired", asy
   await expect(page.getByLabel("Team activity")).toContainText("HTTP requests");
   await expect(page.getByLabel("Team activity")).toContainText("42");
   await expect(page.getByLabel("Recent alerts")).toContainText("Request errors detected");
-  await expect.poll(() => calls.metricsUrls.some((url) => url.includes("window_minutes=60"))).toBe(true);
+  await expect(page.getByRole("region", { name: "Team telemetry" })).toHaveCount(0);
+  expect(calls.metricsUrls.map((url) => Object.fromEntries(new URL(url).searchParams))).toContainEqual({
+    window_minutes: "60", team_id: team.id,
+  });
+  expectNoTelemetry();
   await expectNoShellOverlap(page);
 });
 
@@ -519,7 +465,7 @@ test("top signals keeps long dependency diagnostics inside its metric row", asyn
   const topSignals = page.getByLabel("Top signals");
   const dependencyRow = topSignals.locator(".metric-row", { hasText: "Dependency checks" });
   const detail = dependencyRow.locator(".metric-detail");
-  await expect(dependencyRow).toContainText("4/6");
+  await expect(dependencyRow).toContainText("3/5");
   await expect(detail).toContainText("search_readiness · check_failed · 161 ms");
   await expect(detail).toContainText("redis · single_node_mode · latency n/a");
   await expectMetricDetailContained(dependencyRow, detail);
@@ -802,9 +748,6 @@ async function mockApi(page: Page, state: { teams: TestProfile[]; keys: TestKey[
         return route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ message: "missing token" }) });
       }
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: { authenticated: true, auth_method: "token" } }) });
-    }
-    if (url.includes("/telemetry") && method === "GET") {
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: telemetry }) });
     }
     if (url.includes("/metrics") && method === "GET") {
       calls.metricsUrls.push(url);

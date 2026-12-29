@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	nethttp "net/http"
 	"net/http/httptest"
@@ -12,13 +13,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/observability"
-	"github.com/markhuangai/dense-mem/internal/operations"
 )
 
 type lockedBuffer struct {
@@ -51,7 +50,7 @@ func (b *lockedBuffer) records(t *testing.T, event string) []map[string]any {
 }
 
 // TestPortalLogEvidence proves the section 9 diagnostics from the real request
-// loggers: an operator can tell an invalid series filter, a stale chunk
+// loggers: an operator can tell an invalid metrics window, a stale chunk
 // request and a cancelled readiness poll apart from the logs alone.
 func TestPortalLogEvidence(t *testing.T) {
 	dir := t.TempDir()
@@ -64,10 +63,9 @@ func TestPortalLogEvidence(t *testing.T) {
 	control, err := NewControlPortalServerWithServices(&config.Config{
 		ControlHTTPAddr:    "127.0.0.1:8090",
 		ControlPortalToken: "secret",
-	}, &controlProfileSvc{}, &controlKeySvc{}, nil, ControlPortalServices{
-		Reader:      operations.NewPrometheusTelemetryService(&seriesTelemetryQuerier{}, time.Second, "dense-mem", nil),
+	}, &controlProfileSvc{}, &controlKeySvc{}, &controlMetricsSvc{}, ControlPortalServices{
 		Convergence: reader,
-	}, HealthConfig{}, observability.NewWithHandler(slog.NewJSONHandler(controlLogs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	}, HealthConfig{}, observability.NewWithHandler(slog.NewJSONHandler(controlLogs, &slog.HandlerOptions{Level: observability.LevelTrace})))
 	require.NoError(t, err)
 	serve := func(req *nethttp.Request) *httptest.ResponseRecorder {
 		req.Header.Set("Authorization", "Bearer secret")
@@ -76,12 +74,19 @@ func TestPortalLogEvidence(t *testing.T) {
 		return rec
 	}
 
-	// Row 1: an invalid series filter.
-	rec := serve(httptest.NewRequest(nethttp.MethodGet, "/control/api/telemetry?series=bogus", nil))
+	// Row 1: an invalid metrics window.
+	rec := serve(httptest.NewRequest(nethttp.MethodGet, "/control/api/metrics?window_minutes=0", nil))
 	require.Equal(t, nethttp.StatusUnprocessableEntity, rec.Code)
-	requireLogRecord(t, controlLogs.records(t, "control_http_request"), map[string]any{
-		"level": "ERROR", "method": "GET", "route": "/control/api/telemetry", "status": float64(422),
+	requestID := rec.Header().Get("X-Correlation-ID")
+	require.NotEmpty(t, requestID)
+	records := controlLogs.records(t, "control_http_request")
+	require.Len(t, records, 1)
+	requireLogRecord(t, records, map[string]any{
+		"level": "ERROR", "method": "GET", "route": "/control/api/metrics", "status": float64(422),
+		"correlation_id": requestID,
 	}, "delivery_stage")
+	require.Contains(t, records[0], "duration_ms")
+	require.NotContains(t, fmt.Sprint(records[0]), "secret")
 
 	// Row 2, control listener: stale HTML asks for a chunk that no longer exists.
 	rec = serve(httptest.NewRequest(nethttp.MethodGet, "/assets/index-Stale000.js", nil))

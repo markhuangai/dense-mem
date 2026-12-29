@@ -1,7 +1,6 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { TelemetrySeries } from "../telemetry/types";
-import { CommandPalette, DenseMemMark, TelemetryChart } from "./motion";
+import { CommandPalette, DenseMemMark } from "./motion";
 import { PortalEnvironment, usePortalNavigation, useUnsavedChanges } from "./navigation";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./primitives/dialog";
 import { Tabs, TabsList, TabsTrigger } from "./primitives/tabs";
@@ -119,48 +118,5 @@ describe("Command palette", () => {
     const content = await screen.findByText("logs", { selector: "#portal-content" });
     expect(window.location.search).toBe("?section=logs");
     await waitFor(() => expect(content).toHaveFocus());
-  });
-});
-
-const series: TelemetrySeries = {
-  id: "http_rps", label: "HTTP requests", status: "ready", unit: "rps",
-  points: [
-    { timestamp: "2026-11-27T20:00:00Z", value: 1.25 },
-    { timestamp: "2026-11-27T20:01:00Z", value: Number.NaN },
-    { timestamp: "2026-11-27T20:02:00Z", value: 3.5 },
-  ],
-};
-
-describe("Telemetry chart", () => {
-  it("scrubs on keyboard and pointer, announcing only keyboard samples", () => {
-    const { container } = render(<TelemetryChart series={series} />);
-    const plot = screen.getByRole("group", { name: "HTTP requests samples" });
-    const live = container.querySelector('[aria-live="polite"]');
-    expect(live).toBeEmptyDOMElement();
-    act(() => plot.focus());
-    expect(live).toHaveTextContent("3.5 rps");
-    fireEvent.keyDown(plot, { key: "ArrowLeft" });
-    expect(live).toHaveTextContent("Sample unavailable");
-    expect(plot.querySelector("path")).not.toHaveAttribute("d", expect.stringContaining("NaN"));
-    fireEvent.keyDown(plot, { key: "Home" });
-    expect(live).toHaveTextContent("1.25 rps");
-    fireEvent.keyDown(plot, { key: "End" });
-    fireEvent.keyDown(plot, { key: "ArrowRight" });
-    expect(live).toHaveTextContent("3.5 rps");
-
-    const svg = plot.querySelector("svg")!;
-    vi.spyOn(svg, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 640, 144));
-    fireEvent(svg, new MouseEvent("pointermove", { bubbles: true, clientX: 8 }));
-    expect(container.querySelector(".telemetry-readout")).toHaveTextContent("1.25 rps");
-    expect(live).toHaveTextContent("3.5 rps");
-  });
-
-  it("renders an available single sample and explains degraded or empty data", () => {
-    const { rerender } = render(<TelemetryChart series={{ ...series, status: "inactive", reason: "No activity", points: [series.points[0]] }} />);
-    expect(screen.getByRole("status")).toHaveTextContent("Telemetry series inactive · No activity");
-    expect(screen.getByRole("group", { name: "HTTP requests samples" }).querySelector(".telemetry-reveal circle")).toBeInTheDocument();
-    rerender(<TelemetryChart series={{ ...series, points: [] }} />);
-    expect(screen.getByRole("status")).toHaveTextContent("No samples recorded in this window.");
-    expect(screen.queryByRole("group", { name: "HTTP requests samples" })).not.toBeInTheDocument();
   });
 });

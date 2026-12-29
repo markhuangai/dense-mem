@@ -7,7 +7,6 @@ export type { MemoryAccess, MemoryPermission } from "./credentialPermissions";
 export type { ControlOAuthGrant, ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, DecisionTasks, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthAuthorityMode, OAuthGrantRevocation, OAuthStatus, PromptCacheConfig, RecallConfig, SSOConfigInput } from "./configuration-api-types";
 import type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
 export type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
-import type { ControlTelemetryQuery, TelemetrySnapshot } from "./telemetry/types";
 import type { SearchConvergence } from "./search-convergence-types";
 import type { EvidenceConflictDetail, EvidenceConflictListPage, EvidenceConflictListQuery, EvidenceConflict } from "./evidence-conflict-api-types";
 import { getEvidenceConflict as getEvidenceConflictRequest, listEvidenceConflicts as listEvidenceConflictsRequest, resolveEvidenceConflict as resolveEvidenceConflictRequest } from "./evidence-conflict-api";
@@ -691,27 +690,6 @@ export class ControlApi {
 
   getSearchConvergence(signal?: AbortSignal): Promise<SearchConvergence> {
     return this.requestEnvelope<SearchConvergence>("/search/convergence", { signal });
-  }
-
-  getTelemetry(query: ControlTelemetryQuery = {}, signal?: AbortSignal): Promise<TelemetrySnapshot> {
-    const params = new URLSearchParams();
-    if (query.window) {
-      params.set("window", query.window);
-    }
-    if (query.scope) {
-      params.set("scope", query.scope);
-    }
-    if (query.team_id) {
-      params.set("team_id", query.team_id);
-    }
-    if (query.profile_id) {
-      params.set("profile_id", query.profile_id);
-    }
-    if (query.series?.length) {
-      params.set("series", query.series.join(","));
-    }
-    const suffix = params.toString() ? `?${params.toString()}` : "";
-    return this.requestEnvelope<TelemetrySnapshot>(`/telemetry${suffix}`, { signal });
   }
 
   listSSOProviders(): Promise<SSOProvider[]> {

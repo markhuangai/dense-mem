@@ -187,9 +187,6 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.ControlHTTPAddr != ":8090" {
 		t.Errorf("ControlHTTPAddr default = %q, want %q", cfg.ControlHTTPAddr, ":8090")
 	}
-	if cfg.TelemetryPrometheusJob != "" {
-		t.Errorf("TelemetryPrometheusJob default = %q, want empty", cfg.TelemetryPrometheusJob)
-	}
 	if cfg.GetLogLevel() != observability.LevelTrace {
 		t.Errorf("LogLevel default = %v, want TRACE", cfg.GetLogLevel())
 	}
@@ -275,7 +272,8 @@ func TestLoadTelemetryConfig(t *testing.T) {
 	os.Setenv("TELEMETRY_ENABLED", "true")
 	os.Setenv("TELEMETRY_PROMETHEUS_URL", "http://prometheus:9090")
 	os.Setenv("TELEMETRY_PROMETHEUS_JOB", " dense-mem-custom ")
-	os.Setenv("TELEMETRY_QUERY_TIMEOUT_SECONDS", "12")
+	// Removed read settings from a previous deployment cannot affect the scrape listener.
+	t.Setenv("TELEMETRY_QUERY_TIMEOUT_SECONDS", "invalid")
 	os.Setenv("TELEMETRY_SCRAPE_TOKEN", "scrape-secret")
 
 	cfg, err := Load()
@@ -286,22 +284,8 @@ func TestLoadTelemetryConfig(t *testing.T) {
 	if !cfg.GetTelemetryEnabled() {
 		t.Fatal("GetTelemetryEnabled() = false, want true")
 	}
-	if got := cfg.GetTelemetryPrometheusURL(); got != "http://prometheus:9090" {
-		t.Errorf("GetTelemetryPrometheusURL() = %q", got)
-	}
-	if got := cfg.GetTelemetryPrometheusJob(); got != "dense-mem-custom" {
-		t.Errorf("GetTelemetryPrometheusJob() = %q", got)
-	}
-	if got := cfg.GetTelemetryQueryTimeoutSeconds(); got != 12 {
-		t.Errorf("GetTelemetryQueryTimeoutSeconds() = %d, want 12", got)
-	}
 	if got := cfg.GetTelemetryScrapeToken(); got != "scrape-secret" {
 		t.Errorf("GetTelemetryScrapeToken() = %q", got)
-	}
-
-	cfg.TelemetryQueryTimeoutSeconds = 0
-	if got := cfg.GetTelemetryQueryTimeoutSeconds(); got != 5 {
-		t.Errorf("GetTelemetryQueryTimeoutSeconds() fallback = %d, want 5", got)
 	}
 }
 
