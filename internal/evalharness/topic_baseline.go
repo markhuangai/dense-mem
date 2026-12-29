@@ -115,7 +115,7 @@ func (n *Native) topicDecisions(ctx context.Context, t *TopicReport) error {
 	}
 	digest := bytesHash(raw)
 	if t.Revision != "" && t.Revision != digest {
-		return errors.New("Decision settings changed")
+		return errors.New("decision settings changed")
 	}
 	t.Revision, t.Decisions = digest, d.Effective
 	return nil
@@ -153,7 +153,7 @@ func settled(s topic.MaintenanceStatus) bool {
 
 func (n *Native) organize(ctx context.Context, m Manifest, t *TopicReport, phase string) error {
 	if n.legacyMaintenance {
-		return errors.New("Topic measurement requires current maintenance schema")
+		return errors.New("topic measurement requires current maintenance schema")
 	}
 	if err := n.configureTopics(ctx, m, true); err != nil {
 		return err
@@ -186,7 +186,7 @@ func (n *Native) resumeAndSettle(ctx context.Context, m Manifest, t *TopicReport
 		}
 		t.recordStatus(s)
 		if !s.Enabled || s.Paused || s.ConfigurationError != "" {
-			return errors.New("Topic scheduler unavailable")
+			return errors.New("topic scheduler unavailable")
 		}
 		if s.Window != nil {
 			if err = nativeTopicMaintenancePolicy(s, m, n.Scope.TeamID); err != nil {
@@ -229,7 +229,7 @@ func (t *TopicReport) checkPolicy(s topic.MaintenanceStatus) error {
 	}
 	hash := bytesHash(raw)
 	if t.Policy != "" && t.Policy != hash {
-		return errors.New("Topic maintenance policy changed")
+		return errors.New("topic maintenance policy changed")
 	}
 	t.Policy, t.Concurrency = hash, s.Window.Policy.MaxConcurrency
 	return nil
@@ -244,7 +244,7 @@ func (n *Native) frozenTopics(ctx context.Context, m Manifest, corpus []CorpusIt
 	}
 	s := o.TopicMaintenance
 	if !settled(s) || !s.Paused || o.ActiveBatches != 0 || o.ActivePreparations != 0 || o.Unreconciled != 0 || o.ForeignWork != 0 || o.ForeignSources != 0 {
-		return o, errors.New("Topic maintenance is not settled and drained")
+		return o, errors.New("topic maintenance is not settled and drained")
 	}
 	if err = nativeTopicMaintenancePolicy(s, m, n.Scope.TeamID); err != nil {
 		return o, err
@@ -277,7 +277,7 @@ func (n *Native) frozenTopics(ctx context.Context, m Manifest, corpus []CorpusIt
 	before := t.State
 	t.recordStatus(s)
 	if t.Frozen != "" && (t.Frozen != hash || before != t.State) {
-		return o, errors.New("Topic state changed during scoring")
+		return o, errors.New("topic state changed during scoring")
 	}
 	t.Frozen = hash
 	return o, nil

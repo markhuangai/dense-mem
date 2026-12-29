@@ -344,7 +344,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			return report, err
 		}
 		if current := native.serverSettings(work); current.verifySelection(manifest) != nil || *current.RecallReranking != *report.ServerSettings.RecallReranking {
-			return report, errors.New("Recall settings changed during scoring")
+			return report, errors.New("recall settings changed during scoring")
 		}
 	}
 	if err != nil {
