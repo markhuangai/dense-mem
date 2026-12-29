@@ -223,7 +223,7 @@ test('release publication waits for every candidate gate and notes are created l
   const workflow = await readWorkflow('release-rc.yml');
   assert.equal(workflow.concurrency.group, 'release-version-tags');
   const fence = workflowJob(workflow, 'prepare-prerelease');
-  for (const job of ['verify-production', 'verify-demo', 'verify-python', 'staging-migration-rehearsal']) assert.ok(fence.needs.includes(job));
+  for (const job of ['verify-production', 'verify-python', 'staging-migration-rehearsal']) assert.ok(fence.needs.includes(job));
   const publication = workflowJob(workflow, 'complete');
   assert.ok(publication.needs.includes('publish-candidates'));
   assert.ok(publication.needs.includes('publish-python'));
@@ -631,26 +631,25 @@ function releaseFixture(sourceSHA = source) {
     head_branch: 'main', head_sha: source, status: 'completed', conclusion: 'success', repository: { full_name: fullName }, head_repository: { full_name: fullName } };
   context.payload.workflow_run = { ...ci };
   const codeql = { id: 20, run_attempt: 1, path: '.github/workflows/codeql.yml', event: 'push', head_branch: 'main', head_sha: source, status: 'completed', conclusion: 'success' };
-  const receipt = (variant, id) => ({ source, tag: 'v2.9.5-rc.3', variant, run_id: '100', run_attempt: '1',
-    producer_job: `Build ${variant} candidate / Build stamped ${variant} candidate`,
-    digest: `sha256:${String(id).repeat(64).slice(0, 64)}`, artifact_id: id, artifact_hash: `sha256:${'a'.repeat(63)}${id === 11 ? '1' : '2'}`,
-    platforms: ['amd64', 'arm64'].map((architecture, index) => ({ platform: `linux/${architecture}`, child: `sha256:${String(index + 1).repeat(64)}`, config: `sha256:${String(index + 3).repeat(64)}` })) });
-  const production = receipt('production', 11), demo = receipt('demo', 12);
+  const production = { source, tag: 'v2.9.5-rc.3', variant: 'production', run_id: '100', run_attempt: '1',
+    producer_job: 'Build production candidate / Build stamped production candidate',
+    digest: 'sha256:' + '1'.repeat(64), artifact_id: 11, artifact_hash: 'sha256:' + 'a'.repeat(63) + '1',
+    platforms: ['amd64', 'arm64'].map((architecture, index) => ({ platform: `linux/${architecture}`, child: `sha256:${String(index + 1).repeat(64)}`, config: `sha256:${String(index + 3).repeat(64)}` })) };
   const python = { package_id: '14', package_hash: 'sha256:'+'c'.repeat(64), package_attempt: '1', pair: 'd'.repeat(64),
     source_sha: source, should_publish: 'true', decision_attempt: '1', artifact_id: '13', artifact_hash: `sha256:${'b'.repeat(64)}`, producer_attempt: '1' };
-  const artifacts = [production, demo].map(value => ({ id: value.artifact_id, name: `rc-${value.variant}-${source}-1`, digest: value.artifact_hash, workflow_run: { id: 100 }, expired: false }));
+  const artifacts = [{ id: production.artifact_id, name: `rc-production-${source}-1`, digest: production.artifact_hash, workflow_run: { id: 100 }, expired: false }];
   artifacts.push({ id: 13, name: 'python-release-1', digest: python.artifact_hash, workflow_run: { id: 100 }, expired: false });
   artifacts.push({ id: 14, name: 'python-package-1', digest: python.package_hash, workflow_run: { id: 100 }, expired: false });
   for (const name of ['3.11-latest','3.12-latest','3.13-latest','3.14-latest','3.12-minimum'])
-    artifacts.push({id:artifacts.length+11,name:'python-install-14-'+python.pair+'-'+name+'-1',workflow_run:{id:100}});
+    artifacts.push({id:artifacts.length+12,name:'python-install-14-'+python.pair+'-'+name+'-1',workflow_run:{id:100}});
   const evidence=mainEvidence(source);
   const productionNames = ['Authorize and resolve production image', 'Rootless controller precheck',
     'evidence_telemetry_portal / Run evidence_telemetry_portal', 'mcp_sdk_parity / Run mcp_sdk_parity', 'Aggregate production E2E results'];
   const jobs = ['Classify release changes', 'Rehearse migrations on staging data / Authorize rehearsal revision', 'Rehearse migrations on staging data / Rehearse migrations on staging data',
-    'Verify demo startup and cleanup', 'Verify changed Python prerelease / Resolve Python release source', 'Verify changed Python prerelease / Verify Python release artifacts',
+    'Verify changed Python prerelease / Resolve Python release source', 'Verify changed Python prerelease / Verify Python release artifacts',
     'Verify changed Python prerelease / Build stamped Python distributions',
     ...['3.11', '3.12', '3.13', '3.14'].map(version => `Verify changed Python prerelease / Verify stamped Python ${version} (latest)`),
-    'Verify changed Python prerelease / Verify stamped Python 3.12 (minimum)', production.producer_job, demo.producer_job,
+    'Verify changed Python prerelease / Verify stamped Python 3.12 (minimum)', production.producer_job,
     ...productionNames.map(name => 'Verify complete production candidate / ' + name)].map((name, id) => ({ ...successful(name), id: id + 1, run_id: context.runId,
       steps: ['Run scenario', 'Stop scenario stack'].map(successful) }));
   const logs = [];
@@ -669,9 +668,9 @@ function releaseFixture(sourceSHA = source) {
       return jobs;
     } };
   const core = { info: value => logs.push(JSON.parse(value)), error: value => logs.push(JSON.parse(value)) };
-  const parameters = { github, context, core, source, sourceProof:evidence.proof, postgresCount: 0, tag: production.tag, upstream: { ...ci }, production: JSON.stringify(production), demo: JSON.stringify(demo),
-    verifiedProduction: JSON.stringify(production), verifiedDemo: JSON.stringify(demo), python, registry: { scenarios: [{ name: 'full' }, { name: 'mcp_sdk_parity' }] } };
-  return { github, parameters, jobs, logs, evidence, ci, codeql, artifacts, production, demo };
+  const parameters = { github, context, core, source, sourceProof:evidence.proof, postgresCount: 0, tag: production.tag, upstream: { ...ci }, production: JSON.stringify(production),
+    verifiedProduction: JSON.stringify(production), python, registry: { scenarios: [{ name: 'full' }, { name: 'mcp_sdk_parity' }] } };
+  return { github, parameters, jobs, logs, evidence, ci, codeql, artifacts, production };
 }
 
 test('publication fence rechecks upstream CI, producer identity, test attempts and all stamped Python cases', async () => {
@@ -687,6 +686,16 @@ test('publication fence rechecks upstream CI, producer identity, test attempts a
     const job = fixture.jobs.find(value => value.name === name); job.conclusion = 'failure';
     await assert.rejects(history.verifyPublicationFence(fixture.parameters)); job.conclusion = 'success';
   }
+  for (const name of [fixture.production.producer_job, 'Verify complete production candidate / Aggregate production E2E results']) {
+    const missing = releaseFixture();
+    const index = missing.jobs.findIndex(job => job.name === name);
+    assert.notEqual(index, -1);
+    missing.jobs.splice(index, 1);
+    await assert.rejects(history.verifyPublicationFence(missing.parameters));
+  }
+  const failedCleanup = releaseFixture();
+  failedCleanup.jobs.find(job => job.name.endsWith('/ Run mcp_sdk_parity')).steps[1].conclusion = 'failure';
+  await assert.rejects(history.verifyPublicationFence(failedCleanup.parameters));
   fixture.parameters.verifiedProduction = JSON.stringify({ ...fixture.production, digest: `sha256:${'f'.repeat(64)}` });
   await assert.rejects(history.verifyPublicationFence(fixture.parameters), /current candidate artifact/);
   fixture.parameters.verifiedProduction = fixture.parameters.production;
@@ -834,9 +843,9 @@ test('candidate source selection uses merged local history and rejects an unmerg
   git('switch', '--quiet', '--detach', main);
   const invoke = source => spawnSync('bash', ['-c', selection.run], { cwd: directory, env: { ...env, SOURCE: source }, encoding: 'utf8' });
   const admission = runStep(job, '"$SOURCE" == "$UPSTREAM"');
-  const approved = { ...env, SOURCE: source, UPSTREAM: source, TAG: 'v2.9.5-rc.3', VARIANT: 'production' };
+  const approved = { ...env, SOURCE: source, UPSTREAM: source, TAG: 'v2.9.5-rc.3' };
   assert.equal(spawnSync('bash', ['-c', admission.run], { env: approved }).status, 0);
-  for (const changes of [{ UPSTREAM: main }, { TAG: 'v2.9.5' }, { VARIANT: 'other' }]) {
+  for (const changes of [{ UPSTREAM: main }, { TAG: 'v2.9.5' }]) {
     assert.notEqual(spawnSync('bash', ['-c', admission.run], { env: { ...approved, ...changes } }).status, 0);
   }
   for (const valid of [source, main]) {

@@ -408,7 +408,8 @@ merge_complete() {
 			root_profile="${selected_dirs[0]}"
 			e2e_profile="${selected_dirs[1]}"
 			if [[ "$expanded" == yes ]]; then
-				ordinary_profiles=("${selected_dirs[@]:6}")
+				# The core seal includes root, e2e, server and server-zero profiles.
+				ordinary_profiles=("${selected_dirs[@]:4}")
 			else
 				ordinary_profiles=("${selected_dirs[@]:2}")
 			fi

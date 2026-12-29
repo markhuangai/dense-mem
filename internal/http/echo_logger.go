@@ -44,12 +44,6 @@ func rootRecover(logger httpcontract.LogProvider) echo.MiddlewareFunc {
 	}
 }
 
-// RootRecover exposes the transport recovery adapter to the private metrics
-// listener without exporting its implementation details.
-func RootRecover(logger httpcontract.LogProvider) echo.MiddlewareFunc {
-	return rootRecover(logger)
-}
-
 // EchoServerErrorLogger routes net/http listener failures through the application root.
 func EchoServerErrorLogger(logger httpcontract.LogProvider) *log.Logger {
 	if logger == nil {

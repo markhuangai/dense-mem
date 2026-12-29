@@ -19,7 +19,7 @@ export function proveComposeStopGrace() {
     AI_API_KEY: "compose-grace-fixture",
     AI_VERIFIER_MODEL: "compose-grace-fixture",
   };
-  for (const [variant, target] of [["config-v2", "server"], ["base", "server"], ["expert", "server"], ["demo", "demo"]]) {
+  for (const [variant, target] of [["config-v2", "server"], ["base", "server"], ["expert", "server"]]) {
     const args = ["compose", "--env-file", "/dev/null", "--project-name", "densemem-grace", "--profile", "*",
       "-f", join(root, "examples", `docker-compose.${variant}.yml`)];
     const render = (input) => {

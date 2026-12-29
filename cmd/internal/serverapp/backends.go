@@ -17,7 +17,6 @@ import (
 type backendBundle struct {
 	cleanupRepo        redis.CleanupRepositoryInterface
 	rateLimitService   accessservice.RateLimitServiceInterface
-	counterStore       CounterStore
 	concurrencyLimiter sse.ConcurrencyLimiter
 	degraded           bool
 	reason             string
@@ -53,7 +52,6 @@ func buildRedisBackend(ctx context.Context, cfg config.Config) (*backendBundle, 
 	return &backendBundle{
 		cleanupRepo:        redisCleanup,
 		rateLimitService:   rateLimitService,
-		counterStore:       redisClient,
 		concurrencyLimiter: concurrencyLimiter,
 		degraded:           false,
 		reason:             "",

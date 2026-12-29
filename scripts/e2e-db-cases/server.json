@@ -44,13 +44,6 @@
       "source": "cmd/internal/serverapp/topic_diagnostic_integration_test.go"
     },
     {
-      "id": "postgres/TestDemoCleanupRepositorySelectsOnlyExpiredDemoTeamsInBatches",
-      "package": "./cmd/internal/demo/postgres",
-      "run": "^TestDemoCleanupRepositorySelectsOnlyExpiredDemoTeamsInBatches$",
-      "phase": "precheck",
-      "source": "cmd/internal/demo/postgres/cleanup_integration_test.go"
-    },
-    {
       "id": "server/TestServerLifecycleDrainsRequestsBeforeAdapters",
       "package": "./cmd/internal/serverapp",
       "run": "^TestServerLifecycleDrainsRequestsBeforeAdapters$",

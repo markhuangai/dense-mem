@@ -23,7 +23,7 @@ cleanup() {
   trap - EXIT
   for id in $(docker ps -aq --filter "label=$label"); do docker rm -fv "$id" >/dev/null || status=1; done
   if docker network ls -q --filter "label=$label" | grep -q .; then docker network rm "$project" >/dev/null || status=1; fi
-  for tag in "$project-base" "$project-integrity" "$project-candidate" "$project-demo"; do
+  for tag in "$project-base" "$project-integrity" "$project-candidate"; do
     if docker image inspect "$tag" >/dev/null 2>&1; then docker image rm "$tag" >/dev/null || status=1; fi
   done
   rm -rf -- "$work"
@@ -119,7 +119,7 @@ if [[ $mode == candidate ]]; then
     docker run --label "$label" --network none --rm --entrypoint sh "$tag" -ec \
       'cd /app; find . -type f -exec stat -c "%s %n" {} +' |
       awk -F'[ /]' '{bytes[$3]+=$1;total+=$1} END{for (c in bytes)print c,bytes[c];print "total",total}' | LC_ALL=C sort
-    if [[ $name == candidate || $name == demo ]]; then
+    if [[ $name == candidate ]]; then
       docker save -o "$work/layers.tar" "$tag"
       python3 scripts/verify-installer-layers.py "$work/layers.tar"
       docker run --label "$label" --network none --rm --entrypoint sh "$tag" -ec \
@@ -143,7 +143,6 @@ if [[ $mode == candidate ]]; then
     build_image integrity "$work/integrity" Dockerfile
   fi
   build_image candidate "$work/current" Dockerfile
-  build_image demo "$work/current" Dockerfile.demo
 fi
 # Only the outbound model transport is synthetic. Exercise the real legacy
 # reader, control API, migration supervisor, ledger and readiness gates.

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,17 +26,18 @@ func TestServerLifecycleControlPortalRecovery(t *testing.T) {
 		defer cancel()
 		probe := newLifecycleProbeWorker()
 		defer probe.release()
-		options := RuntimeOptions{BuildWorker: func(_ context.Context, rt RuntimeContext) (RuntimeWorker, error) {
-			probe.addresses <- rt.HTTPAddress
-			return probe, nil
-		}}
-		err = RunFromEnvironment(ctx, options)
+		observe := func(l *runtimeLifecycle, _ *echo.Echo, address string) error {
+			probe.addresses <- address
+			l.start(probe.Name(), probe.Run)
+			return nil
+		}
+		err = runFromEnvironment(ctx, observe)
 		require.ErrorContains(t, err, "bind control portal listener")
 		require.Empty(t, probe.addresses)
 		require.Zero(t, probe.starts.Load())
 		require.NoError(t, occupied.Close())
 		stopped := make(chan error, 1)
-		go func() { stopped <- RunFromEnvironment(ctx, options) }()
+		go func() { stopped <- runFromEnvironment(ctx, observe) }()
 		select {
 		case <-probe.started:
 		case err := <-stopped:

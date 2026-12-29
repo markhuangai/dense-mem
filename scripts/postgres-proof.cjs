@@ -97,7 +97,7 @@ function coverageBatches(plan,part) {
 function plannedFiles(plan, part) {
   requirePolicy(plan);
   if (part==="core") return ["go-root-complete.raw","go-e2e-complete.raw",
-    "go-server.raw","go-demo-server.raw","go-server-zero.raw","go-demo-server-zero.raw"];
+    "go-server.raw","go-server-zero.raw"];
   return [...new Set(coverageBatches(plan,part).map(b=>b.profile+".raw"))];
 }
 

@@ -345,7 +345,6 @@ test("non-E2E image and release jobs use GitHub-hosted runners", async () => {
   for (const name of [
     "classify-release",
     "prepare-prerelease",
-    "verify-demo",
     "publish-candidates",
     "complete",
   ]) {
@@ -395,18 +394,18 @@ test("publisher and helper jobs preserve their effective token permissions", asy
   }
 });
 
-test("the shared publisher maps both image variants and supports a historical tag", async (t) => {
+test("the shared publisher only builds production and supports a historical tag", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "dense-mem-image-variants-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const workflow = await readWorkflow("publish-image.yml");
   const release = await readWorkflow("release-rc.yml");
-  const dispatch = workflow.on.workflow_dispatch.inputs.variant;
-  const callable = workflow.on.workflow_call.inputs.variant;
-  assert.deepEqual(dispatch.options, ["production", "demo"]);
-  assert.equal(dispatch.default, "production");
-  assert.equal(callable.default, "production");
+  assert.equal(workflow.on.workflow_dispatch.inputs.variant, undefined);
+  assert.equal(workflow.on.workflow_call.inputs.variant, undefined);
+  assert.equal(workflowJob(release, "build-production").uses, "./.github/workflows/publish-image.yml");
+  assert.deepEqual(workflowJob(release, "publish-candidates").needs, ["prepare-prerelease", "build-production"]);
+  assert.equal(workflowJob(release, "publish-candidates").strategy, undefined);
   const publish = workflowJob(workflow, "publish");
-  const validate = runStep(publish, 'case "${INPUT_VARIANT}"');
+  const validate = runStep(publish, "git check-ref-format");
   const checkout = actionStep(publish, "actions/checkout");
   assert.equal(publish.steps.indexOf(validate), 0);
   assert.equal(checkout.with.ref, "refs/tags/${{ steps.version.outputs.tag }}");
@@ -419,39 +418,24 @@ test("the shared publisher maps both image variants and supports a historical ta
 
   const tag = "v1.0.0-rc.0";
   const githubOutput = join(directory, "output");
-  const validateInputs = (variant, inputTag, output = githubOutput) => execFileAsync("bash", ["-c", validate.run], {
+  const validateInputs = (inputTag, output = githubOutput) => execFileAsync("bash", ["-c", validate.run], {
     cwd: directory,
-    env: { ...process.env, INPUT_VARIANT: variant, INPUT_TAG: inputTag, GITHUB_REF_NAME: tag, GITHUB_OUTPUT: output },
+    env: { ...process.env, INPUT_TAG: inputTag, GITHUB_REF_NAME: tag, GITHUB_OUTPUT: output },
   });
-  for (const [jobId, variant, imageTag, dockerfile, target, cacheScope, displayName] of [
-    ["build-production", "production", tag, "./Dockerfile", "production", "dense-mem-release", "Build and push prerelease image"],
-    ["build-demo", "demo", `demo-${tag}`, "./Dockerfile.demo", "", "dense-mem-demo", "Build and push demo image"],
-  ]) {
-    const caller = workflowJob(release, jobId);
-    assert.equal(caller.uses, "./.github/workflows/publish-image.yml");
-    assert.equal(caller.with.variant ?? callable.default, variant);
-
+  for (const input of ["", tag]) {
     await writeFile(githubOutput, "");
-    const { stdout } = await validateInputs(variant, variant === "demo" ? tag : "");
-    assert.match(stdout, new RegExp(`Preparing ${variant} image`));
-    const outputs = Object.fromEntries((await readFile(githubOutput, "utf8")).trim().split("\n").map((line) => line.split("=")));
-    const resolve = (value) => value.replace(/\$\{\{ steps\.version\.outputs\.(\w+) \}\}/g, (_, key) => outputs[key]);
-    assert.equal(resolve(checkout.with.ref), `refs/tags/${tag}`);
-    assert.equal(resolve(meta.with.tags).trim(), `type=raw,value=${imageTag}`);
-    assert.equal(resolve(build.with.file), dockerfile);
-    assert.equal(resolve(build.with.target), target);
-    assert.match(resolve(build.with["build-args"]), new RegExp(`^IMAGE_VERSION=${imageTag}$`, "m"));
-    assert.equal(resolve(build.with["cache-from"]), `type=gha,scope=${cacheScope}`);
-    assert.equal(resolve(build.with["cache-to"]), `type=gha,mode=max,scope=${cacheScope}`);
-
-    const nameExpression = publish.name.slice(4, -3);
-    const jobName = new Function("inputs", `return (${nameExpression});`)({ variant });
-    assert.equal(jobName, displayName);
+    await validateInputs(input);
+    assert.equal((await readFile(githubOutput, "utf8")).trim(), "tag=" + tag);
   }
-
+  assert.equal(publish.name, "Build and push prerelease image");
+  assert.equal(meta.with.tags.trim(), "type=raw,value=${{ steps.version.outputs.tag }}");
+  assert.equal(build.with.file, "./Dockerfile");
+  assert.equal(build.with.target, "production");
+  assert.ok(build.with["build-args"].split("\n").includes("IMAGE_VERSION=${{ steps.version.outputs.tag }}"));
+  assert.equal(build.with["cache-from"], "type=gha,scope=dense-mem-release");
+  assert.equal(build.with["cache-to"], "type=gha,mode=max,scope=dense-mem-release");
   const rejectedOutput = join(directory, "rejected");
-  await assert.rejects(validateInputs("unknown", tag, rejectedOutput), { stdout: /Invalid prerelease image variant/ });
-  await assert.rejects(validateInputs("production", `${tag}\nversion=latest`, rejectedOutput), { stdout: /only builds prerelease tags/ });
+  await assert.rejects(validateInputs(tag + "\nversion=latest", rejectedOutput), { stdout: /only builds prerelease tags/ });
   await assert.rejects(readFile(rejectedOutput), { code: "ENOENT" });
 });
 
@@ -1523,9 +1507,15 @@ test("stable seed refresh requires trusted successful promotion and release even
   const run = { id: 51, status: "completed", conclusion: "failure", repository, head_repository: repository, event: "workflow_dispatch",
     path: ".github/workflows/release.yml", head_branch: "main", run_attempt: 2 };
   const source = "b".repeat(40), digest = "sha256:" + "d".repeat(64);
-  const jobs = ["Promote release and demo images", "Create GitHub Release v2.9.6 " + source + " " + digest, "Verify changed Python stable release"]
+  const jobs = ["Promote release image", "Create GitHub Release v2.9.6 " + source + " " + digest, "Verify changed Python stable release"]
     .map((name, i) => ({ name, status: "completed", conclusion: i === 2 ? "failure" : "success" }));
   assert.deepEqual(releaseIdentity(run, jobs, 2), { run: 51, source, tag: "v2.9.6", image: "ghcr.io/markhuangai/dense-mem@" + digest });
+  const legacy = { ...jobs[0], name: "Promote release and demo images" };
+  assert.deepEqual(releaseIdentity(run, [legacy, ...jobs.slice(1)], 2), releaseIdentity(run, jobs, 2));
+  for (const invalid of [[...jobs, legacy], [...jobs, jobs[0]], [...jobs, { ...legacy, conclusion: "failure" }],
+    ...["failure", "skipped"].map(conclusion => [{ ...jobs[0], conclusion }, ...jobs.slice(1)])]) {
+    assert.throws(() => releaseIdentity(run, invalid, 2), /promotion/);
+  }
   for (const change of [{ head_branch: "other" }, { head_repository: {} }, { path: "release.yml" }, { run_attempt: 3 }, { event: "push" }]) {
     assert.throws(() => releaseIdentity({ ...run, ...change }, jobs, 2));
   }
@@ -1549,6 +1539,7 @@ test("stable seed refresh requires trusted successful promotion and release even
   assert.equal(workflow.jobs.publish.concurrency.queue, "max");
   assert.equal(workflow.jobs.publish.concurrency["cancel-in-progress"], false);
   const stable = await readWorkflow("release.yml");
+  assert.equal(stable.jobs["promote-images"].name, jobs[0].name);
   for (const job of ["promote-images", "create-github-release"]) {
     assert.deepEqual(stable.jobs[job].concurrency, workflow.jobs.publish.concurrency);
   }
