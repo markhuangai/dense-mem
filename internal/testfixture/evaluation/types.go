@@ -46,7 +46,6 @@ type Case struct {
 	Difficulty       string   `json:"difficulty,omitempty"`
 	Slices           []string `json:"slices,omitempty"`
 	ExpectedBehavior string   `json:"expected_behavior,omitempty"`
-	ValidAt          string   `json:"valid_at,omitempty"`
 	KnownAt          string   `json:"known_at,omitempty"`
 	Limit            int      `json:"limit,omitempty"`
 }

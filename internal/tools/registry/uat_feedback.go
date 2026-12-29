@@ -125,9 +125,6 @@ func recallFeedbackToolArgs(input map[string]any, req recall.RecallRequest) map[
 	if len(req.TopicIDs) > 0 {
 		effective["topic_ids"] = append([]string{}, req.TopicIDs...)
 	}
-	if req.ValidAt != nil {
-		effective["valid_at"] = req.ValidAt.UTC().Format(feedbackTimeFormat)
-	}
 	if req.KnownAt != nil {
 		effective["known_at"] = req.KnownAt.UTC().Format(feedbackTimeFormat)
 	}
@@ -148,7 +145,6 @@ func recallFeedbackInputCopy(input map[string]any) map[string]any {
 	for _, key := range []string{
 		"query",
 		"limit",
-		"valid_at",
 		"known_at",
 		"known_evidence_ids", "topic_ids", "topic_limit", "metadata_filter",
 	} {

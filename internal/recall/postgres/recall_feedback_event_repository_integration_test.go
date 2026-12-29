@@ -56,6 +56,8 @@ func TestRecallFeedbackEventRepositoryRecordsSnapshotBeforeFeedback(t *testing.T
 	require.True(t, errors.Is(err, ErrRecallFeedbackEventNotFound), "err = %v", err)
 
 	createdAt := time.Date(2026, 7, 17, 14, 0, 0, 0, time.UTC)
+	// Existing snapshots are historical JSON, not a new Recall request.
+	legacyArgs := map[string]any{"input": map[string]any{"query": "postgres memory", "valid_at": "2025-01-01T00:00:00Z", "known_at": "2026-01-01T00:00:00Z"}}
 	err = repo.RecordSnapshot(ctx, domain.RecallFeedbackEvent{
 		RecallID:                  recallID,
 		CreatedAt:                 createdAt,
@@ -68,7 +70,7 @@ func TestRecallFeedbackEventRepositoryRecordsSnapshotBeforeFeedback(t *testing.T
 		AuthMethod:                "api_key",
 		ToolName:                  "recall_memory",
 		Query:                     "postgres memory",
-		ToolArgs:                  map[string]any{"input": map[string]any{"query": "postgres memory"}},
+		ToolArgs:                  legacyArgs,
 		ContractVersion:           domain.ContractVersion,
 		RankingProfileVersion:     "ranking-v1",
 		RankingMethod:             "hybrid_rrf_one_hop",
@@ -113,6 +115,7 @@ func TestRecallFeedbackEventRepositoryRecordsSnapshotBeforeFeedback(t *testing.T
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	require.Equal(t, domain.ContractVersion, got.ContractVersion)
+	require.Equal(t, legacyArgs, got.ToolArgs)
 	require.Equal(t, string(domain.SearchProjectionCurrent), got.SearchState)
 	require.Equal(t, map[string]any{"vector": "unavailable"}, got.Degradation)
 	require.Equal(t, map[string]any{"result_schema": "v3.evidence_topic_refs.v1", "ranking_method": "hybrid_rrf_one_hop", "decision_stages": []any{"optional_failure"}}, got.SnapshotMetadata)
@@ -139,6 +142,7 @@ func TestRecallFeedbackEventRepositoryRecordsSnapshotBeforeFeedback(t *testing.T
 	require.NoError(t, err)
 	require.Equal(t, int64(1), page.Total)
 	require.Len(t, page.Items, 1)
+	require.Equal(t, legacyArgs, page.Items[0].ToolArgs)
 }
 
 func TestRecallFeedbackEventRepositoryFencesSealedPrivateSpace(t *testing.T) {

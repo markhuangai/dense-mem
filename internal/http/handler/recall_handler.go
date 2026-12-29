@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/labstack/echo/v5"
@@ -13,6 +14,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/http/validation"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/recall"
+	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 )
 
 // RecallHandler serves GET /ui/api/recall from the active recall pipeline.
@@ -34,9 +36,17 @@ func (h *RecallHandler) Handle(c *echo.Context) error {
 		return httperr.New(httperr.SERVICE_UNAVAILABLE, "recall unavailable")
 	}
 
-	for key := range c.QueryParams() {
+	// URL.Query silently discards malformed pairs, which could remove a cutoff.
+	params, err := url.ParseQuery(c.QueryString())
+	if err != nil {
+		return httperr.New(httperr.VALIDATION_ERROR, "invalid recall query encoding")
+	}
+	if params.Has("valid_at") {
+		return httperr.WithGuidance(httperr.New(httperr.VALIDATION_ERROR, "Recall no longer accepts valid_at."), recallcontract.RetiredValidAtReason, "correct_and_resubmit", recallcontract.RetiredValidAtGuidance, false, nil, "")
+	}
+	for key := range params {
 		switch key {
-		case "query", "limit", "topic_ids", "topic_limit", "valid_at", "known_at", "known_evidence_ids":
+		case "query", "limit", "topic_ids", "topic_limit", "known_at", "known_evidence_ids":
 		default:
 			return httperr.New(httperr.VALIDATION_ERROR, "unknown recall query parameter")
 		}
@@ -53,7 +63,7 @@ func (h *RecallHandler) Handle(c *echo.Context) error {
 	}
 	result, err := h.svc.Recall(ctx, recall.RecallRequest{
 		Query: req.Query, Limit: req.Limit, TopicIDs: append([]string(nil), req.TopicIDs...), TopicLimit: req.TopicLimit,
-		ValidAt: req.ValidAt, KnownAt: req.KnownAt, KnownEvidenceIDs: append([]string{}, req.KnownEvidenceIDs...),
+		KnownAt: req.KnownAt, KnownEvidenceIDs: append([]string{}, req.KnownEvidenceIDs...),
 	})
 	if err != nil {
 		if errors.Is(err, recall.ErrInvalidInput) {

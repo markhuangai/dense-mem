@@ -46,7 +46,7 @@
       "run": "^TestRecallHopRequiresPresentTemporalProjection$",
       "phase": "precheck",
       "source": "internal/recall/postgres/hop_temporal_integration_test.go",
-      "required_subtests": ["valid_at_only", "valid_and_known_at"]
+      "required_subtests": ["known_at_assessment", "known_at_rerank"]
     },
     {
       "id": "recall/TestRecallHopProjectionAndTargetRerank",

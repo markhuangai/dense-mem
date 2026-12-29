@@ -44,9 +44,6 @@ func newRecallAccuracyFixture(t *testing.T, reverseIDs, vectors bool) *recallAcc
 			return tx.Exec("ALTER TABLE evidence_fragments ALTER COLUMN created_at SET DEFAULT " + evidenceTimestampDefault).Error
 		}))
 	})
-	require.NoError(t, f.rls.WithSystemTx(context.Background(), f.admin, func(tx *gorm.DB) error {
-		return tx.Exec(`ALTER TABLE evidence_fragments ALTER COLUMN created_at SET DEFAULT '2026-01-01T00:00:00Z'::timestamptz`).Error
-	}))
 	var sources []evalharness.RecallAccuracySource
 	for _, c := range f.cohort {
 		sources = append(sources, c.Sources...)
@@ -54,7 +51,23 @@ func newRecallAccuracyFixture(t *testing.T, reverseIDs, vectors bool) *recallAcc
 	if reverseIDs {
 		slices.Reverse(sources)
 	}
+	// Stamp the fragment on insert. Its occurrence inherits the same timestamp.
+	var lastStamp string
 	for index, source := range sources {
+		stamp := source.RecordedAt
+		if stamp == "" {
+			stamp = "2026-01-01T00:00:00Z"
+		}
+		if stamp != lastStamp {
+			require.NoError(t, f.rls.WithSystemTx(t.Context(), f.admin, func(tx *gorm.DB) error {
+				var ddl string
+				if err := tx.Raw(`SELECT format('ALTER TABLE evidence_fragments ALTER COLUMN created_at SET DEFAULT %L::timestamptz', ?::timestamptz)`, stamp).Row().Scan(&ddl); err != nil {
+					return err
+				}
+				return tx.Exec(ddl).Error
+			}))
+			lastStamp = stamp
+		}
 		owner := index % 2
 		ctx := f.actor(owner, "member")
 		id := fmt.Sprintf("66600000-0000-4000-8000-%012x", index+1)
@@ -196,7 +209,7 @@ func (f *recallAccuracyFixture) branchTrace(t *testing.T, batch *recallcontract.
 func (f *recallAccuracyFixture) observe(t *testing.T, c evalharness.RecallAccuracyCase, organization bool, variant string) recallAccuracyObservation {
 	t.Helper()
 	input := RecallEvidenceInput{TeamID: f.team, SpaceID: f.space, Query: c.Case.Query, Limit: c.Case.Limit,
-		OrganizationEnabled: organization, ValidAt: accuracyTime(t, c.Case.ValidAt)}
+		OrganizationEnabled: organization, KnownAt: accuracyTime(t, c.Case.KnownAt)}
 	if f.vectors {
 		input.QueryEmbedding = []float32{1, 0, 0}
 	}
@@ -224,6 +237,17 @@ func (f *recallAccuracyFixture) observe(t *testing.T, c evalharness.RecallAccura
 		observation.RankedSources = append(observation.RankedSources, sources)
 		observation.RankingScores = append(observation.RankingScores, hit.Score)
 		trace.RankedRefs = append(trace.RankedRefs, evalharness.Ref{Type: "evidence", ID: hit.EvidenceID, Rank: hit.Rank, EquivalentEvidenceIDs: hit.EquivalentEvidenceIDs})
+	}
+	if input.KnownAt != nil {
+		ids := flattenedAccuracySources(observation)
+		require.Contains(t, ids, c.QRel.RequiredRefs[0].SourceDocID)
+		require.NotContains(t, ids, c.QRel.BadRefs[0].SourceDocID)
+		// The later report must qualify without a cutoff, even in the text-only variant.
+		input.KnownAt = nil
+		current, err := f.search.RecallEvidence(f.actor(2, "member"), input)
+		require.NoError(t, err)
+		laterID := f.evidence[c.QRel.BadRefs[0].SourceDocID].ID
+		require.True(t, slices.ContainsFunc(current.Results, func(hit recallcontract.RecallEvidenceHit) bool { return hit.EvidenceID == laterID }))
 	}
 	observation.Score = evalharness.ScoreTrace(c.Case.CaseID, c.Case.Limit, c.QRel, trace, f.mapping)
 	require.Empty(t, observation.Score.UnmappedSourceRefs)

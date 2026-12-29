@@ -379,7 +379,7 @@ async def faults(token, foreign_team, all_visible):
             pass
         else:
             raise AssertionError("unbounded k was accepted")
-    for option in ("team_id", "space_id", "limit", "query"):
+    for option in ("team_id", "space_id", "limit", "query", "valid_at"):
         try:
             DenseMemRetriever(ENDPOINT, token=token, recall_options={option: "override"})
         except ValueError:

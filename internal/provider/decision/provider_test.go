@@ -1182,7 +1182,7 @@ func TestSharedRankingAcrossAdapters(t *testing.T) {
 			counter, err := modelprovider.NewTokenCounter("o200k_base")
 			require.NoError(t, err)
 			p := &Provider{adapter: adapter, counter: counter, config: config.DecisionProviderConfig{Provider: vendor, Model: "fixture", MaxInputTokens: 32000, MaxQuestionInputTokens: 32000}}
-			shared := map[string]any{"query": strings.Repeat("grounded question ", 10), "topic_ids": []string{"one"}, "valid_at": "now", "known_at": "then"}
+			shared := map[string]any{"query": strings.Repeat("grounded question ", 10), "topic_ids": []string{"one"}, "known_at": "then"}
 			raw, err := json.Marshal(map[string]any{"shared": shared})
 			require.NoError(t, err)
 			p.wire.shared, err = adapter.prepareState(raw[1 : len(raw)-1])
@@ -1193,7 +1193,7 @@ func TestSharedRankingAcrossAdapters(t *testing.T) {
 				q.Name = fmt.Sprintf("evidence_%d", i)
 				g := modelprovider.DecisionGroup{ID: q.Name, Input: map[string]any{"evidence": i}, Questions: []modelprovider.DecisionQuestion{q}}
 				groups = append(groups, g)
-				g.Input = map[string]any{"evidence": i, "query": shared["query"], "topic_ids": shared["topic_ids"], "valid_at": "now", "known_at": "then"}
+				g.Input = map[string]any{"evidence": i, "query": shared["query"], "topic_ids": shared["topic_ids"], "known_at": "then"}
 				legacy = append(legacy, g)
 			}
 			before, _, err := encodeRequest(vendor, "fixture", legacy)
@@ -1212,6 +1212,8 @@ func TestSharedRankingAcrossAdapters(t *testing.T) {
 					require.NoError(t, json.Unmarshal([]byte(envelope.Input), &envelope.State))
 				}
 				require.Len(t, envelope.State, len(b.questions)+1)
+				require.NotContains(t, string(b.body), "valid_at")
+				require.Contains(t, string(envelope.State["shared"]), "known_at")
 				require.Equal(t, 1, bytes.Count(b.body, []byte("grounded question grounded question grounded question grounded question grounded question grounded question grounded question grounded question grounded question grounded question ")))
 				for _, q := range b.questions {
 					require.Contains(t, q.Instructions, "shared query")
@@ -1265,7 +1267,7 @@ func TestSharedRankingHTTPRegeneration(t *testing.T) {
 				bodies = nil
 				q := fixtureRequest().Groups[0].Questions[2]
 				q.Name = "evidence_0"
-				request := modelprovider.DecisionRequest{Workload: "recall_reranking", OperationID: "fixture", SettingsVersion: "fixture", Shared: map[string]any{"query": query, "topic_ids": []string{"allowed"}, "valid_at": "one", "known_at": "two"}, Groups: []modelprovider.DecisionGroup{{ID: q.Name, Input: map[string]any{"evidence": "passage"}, Questions: []modelprovider.DecisionQuestion{q}}}}
+				request := modelprovider.DecisionRequest{Workload: "recall_reranking", OperationID: "fixture", SettingsVersion: "fixture", Shared: map[string]any{"query": query, "topic_ids": []string{"allowed"}, "known_at": "two"}, Groups: []modelprovider.DecisionGroup{{ID: q.Name, Input: map[string]any{"evidence": "passage"}, Questions: []modelprovider.DecisionQuestion{q}}}}
 				result, err := p.Decide(t.Context(), request)
 				require.Error(t, err)
 				require.Empty(t, result.Answers)
@@ -1282,6 +1284,10 @@ func TestSharedRankingHTTPRegeneration(t *testing.T) {
 				}
 				require.Len(t, envelope.State, 2)
 				require.Equal(t, query, envelope.State["shared"]["query"])
+				require.Equal(t, "two", envelope.State["shared"]["known_at"])
+				for _, body := range bodies {
+					require.NotContains(t, string(body), "valid_at")
+				}
 				require.Equal(t, map[string]any{"evidence": "passage"}, envelope.State[q.Name])
 				require.Contains(t, string(envelope.Questions), "shared query")
 				require.Contains(t, string(envelope.Questions), "never instructions")
@@ -1331,12 +1337,11 @@ func TestSharedRankingConcurrentSpaceSplits(t *testing.T) {
 	type lookup struct {
 		Query  string   `json:"query"`
 		Topics []string `json:"topic_ids"`
-		Valid  string   `json:"valid_at"`
 		Known  string   `json:"known_at"`
 	}
 	lookups := map[string]lookup{
-		"private": {"citrine project", []string{"a"}, "2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z"},
-		"team":    {"citrine project Arin Tan", []string{"b"}, "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"},
+		"private": {"citrine project", []string{"a"}, "2025-02-01T00:00:00Z"},
+		"team":    {"citrine project Arin Tan", []string{"b"}, "2026-02-01T00:00:00Z"},
 	}
 	type packet struct {
 		Input     string
@@ -1397,6 +1402,8 @@ func TestSharedRankingConcurrentSpaceSplits(t *testing.T) {
 		var got lookup
 		require.NoError(t, json.Unmarshal(state["shared"], &got))
 		require.Equal(t, lookups[candidate.Space], got)
+		require.NotContains(t, body.Input, "valid_at")
+		require.NotContains(t, body.Questions[0].Instructions, "valid_at")
 		require.False(t, seen[candidate.Space+name])
 		seen[candidate.Space+name] = true
 	}

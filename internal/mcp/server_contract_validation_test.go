@@ -52,6 +52,29 @@ func TestServerRejectsTenantOverridesBeforeInvocation(t *testing.T) {
 	require.Equal(t, 1, calls)
 }
 
+func TestServerRejectsRetiredRecallDateBeforeInvocation(t *testing.T) {
+	logger, logs := testLogger(t)
+	reg := registry.New()
+	registerContractTool(t, reg, registry.ToolRecallMemory, func(context.Context, string, map[string]any) (map[string]any, error) {
+		t.Fatal("retired date reached Recall")
+		return nil, nil
+	})
+	s := NewServer(reg, "team-a", logger)
+	for _, fields := range []string{`"valid_at":null`, `"valid_at":"2025-04-01T00:00:00Z"`, `"valid_at":"private-marker","known_at":"2026-04-01T00:00:00Z"`} {
+		resp := conformanceRPC(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"probe",`+fields+`}}}`)
+		require.NotNil(t, resp.Error)
+		require.Equal(t, errCodeInvalidParams, resp.Error.Code)
+		data, err := json.Marshal(resp.Error.Data)
+		require.NoError(t, err)
+		for _, part := range []string{`"code":"invalid_input"`, `"reason_code":"validation_failed"`, `"retryable":false`, `"next_action":"correct_and_resubmit"`, `"path":"/valid_at"`, `"code":"valid_at_retired"`} {
+			require.Contains(t, string(data), part)
+		}
+		require.NotContains(t, string(data), "private-marker")
+	}
+	require.Contains(t, logs.String(), `"reason_code":"valid_at_retired"`)
+	require.NotContains(t, logs.String(), "private-marker")
+}
+
 func TestServerLogsContractInputRejectionWithoutArgumentsOrValidationText(t *testing.T) {
 	logger, logs := testLogger(t)
 	reg := registry.New()
