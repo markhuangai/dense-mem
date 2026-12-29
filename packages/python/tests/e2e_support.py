@@ -144,11 +144,15 @@ def oauth_credentials():
     challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
     with httpx.Client(base_url=USER_URL, timeout=30) as client:
         registration = client.post("/oauth/register", json={
-            "client_name": "Python E2E", "redirect_uris": [redirect], "token_endpoint_auth_method": "none",
+            "client_name": "Python E2E",
+            "redirect_uris": [redirect],
+            "token_endpoint_auth_method": "none",
         })
         assert registration.status_code == 201
         binding = {
-            "client_id": registration.json()["client_id"], "redirect_uri": redirect, "resource": base + "/mcp",
+            "client_id": registration.json()["client_id"],
+            "redirect_uri": redirect,
+            "resource": base + "/mcp",
         }
         authorization = client.get("/oauth/authorize", params={
             **binding, "response_type": "code", "code_challenge_method": "S256",
@@ -158,14 +162,20 @@ def oauth_credentials():
         request_id = parse_qs(urlparse(authorization.headers["location"]).query)["request"][0]
         SECRETS.extend((request_id, client.cookies["dense_mem_oauth_browser"]))
         path = "/oauth/requests/" + request_id
-        client.cookies.update({"dense_mem_sso_session": session_token, "dense_mem_sso_csrf": csrf_token})
+        client.cookies.update({
+            "dense_mem_sso_session": session_token,
+            "dense_mem_sso_csrf": csrf_token,
+        })
         client.headers["Sec-Fetch-Site"] = "same-origin"
         view = client.get(path)
         assert view.status_code == 200
         csrf = view.json()["data"]["csrf_token"]
         SECRETS.append(csrf)
-        approval = client.post(path + "/approve", json={"method": "sso", "team_id": TEAM},
-                               headers={"X-Dense-Mem-OAuth-CSRF": csrf, "X-Dense-Mem-CSRF": csrf_token})
+        approval = client.post(
+            path + "/approve",
+            json={"method": "sso", "team_id": TEAM},
+            headers={"X-Dense-Mem-OAuth-CSRF": csrf, "X-Dense-Mem-CSRF": csrf_token},
+        )
         assert approval.status_code == 200
         location = urlparse(approval.json()["data"]["redirect_url"])
         assert location._replace(query="").geturl() == redirect
@@ -248,7 +258,8 @@ def assert_no_credentials_in_logs():
     query = " OR ".join("strpos(value," + literal(token) + ")>0" for token in SECRETS[1:])
     assert (
         sql(
-            "BEGIN; SET LOCAL app.tx_mode='system'; SELECT count(*) FROM (SELECT to_jsonb(p)::text AS value "
+            "BEGIN; SET LOCAL app.tx_mode='system'; "
+            "SELECT count(*) FROM (SELECT to_jsonb(p)::text AS value "
             "FROM sso_providers p UNION ALL SELECT metadata::text FROM audit_log "
             "UNION ALL SELECT COALESCE(before_payload::text,'') FROM audit_log "
             "UNION ALL SELECT COALESCE(after_payload::text,'') FROM audit_log) persisted "
