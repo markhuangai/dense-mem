@@ -379,17 +379,21 @@ test("desktop first boot repairs its provider and connects real clients", async 
           canonical ??= rememberID;
           expect(rememberID).toBe(canonical);
           const fresh = (await completedRememberAttempts(request, team.id)).filter((row) => !seen.has(row.attempt_id));
-          expect(fresh).toHaveLength(1);
-          const [attempt] = fresh;
-          seen.add(attempt.attempt_id);
+          // The stored session and the direct write both commit a Remember attempt.
+          expect(fresh).toHaveLength(2);
+          for (const row of fresh) seen.add(row.attempt_id);
           const saved = await traceEvidence(request, url, token, rememberID);
-          expect(saved.occurrences).toContainEqual(expect.objectContaining({
-            ingest_id: attempt.attempt_id, occurrence_owner_profile_id: attempt.owner_profile_id,
-            content: "Dense-Mem stores durable knowledge in PostgreSQL.",
-          }));
+          const noteAttempt = fresh.find((row) => saved.occurrences.some((occurrence) =>
+            occurrence.ingest_id === row.attempt_id && occurrence.occurrence_owner_profile_id === row.owner_profile_id &&
+            occurrence.content === "Dense-Mem stores durable knowledge in PostgreSQL."));
+          if (!noteAttempt) throw new Error("No fresh attempt matched the private note");
+          const sessionAttempt = fresh.find((row) => row.attempt_id !== noteAttempt.attempt_id);
+          if (!sessionAttempt) throw new Error("Missing distinct session attempt");
+          expect(sessionAttempt.owner_profile_id).toBe(noteAttempt.owner_profile_id);
           const session = await traceEvidence(request, url, token, sessionEvidenceID);
           expect(session.occurrences).toContainEqual(expect.objectContaining({
-            content: "Ari uses Go.", occurrence_owner_profile_id: attempt.owner_profile_id,
+            ingest_id: sessionAttempt.attempt_id, occurrence_owner_profile_id: sessionAttempt.owner_profile_id,
+            content: "Ari uses Go.",
             session: expect.objectContaining({ framework: "generic", app_name: "notes", user_id: "external-user",
               event_id: "user-event-1", session_id: sessionID, occurred_at: "2026-10-10T10:00:00Z" }),
           }));
