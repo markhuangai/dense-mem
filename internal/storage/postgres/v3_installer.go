@@ -229,8 +229,8 @@ func (m *Migrator) runV3(ctx context.Context, maintenance, down bool) (err error
 			return err
 		}
 	}
-	if down && a.applied <= 3 {
-		return refused("entry", "cannot roll back across v3 integrity or Recall retirement")
+	if down && a.applied <= 4 {
+		return refused("entry", "cannot roll back across v3 entry, integrity, OAuth retirement or Recall retirement")
 	}
 	locker, err := gooselock.NewPostgresSessionLocker()
 	if err != nil {
@@ -353,7 +353,7 @@ func (l *admissionLock) SessionLock(ctx context.Context, conn *sql.Conn) (err er
 		return l.b.validate(a)
 	}
 	if l.down {
-		if a.applied <= 3 || l.b.versions[a.applied-1] != e.version {
+		if a.applied <= 4 || l.b.versions[a.applied-1] != e.version {
 			return refused("goose_db_version", "rollback target changed")
 		}
 	} else if a.applied < len(l.b.versions) && l.b.versions[a.applied] < e.version {
@@ -393,10 +393,11 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
  CASE WHEN relname='v2_compatibility_markers' OR
  ($1 AND relname IN ('evidence_fragments','remember_attempt_events','remember_attempt_diagnostics',
  'private_memory_migration_records','sso_identities','topic_draft_heads')) OR
+ ($3 AND relname IN ('sso_providers','team_transfer_identity_mappings')) OR
  ($2 AND starts_with(relname,'v2_migration_')) OR
- ($3 AND relname IN ('recall_rerank_outcomes','recall_outcomes','recall_feedback_events','memory_spaces')) THEN 'ACCESS EXCLUSIVE'
+ ($4 AND relname IN ('recall_rerank_outcomes','recall_outcomes','recall_feedback_events','memory_spaces')) THEN 'ACCESS EXCLUSIVE'
  ELSE 'SHARE ROW EXCLUSIVE' END),E'\n' ORDER BY relname COLLATE "C")
- FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p') AND NOT relispartition`, version == V3IntegrityVersion, version == V3RetirementVersion, version == V3RecallRetirementVersion).Scan(&locks); err != nil {
+ FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p') AND NOT relispartition`, version == V3IntegrityVersion, version == V3RetirementVersion, version == V3OAuthRetirementVersion, version == V3RecallRetirementVersion).Scan(&locks); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, locks); err != nil {
@@ -415,11 +416,21 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 		_, err = tx.ExecContext(ctx, body)
 		return err
 	}
-	if version == V3RecallRetirementVersion {
+	if version == V3OAuthRetirementVersion {
 		if a.applied != 2 {
-			return refused("v3_recall_retirement", "integrity step required before retirement")
+			return refused("v3_oauth_retirement", "integrity required before OAuth retirement")
+		}
+		e.at("oauth_retirement", "sso_providers")
+		if err = retireExternalOAuth(ctx, tx, e); err != nil {
+			return err
+		}
+	} else if version == V3RecallRetirementVersion {
+		if a.applied != 3 {
+			return refused("v3_recall_retirement", "OAuth retirement required before Recall retirement")
 		}
 		e.at("retire_recall", "v3_recall_retirement")
+	}
+	if version == V3OAuthRetirementVersion || version == V3RecallRetirementVersion {
 		if _, err = tx.ExecContext(ctx, body); err != nil {
 			return err
 		}

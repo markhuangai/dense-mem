@@ -681,8 +681,8 @@ test("one exact package/root join preserves the full registry and all five Postg
   const registered=profiles.filter(r=>cases.has(key(r))).length;
   assert.equal(registered,226);
   assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,122);
-  assert.equal(inventory.length,714);
-  assert.equal(inventory.flatMap(r=>r.subs).length,119);
+  assert.equal(inventory.length,709);
+  assert.equal(inventory.flatMap(r=>r.subs).length,120);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
   assert.deepEqual(joined.filter(r=>r.profile).map(signature).sort(),profiles.map(signature).sort());
@@ -753,13 +753,13 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
   // Preserve the exact historical key digest. New cases run in the current
   // plan at their forecast cost without borrowing an older case's timing.
   const unobserved=new Set(replay.unobserved);
-  // The retired cleanup and v2.9.9 conversion tests remain in the historic runs only. The seed
+  // Retired cleanup, conversion and direct OAuth tests remain historical. The seed
   // preserves their package names. Later observed cases come from the registry.
   const seed=require("./scripts/postgres-timing-seed.json").milliseconds;
   const live=new Set(rows.map(r=>r.id));
   const archived=Object.entries(seed).filter(([id])=>!live.has(id))
     .map(([id,[pkg]])=>({id,name:id.split("/")[1],package:pkg,subs:[]}));
-  assert.equal(archived.length,21+88+1); // #1154, #1188 and #1195
+  assert.equal(archived.length,21+88+1+5); // #1154, #1188, #1195 and #1194
   const original=[...rows.filter(r=>!unobserved.has(r.id)),...archived];
   assert.equal(original.length,788);
   const keys=original.map(key).sort();

@@ -91,13 +91,19 @@ func TestV3Installer(t *testing.T) {
 	const staging = `WHEN (public.dense_mem_transfer_staging_team(NEW.team_id) IS NOT TRUE) `
 	s.setup(t, "reference", scope+staging+inherit)
 	s.refuse(t, "reference", ref, "semantic_assessments")
-	for _, name := range []string{"20261228010000_v3_integrity.sql", "20261229032116_retire_recall_feedback.sql"} {
-		ddl, err := os.ReadFile(filepath.Join(storage.MigrationsDir(), "v2_9", name))
-		require.NoError(t, err)
-		up, _, found := strings.Cut(string(ddl), "-- +goose Down")
-		require.True(t, found)
-		require.NoError(t, ref.Exec("SET LOCAL app.tx_mode='system';"+up).Error)
-	}
+	ddl, err := os.ReadFile(filepath.Join(storage.MigrationsDir(), "v2_9", "20261228010000_v3_integrity.sql"))
+	require.NoError(t, err)
+	up, _, found := strings.Cut(string(ddl), "-- +goose Down")
+	require.True(t, found)
+	require.NoError(t, ref.Exec(up).Error)
+	require.NoError(t, ref.Exec(`DROP INDEX idx_sso_providers_active_oauth_issuer_unique;
+ ALTER TABLE sso_providers DROP CONSTRAINT sso_providers_protected_resource_object, DROP COLUMN protected_resource_config;
+ ALTER TABLE team_transfer_identity_mappings DROP COLUMN incoming_membership`).Error)
+	ddl, err = os.ReadFile(filepath.Join(storage.MigrationsDir(), "v2_9", "20261229032116_retire_recall_feedback.sql"))
+	require.NoError(t, err)
+	up, _, found = strings.Cut(string(ddl), "-- +goose Down")
+	require.True(t, found)
+	require.NoError(t, ref.Exec("SET LOCAL app.tx_mode='system';"+up).Error)
 	want := s.captureSchema(t, "reference", ref, reference)
 	for _, name := range []string{"fresh", "checkpoint", "rc"} {
 		t.Run(name, func(t *testing.T) {
@@ -159,7 +165,7 @@ func TestV3Installer(t *testing.T) {
 				require.JSONEq(t, assertDefaults(t, ref, "", true), assertDefaults(t, db, "", true))
 				var versions []int64
 				require.NoError(t, db.Raw("SELECT version_id FROM goose_db_version ORDER BY id").Scan(&versions).Error)
-				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3RecallRetirementVersion}, versions)
+				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3OAuthRetirementVersion, storage.V3RecallRetirementVersion}, versions)
 			} else {
 				checkReceipts(true)
 				require.Equal(t, history, v3History(t, db, 20261223120001))
@@ -202,6 +208,7 @@ func TestV3Installer(t *testing.T) {
 		})
 	}
 
+	t.Run("oauth_retirement", func(t *testing.T) { s.verifyOAuthRetirement(t) })
 	t.Run("integrity", func(t *testing.T) { s.verifyIntegrityBoundary(t) })
 	t.Run("retired", func(t *testing.T) {
 		db := s.open(t, "retired", "")
@@ -498,10 +505,11 @@ func assertV3Failure(t *testing.T, logs *progressLog, stage, object, checkpoint,
 		require.Equal(t, checkpoint, event["checkpoint"])
 		require.Equal(t, object, event["object"])
 		version := storage.V3EntryVersion
-		if object == "v3_recall_retirement" {
+		if object == "v3_recall_retirement" || (stage == "fence" && strings.HasSuffix(checkpoint, "/20261229031632")) {
 			version = storage.V3RecallRetirementVersion
-		}
-		if object == "v3_integrity" || stage == "fence" {
+		} else if stage == "oauth_retirement" || (stage == "fence" && strings.HasSuffix(checkpoint, "/20261228010000")) {
+			version = storage.V3OAuthRetirementVersion
+		} else if object == "v3_integrity" || stage == "fence" {
 			version = storage.V3IntegrityVersion
 		} else if object == "v3_retirement" {
 			version = storage.V3RetirementVersion
@@ -512,7 +520,7 @@ func assertV3Failure(t *testing.T, logs *progressLog, stage, object, checkpoint,
 		if stage == "fence" {
 			require.Equal(t, "lock timeout", event["cause"])
 		}
-		if stage == "integrity" {
+		if stage == "integrity" || stage == "oauth_retirement" {
 			require.Contains(t, event["cause"], "SQLSTATE P0001")
 		}
 		if stage == "apply_sql" {
@@ -529,7 +537,7 @@ func assertV3Failure(t *testing.T, logs *progressLog, stage, object, checkpoint,
 			require.Contains(t, event["recovery_action"], "restore the stopped-writer backup only before reopening")
 			require.Contains(t, event["recovery_action"], "repair forward after reopening")
 			require.NotContains(t, event["recovery_action"], "v2.9.9")
-			if stage != "retire_recall" && stage != "publish" && stage != "integrity" && stage != "fence" {
+			if stage != "retire_recall" && stage != "publish" && stage != "integrity" && stage != "oauth_retirement" && stage != "fence" {
 				require.Contains(t, event["cause"], "v3 "+object+": ")
 			}
 		}

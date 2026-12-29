@@ -34,7 +34,6 @@ type SSOProvider struct {
 	AuthorityRevision       int64
 	RenewalSource           string
 	InvalidatedEntitlements int64
-	ProtectedResource       SSOProtectedResourceConfig
 	Enabled                 bool
 	RetiredAt               *time.Time
 	CreatedAt               time.Time
@@ -61,13 +60,6 @@ type SSOEntitlementCheck struct {
 	ExpiresAt         time.Time
 	InteractiveOnly   bool
 	Directory         bool
-}
-
-// SSOProtectedResourceConfig enables the existing OAuth validator profile for
-// an SSO provider without duplicating its validation contract.
-type SSOProtectedResourceConfig struct {
-	Enabled bool `json:"enabled"`
-	OAuthProtectedResourceConfig
 }
 
 type SSOGroupMapping struct {

@@ -60,9 +60,10 @@ var (
 	// NOT NULL names differently during a strict pg_dump/psql round trip.
 	// Each object can have either exact rendering. A logical restore followed
 	// by later v2 migrations mixes restored tables with newly created ones.
-	checkpointCatalog = catalogDigests("v3_catalog.sha256")
-	integrityCatalog  = catalogDigests("v3_integrity.sha256")
-	dailyPartition    = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
+	checkpointCatalog      = catalogDigests("v3_catalog.sha256")
+	integrityCatalog       = catalogDigests("v3_integrity.sha256")
+	oauthRetirementCatalog = catalogDigests("v3_oauth_retirement.sha256")
+	dailyPartition         = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
 )
 
 func catalogDigests(file string) map[string][]string {
@@ -93,7 +94,7 @@ func (b *v3Bundle) classify(ctx context.Context, tx *sql.Tx) (admission, error) 
 	a, err := b.readState(ctx, tx)
 	// Run on preflight, locked admission and again under the table fence.
 	// An empty installation has no application tables until entry commits.
-	if err == nil && b.event != nil && !a.empty && a.applied < 3 {
+	if err == nil && b.event != nil && !a.empty && a.applied < 4 {
 		err = checkRecallRetirement(ctx, tx)
 		if err != nil {
 			b.event.version = V3RecallRetirementVersion
@@ -312,7 +313,7 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 		if !known && integrityCatalog[name] == nil {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !(name == transferGuardName && digest == retiredTransferGuardDigest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
+		if !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !(name == transferGuardName && digest == retiredTransferGuardDigest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
 		observed[name] = digest
@@ -324,17 +325,22 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 	if (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
 		return refused("semantic_assessments", "placement trigger and entry history disagree")
 	}
+	for name, hashes := range oauthRetirementCatalog {
+		if slices.Contains(hashes, observed[name]) != (a.applied >= 3) {
+			return refused(name, "OAuth retirement and catalog disagree")
+		}
+	}
 	for name, hashes := range integrityCatalog {
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 2) {
 			return refused(name, "integrity migration and catalog disagree")
 		}
 	}
-	if (observed[transferGuardName] == retiredTransferGuardDigest) != (a.applied >= 3) {
+	if (observed[transferGuardName] == retiredTransferGuardDigest) != (a.applied >= 4) {
 		return refused("transfer_guard", "Recall retirement and transfer guard disagree")
 	}
 	for name := range checkpointCatalog {
 		if name == "recall_feedback_events" || name == "recall_outcomes" || name == "recall_rerank_outcomes" {
-			if (observed[name] == "") != (a.applied >= 3) {
+			if (observed[name] == "") != (a.applied >= 4) {
 				return refused(name, "Recall retirement and catalog disagree")
 			}
 			continue
@@ -415,7 +421,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		return refused("initialization", "incomplete defaults or private history")
 	}
 	if a.applied >= 2 {
-		return verifyIntegrity(ctx, tx, a.origin, a.applied >= 3)
+		return verifyIntegrity(ctx, tx, a.origin, a.applied >= 4)
 	}
 	var marker bool
 	if err := tx.QueryRowContext(ctx, `SELECT count(*)=$1 AND count(*) FILTER(WHERE marker_kind=$2 AND version=$3 AND status='compatible'

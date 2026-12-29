@@ -221,7 +221,6 @@ function SSOConfigPanel({ api }: { api: ControlApi }) {
 const OAUTH_AUTHORITY_MODES: Record<OAuthAuthorityMode, { label: string; tone: string; detail: string }> = {
   builtin: { label: "Active", tone: "success", detail: "The built-in authorization server lets MCP clients sign in through the browser." },
   dormant: { label: "Dormant", tone: "neutral", detail: "Set the public base URL to let MCP clients sign in through the browser." },
-  external: { label: "Deferred to external IdP", tone: "neutral", detail: "An SSO provider accepts OAuth JWTs on MCP, so that provider issues MCP access tokens." },
   unavailable: { label: "Unavailable", tone: "danger", detail: "OAuth discovery fails closed until the configuration problem is fixed." },
 };
 

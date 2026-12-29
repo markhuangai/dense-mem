@@ -8,7 +8,6 @@ export type { ControlOAuthGrant, ControlOAuthGrantPage, ControlOAuthGrantQuery, 
 import type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
 export type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
 import type { ControlTelemetryQuery, TelemetrySnapshot } from "./telemetry/types";
-import type { OAuthProtectedResourceConfig } from "./oauth-protected-resource-types";
 import type { SearchConvergence } from "./search-convergence-types";
 import type { EvidenceConflictDetail, EvidenceConflictListPage, EvidenceConflictListQuery, EvidenceConflict } from "./evidence-conflict-api-types";
 import { getEvidenceConflict as getEvidenceConflictRequest, listEvidenceConflicts as listEvidenceConflictsRequest, resolveEvidenceConflict as resolveEvidenceConflictRequest } from "./evidence-conflict-api";
@@ -31,7 +30,6 @@ export type {
   RememberAttemptDiagnosticSummary, RememberAttemptOutcome, RememberAttemptPublicResult, RememberDiagnosticExchange,
   RememberInvocationDiagnosticDetail, RememberInvocationDiagnosticQuery, RememberInvocationDiagnosticSummary,
 } from "./control-observability-api";
-export type { OAuthProtectedResourceConfig, OAuthScopeMapping } from "./oauth-protected-resource-types";
 export type { SearchConvergence } from "./search-convergence-types";
 export type Team = {
   id: string;
@@ -226,7 +224,6 @@ export type SSOProvider = {
   groups_endpoint: string;
   groups_scopes: string[];
   entitlement_lookup?: SSOEntitlementLookup | null;
-  protected_resource: OAuthProtectedResourceConfig;
   enabled: boolean;
   created_at: string;
   updated_at: string;
@@ -261,7 +258,6 @@ export type SSOProviderInput = {
   groups_endpoint: string;
   groups_scopes: string[];
   entitlement_lookup?: SSOEntitlementLookup | null;
-  protected_resource: OAuthProtectedResourceConfig;
   enabled: boolean;
 };
 

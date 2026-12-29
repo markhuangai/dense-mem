@@ -23,7 +23,7 @@ cleanup() {
   trap - EXIT
   for id in $(docker ps -aq --filter "label=$label"); do docker rm -fv "$id" >/dev/null || status=1; done
   if docker network ls -q --filter "label=$label" | grep -q .; then docker network rm "$project" >/dev/null || status=1; fi
-  for tag in "$project-base" "$project-integrity" "$project-candidate"; do
+  for tag in "$project-base" "$project-integrity" "$project-oauth" "$project-candidate"; do
     if docker image inspect "$tag" >/dev/null 2>&1; then docker image rm "$tag" >/dev/null || status=1; fi
   done
   rm -rf -- "$work"
@@ -127,20 +127,25 @@ if [[ $mode == candidate ]]; then
     fi
   }
   build_image base "$work/base" Dockerfile
-  # Keep the old-binary refusal rehearsal after the comparison base
-  # itself includes retirement. Reuse its image only for the exact old prefix.
+  # Rehearse both exact historical prefixes even after main includes
+  # feedback retirement. Never assume the comparison image is older.
   manifest=migrations/postgres/v3.sha256
-  integrity_digest=f5ffb32bd1db71f44ef9220b7c4b49db323f356e323bce8265d1caf4c48855d5
-  if [[ $(sha256sum <"$work/base/$manifest" | cut -d' ' -f1) == "$integrity_digest" ]]; then
-    image[integrity]=${image[base]}
-  else
+  historical_image() {
+    local name=$1 revision=$2 digest=$3
+    if [[ $(sha256sum <"$work/base/$manifest" | cut -d' ' -f1) == "$digest" ]]; then
+      image[$name]=${image[base]}
+      return
+    fi
+    git cat-file -e "$revision^{commit}" || git fetch --no-tags origin "$revision"
+    mkdir "$work/$name"
+    git archive "$revision" | tar -xp -C "$work/$name"
+    [[ $(sha256sum <"$work/$name/$manifest" | cut -d' ' -f1) == "$digest" ]]
+    build_image "$name" "$work/$name" Dockerfile
+  }
+  historical_image integrity 5e89163f54f8c92b6a8f412152d32c0844578624 f5ffb32bd1db71f44ef9220b7c4b49db323f356e323bce8265d1caf4c48855d5
+  historical_image oauth 3b8674e1eb63000e67f4b55ebee00800e862334b eee14519b36ee4c625f2adc60598278c5833dc50df855354f2103a248a15856f
+  if [[ ${image[base]} != "${image[integrity]}" && ${image[base]} != "${image[oauth]}" ]]; then
     cmp "$work/base/$manifest" "$work/current/$manifest" || fail "unsupported comparison base manifest"
-    integrity=5e89163f54f8c92b6a8f412152d32c0844578624
-    git cat-file -e "$integrity^{commit}" || git fetch --no-tags origin "$integrity"
-    mkdir "$work/integrity"
-    git archive "$integrity" | tar -xp -C "$work/integrity"
-    [[ $(sha256sum <"$work/integrity/$manifest" | cut -d' ' -f1) == "$integrity_digest" ]]
-    build_image integrity "$work/integrity" Dockerfile
   fi
   build_image candidate "$work/current" Dockerfile
 fi
@@ -303,28 +308,31 @@ restore checkpoint rc
 upgrade v2.9.10-rc.2 rc
 history legacy >"$work/history"
 # Already-entered candidates share one prefix on both installation routes.
-for n in 6 7 8 integrity; do
+for n in 6 7 8 integrity oauth; do
   tag="v2.9.10-rc.$n"
   prefix=20261226010001
   if [[ $n == integrity ]]; then
     tag=integrity
     prefix=20261228010000
+  elif [[ $n == oauth ]]; then
+    tag=oauth
+    prefix=20261229031632
   fi
   for origin in v3_fresh v3_upgrade; do
     db="rc${n}_${origin}"
     if [[ $origin == v3_fresh ]]; then
       create_db "$db"
-      rows=4
+      rows=5
     else
       restore checkpoint "$db"
-      rows=177
+      rows=178
     fi
     upgrade "$tag" "$db"
     [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == "$prefix" ]]
     upgrade candidate "$db"
     verify_origin "$db" "$origin" "$rows"
     refuse "$tag" "$db" 'v3 preflight'
-    if [[ $n == integrity && ${image[base]} != "${image[integrity]}" ]]; then
+    if [[ $n == oauth ]] && cmp -s "$work/base/$manifest" "$work/current/$manifest"; then
       upgrade base "$db"
       verify_origin "$db" "$origin" "$rows"
     fi
@@ -332,9 +340,9 @@ for n in 6 7 8 integrity; do
 done
 create_db fresh
 upgrade candidate fresh
-verify_origin fresh v3_fresh 4
+verify_origin fresh v3_fresh 5
 upgrade candidate fresh
-verify_origin fresh v3_fresh 4
+verify_origin fresh v3_fresh 5
 refuse v2.9.9 fresh 'newer than|missing migration|migration state is invalid'
 restore floor older
 refuse candidate older 'v3 preflight'
@@ -351,15 +359,15 @@ SQL
 refuse candidate legacy 'v3 publish'
 sql legacy -c 'DROP EVENT TRIGGER interrupt_installer; DROP FUNCTION rehearsal.interrupt(); DROP SCHEMA rehearsal'
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 177
+verify_origin legacy v3_upgrade 178
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 177
+verify_origin legacy v3_upgrade 178
 refuse v2.9.9 legacy 'newer than|missing migration|migration state is invalid'
 upgrade candidate rc
-verify_origin rc v3_upgrade 177
+verify_origin rc v3_upgrade 178
 restore checkpoint restored
 upgrade candidate restored
-verify_origin restored v3_upgrade 177
+verify_origin restored v3_upgrade 178
 # The stopped servers can straddle UTC midnight. Verify the default and
 # every dated child against the installation window before replacing dates.
 # If startup maintenance extended the horizon, compare both overlapping

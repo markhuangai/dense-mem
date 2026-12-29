@@ -121,7 +121,7 @@ helm install dense "$chart" -n dense -f "$values" --wait --timeout 90m
 kubectl -n dense port-forward --address 127.0.0.1 service/dense-control 8090:8090
 ```
 
-Use private Control for onboarding. Set `PUBLIC_BASE_URL` to the exact HTTPS origin, connect the intended signed issuer, configure active membership, team and model access. Close the tunnel. Confirm migrations, Redis, identity, backup and monitoring before scaling. Check all external secret and certificate conditions again before opening ingress.
+Use private Control for onboarding. Set `PUBLIC_BASE_URL` to the exact HTTPS origin, configure employee OIDC and active membership, team and model access. Use Dense-Mem OAuth or a team key for MCP. Check the [offline migration steps](../migrations/postgres/README.md) before upgrading. Close the tunnel. Confirm migrations, Redis, identity, backup and monitoring before scaling. Check all external secret and certificate conditions again before opening ingress.
 
 ```sh
 helm upgrade dense "$chart" -n dense -f "$values" --set replicas="$replicas" --wait --timeout 90m

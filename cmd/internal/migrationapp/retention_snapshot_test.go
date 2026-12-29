@@ -141,6 +141,12 @@ func AdvanceToV3Integrity(t *testing.T, db *gorm.DB) {
 	stopAfterNextCommit(t, db, storage.V3IntegrityVersion)
 }
 
+// AdvanceToV3OAuthRetirement stops before the separate feedback disposal.
+func AdvanceToV3OAuthRetirement(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	stopAfterNextCommit(t, db, storage.V3OAuthRetirementVersion)
+}
+
 func stopAfterNextCommit(t *testing.T, db *gorm.DB, want int64) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())

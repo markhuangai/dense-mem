@@ -561,7 +561,7 @@ func TestOAuthASSSOProviderDisableRevokesSSOGrants(t *testing.T) {
 	keyGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, createLedgerProfile(t, adminDB, rls, teamID, "oauth-sso-control-key")))
 
 	disabledProvider.Enabled = false
-	require.NoError(t, ssoRepo.UpdateProviderPreservingProtectedResource(ctx, disabledProvider))
+	require.NoError(t, ssoRepo.UpdateProvider(ctx, disabledProvider))
 	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, disabledGrant.ID, domain.OAuthRevokedSSOProvider)
 	requireOAuthASFamilyActive(t, ctx, adminDB, rls, retiredGrant.ID)
 	requireOAuthASFamilyActive(t, ctx, adminDB, rls, keyGrant.ID)
@@ -581,7 +581,7 @@ func TestOAuthASSSOProviderDisableRevokesSSOGrants(t *testing.T) {
 		// locked and before the grant insert: exactly the race window.
 		_, err := repo.RedeemAuthorizationCode(ctx, code.CodeHash, now, func(domain.OAuthAuthorizationCode) error {
 			provider.Enabled = false
-			return ssoRepo.UpdateProviderPreservingProtectedResource(ctx, provider)
+			return ssoRepo.UpdateProvider(ctx, provider)
 		}, newOAuthASTestIssue(uuid.New(), now))
 		require.ErrorIs(t, err, domain.ErrOAuthSSOProviderDisabled)
 		require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_grants WHERE sso_provider_id = $1`, provider.ID))
@@ -646,7 +646,7 @@ func TestOAuthASSSOProviderDisableRevokesSSOGrants(t *testing.T) {
 		go func() {
 			defer workers.Done()
 			provider.Enabled = false
-			disableDone <- ssoRepo.UpdateProviderPreservingProtectedResource(raceCtx, provider)
+			disableDone <- ssoRepo.UpdateProvider(raceCtx, provider)
 		}()
 		// A wrong lock mode or an unlocked re-check would let the disable finish here.
 		waitForOAuthASBlockedBackend(t, raceCtx, adminDB, redeemPID, disableDone, "provider disable")

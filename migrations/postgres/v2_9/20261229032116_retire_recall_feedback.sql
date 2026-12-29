@@ -41,16 +41,6 @@ UPDATE oauth_clients SET
  WHERE 'feedback:read'=ANY(string_to_array(scope,' '))
     OR 'feedback:read'=ANY(string_to_array(metadata->>'scope',' '));
 
--- External scope names belong to the issuer. Remove only retired internal
--- grants and discard mappings with nothing left to grant.
-UPDATE sso_providers p SET protected_resource_config=jsonb_set(
- p.protected_resource_config,'{scope_mappings}', (
-   SELECT COALESCE(jsonb_agg(jsonb_set(item,'{internal_scopes}',kept) ORDER BY ordinal),'[]'::jsonb)
-   FROM jsonb_array_elements(p.protected_resource_config->'scope_mappings') WITH ORDINALITY AS m(item,ordinal)
-   CROSS JOIN LATERAL (SELECT (item->'internal_scopes')-'feedback:read' AS kept) filtered
-   WHERE kept <> '[]'::jsonb))
- WHERE protected_resource_config @> '{"scope_mappings":[{"internal_scopes":["feedback:read"]}]}'::jsonb;
-
 -- Preserve every non-feedback reservation, release and privacy guard.
 CREATE OR REPLACE FUNCTION public.dense_mem_transfer_guard() RETURNS trigger
     LANGUAGE plpgsql

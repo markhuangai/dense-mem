@@ -20,13 +20,14 @@ import (
 
 const (
 	V3RecallRetirementVersion int64 = 20261229032116
+	V3OAuthRetirementVersion  int64 = 20261229031632
 	V3IntegrityVersion        int64 = 20261228010000
 	V3EntryVersion            int64 = 20261226010001
 	V3RetirementVersion       int64 = 20261226010000
 	v3Manifest                      = "v3.sha256"
 )
 
-//go:embed v2_checkpoint.txt v2_receipts.sql v3_retained.sql v2_private_mappings.sql v3_catalog.sql v3_catalog.sha256 v3_integrity.sha256 v3schema/*.sql
+//go:embed v2_checkpoint.txt v2_receipts.sql v3_retained.sql v2_private_mappings.sql v3_catalog.sql v3_catalog.sha256 v3_integrity.sha256 v3_oauth_retirement.sha256 v3schema/*.sql
 var reference embed.FS
 
 // Use numeric manifest versions and fixed descriptions in protected logs.
@@ -44,6 +45,8 @@ func (e *sourceFailure) object() string {
 	switch e.version {
 	case V3RetirementVersion:
 		return "v3_retirement"
+	case V3OAuthRetirementVersion:
+		return "v3_oauth_retirement"
 	case V3IntegrityVersion:
 		return "v3_integrity"
 	case V3RecallRetirementVersion:
@@ -57,12 +60,12 @@ func (e *sourceFailure) object() string {
 // A bundle belongs to one startup. Do not cache live admission decisions
 // alongside it, or reuse it for another attempt.
 type v3Bundle struct {
-	event                                          *installation
-	entry, retirement, integrity, recallRetirement string
-	historical                                     bool
-	privateFingerprint                             string
-	versions                                       []int64
-	files                                          fstest.MapFS
+	event                                                           *installation
+	entry, retirement, integrity, oauthRetirement, recallRetirement string
+	historical                                                      bool
+	privateFingerprint                                              string
+	versions                                                        []int64
+	files                                                           fstest.MapFS
 }
 
 func loadV3(dir string) (*v3Bundle, error) {
@@ -134,7 +137,7 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 			return nil, &sourceFailure{version, "invalid Goose directives"}
 		}
 		switch version {
-		case V3RetirementVersion, V3EntryVersion, V3IntegrityVersion, V3RecallRetirementVersion:
+		case V3RetirementVersion, V3EntryVersion, V3IntegrityVersion, V3OAuthRetirementVersion, V3RecallRetirementVersion:
 			up, _, ok := strings.Cut(string(body), "-- +goose Down")
 			if !ok || !strings.Contains(up, "-- +goose Up") {
 				return nil, &sourceFailure{version, "invalid Goose directives"}
@@ -142,6 +145,10 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 			if version == V3RetirementVersion {
 				b.retirement = up
 				continue
+			}
+			if version == V3OAuthRetirementVersion {
+				b.oauthRetirement = up
+				break
 			}
 			if version == V3IntegrityVersion {
 				b.integrity = up
@@ -174,7 +181,8 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 	if trustedManifest != nil && !bytes.Equal(manifest, trustedManifest) {
 		switch fmt.Sprintf("%x", sha256.Sum256(manifest)) {
 		case "ebbea330da9c50908480bde6055ea8b6ed49d538042c0569f5100f73b4518c30", // RC.6–8
-			"f5ffb32bd1db71f44ef9220b7c4b49db323f356e323bce8265d1caf4c48855d5": // integrity
+			"f5ffb32bd1db71f44ef9220b7c4b49db323f356e323bce8265d1caf4c48855d5", // integrity
+			"eee14519b36ee4c625f2adc60598278c5833dc50df855354f2103a248a15856f": // OAuth retirement
 			return b, nil
 		default:
 			return nil, errors.New("selected image manifest differs from the trusted installer")
@@ -182,6 +190,9 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 	}
 	if b.integrity == "" {
 		return nil, &sourceFailure{V3IntegrityVersion, "missing manifest entry"}
+	}
+	if b.oauthRetirement == "" {
+		return nil, &sourceFailure{V3OAuthRetirementVersion, "missing manifest entry"}
 	}
 	if b.recallRetirement == "" {
 		return nil, &sourceFailure{V3RecallRetirementVersion, "missing manifest entry"}
@@ -195,7 +206,7 @@ func (b *v3Bundle) provider(db *sql.DB, locker *admissionLock, maintenance bool)
 			return b.transition(ctx, tx, version, sqlText)
 		}}, &goose.GoFunc{RunTx: func(context.Context, *sql.Tx) error { return errors.New("v3 boundary is irreversible") }})
 	}
-	items := []*goose.Migration{migration(V3EntryVersion, b.entry), migration(V3IntegrityVersion, b.integrity), migration(V3RecallRetirementVersion, b.recallRetirement)}
+	items := []*goose.Migration{migration(V3EntryVersion, b.entry), migration(V3IntegrityVersion, b.integrity), migration(V3OAuthRetirementVersion, b.oauthRetirement), migration(V3RecallRetirementVersion, b.recallRetirement)}
 	if maintenance {
 		items = append(items, migration(V3RetirementVersion, b.retirement))
 	}

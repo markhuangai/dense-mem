@@ -40,7 +40,6 @@ const provider: SSOProvider = {
   group_claims: ["groups"],
   groups_endpoint: "",
   groups_scopes: [],
-  protected_resource: { enabled: false, audiences: [], jwks_source: "discovery", jwks_uri: "", algorithms: ["RS256"], scope_claim: "scope", scope_mappings: [], team_claim: "" },
   enabled: true,
   created_at: "2026-09-01T00:00:00Z",
   updated_at: "2026-09-01T00:00:00Z",
@@ -80,7 +79,7 @@ describe("coverage contracts", () => {
     await api.listTeamCredentials("team/a"); await api.createTeamCredential("team/a", { name: "x", rate_limit: 1 }); await api.updateTeamCredential("team/a", "key/a", { name: "x" }); await api.rotateTeamCredential("team/a", "key/a", { name: "x", rate_limit: 1 }); await api.deleteTeamCredential("team/a", "key/a");
     await api.getSecuritySettings(); await api.listSecurityBans(true); await api.createSecurityBan({ ip: "127.0.0.1", reason: "smoke test" }); await api.deleteSecurityBan("127.0.0.1");
     await api.getMetrics({ window_minutes: 60, team_id: "team/a" }); await api.listEvidenceConflicts("team/a", { status: "open", limit: 5, cursor: "c" }); await api.getEvidenceConflict("team/a", "conflict/a", 5, "cursor"); await api.resolveEvidenceConflict("team/a", "conflict/a", { expected_version: 1, decision: "resolve", reason: "ok" }); await api.getSearchConvergence(); await api.getTelemetry({ window: "1h", scope: "team", team_id: "team/a", profile_id: "profile/a" });
-    await api.listSSOProviders(); await api.createSSOProvider({ name: "x", kind: "generic_oidc", issuer_url: "https://issuer", tenant_id: "", identity_claim: "sub", client_id: "id", client_secret_env: "secret", scopes: [], group_claims: [], groups_endpoint: "", groups_scopes: [], protected_resource: provider.protected_resource, enabled: true }); await api.updateSSOProvider("provider/a", {} as never); await api.deleteSSOProvider("provider/a"); await api.listSSOGroupMappings("provider/a"); await api.createSSOGroupMapping("provider/a", {} as never); await api.deleteSSOGroupMapping("provider/a", "mapping/a");
+    await api.listSSOProviders(); await api.createSSOProvider({ name: "x", kind: "generic_oidc", issuer_url: "https://issuer", tenant_id: "", identity_claim: "sub", client_id: "id", client_secret_env: "secret", scopes: [], group_claims: [], groups_endpoint: "", groups_scopes: [], enabled: true }); await api.updateSSOProvider("provider/a", {} as never); await api.deleteSSOProvider("provider/a"); await api.listSSOGroupMappings("provider/a"); await api.createSSOGroupMapping("provider/a", {} as never); await api.deleteSSOGroupMapping("provider/a", "mapping/a");
     await api.getDirectoryConnector("provider/a"); await api.createDirectoryConnector("provider/a", { group_pattern: "", role_entitlements: {}, max_auto_teams: 1 }); await api.updateDirectoryConnector("connector/a", { group_pattern: "", role_entitlements: {}, max_auto_teams: 1 }); await api.rotateDirectoryCredentials("connector/a"); await api.previewDirectoryConnector("connector/a"); await api.setDirectoryConnectorStatus("connector/a", "observe", ""); await api.adoptDirectoryGroupTeam("connector/a", "group/a", "team/a"); await api.listControlAdminGroups("provider/a"); await api.createControlAdminGroup("provider/a", { group_id: "g", group_name: "G", enabled: true }); await api.deleteControlAdminGroup("provider/a", "group/a");
     await api.getGeneralConfig(); await api.updateGeneralConfig({ items: [] }); await api.getSSOConfig(); await api.updateSSOConfig({ items: [] }); await api.getOperationLogConfig(); await api.updateOperationLogConfig({ items: [] }); await api.getTelemetryPricingConfig(); await api.updateTelemetryPricingConfig({ items: [] });
     await api.listOperationLogs({ limit: 5, offset: 1, severity: "ERROR", event: "x" }); await api.listRememberAttemptDiagnostics({ limit: 5, offset: 1, outcome: "failed" }); await api.getRememberAttemptDiagnostic("team/a", "attempt/a");
@@ -394,8 +393,7 @@ describe("coverage contracts", () => {
     await user.click(screen.getByRole("button", { name: "New" }));
     await user.type(screen.getByLabelText("Name"), "New provider");
     await user.selectOptions(screen.getByLabelText("Kind"), "pingone");
-    await user.selectOptions(screen.getByLabelText("JWKS source"), "static");
-    await user.click(screen.getByLabelText("Accept OAuth JWTs on MCP"));
+    expect(screen.queryByLabelText("Accept OAuth JWTs on MCP")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Save provider" }));
     await waitFor(() => expect(api.createSSOProvider).toHaveBeenCalled());
     await user.click(screen.getByRole("button", { name: "Edit Smoke OIDC" }));

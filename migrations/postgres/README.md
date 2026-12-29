@@ -25,7 +25,7 @@ The directory affects neither runtime ordering nor the MCP contract.
 The [offline upgrade decision](../../adr/architecture.md#offline-upgrades)
 sets v2.9.9 as the final v2 checkpoint. Its last ordinary version is
 `20261223120001`. A v3 server reads only [the manifest](v3.sha256) and its
-listed scripts. All four scripts in `v2_9` belong to v3. That directory remains
+listed scripts. All scripts in `v2_9` belong to v3. That directory remains
 the destination until stable v3 changes the release policy.
 
 Databases upgraded from v0.1.0 or v0.1.1 can retain all seven
@@ -47,6 +47,24 @@ required through integrity publication.
   index for unfinished conversions. The migration rechecks state under lock.
   It locks the marker and index targets exclusively with writers stopped.
   A failed transaction leaves the entry and original indexes available for retry.
+- `20261229031632` retires direct company tokens. Before stopping all
+  instances, [settle team transfers](../../internal/transfer/README.md),
+  check private Control `/control/api/oauth/status` and enabled providers
+  for external authority, and verify a backup. Treat unreadable settings as
+  potentially affected. Run the ordinary offline upgrade. Under system RLS
+  and ordered locks (five-second wait), active external or unreadable
+  settings expire pending requests and unused codes, revoke live key and
+  SSO grant families and invalidate their tokens. Check protected installer
+  logs for `postgres_v3_oauth_reconnect_required` and confirm commit.
+  Disabled, retired or readable login-only settings alone preserve grants.
+  Consent, audit and fenced released-source history remain. Exclusive locks
+  on `sso_providers` and `team_transfer_identity_mappings` allow metadata-only
+  removal of `protected_resource_config`, its check and index, and
+  `incoming_membership`. No heap rewrite or cascading drop is needed.
+  Irreversible after commit. Restore the verified backup only before reopening
+  and reconcile peers. After reopening, repair forward. Verify discovery,
+  reconnect affected clients with fresh least-privilege consent or a team key,
+  and confirm old tokens fail. Company scopes never carry over.
 - `20261229032116` retires Recall feedback. All serving processes require
   this step. Read the [clearance procedure](#recall-feedback-clearance)
   before starting an upgrade, including a restart with a newer image.
@@ -60,7 +78,8 @@ required through integrity publication.
 - Add future Goose SQL to the manifest in numeric order with SHA-256 hashes
   relative to this directory. Update the catalog checks for each affected
   prefix, including supported restore and index shapes. Exercise both origins,
-  interrupted startup, status and restart. Down cannot cross Recall retirement, integrity or entry.
+  interrupted startup, status and restart. Down cannot cross Recall retirement,
+  OAuth retirement, the integrity step or entry.
 
 The shared Go entry replaces `semantic_assessments_inherited_scope` on both
 paths before publishing authority. The existing write fence covers this
@@ -80,9 +99,13 @@ The migration never copies, archives or forwards queries, ratings, comments,
 result references or reranking payloads. Existing privacy receipts and copy
 identifiers remain available for audit. The same transaction marks only the
 retired records disposed, using each job's original section order. It removes
-the collection and retention
-settings and withdraws `feedback:read`. Upgrade clients that require
-`suggested_actions` first. Preserve external issuer scope names.
+the collection and retention settings and withdraws `feedback:read`. Upgrade
+clients that require `suggested_actions` first.
+
+The installer checks clearance before upgrading and again before disposal.
+If feedback retirement fails after the OAuth step commits, the issuer change
+and revocations remain in effect. Resolve the blocker and resume from the
+OAuth checkpoint.
 
 1. Keep both transfer peers on compatible binaries. Complete erasures that
    affect feedback or its transferred copies. Finish transfers and dispose
@@ -96,8 +119,7 @@ settings and withdraws `feedback:read`. Upgrade clients that require
    transfer or an unreachable peer cannot establish clearance. Check both
    installations before upgrading either one. The local installer checks the
    staging disposal receipts and local holds. It cannot inspect remote holds.
-   Operators
-   remain responsible for backup retention, erasure and any restored copies.
+   Operators remain responsible for backup retention, erasure and any restored copies.
 3. Verify an offline restore. Stop ingress, workers, other writers and DDL.
    Start the upgrade with the migration owner. The installer checks local
    clearance again under system RLS and ordered locks. It waits up to five

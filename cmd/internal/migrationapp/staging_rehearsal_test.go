@@ -659,7 +659,7 @@ func TestStagingMigrationRehearsalFreshDatabase(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(current, "v3.sha256"))
 		require.NoError(t, err)
 		lines := strings.SplitAfter(string(data), "\n")
-		require.GreaterOrEqual(t, len(lines), 5)
+		require.GreaterOrEqual(t, len(lines), 6)
 		pool, err := prior.DB()
 		require.NoError(t, err)
 		for _, tc := range []struct {
@@ -669,6 +669,7 @@ func TestStagingMigrationRehearsalFreshDatabase(t *testing.T) {
 		}{
 			{"entry", 2, migrationapp.StopAtV3Entry},
 			{"integrity", 3, migrationapp.AdvanceToV3Integrity},
+			{"oauth", 4, migrationapp.AdvanceToV3OAuthRetirement},
 		} {
 			if !t.Run(tc.name, func(t *testing.T) {
 				tc.advance(t, prior)

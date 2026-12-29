@@ -17,11 +17,9 @@ import (
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 )
 
-// OAuthProtectedResourceProvider resolves which authority owns MCP OAuth and
-// the external protected-resource contract when an external IdP owns it.
+// OAuthProtectedResourceProvider resolves the public MCP issuer and mount.
 type OAuthProtectedResourceProvider interface {
 	ResolveOAuthAuthority(context.Context) domain.OAuthAuthority
-	OAuthProtectedResourceMetadata(context.Context) (accessservice.OAuthProtectedResourceMetadata, error)
 	PublicBaseURL(context.Context) (string, error)
 }
 
@@ -65,7 +63,7 @@ func oauthProtectedResourceMetadataHandler(provider OAuthProtectedResourceProvid
 		authority := provider.ResolveOAuthAuthority(ctx)
 		base := parseOAuthPublicBaseURL(authority.BaseURL)
 		if base == nil && c.Path() == oauthProtectedResourceMetadataWildcardRoute {
-			// A provider outage can hide the issuer while the public mount is still known.
+			// The public mount may still be known when discovery is unavailable.
 			if configured, configErr := provider.PublicBaseURL(ctx); configErr == nil {
 				base = parseOAuthPublicBaseURL(configured)
 			}
@@ -78,7 +76,7 @@ func oauthProtectedResourceMetadataHandler(provider OAuthProtectedResourceProvid
 			return oauthPublicPreflight("GET, OPTIONS")(c)
 		}
 		c.Response().Header().Set(echo.HeaderAccessControlAllowOrigin, "*")
-		discovery, reasonCode, err := resolveOAuthDiscovery(ctx, provider, authority, base)
+		discovery, reasonCode, err := resolveOAuthDiscovery(authority, base)
 		if err != nil {
 			if reasonCode != "" {
 				httpcontract.LogWarnContext(ctx, logger, "oauth discovery unavailable",
@@ -119,7 +117,7 @@ func oauthProtectedResourceChallenge(provider OAuthProtectedResourceProvider) ec
 			}
 			ctx := c.Request().Context()
 			authority := provider.ResolveOAuthAuthority(ctx)
-			discovery, _, discoveryErr := resolveOAuthDiscovery(ctx, provider, authority, parseOAuthPublicBaseURL(authority.BaseURL))
+			discovery, _, discoveryErr := resolveOAuthDiscovery(authority, parseOAuthPublicBaseURL(authority.BaseURL))
 			if discoveryErr != nil {
 				return err
 			}
@@ -140,7 +138,7 @@ type oauthDiscovery struct {
 
 // resolveOAuthDiscovery maps the resolved authority to discovery. A non-empty
 // reason code accompanies every fail-closed 503 so the caller can log it.
-func resolveOAuthDiscovery(ctx context.Context, provider OAuthProtectedResourceProvider, authority domain.OAuthAuthority, base *url.URL) (*oauthDiscovery, string, error) {
+func resolveOAuthDiscovery(authority domain.OAuthAuthority, base *url.URL) (*oauthDiscovery, string, error) {
 	unavailable := httperr.New(httperr.SERVICE_UNAVAILABLE, "oauth resource metadata unavailable")
 	notConfigured := httperr.New(httperr.NOT_FOUND, "oauth protected resource is not configured")
 	switch authority.Mode {
@@ -149,18 +147,6 @@ func resolveOAuthDiscovery(ctx context.Context, provider OAuthProtectedResourceP
 			return nil, "public_base_url_invalid", unavailable
 		}
 		return &oauthDiscovery{servers: []string{base.String()}, scopes: builtinOAuthScopes(), base: base}, "", nil
-	case domain.OAuthAuthorityExternal:
-		metadata, err := provider.OAuthProtectedResourceMetadata(ctx)
-		if err != nil {
-			return nil, "external_provider_unavailable", unavailable
-		}
-		if len(metadata.AuthorizationServers) == 0 {
-			return nil, "", notConfigured
-		}
-		if base == nil {
-			return nil, "public_base_url_invalid", unavailable
-		}
-		return &oauthDiscovery{servers: metadata.AuthorizationServers, scopes: metadata.ScopesSupported, base: base}, "", nil
 	case domain.OAuthAuthorityUnavailable:
 		reason := strings.TrimSpace(authority.ReasonCode)
 		if reason == "" {

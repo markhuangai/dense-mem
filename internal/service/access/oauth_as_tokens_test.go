@@ -31,12 +31,11 @@ func requireProtocolError(t *testing.T, err error, code, reason string) *OAuthPr
 	return protocolErr
 }
 
-type heldOAuthAuthorityProviderList struct {
-	SSOStore
-	read func(context.Context) ([]*domain.SSOProvider, error)
+type heldOAuthAuthorityConfig struct {
+	read func(context.Context) (SSORuntimeConfig, error)
 }
 
-func (r heldOAuthAuthorityProviderList) ListEnabledProviders(ctx context.Context) ([]*domain.SSOProvider, error) {
+func (r heldOAuthAuthorityConfig) SSORuntimeConfig(ctx context.Context) (SSORuntimeConfig, error) {
 	return r.read(ctx)
 }
 
@@ -53,8 +52,8 @@ func TestRecallHopBuiltinOAuthAuthorityRetainsOnlyCausalInterruption(t *testing.
 
 		// Exercise the actual SSO authority lookup inside reauthentication, with
 		// a deterministic dependency held until the child context ends.
-		original := f.sso.repo
-		held := func(cancelInstead bool, read func(context.Context) ([]*domain.SSOProvider, error)) error {
+		original := f.sso.runtimeConfigSource
+		held := func(cancelInstead bool, read func(context.Context) (SSORuntimeConfig, error)) error {
 			var live context.Context
 			var cancel context.CancelFunc
 			if cancelInstead {
@@ -63,9 +62,9 @@ func TestRecallHopBuiltinOAuthAuthorityRetainsOnlyCausalInterruption(t *testing.
 				live, cancel = context.WithTimeout(ctx, time.Second)
 			}
 			defer cancel()
-			defer func() { f.sso.repo = original }()
+			defer func() { f.sso.runtimeConfigSource = original }()
 			reads := 0
-			f.sso.repo = heldOAuthAuthorityProviderList{SSOStore: original, read: func(ioCtx context.Context) ([]*domain.SSOProvider, error) {
+			f.sso.runtimeConfigSource = heldOAuthAuthorityConfig{read: func(ioCtx context.Context) (SSORuntimeConfig, error) {
 				reads++
 				require.NoError(t, ioCtx.Err(), "authority I/O must actually start")
 				if cancelInstead {
@@ -81,8 +80,8 @@ func TestRecallHopBuiltinOAuthAuthorityRetainsOnlyCausalInterruption(t *testing.
 			require.NoError(t, ctx.Err())
 			return err
 		}
-		ioInterrupted := func(ioCtx context.Context) ([]*domain.SSOProvider, error) {
-			return nil, fmt.Errorf("held provider read: %w", ioCtx.Err())
+		ioInterrupted := func(ioCtx context.Context) (SSORuntimeConfig, error) {
+			return SSORuntimeConfig{}, fmt.Errorf("held config read: %w", ioCtx.Err())
 		}
 		for _, interrupted := range []error{context.DeadlineExceeded, context.Canceled} {
 			err := held(interrupted == context.Canceled, ioInterrupted)
@@ -91,16 +90,15 @@ func TestRecallHopBuiltinOAuthAuthorityRetainsOnlyCausalInterruption(t *testing.
 			require.Equal(t, "authority_unavailable", OAuthErrorReasonCode(err))
 			require.NotErrorIs(t, err, ErrOAuthTokenInvalid)
 		}
-		err = held(false, func(context.Context) ([]*domain.SSOProvider, error) {
-			return nil, errors.New("independent provider registry failure")
+		err = held(false, func(context.Context) (SSORuntimeConfig, error) {
+			return SSORuntimeConfig{}, errors.New("independent runtime settings failure")
 		})
 		require.ErrorIs(t, err, ErrOAuthProviderUnavailable)
 		require.NotErrorIs(t, err, context.DeadlineExceeded)
 		require.Equal(t, "authority_unavailable", OAuthErrorReasonCode(err))
 
-		err = held(false, func(context.Context) ([]*domain.SSOProvider, error) {
-			return []*domain.SSOProvider{{Name: "Invalid external OAuth authority", Enabled: true,
-				ProtectedResource: domain.SSOProtectedResourceConfig{Enabled: true}}}, nil
+		err = held(false, func(context.Context) (SSORuntimeConfig, error) {
+			return SSORuntimeConfig{PublicBaseURL: "invalid"}, nil
 		})
 		require.ErrorIs(t, err, ErrOAuthProviderUnavailable)
 		require.NotErrorIs(t, err, context.DeadlineExceeded, "an opaque unavailable mode is not a context cause")
@@ -109,8 +107,8 @@ func TestRecallHopBuiltinOAuthAuthorityRetainsOnlyCausalInterruption(t *testing.
 		// When the still-live outer request rechecks, an actual withdrawal must
 		// be classified as revocation, including when it races the child deadline.
 		require.NoError(t, f.service.RevokeToken(ctx, tokens.AccessToken, "access_token", f.clientID, "127.0.0.1"))
-		err = held(false, func(ioCtx context.Context) ([]*domain.SSOProvider, error) {
-			return original.ListEnabledProviders(ioCtx)
+		err = held(false, func(ioCtx context.Context) (SSORuntimeConfig, error) {
+			return original.SSORuntimeConfig(ioCtx)
 		})
 		require.ErrorIs(t, err, ErrOAuthTokenInvalid)
 		require.NotErrorIs(t, err, context.DeadlineExceeded)
@@ -286,6 +284,7 @@ func TestAuthorizeRedirectsErrorsOnlyAfterClientAndRedirectAreVerified(t *testin
 		}, "invalid_target", "invalid_target"},
 		{"foreign resource", func(in *OAuthAuthorizeInput) { in.Resources = []string{"https://evil.example/mcp"} }, "invalid_target", "invalid_target"},
 		{"unknown scope", func(in *OAuthAuthorizeInput) { in.Scope = "read admin" }, "invalid_scope", "invalid_scope"},
+		{"retired feedback scope", func(in *OAuthAuthorizeInput) { in.Scope = "read feedback:read" }, "invalid_scope", "invalid_scope"},
 		{"scope without read", func(in *OAuthAuthorizeInput) { in.Scope = "write" }, "invalid_scope", "invalid_scope"},
 	}
 	for _, tc := range cases {
@@ -928,10 +927,7 @@ func TestBuiltinServiceRejectsRequestsOutsideBuiltinMode(t *testing.T) {
 	f := newOAuthTestFixture(t)
 	f.registerClient()
 	tokens := f.connect("", f.keyA)
-	f.ssoRepo.providerList = append(f.ssoRepo.providerList, &domain.SSOProvider{
-		ID: uuid.New(), Name: "Broken", Kind: domain.SSOProviderKindGenericOIDC, Enabled: true,
-		ProtectedResource: domain.SSOProtectedResourceConfig{Enabled: true},
-	})
+	f.sso.runtimeConfigSource = ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: oauthTestBase, RefreshError: errors.New("settings refresh failed")}}
 	_, err := f.service.BeginAuthorization(t.Context(), f.authorizeInput(""))
 	require.ErrorIs(t, err, ErrOAuthASUnavailable)
 	_, _, err = f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokens.AccessToken, domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault})
@@ -939,10 +935,20 @@ func TestBuiltinServiceRejectsRequestsOutsideBuiltinMode(t *testing.T) {
 	f.requireLog(oauthStageBearer, "authority_unavailable")
 
 	f.sso = NewSSOService(f.ssoRepo, SSOConfig{RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{}}})
-	f.ssoRepo.providerList = f.ssoRepo.providerList[:1]
 	dormant := NewOAuthASService(OAuthASDeps{Store: f.store, Authority: f.sso})
 	_, err = dormant.ExchangeToken(t.Context(), OAuthTokenRequest{GrantType: oauthGrantRefreshToken})
 	require.ErrorIs(t, err, ErrOAuthASInactive)
 	_, _, err = dormant.AuthenticateBuiltinOAuthBearer(t.Context(), tokens.AccessToken, domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault})
 	require.ErrorIs(t, err, ErrOAuthTokenInvalid)
+}
+
+func TestKeyConsentAndBearerDoNotDependOnProviderList(t *testing.T) {
+	f := newOAuthTestFixture(t)
+	f.ssoRepo.listProvidersErr = errors.New("provider list unavailable")
+	_, err := f.sso.ListOAuthSSOProviders(t.Context())
+	require.Error(t, err)
+	tokens := f.connect("", f.keyA)
+	actor, _, err := f.service.AuthenticateBuiltinOAuthBearer(t.Context(), tokens.AccessToken, domain.OAuthResourceTarget{Kind: domain.OAuthResourceDefault})
+	require.NoError(t, err)
+	require.Equal(t, f.teamA, actor.Team.ID)
 }

@@ -53,9 +53,6 @@ curl --connect-timeout 5 --max-time 10 -fsS -H "Authorization: Bearer ${DENSE_ME
   "${DENSE_MEM_CONTROL_URL%/}/control/api/session" >/dev/null || fail "control portal is not ready"
 if [[ -n "${DENSE_MEM_E2E_OAUTH_FIXTURE_TOKEN:-}" ]]; then
   wait_for_url "OAuth provider mock" "${DENSE_MEM_E2E_OAUTH_MOCK_URL%/}/health" "${NODE_EXTRA_CA_CERTS:-}"
-  if [[ -n "${DENSE_MEM_E2E_OAUTH_HARNESS_URL:-}" ]]; then
-    wait_for_url "OAuth compatibility harness" "${DENSE_MEM_E2E_OAUTH_HARNESS_URL%/}/health" "${NODE_EXTRA_CA_CERTS:-}"
-  fi
   if [[ -n "${DENSE_MEM_ENTRA_MOCK_URL:-}" ]]; then
     wait_for_url "Entra OIDC mock" "${DENSE_MEM_ENTRA_MOCK_URL%/}/.well-known/openid-configuration" "${NODE_EXTRA_CA_CERTS:-}"
   fi

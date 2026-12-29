@@ -49,18 +49,17 @@ describe("user onboarding connection",()=>{
     expect(screen.getByText(/ask your private Control operator/i)).toHaveTextContent("team credential");
   });
 
-  it("shows the exact named resource and distinguishes the external OAuth audience", async () => {
+  it("shows the exact named resource and its separate authorization requirement", async () => {
     const configured = "https://Memory.Example.test:443";
     const resource = configured + "/mcp";
     const named = resource + "/c/dense-mem-setup";
     const api = { onboarding: vi.fn().mockResolvedValue({
       ...view,
-      connection: { ...view.connection, resource, named_resource: named, allow_oauth: true, oauth_mode: "external" },
+      connection: { ...view.connection, resource, named_resource: named, allow_oauth: true, oauth_mode: "builtin" },
     }) } as unknown as UserApi;
     render(<OnboardingConnection api={api} ordinaryBase={configured} canShowCredential onClose={vi.fn()} />);
 
-    expect(await screen.findByText(/A named path does not create a separate audience/)).toHaveTextContent("configured issuer");
-    expect(screen.queryByText(/Each alias signs in separately/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Each alias signs in separately/)).toHaveTextContent("issued for that exact resource");
     await userEvent.click(screen.getByText("Named connection"));
     expect(screen.getByLabelText("Named MCP URL")).toHaveTextContent(named);
     await userEvent.click(screen.getByRole("button", { name: "Copy MCP URL" }));

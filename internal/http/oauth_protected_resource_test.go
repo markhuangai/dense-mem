@@ -19,7 +19,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/observability"
-	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 )
 
 func TestOAuthProtectedResourceMetadataRoutes(t *testing.T) {
@@ -27,10 +26,6 @@ func TestOAuthProtectedResourceMetadataRoutes(t *testing.T) {
 	e.HTTPErrorHandler = httperr.ErrorHandler
 	provider := &oauthMetadataStub{
 		baseURL: "https://memory.example.test/",
-		metadata: accessservice.OAuthProtectedResourceMetadata{
-			AuthorizationServers: []string{"https://idp.example.test"},
-			ScopesSupported:      []string{"densemem.read", "densemem.write"},
-		},
 	}
 	RegisterOAuthProtectedResourceRoutes(e, provider, nil)
 
@@ -41,8 +36,8 @@ func TestOAuthProtectedResourceMetadataRoutes(t *testing.T) {
 		var body oauthProtectedResourceDocument
 		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
 		require.Equal(t, "https://memory.example.test/mcp", body.Resource)
-		require.Equal(t, provider.metadata.AuthorizationServers, body.AuthorizationServers)
-		require.Equal(t, provider.metadata.ScopesSupported, body.ScopesSupported)
+		require.Equal(t, []string{"https://memory.example.test"}, body.AuthorizationServers)
+		require.Equal(t, []string{"read", "write"}, body.ScopesSupported)
 		require.Equal(t, []string{"header"}, body.BearerMethods)
 		require.Equal(t, "no-store", recorder.Header().Get(echo.HeaderCacheControl))
 	})
@@ -81,12 +76,11 @@ func TestMCPConnectionCutoverDiscoveryRetiresScopedResource(t *testing.T) {
 			RegisterOAuthProtectedResourceRoutes(e, provider, nil)
 			protected := func(c *echo.Context) error { return c.NoContent(nethttp.StatusOK) }
 			RegisterProtectedRoutesWithHandlers(e, ProtectedDeps{OAuthMetadata: provider}, ProtectedHandlers{MCPGet: protected, MCPPost: protected})
-			for _, mode := range []domain.OAuthAuthorityMode{domain.OAuthAuthorityBuiltin, domain.OAuthAuthorityExternal, domain.OAuthAuthorityUnavailable} {
+			for _, mode := range []domain.OAuthAuthorityMode{domain.OAuthAuthorityBuiltin, domain.OAuthAuthorityUnavailable} {
 				provider.authority = domain.OAuthAuthority{Mode: mode, BaseURL: origin + mount}
 				if mode == domain.OAuthAuthorityUnavailable {
 					provider.authority.BaseURL = ""
 				}
-				provider.metadata.AuthorizationServers = []string{"https://idp.example.test"}
 				for _, method := range []string{nethttp.MethodGet, nethttp.MethodOptions} {
 					retired := oauthProtectedResourceMetadataPrefix + mount + teamPath + "/mcp"
 					rec := httptest.NewRecorder()
@@ -117,44 +111,21 @@ func TestMCPConnectionCutoverDiscoveryRetiresScopedResource(t *testing.T) {
 	}
 }
 
-func TestControlPortalRejectsInvalidOAuthProviderAlgorithm(t *testing.T) {
-	server := controlPortalSSOServer(t, &httpSSORepoStub{}, time.Now().UTC())
-	body := `{"name":"OAuth","kind":"generic_oidc","issuer_url":"https://issuer.example.test","client_id":"client","protected_resource":{"enabled":true,"audiences":["dense-mem"],"jwks_source":"static","jwks_uri":"https://issuer.example.test/jwks","algorithms":["none"],"scope_claim":"scope","scope_mappings":[],"team_claim":""},"enabled":true}`
-	recorder := serveControlSSO(server, nethttp.MethodPost, "/control/api/sso/providers", body)
-	require.Equal(t, nethttp.StatusUnprocessableEntity, recorder.Code)
-	require.Contains(t, recorder.Body.String(), "is not allowed")
-}
-
-func TestControlPortalLegacyProviderUpdatePreservesOAuthConfigWhenOmitted(t *testing.T) {
+func TestControlPortalRejectsRetiredProviderField(t *testing.T) {
 	now := time.Now().UTC()
-	providerID := uuid.New()
-	provider := httpSSOProvider(providerID, "OAuth", now)
-	provider.ProtectedResource = domain.SSOProtectedResourceConfig{
-		Enabled: true,
-		OAuthProtectedResourceConfig: domain.OAuthProtectedResourceConfig{
-			Audiences:  []string{"dense-mem"},
-			JWKSSource: "static",
-			JWKSURI:    "https://idp.example.com/jwks",
-			Algorithms: []string{"RS256"},
-			ScopeClaim: "scope",
-		},
-	}
-	repo := &httpSSORepoStub{providers: map[uuid.UUID]*domain.SSOProvider{providerID: provider}, now: now}
+	id := uuid.New()
+	repo := &httpSSORepoStub{providers: map[uuid.UUID]*domain.SSOProvider{id: httpSSOProvider(id, "Original", now)}, now: now}
 	server := controlPortalSSOServer(t, repo, now)
-	legacyBody := `{"name":"Renamed OAuth","kind":"generic_oidc","issuer_url":"https://idp.example.com","client_id":"client-id","enabled":true}`
-
-	recorder := serveControlSSO(server, nethttp.MethodPatch, "/control/api/sso/providers/"+providerID.String(), legacyBody)
-	require.Equal(t, nethttp.StatusOK, recorder.Code)
-	require.True(t, repo.providers[providerID].ProtectedResource.Enabled)
-	require.Equal(t, []string{"dense-mem"}, repo.providers[providerID].ProtectedResource.Audiences)
-
-	disableBody := `{"name":"Renamed OAuth","kind":"generic_oidc","issuer_url":"https://idp.example.com","client_id":"client-id","protected_resource":{"enabled":false},"enabled":true}`
-	recorder = serveControlSSO(server, nethttp.MethodPatch, "/control/api/sso/providers/"+providerID.String(), disableBody)
-	require.Equal(t, nethttp.StatusOK, recorder.Code)
-	require.False(t, repo.providers[providerID].ProtectedResource.Enabled)
+	input := `{"name":"Replacement","kind":"generic_oidc","issuer_url":"https://idp.example.com","client_id":"client","enabled":true,"protected_resource":{"enabled":false}}`
+	for method, path := range map[string]string{nethttp.MethodPost: "/control/api/sso/providers", nethttp.MethodPatch: "/control/api/sso/providers/" + id.String()} {
+		rec := serveControlSSO(server, method, path, input)
+		require.Equal(t, nethttp.StatusUnprocessableEntity, rec.Code)
+		require.Len(t, repo.providers, 1)
+		require.Equal(t, "Original", repo.providers[id].Name)
+	}
 }
 
-func TestOAuthProtectedResourceMetadataIsDormantWithoutEnabledProvider(t *testing.T) {
+func TestOAuthProtectedResourceMetadataIsDormantWithoutBase(t *testing.T) {
 	e := echo.New()
 	e.HTTPErrorHandler = httperr.ErrorHandler
 	RegisterOAuthProtectedResourceRoutes(e, &oauthMetadataStub{}, nil)
@@ -165,8 +136,7 @@ func TestOAuthProtectedResourceMetadataIsDormantWithoutEnabledProvider(t *testin
 
 func TestOAuthProtectedResourceChallengeUsesMatchingMetadataDocument(t *testing.T) {
 	provider := &oauthMetadataStub{
-		baseURL:  "https://memory.example.test",
-		metadata: accessservice.OAuthProtectedResourceMetadata{AuthorizationServers: []string{"https://idp.example.test"}},
+		baseURL: "https://memory.example.test",
 	}
 	e := echo.New()
 	e.HTTPErrorHandler = httperr.ErrorHandler
@@ -195,11 +165,7 @@ func TestOAuthProtectedResourceChallengeUsesMatchingMetadataDocument(t *testing.
 }
 
 func TestOAuthProtectedResourceMetadataRequiresConfiguredOrigin(t *testing.T) {
-	provider := &oauthMetadataStub{
-		metadata: accessservice.OAuthProtectedResourceMetadata{
-			AuthorizationServers: []string{"https://idp.example.test"},
-		},
-	}
+	provider := &oauthMetadataStub{}
 	RegisterOAuthProtectedResourceRoutes(nil, provider, nil)
 	e := echo.New()
 	e.HTTPErrorHandler = httperr.ErrorHandler
@@ -209,12 +175,6 @@ func TestOAuthProtectedResourceMetadataRequiresConfiguredOrigin(t *testing.T) {
 	require.Equal(t, nethttp.StatusNotFound, recorder.Code)
 
 	RegisterOAuthProtectedResourceRoutes(e, provider, nil)
-	provider.metadataErr = errors.New("metadata unavailable")
-	recorder = httptest.NewRecorder()
-	e.ServeHTTP(recorder, httptest.NewRequest(nethttp.MethodGet, "/.well-known/oauth-protected-resource/mcp", nil))
-	require.Equal(t, nethttp.StatusServiceUnavailable, recorder.Code)
-	provider.metadataErr = nil
-
 	provider.baseErr = errors.New("config unavailable")
 	recorder = httptest.NewRecorder()
 	e.ServeHTTP(recorder, httptest.NewRequest(nethttp.MethodGet, "https://fallback.example.test/.well-known/oauth-protected-resource/mcp", nil))
@@ -241,9 +201,6 @@ func TestOAuthProtectedResourceMetadataRequiresConfiguredOrigin(t *testing.T) {
 func TestOAuthProtectedResourceChallengeSkipsNonOAuthFailureSurfaces(t *testing.T) {
 	provider := &oauthMetadataStub{
 		baseURL: "https://memory.example.test",
-		metadata: accessservice.OAuthProtectedResourceMetadata{
-			AuthorizationServers: []string{"https://idp.example.test"},
-		},
 	}
 	tests := []struct {
 		name     string
@@ -292,7 +249,7 @@ func TestOAuthProtectedResourceChallengeSkipsNonOAuthFailureSurfaces(t *testing.
 		})
 	}
 
-	provider.metadataErr = errors.New("metadata unavailable")
+	provider.authority.Mode = domain.OAuthAuthorityUnavailable
 	e := echo.New()
 	req := httptest.NewRequest(nethttp.MethodGet, "/mcp", nil)
 	rec := httptest.NewRecorder()
@@ -304,15 +261,14 @@ func TestOAuthProtectedResourceChallengeSkipsNonOAuthFailureSurfaces(t *testing.
 	require.Error(t, err)
 	require.Empty(t, rec.Header().Get(echo.HeaderWWWAuthenticate))
 
-	provider.metadataErr = nil
-	provider.metadata.AuthorizationServers = nil
+	provider.authority.Mode = domain.OAuthAuthorityDormant
 	err = oauthProtectedResourceChallenge(provider)(func(*echo.Context) error {
 		return echo.ErrUnauthorized
 	})(c)
 	require.Error(t, err)
 	require.Empty(t, rec.Header().Get(echo.HeaderWWWAuthenticate))
 
-	provider.metadata.AuthorizationServers = []string{"https://idp.example.test"}
+	provider.authority.Mode = ""
 	provider.baseURL = ""
 	provider.baseErr = errors.New("base URL unavailable")
 	req = httptest.NewRequest(nethttp.MethodGet, "/mcp", nil)
@@ -486,24 +442,22 @@ func TestOAuthProtectedResourceChallengeCoversConnectionAliases(t *testing.T) {
 }
 
 type oauthMetadataStub struct {
-	// authority defaults to external mode so the original external-IdP tests
-	// exercise the unchanged metadata path.
-	authority   domain.OAuthAuthority
-	baseURL     string
-	metadata    accessservice.OAuthProtectedResourceMetadata
-	metadataErr error
-	baseErr     error
+	authority domain.OAuthAuthority
+	baseURL   string
+	baseErr   error
 }
 
 func (s *oauthMetadataStub) ResolveOAuthAuthority(context.Context) domain.OAuthAuthority {
 	if s.authority.Mode == "" {
-		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityExternal, BaseURL: s.baseURL}
+		if s.baseErr != nil {
+			return domain.OAuthAuthority{Mode: domain.OAuthAuthorityUnavailable}
+		}
+		if s.baseURL == "" {
+			return domain.OAuthAuthority{Mode: domain.OAuthAuthorityDormant}
+		}
+		return domain.OAuthAuthority{Mode: domain.OAuthAuthorityBuiltin, BaseURL: s.baseURL}
 	}
 	return s.authority
-}
-
-func (s *oauthMetadataStub) OAuthProtectedResourceMetadata(context.Context) (accessservice.OAuthProtectedResourceMetadata, error) {
-	return s.metadata, s.metadataErr
 }
 
 func (s *oauthMetadataStub) PublicBaseURL(context.Context) (string, error) {

@@ -227,7 +227,7 @@ func newOAuthASTestServer(t *testing.T, mode domain.OAuthAuthorityMode) *oauthAS
 	t.Helper()
 	service := &fakeOAuthAS{authority: domain.OAuthAuthority{Mode: mode, BaseURL: oauthTestIssuer}}
 	if mode == domain.OAuthAuthorityUnavailable {
-		service.authority = domain.OAuthAuthority{Mode: mode, ReasonCode: "external_provider_unavailable"}
+		service.authority = domain.OAuthAuthority{Mode: mode, ReasonCode: "public_base_url_invalid"}
 	}
 	logs := &oauthLogRecorder{}
 	security := &recordingSecurity{}
@@ -266,7 +266,7 @@ func requireRawOAuthError(t *testing.T, rec *httptest.ResponseRecorder, status i
 }
 
 func TestOAuthASRoutesAreNotFoundUnlessBuiltin(t *testing.T) {
-	for _, mode := range []domain.OAuthAuthorityMode{domain.OAuthAuthorityDormant, domain.OAuthAuthorityExternal} {
+	for _, mode := range []domain.OAuthAuthorityMode{domain.OAuthAuthorityDormant} {
 		t.Run(string(mode), func(t *testing.T) {
 			server := newOAuthASTestServer(t, mode)
 			requests := []*nethttp.Request{
@@ -298,7 +298,7 @@ func TestOAuthASUnavailableFailsClosed(t *testing.T) {
 	require.Contains(t, rec.Body.String(), `"code":"SERVICE_UNAVAILABLE"`)
 	record := server.logs.find("warn", "stage", "oauth_discovery")
 	require.NotNil(t, record, server.logs.dump())
-	require.Equal(t, "external_provider_unavailable", record.attrs["reason_code"])
+	require.Equal(t, "public_base_url_invalid", record.attrs["reason_code"])
 	require.Zero(t, server.service.calls)
 }
 
@@ -520,7 +520,7 @@ func TestOAuthASProtocolRateLimitIsOAuthFormatted(t *testing.T) {
 }
 
 func TestOAuthASAuthorityGateRunsBeforeRateLimitAndCrossSite(t *testing.T) {
-	for _, mode := range []domain.OAuthAuthorityMode{domain.OAuthAuthorityDormant, domain.OAuthAuthorityExternal} {
+	for _, mode := range []domain.OAuthAuthorityMode{domain.OAuthAuthorityDormant} {
 		t.Run(string(mode), func(t *testing.T) {
 			e := echo.New()
 			e.HTTPErrorHandler = httperr.ErrorHandler

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/markhuangai/dense-mem/internal/observability"
@@ -651,6 +652,8 @@ func TestAppConfigServiceInitialLoadAndRefreshErrors(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, time.Hour, runtime.SessionTTL)
 
+	assert.ErrorIs(t, runtime.RefreshError, refreshRepo.getUpdateErr)
+
 	refreshRepo.getUpdateErr = nil
 	refreshRepo.entries[domain.AppConfigUpdateTimeKey] = domain.AppConfigEntry{Key: domain.AppConfigUpdateTimeKey, Value: "canonical", UpdatedAt: now}
 	refreshRepo.listErr = errors.New("temporary list failure")
@@ -658,9 +661,50 @@ func TestAppConfigServiceInitialLoadAndRefreshErrors(t *testing.T) {
 	runtime, err = svc.SSORuntimeConfig(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, time.Hour, runtime.SessionTTL)
+	assert.ErrorIs(t, runtime.RefreshError, refreshRepo.listErr)
+}
+
+func TestSSOConfigInterruptedRefreshDoesNotDelayNextReader(t *testing.T) {
+	for _, stage := range []string{"update_time", "list"} {
+		for _, interruption := range []string{"cancel", "deadline"} {
+			t.Run(stage+"/"+interruption, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					now := time.Now()
+					repo := newAppConfigRepoStub(now, map[string]string{domain.AppConfigUpdateTimeKey: "v1", domain.AppConfigPublicBaseURL: "https://old.example.test"})
+					svc := NewAppConfigService(repo, nil)
+					_, err := svc.SSORuntimeConfig(t.Context())
+					require.NoError(t, err)
+					time.Sleep(DefaultAppConfigCacheCheckInterval)
+					repo.entries[domain.AppConfigUpdateTimeKey] = domain.AppConfigEntry{Key: domain.AppConfigUpdateTimeKey, Value: "v2", UpdatedAt: time.Now()}
+					repo.entries[domain.AppConfigPublicBaseURL] = domain.AppConfigEntry{Key: domain.AppConfigPublicBaseURL, Value: "https://new.example.test", UpdatedAt: time.Now()}
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+					repo.beforeRead = func(read string) {
+						if read == stage {
+							if interruption == "cancel" {
+								cancel()
+							}
+							<-ctx.Done()
+						}
+					}
+					_, err = svc.SSORuntimeConfig(ctx)
+					require.Error(t, ctx.Err())
+					require.ErrorIs(t, err, ctx.Err())
+					repo.beforeRead = nil
+					calls := repo.updateTimeCalls
+					fresh, err := svc.SSORuntimeConfig(t.Context())
+					require.NoError(t, err)
+					require.NoError(t, fresh.RefreshError)
+					require.Equal(t, calls+1, repo.updateTimeCalls)
+					require.Equal(t, "https://new.example.test", fresh.PublicBaseURL)
+				})
+			})
+		}
+	}
 }
 
 type appConfigRepoStub struct {
+	beforeRead      func(string)
 	entries         map[string]domain.AppConfigEntry
 	updateTimeCalls int
 	listCalls       int
@@ -694,8 +738,14 @@ func newAppConfigRepoStub(now time.Time, values map[string]string) *appConfigRep
 	return &appConfigRepoStub{entries: entries}
 }
 
-func (r *appConfigRepoStub) GetUpdateTime(context.Context) (string, error) {
+func (r *appConfigRepoStub) GetUpdateTime(ctx context.Context) (string, error) {
 	r.updateTimeCalls++
+	if r.beforeRead != nil {
+		r.beforeRead("update_time")
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+	}
 	if r.getUpdateErr != nil {
 		return "", r.getUpdateErr
 	}
@@ -722,8 +772,14 @@ func (r *appConfigRepoStub) SelectEntries(ctx context.Context, keys ...string) (
 	return result, nil
 }
 
-func (r *appConfigRepoStub) List(context.Context) (map[string]domain.AppConfigEntry, error) {
+func (r *appConfigRepoStub) List(ctx context.Context) (map[string]domain.AppConfigEntry, error) {
 	r.listCalls++
+	if r.beforeRead != nil {
+		r.beforeRead("list")
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	if r.listErr != nil {
 		return nil, r.listErr
 	}

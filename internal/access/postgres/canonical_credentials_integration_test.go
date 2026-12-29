@@ -757,8 +757,7 @@ func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.
 		return tx.Exec(`UPDATE sso_providers SET groups_endpoint='https://issuer.example.test/users/{subject}/groups',client_secret_env='TEST_SERVICE',groups_scopes=ARRAY['read'] WHERE id=(SELECT provider_id FROM sso_identities WHERE id=?)`, owner).Error
 	}))
 	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
-		return tx.Exec(`UPDATE sso_group_mappings SET scopes=ARRAY['read','write','feedback:read'];
- UPDATE sso_providers SET protected_resource_config='{"enabled":false,"scope_mappings":[{"external_scope":"feedback:read","internal_scopes":["read","feedback:read"]},{"external_scope":"retired","internal_scopes":["feedback:read"]}]}'`).Error
+		return tx.Exec(`UPDATE sso_group_mappings SET scopes=ARRAY['read','write','feedback:read'];`).Error
 	}))
 	var revision int64
 	require.NoError(t, admin.Raw("SELECT authority_revision FROM sso_providers").Row().Scan(&revision))
@@ -767,7 +766,6 @@ func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.
 	provider, err := ssoRepo.GetProvider(ctx, *credential.SSOProviderID)
 	require.NoError(t, err)
 	require.EqualValues(t, revision, provider.AuthorityRevision)
-	require.Equal(t, []domain.OAuthScopeMapping{{ExternalScope: "feedback:read", InternalScopes: []string{"read"}}}, provider.ProtectedResource.ScopeMappings)
 	for _, lookup := range []string{"prefix", "portal_id"} {
 		t.Run(lookup, func(t *testing.T) {
 			require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {

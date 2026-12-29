@@ -488,34 +488,6 @@ function SSOProviderForm({
   onChange: (draft: SSOProviderInput) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
-	const protectedResource = draft.protected_resource;
-	const scopeMappingIDs = useRef<string[]>([]);
-	const nextScopeMappingID = useRef(0);
-	while (scopeMappingIDs.current.length < protectedResource.scope_mappings.length) {
-		scopeMappingIDs.current.push(`oauth-scope-mapping-${nextScopeMappingID.current}`);
-		nextScopeMappingID.current += 1;
-	}
-	if (scopeMappingIDs.current.length > protectedResource.scope_mappings.length) {
-		scopeMappingIDs.current.length = protectedResource.scope_mappings.length;
-	}
-	const updateProtectedResource = (patch: Partial<SSOProviderInput["protected_resource"]>) => {
-		onChange({ ...draft, protected_resource: { ...protectedResource, ...patch } });
-	};
-	const updateScopeMapping = (index: number, patch: Partial<SSOProviderInput["protected_resource"]["scope_mappings"][number]>) => {
-		updateProtectedResource({
-			scope_mappings: protectedResource.scope_mappings.map((mapping, current) => current === index ? { ...mapping, ...patch } : mapping),
-		});
-	};
-	const addScopeMapping = () => {
-		scopeMappingIDs.current.push(`oauth-scope-mapping-${nextScopeMappingID.current}`);
-		nextScopeMappingID.current += 1;
-		updateProtectedResource({ scope_mappings: [...protectedResource.scope_mappings, { external_scope: "", internal_scopes: ["read"] }] });
-	};
-	const removeScopeMapping = (index: number) => {
-		scopeMappingIDs.current = scopeMappingIDs.current.filter((_, current) => current !== index);
-		updateProtectedResource({ scope_mappings: protectedResource.scope_mappings.filter((_, current) => current !== index) });
-	};
-
 	return (
     <form className="edit-grid" onSubmit={onSubmit}>
       <fieldset className="setting-group"><legend>Connection and identity</legend>
@@ -582,65 +554,6 @@ function SSOProviderForm({
           <p>Renewal uses current project roles automatically. Configure a read-only service account on the server. Changing this source requires reconnecting existing clients.</p>
         </>}
       </>}
-		</fieldset>
-		<fieldset className="oauth-provider-config setting-group">
-			<legend>MCP access tokens</legend>
-			<Label className="toggle-row span" htmlFor="sso-oauth-enabled">
-				<span>Accept OAuth JWTs on MCP</span>
-				<Switch id="sso-oauth-enabled" checked={protectedResource.enabled} onCheckedChange={(event) => updateProtectedResource({ enabled: (event === true) })} />
-			</Label>
-			<FieldRow label="Allowed audiences" htmlFor="sso-oauth-audiences">
-     <ListInput id="sso-oauth-audiences" value={protectedResource.audiences} onChange={(audiences) => updateProtectedResource({ audiences })} placeholder="api://dense-mem" />
-   </FieldRow>
-			<FieldRow label="JWKS source" htmlFor="sso-oauth-jwks-source">
-     <NativeSelect id="sso-oauth-jwks-source" value={protectedResource.jwks_source} onChange={(event) => updateProtectedResource({ jwks_source: event.target.value as "discovery" | "static", jwks_uri: event.target.value === "discovery" ? "" : protectedResource.jwks_uri })}>
-            <NativeSelectOption value="discovery">OIDC discovery</NativeSelectOption>
-            <NativeSelectOption value="static">Static JWKS URL</NativeSelectOption>
-          </NativeSelect>
-   </FieldRow>
-			<FieldRow label="JWKS URL" htmlFor="sso-oauth-jwks-uri">
-     <Input id="sso-oauth-jwks-uri" value={protectedResource.jwks_uri} disabled={protectedResource.jwks_source === "discovery"} onChange={(event) => updateProtectedResource({ jwks_uri: event.target.value })} placeholder="https://idp.example.com/.well-known/jwks.json" />
-   </FieldRow>
-			<FieldRow label="Signature algorithms" htmlFor="sso-oauth-algorithms">
-     <ListInput id="sso-oauth-algorithms" value={protectedResource.algorithms} onChange={(algorithms) => updateProtectedResource({ algorithms })} />
-   </FieldRow>
-			<FieldRow label="Scope claim" htmlFor="sso-oauth-scope-claim">
-     <Input id="sso-oauth-scope-claim" value={protectedResource.scope_claim} onChange={(event) => updateProtectedResource({ scope_claim: event.target.value })} placeholder="scope or scp" />
-   </FieldRow>
-			<FieldRow label="Team claim" htmlFor="sso-oauth-team-claim">
-     <Input id="sso-oauth-team-claim" value={protectedResource.team_claim} onChange={(event) => updateProtectedResource({ team_claim: event.target.value })} placeholder="Optional UUID claim" />
-   </FieldRow>
-			<div className="oauth-mapping-heading span">
-				<strong>Scope mappings</strong>
-				<Button variant="outline" className="ghost-button compact" type="button" onClick={addScopeMapping}>
-					<Plus size={15} aria-hidden="true" />
-					Add mapping
-				</Button>
-			</div>
-			{protectedResource.scope_mappings.map((mapping, index) => {
-				const mappingID = scopeMappingIDs.current[index];
-				return (
-					<div className="oauth-scope-mapping span" key={mappingID}>
-						<FieldRow label="External scope" htmlFor={`${mappingID}-external-scope`}>
-        <Input id={`${mappingID}-external-scope`} value={mapping.external_scope} onChange={(event) => updateScopeMapping(index, { external_scope: event.target.value })} />
-      </FieldRow>
-						<div className="permission-checkbox-group" aria-label={`Internal scopes for ${mapping.external_scope || `mapping ${index + 1}`}`}>
-							{(["read", "write"] as const).map((scope) => (
-								<Label className="permission-checkbox" key={scope}>
-									<Checkbox
-										checked={mapping.internal_scopes.includes(scope)}
-										onCheckedChange={(event) => updateScopeMapping(index, { internal_scopes: (event === true) ? [...mapping.internal_scopes, scope] : mapping.internal_scopes.filter((value) => value !== scope) })}
-									/>
-									{scope}
-								</Label>
-							))}
-						</div>
-						<Button variant="ghost-destructive" size="icon" className="icon-button" type="button" aria-label={`Remove OAuth scope mapping ${index + 1}`} onClick={() => removeScopeMapping(index)}>
-							<Trash2 size={15} aria-hidden="true" />
-						</Button>
-					</div>
-				);
-			})}
 		</fieldset>
 		<FieldRow label="Enabled" htmlFor="sso-enabled">
     <Label className="checkbox-row" htmlFor="sso-enabled">
@@ -768,16 +681,6 @@ function emptyProviderInput(): SSOProviderInput {
     group_claims: ["groups"],
 		groups_endpoint: "",
 		groups_scopes: [],
-		protected_resource: {
-			enabled: false,
-			audiences: [],
-			jwks_source: "discovery",
-			jwks_uri: "",
-			algorithms: ["RS256"],
-			scope_claim: "scope",
-			scope_mappings: [],
-			team_claim: "",
-		},
 		enabled: true,
   };
 }
@@ -796,7 +699,6 @@ function providerToInput(provider: SSOProvider): SSOProviderInput {
 		entitlement_lookup: provider.entitlement_lookup,
  groups_endpoint: provider.groups_endpoint,
 		groups_scopes: provider.groups_scopes,
-		protected_resource: provider.protected_resource,
 		enabled: provider.enabled,
   };
 }

@@ -45,10 +45,10 @@ func VerifyV3Authority(ctx context.Context, tx gorm.ConnPool, origin string) err
 	if err != nil {
 		return err
 	}
-	if a.origin != origin || len(versions) < 3 || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3RecallRetirementVersion {
+	if a.origin != origin || len(versions) < 4 || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion {
 		return refused("v3 authority", "missing integrity history or incompatible origin")
 	}
-	for i := 3; i < len(versions); i++ {
+	for i := 4; i < len(versions); i++ {
 		if versions[i] <= versions[i-1] {
 			return refused("v3 authority", "invalid subsequent history")
 		}

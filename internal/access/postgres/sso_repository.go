@@ -35,33 +35,24 @@ func NewSSORepository(db *gorm.DB, rls storagepostgres.RLSHelper) *sSORepository
 }
 
 func (r *sSORepository) ListProviders(ctx context.Context) ([]*domain.SSOProvider, error) {
-	return r.listProviders(ctx, false, "")
+	return r.listProviders(ctx, false)
 }
 
 func (r *sSORepository) ListEnabledProviders(ctx context.Context) ([]*domain.SSOProvider, error) {
-	return r.listProviders(ctx, true, "")
+	return r.listProviders(ctx, true)
 }
 
-func (r *sSORepository) ListEnabledOAuthIssuer(ctx context.Context, issuer string) ([]*domain.SSOProvider, error) {
-	return r.listProviders(ctx, true, issuer)
-}
-
-func (r *sSORepository) listProviders(ctx context.Context, enabledOnly bool, oauthIssuer string) ([]*domain.SSOProvider, error) {
+func (r *sSORepository) listProviders(ctx context.Context, enabledOnly bool) ([]*domain.SSOProvider, error) {
 	providers := make([]*domain.SSOProvider, 0)
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		query := `
-			SELECT id, name, kind, issuer_url, tenant_id, identity_claim, client_id, client_secret_env, scopes, group_claims, groups_endpoint, groups_scopes, protected_resource_config, enabled, retired_at, created_at, updated_at, entitlement_lookup, authority_revision
+			SELECT id, name, kind, issuer_url, tenant_id, identity_claim, client_id, client_secret_env, scopes, group_claims, groups_endpoint, groups_scopes, enabled, retired_at, created_at, updated_at, entitlement_lookup, authority_revision
 			FROM sso_providers`
 		if enabledOnly {
 			query += ` WHERE enabled = true AND retired_at IS NULL`
 		}
-		var args []any
-		if oauthIssuer != "" {
-			query += ` AND protected_resource_config @> '{"enabled":true}'::jsonb AND issuer_url=?`
-			args = append(args, oauthIssuer)
-		}
 		query += ` ORDER BY name ASC, id ASC`
-		rows, err := tx.Raw(query, args...).Rows()
+		rows, err := tx.Raw(query).Rows()
 		if err != nil {
 			return err
 		}
@@ -85,7 +76,7 @@ func (r *sSORepository) GetProvider(ctx context.Context, id uuid.UUID) (*domain.
 	var provider *domain.SSOProvider
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		rows, err := tx.Raw(`
-			SELECT id, name, kind, issuer_url, tenant_id, identity_claim, client_id, client_secret_env, scopes, group_claims, groups_endpoint, groups_scopes, protected_resource_config, enabled, retired_at, created_at, updated_at, entitlement_lookup, authority_revision
+			SELECT id, name, kind, issuer_url, tenant_id, identity_claim, client_id, client_secret_env, scopes, group_claims, groups_endpoint, groups_scopes, enabled, retired_at, created_at, updated_at, entitlement_lookup, authority_revision
 			FROM sso_providers
 			WHERE id = $1
 		`, id).Rows()
@@ -125,53 +116,31 @@ func (r *sSORepository) CreateProvider(ctx context.Context, provider *domain.SSO
 	if len(provider.GroupClaims) == 0 {
 		provider.GroupClaims = []string{"groups"}
 	}
-	protectedResource, err := json.Marshal(provider.ProtectedResource)
-	if err != nil {
-		return fmt.Errorf("failed to encode protected-resource config: %w", err)
-	}
-	err = r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
-		if err := lockSSOProtectedResourceProviderSetTx(tx); err != nil {
-			return err
-		}
+	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		if err := tx.Exec(`
-			INSERT INTO sso_providers (id, name, kind, issuer_url, tenant_id, identity_claim, client_id, client_secret_env, scopes, group_claims, groups_endpoint, groups_scopes, protected_resource_config, enabled, retired_at, created_at, updated_at, entitlement_lookup)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, NULL, $15, $15, $16::jsonb)
-		`, provider.ID, provider.Name, string(provider.Kind), provider.IssuerURL, provider.TenantID, provider.IdentityClaim, provider.ClientID, provider.ClientSecretEnv, pq.Array(provider.Scopes), pq.Array(provider.GroupClaims), provider.GroupsEndpoint, pq.Array(provider.GroupsScopes), string(protectedResource), provider.Enabled, now, mustSSOLookupJSON(provider.EntitlementLookup)).Error; err != nil {
+			INSERT INTO sso_providers (id, name, kind, issuer_url, tenant_id, identity_claim, client_id, client_secret_env, scopes, group_claims, groups_endpoint, groups_scopes, enabled, retired_at, created_at, updated_at, entitlement_lookup)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NULL, $14, $14, $15::jsonb)
+		`, provider.ID, provider.Name, string(provider.Kind), provider.IssuerURL, provider.TenantID, provider.IdentityClaim, provider.ClientID, provider.ClientSecretEnv, pq.Array(provider.Scopes), pq.Array(provider.GroupClaims), provider.GroupsEndpoint, pq.Array(provider.GroupsScopes), provider.Enabled, now, mustSSOLookupJSON(provider.EntitlementLookup)).Error; err != nil {
 			return err
 		}
-		return enforceSSOProtectedResourceProfileLimitTx(tx)
+		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create sso provider: %w", oauthProviderWriteError(err))
+		return fmt.Errorf("failed to create sso provider: %w", ssoProviderWriteError(err))
 	}
 	provider.AuthorityRevision = 1
 	return nil
 }
 
 func (r *sSORepository) UpdateProvider(ctx context.Context, provider *domain.SSOProvider) error {
-	return r.updateProvider(ctx, provider, false)
+	return r.UpdateProviderSettings(ctx, provider, provider.EntitlementLookup == nil)
 }
 
-func (r *sSORepository) UpdateProviderPreservingProtectedResource(ctx context.Context, provider *domain.SSOProvider) error {
-	return r.updateProvider(ctx, provider, true)
-}
-
-func (r *sSORepository) updateProvider(ctx context.Context, provider *domain.SSOProvider, preserveProtectedResource bool) error {
-	return r.UpdateProviderSettings(ctx, provider, preserveProtectedResource, provider.EntitlementLookup == nil)
-}
-
-func (r *sSORepository) UpdateProviderSettings(ctx context.Context, provider *domain.SSOProvider, preserveProtectedResource, preserveLookup bool) error {
+func (r *sSORepository) UpdateProviderSettings(ctx context.Context, provider *domain.SSOProvider, preserveLookup bool) error {
 	now := time.Now().UTC()
 	provider.UpdatedAt = now
-	protectedResource, err := json.Marshal(provider.ProtectedResource)
-	if err != nil {
-		return fmt.Errorf("failed to encode protected-resource config: %w", err)
-	}
 	var revokedGrants []domain.OAuthGrantRevocation
-	err = r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
-		if err := lockSSOProtectedResourceProviderSetTx(tx); err != nil {
-			return err
-		}
+	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		var before struct {
 			Lookup        []byte
 			Issuer        string
@@ -217,13 +186,12 @@ func (r *sSORepository) UpdateProviderSettings(ctx context.Context, provider *do
 			    group_claims = $9,
 			    groups_endpoint = $10,
 			    groups_scopes = $11,
-			    protected_resource_config = CASE WHEN $13 THEN protected_resource_config ELSE $12::jsonb END,
-			    enabled = $14,
-			    retired_at = CASE WHEN $14 THEN NULL ELSE retired_at END,
-			    updated_at = $15,
-                entitlement_lookup = $17::jsonb
-			WHERE id = $16
-		`, provider.Name, string(provider.Kind), provider.IssuerURL, provider.TenantID, provider.IdentityClaim, provider.ClientID, provider.ClientSecretEnv, pq.Array(provider.Scopes), pq.Array(provider.GroupClaims), provider.GroupsEndpoint, pq.Array(provider.GroupsScopes), string(protectedResource), preserveProtectedResource, provider.Enabled, now, provider.ID, mustSSOLookupJSON(provider.EntitlementLookup))
+			    enabled = $12,
+			    retired_at = CASE WHEN $12 THEN NULL ELSE retired_at END,
+			    updated_at = $13,
+                entitlement_lookup = $15::jsonb
+			WHERE id = $14
+		`, provider.Name, string(provider.Kind), provider.IssuerURL, provider.TenantID, provider.IdentityClaim, provider.ClientID, provider.ClientSecretEnv, pq.Array(provider.Scopes), pq.Array(provider.GroupClaims), provider.GroupsEndpoint, pq.Array(provider.GroupsScopes), provider.Enabled, now, provider.ID, mustSSOLookupJSON(provider.EntitlementLookup))
 		if res.Error != nil {
 			return res.Error
 		}
@@ -262,10 +230,10 @@ func (r *sSORepository) UpdateProviderSettings(ctx context.Context, provider *do
 			}
 			revokedGrants = append(revokedGrants, newlyRevoked...)
 		}
-		return enforceSSOProtectedResourceProfileLimitTx(tx)
+		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to update sso provider: %w", oauthProviderWriteError(err))
+		return fmt.Errorf("failed to update sso provider: %w", ssoProviderWriteError(err))
 	}
 	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, revokedGrants)
 	return nil
@@ -275,9 +243,6 @@ func (r *sSORepository) DeleteProvider(ctx context.Context, id uuid.UUID) error 
 	now := time.Now().UTC()
 	var revokedGrants []domain.OAuthGrantRevocation
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
-		if err := lockSSOProtectedResourceProviderSetTx(tx); err != nil {
-			return err
-		}
 		res := tx.Exec(`
 			UPDATE sso_providers
 			SET enabled = false, retired_at = COALESCE(retired_at, $1), updated_at = $1

@@ -273,7 +273,7 @@ async def main():
         "scenario": "python_client",
         "tested_commit": os.environ["DENSE_MEM_E2E_COMMIT_SHA"],
         "installed_wheel": True,
-        "static_and_signed_oauth": True,
+        "static_and_dense_mem_oauth": True,
         "profile_bound_api_credential": True,
         "semantic_owner_aliases_preserved": True,
         "private_isolation_actors": 3,

@@ -31,8 +31,6 @@ type ProtectedDeps struct {
 		middleware.SSOEntitlementValidator
 		middleware.SSOSessionAuthenticator
 	}
-	// OAuthAuthenticator validates customer-IdP JWT bearer tokens for MCP.
-	OAuthAuthenticator middleware.OAuthBearerAuthenticator
 	// BuiltinOAuthAuthenticator validates built-in dmoa_ access tokens. Only
 	// MCP routes receive it.
 	BuiltinOAuthAuthenticator middleware.BuiltinOAuthAuthenticator
@@ -60,7 +58,6 @@ func RegisterProtectedRoutesWithHandlers(e *echo.Echo, deps ProtectedDeps, handl
 		CredentialVerifier:        deps.CredentialVerifier,
 		CredentialLookupPrefixes:  deps.CredentialLookupPrefixes,
 		SSOEntitlementValidator:   deps.SSOAuthenticator,
-		OAuthBearerAuthenticator:  deps.OAuthAuthenticator,
 		BuiltinOAuthAuthenticator: deps.BuiltinOAuthAuthenticator,
 	})
 	challengeMW := oauthProtectedResourceChallenge(deps.OAuthMetadata)

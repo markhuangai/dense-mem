@@ -42,12 +42,8 @@ const (
 type OAuthAuthorityMode string
 
 const (
-	// OAuthAuthorityDormant: PUBLIC_BASE_URL is empty and no external
-	// protected-resource provider is enabled. Discovery and /oauth/* are 404.
+	// OAuthAuthorityDormant: an empty PUBLIC_BASE_URL disables OAuth discovery and endpoints.
 	OAuthAuthorityDormant OAuthAuthorityMode = "dormant"
-	// OAuthAuthorityExternal: at least one enabled external SSO provider owns
-	// protected-resource authorization; built-in AS endpoints are 404.
-	OAuthAuthorityExternal OAuthAuthorityMode = "external"
 	// OAuthAuthorityBuiltin: the built-in authorization server is active.
 	OAuthAuthorityBuiltin OAuthAuthorityMode = "builtin"
 	// OAuthAuthorityUnavailable: configuration cannot be resolved safely.
@@ -59,7 +55,7 @@ const (
 type OAuthAuthority struct {
 	Mode OAuthAuthorityMode
 	// BaseURL is the canonical PUBLIC_BASE_URL without a trailing slash.
-	// It is set only for OAuthAuthorityBuiltin and OAuthAuthorityExternal.
+	// It is set only for OAuthAuthorityBuiltin.
 	BaseURL string
 	// ReasonCode explains OAuthAuthorityUnavailable or OAuthAuthorityDormant.
 	ReasonCode string

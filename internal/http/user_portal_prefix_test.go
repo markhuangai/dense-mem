@@ -148,7 +148,6 @@ func TestControlOAuthStatusRemainsAvailableWithPortalMismatch(t *testing.T) {
 		{name: "dormant", mode: "dormant"},
 		{name: "root base", base: "https://memory.example", mode: "builtin"},
 		{name: "wrong mount", base: "https://memory.example/other", mode: "builtin"},
-		{name: "external", base: "https://memory.example/other", mode: "external", providers: []*domain.SSOProvider{{Name: "External", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://identity.example", ClientID: "portal-client", Enabled: true, ProtectedResource: domain.SSOProtectedResourceConfig{Enabled: true, OAuthProtectedResourceConfig: domain.OAuthProtectedResourceConfig{Audiences: []string{"dense-mem"}, JWKSSource: "discovery", Algorithms: []string{"RS256"}, ScopeClaim: "scope", TeamClaim: "team", ScopeMappings: []domain.OAuthScopeMapping{{ExternalScope: "memory.read", InternalScopes: []string{"read"}}}}}}}},
 		{name: "matching mount", base: "https://memory.example/lab", mode: "builtin", matches: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

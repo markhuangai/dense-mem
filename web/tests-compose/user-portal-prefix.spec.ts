@@ -133,6 +133,47 @@ test("shared portal mount preserves assets, sessions and actual OIDC-assisted OA
       await expect(page).toHaveURL(`${base}/ui`);
       await expect(page.getByLabel("Current workspace")).toBeVisible();
     };
+    const redirectURI = "http://127.0.0.1:47631/callback";
+    const registration = await request.post(`${base}/oauth/register`, { data: { client_name: "Prefix consent", redirect_uris: [redirectURI], token_endpoint_auth_method: "none" } });
+    expect(registration.status()).toBe(201);
+    const clientID = (await registration.json()).client_id;
+    const verifier = randomBytes(32).toString("base64url");
+    const query = new URLSearchParams({ response_type: "code", client_id: clientID, redirect_uri: redirectURI, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", state: "prefix-state", resource: `${base}/mcp` });
+    // Exercise the first mapped callback from consent before any portal login.
+    await page.goto(`${base}/oauth/authorize?${query}`);
+    await expect(page).toHaveURL(/\/lab\/ui\/oauth\/authorize\?request=/);
+    await page.reload();
+    await page.getByRole("link", { name: `Sign in with ${provider.name}`, exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Choose a team" })).toBeVisible();
+    const requestID = new URL(page.url()).searchParams.get("request");
+    const binding = (await context.cookies(`${base}/oauth/requests/${requestID}`)).find(({ name }) => name === "dense_mem_oauth_browser");
+    secrets.push(...(await context.cookies()).map(({ value }) => value));
+    expect(binding?.path).toBe(`/lab/oauth/requests/${requestID}`);
+    expect(binding?.httpOnly).toBe(true);
+    expect(binding?.sameSite).toBe("Lax");
+    expect(binding?.secure).toBe(false);
+    expect((await context.cookies(`${base}/ui`)).some(({ name }) => name === "dense_mem_oauth_browser")).toBe(false);
+    expect((await context.cookies(`${base}/oauth/requests/sibling`)).some(({ name }) => name === "dense_mem_oauth_browser")).toBe(false);
+    const approval = page.waitForResponse((response) => response.url().endsWith(`/oauth/requests/${requestID}/approve`));
+    await page.route(`${redirectURI}**`, (route) => route.fulfill({ status: 200, body: "connected" }));
+    await page.getByRole("radio").first().check();
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    expect((await approval).status()).toBe(200);
+    await expect(page).toHaveURL(/callback\?code=/);
+    const code = new URL(page.url()).searchParams.get("code") ?? "";
+    secrets.push(code);
+    const token = await request.post(`${base}/oauth/token`, { form: { grant_type: "authorization_code", code, client_id: clientID, redirect_uri: redirectURI, code_verifier: verifier, resource: `${base}/mcp` } });
+    expect(token.status()).toBe(200);
+    const issuedTokens = await token.json();
+    secrets.push(issuedTokens.access_token, issuedTokens.refresh_token);
+
+    const tools = await request.post(base + "/mcp", {
+      headers: { Authorization: "Bearer " + issuedTokens.access_token, Accept: "application/json" },
+      data: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+    });
+    expect(tools.status()).toBe(200);
+    expect((await tools.json()).result.tools.length).toBeGreaterThan(0);
+
     const remembered = await context.request.post(`${base}/ui/api/session`, { headers: { Authorization: `Bearer ${apiKey}` }, data: { remember: true } });
     expect(remembered.status()).toBe(200);
     await login();
@@ -164,41 +205,6 @@ test("shared portal mount preserves assets, sessions and actual OIDC-assisted OA
     expect((await context.cookies()).some(({ name }) => name === names.sso || name === names.ssoCSRF)).toBe(false);
     await login();
     expect((await context.cookies()).some(({ name }) => name === names.session || name === names.csrf)).toBe(false);
-
-    const redirectURI = "http://127.0.0.1:47631/callback";
-    const registration = await request.post(`${base}/oauth/register`, { data: { client_name: "Prefix consent", redirect_uris: [redirectURI], token_endpoint_auth_method: "none" } });
-    expect(registration.status()).toBe(201);
-    const clientID = (await registration.json()).client_id;
-    const verifier = randomBytes(32).toString("base64url");
-    const query = new URLSearchParams({ response_type: "code", client_id: clientID, redirect_uri: redirectURI, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", state: "prefix-state", resource: `${base}/mcp` });
-    await context.clearCookies({ name: names.sso });
-    await context.clearCookies({ name: names.ssoCSRF });
-    await page.goto(`${base}/oauth/authorize?${query}`);
-    await expect(page).toHaveURL(/\/lab\/ui\/oauth\/authorize\?request=/);
-    await page.reload();
-    await page.getByRole("link", { name: `Sign in with ${provider.name}`, exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Choose a team" })).toBeVisible();
-    const requestID = new URL(page.url()).searchParams.get("request");
-    const binding = (await context.cookies(`${base}/oauth/requests/${requestID}`)).find(({ name }) => name === "dense_mem_oauth_browser");
-    secrets.push(...(await context.cookies()).map(({ value }) => value));
-    expect(binding?.path).toBe(`/lab/oauth/requests/${requestID}`);
-    expect(binding?.httpOnly).toBe(true);
-    expect(binding?.sameSite).toBe("Lax");
-    expect(binding?.secure).toBe(false);
-    expect((await context.cookies(`${base}/ui`)).some(({ name }) => name === "dense_mem_oauth_browser")).toBe(false);
-    expect((await context.cookies(`${base}/oauth/requests/sibling`)).some(({ name }) => name === "dense_mem_oauth_browser")).toBe(false);
-    const approval = page.waitForResponse((response) => response.url().endsWith(`/oauth/requests/${requestID}/approve`));
-    await page.route(`${redirectURI}**`, (route) => route.fulfill({ status: 200, body: "connected" }));
-    await page.getByRole("radio").first().check();
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
-    expect((await approval).status()).toBe(200);
-    await expect(page).toHaveURL(/callback\?code=/);
-    const code = new URL(page.url()).searchParams.get("code") ?? "";
-    secrets.push(code);
-    const token = await request.post(`${base}/oauth/token`, { form: { grant_type: "authorization_code", code, client_id: clientID, redirect_uri: redirectURI, code_verifier: verifier, resource: `${base}/mcp` } });
-    expect(token.status()).toBe(200);
-    const issuedTokens = await token.json();
-    secrets.push(issuedTokens.access_token, issuedTokens.refresh_token);
 
     await page.goto(`${base}/ui`);
     const ssoCSRF = (await context.cookies(base)).find(({ name }) => name === names.ssoCSRF);
