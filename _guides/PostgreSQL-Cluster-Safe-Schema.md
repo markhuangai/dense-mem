@@ -63,15 +63,16 @@ For the installer merged in [#1178](https://github.com/markhuangai/dense-mem/pul
 
 Both origins require a single compatible `dense-mem.v3.entry.v1` marker. Startup rejects missing, partial, inconsistent and newer histories. The eight detached control tables remain unless a separately approved retirement removed them. Historical `20260917010001` and v3 `20261226010000` are maintenance receipts, excluded from ordinary pending work. Their presence must match the catalog.
 
-The proposed integrity step `20261228010000` is pending merge to `main`
-and has not been released. Images that include it will require both fresh
+The integrity step `20261228010000` is on `main`. Images that include it require both fresh
 (`v3_fresh`) and upgraded (`v3_upgrade`) installations to complete it in a
 separate transaction after entry `20261226010001`. An installation that
 stopped after entry must resume and commit the `v3_integrity` record at
 `dense-mem.v3.integrity.v1` before serving requests.
 
-The installer will verify historical conversion receipts through that step
-and continue checking the complete Goose journal and installed schema on
+Images containing `20261229031632` then retire direct company tokens in a separate irreversible transaction. The installer rechecks the catalog under ordered locks with a five-second lock timeout and system RLS. Exclusive locks allow metadata-only drops of `sso_providers.protected_resource_config`, its check and index, and `team_transfer_identity_mappings.incoming_membership`. Follow the [offline reconnect procedure]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
+
+The installer verifies historical conversion receipts through that step
+and continues checking the complete Goose journal and installed schema on
 every restart. Once the step commits, ordinary startup, authority checks,
 writes and erasure will use v3 integrity records and current data without
 reading historical conversion progress. Historical records and checks remain
