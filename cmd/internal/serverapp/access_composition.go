@@ -10,6 +10,7 @@ import (
 )
 
 type accessApplicationDependencies struct {
+	BoundCredentialExpiry bool
 	ControlToken          string
 	UserPortalBasePath    string
 	TeamRepo              accessservice.TeamStore
@@ -94,6 +95,7 @@ func buildAccessApplication(deps accessApplicationDependencies) accessApplicatio
 	if deps.OAuthASRepo != nil {
 		oauthAS = accessservice.NewOAuthASService(accessservice.OAuthASDeps{
 			Store:                    deps.OAuthASRepo,
+			BoundCredentialExpiry:    deps.BoundCredentialExpiry,
 			Authority:                ssoService,
 			SSO:                      ssoService,
 			SSOStore:                 deps.SSORepo,
@@ -105,13 +107,17 @@ func buildAccessApplication(deps accessApplicationDependencies) accessApplicatio
 		})
 		oauthGrantActivity = accessservice.NewOAuthGrantActivityWriter(deps.OAuthASRepo, deps.Logger, time.Minute)
 	}
+	portal := accessservice.NewUserPortalSessionService(deps.PortalSessionRepo, deps.ActiveCredentialRepo, nil)
+	if deps.BoundCredentialExpiry {
+		portal.BoundCredentialExpiry()
+	}
 	return accessApplication{
 		CredentialVerifier:   credentialVerifier,
 		ActivityWriter:       activityWriter,
 		TeamService:          teamService,
 		CredentialService:    credentialService,
 		SSOService:           ssoService,
-		PortalSessionService: accessservice.NewUserPortalSessionService(deps.PortalSessionRepo, deps.ActiveCredentialRepo, nil),
+		PortalSessionService: portal,
 		DirectoryIdentity: accessservice.NewDirectoryIdentityService(deps.DirectoryIdentityRepo, accessservice.DirectoryIdentityConfig{
 			CredentialVerifier: credentialVerifier,
 		}),

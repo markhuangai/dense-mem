@@ -60,6 +60,7 @@ var (
 	// by later v2 migrations mixes restored tables with newly created ones.
 	checkpointCatalog = catalogDigests("v3_catalog.sha256")
 	integrityCatalog  = catalogDigests("v3_integrity.sha256")
+	demoCatalog       = catalogDigests("v3_demo.sha256")
 	dailyPartition    = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
 )
 
@@ -298,10 +299,10 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 			name = "operation_logs_pYYYYMMDD"
 		}
 		allowed, known := checkpointCatalog[name]
-		if !known && integrityCatalog[name] == nil {
+		if !known && integrityCatalog[name] == nil && demoCatalog[name] == nil {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
+		if !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(demoCatalog[name], digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
 		observed[name] = digest
@@ -310,10 +311,20 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 }
 
 func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string, a admission) error {
-	if (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
+	// The later catalog replaces individual digests, including the entry's
+	// assessment guard and several integrity objects. Never mix prefixes.
+	for name, hashes := range demoCatalog {
+		if slices.Contains(hashes, observed[name]) != (a.applied >= 3) {
+			return refused(name, "demo trial migration and catalog disagree")
+		}
+	}
+	if a.applied < 3 && (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
 		return refused("semantic_assessments", "placement trigger and entry history disagree")
 	}
 	for name, hashes := range integrityCatalog {
+		if a.applied >= 3 && demoCatalog[name] != nil {
+			continue
+		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 2) {
 			return refused(name, "integrity migration and catalog disagree")
 		}

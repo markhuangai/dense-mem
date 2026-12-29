@@ -9,12 +9,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 )
 
+type TrialTeams interface {
+	CreateTrial(context.Context, accessservice.CreateTeamRequest, time.Time, string) (*domain.Team, error)
+	Delete(context.Context, uuid.UUID, *string, string, string, string) error
+}
+
 type Provisioner struct {
-	teams       accessservice.TeamService
+	teams       TrialTeams
 	credentials accessservice.CredentialService
 	store       CounterStore
 	quotas      Quotas
@@ -39,7 +46,7 @@ type ProvisionResponse struct {
 	Notice         string      `json:"notice"`
 }
 
-func NewProvisioner(teams accessservice.TeamService, credentials accessservice.CredentialService, store CounterStore, quotas Quotas) *Provisioner {
+func NewProvisioner(teams TrialTeams, credentials accessservice.CredentialService, store CounterStore, quotas Quotas) *Provisioner {
 	return &Provisioner{
 		teams:       teams,
 		credentials: credentials,
@@ -64,21 +71,21 @@ func (p *Provisioner) Provision(ctx context.Context, opts ProvisionOptions) (*Pr
 		return nil, httperr.New(httperr.INTERNAL_ERROR, "failed to generate demo id")
 	}
 
-	expiresAt := now.Add(quotas.SessionTTL).UTC()
+	expiresAt := now.Add(quotas.SessionTTL).UTC().Truncate(time.Microsecond)
 	teamName := fmt.Sprintf("demo-%s-%s", now.Format("20060102-150405"), suffix)
 	credentialName := "demo-credential-" + suffix
 
-	team, err := p.teams.Create(ctx, accessservice.CreateTeamRequest{
+	team, err := p.teams.CreateTrial(ctx, accessservice.CreateTeamRequest{
 		Name:        teamName,
-		Description: "Temporary dense-mem public demo team. Data expires automatically.",
+		Description: "Temporary demo team. Access expires before database cleanup. Use disposable test data only.",
 		Metadata: map[string]any{
 			"demo":            true,
-			"demo_expires_at": expiresAt.Format(time.RFC3339),
+			"demo_expires_at": expiresAt.Format(time.RFC3339Nano),
 			"demo_created_at": now.Format(time.RFC3339),
 			"demo_quotas":     quotas.Limits(),
 		},
 		Config: map[string]any{"demo": true},
-	}, nil, "demo", opts.ClientIP, "demo-provision")
+	}, expiresAt, opts.ClientIP)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +98,11 @@ func (p *Provisioner) Provision(ctx context.Context, opts ProvisionOptions) (*Pr
 		Role:      accessservice.CredentialRoleMember,
 	}, nil, "demo", opts.ClientIP, "demo-provision")
 	if err != nil {
-		_ = p.teams.Delete(ctx, team.ID, nil, "demo", opts.ClientIP, "demo-provision-rollback")
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if revokeErr := p.teams.Delete(rollback, team.ID, nil, "demo", opts.ClientIP, "demo-provision-rollback"); revokeErr != nil {
+			return nil, fmt.Errorf("issue demo key: %w (revocation pending: %w)", err, revokeErr)
+		}
 		return nil, err
 	}
 

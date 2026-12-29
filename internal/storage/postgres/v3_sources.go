@@ -19,13 +19,14 @@ import (
 )
 
 const (
+	V3DemoVersion       int64 = 20261229035322
 	V3IntegrityVersion  int64 = 20261228010000
 	V3EntryVersion      int64 = 20261226010001
 	V3RetirementVersion int64 = 20261226010000
 	v3Manifest                = "v3.sha256"
 )
 
-//go:embed v2_checkpoint.txt v2_receipts.sql v3_retained.sql v2_private_mappings.sql v3_catalog.sql v3_catalog.sha256 v3_integrity.sha256 v3schema/*.sql
+//go:embed v2_checkpoint.txt v2_receipts.sql v3_retained.sql v2_private_mappings.sql v3_catalog.sql v3_catalog.sha256 v3_integrity.sha256 v3_demo.sha256 v3schema/*.sql
 var reference embed.FS
 
 // Use numeric manifest versions and fixed descriptions in protected logs.
@@ -149,7 +150,7 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 				return nil, &sourceFailure{version, "v3 baseline checksum mismatch"}
 			}
 		default:
-			if version < V3IntegrityVersion {
+			if version < V3DemoVersion {
 				return nil, errors.New("v3 manifest: reserved checkpoint range")
 			}
 			b.files[parts[1]] = &fstest.MapFile{Data: body, Mode: 0444}
@@ -169,6 +170,9 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 	}
 	if b.integrity == "" && !(trustedManifest != nil && fmt.Sprintf("%x", sha256.Sum256(manifest)) == "ebbea330da9c50908480bde6055ea8b6ed49d538042c0569f5100f73b4518c30") {
 		return nil, &sourceFailure{V3IntegrityVersion, "missing manifest entry"}
+	}
+	if b.integrity != "" && (len(b.versions) < 3 || b.versions[2] != V3DemoVersion) {
+		return nil, &sourceFailure{V3DemoVersion, "missing manifest entry"}
 	}
 	return b, nil
 }

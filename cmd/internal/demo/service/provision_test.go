@@ -36,7 +36,7 @@ type provisionTeamStub struct {
 	deletedID uuid.UUID
 }
 
-func (s *provisionTeamStub) Create(context.Context, accessservice.CreateTeamRequest, *string, string, string, string) (*domain.Team, error) {
+func (s *provisionTeamStub) CreateTrial(context.Context, accessservice.CreateTeamRequest, time.Time, string) (*domain.Team, error) {
 	if s.createErr != nil {
 		return nil, s.createErr
 	}

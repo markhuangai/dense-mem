@@ -47,9 +47,11 @@ func TestValidateDemoStartupConfigCoversRequiredFields(t *testing.T) {
 
 func TestDemoRuntimeOptionsAndDeferredQuotaMiddleware(t *testing.T) {
 	options := demoRuntimeOptions()
+	require.True(t, options.DisposableTrials)
 	if options.ValidateStartup == nil || options.ConfigureRegistry == nil || options.RegisterRoutes == nil || options.BuildWorker == nil || len(options.PostAuthMiddleware) != 1 || len(options.UserPortalMiddleware) != 1 {
 		t.Fatalf("demo runtime options = %+v", options)
 	}
+	require.EqualError(t, options.RegisterRoutes(serverapp.RuntimeContext{}), "demo trial team service unavailable")
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()

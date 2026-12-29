@@ -3,6 +3,14 @@
   "capability": "privacy",
   "cases": [
     {
+      "id": "privacy/TestDemoTrialErasure",
+      "package": "./internal/privacy/postgres",
+      "run": "^TestDemoTrialErasure$",
+      "phase": "precheck",
+      "source": "internal/privacy/postgres/trial_integration_test.go",
+      "required_subtests": ["authority", "hold_and_rollback", "late_writes", "mixed_logs"]
+    },
+    {
       "id": "repository/TestPrivateHistoryMigrationRecovery",
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateHistoryMigrationRecovery$",

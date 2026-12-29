@@ -47,7 +47,9 @@ External session identifiers supply provenance only.
 | MCP OAuth client | The space of its grant's backing credential or SSO membership | Grant scopes intersect current access |
 
 Rotation preserves the credential's identity and space. Expiry preserves
-history. No operation may reactivate a revoked identity.
+history for ordinary teams. A disposable demo trial has a separately
+registered deadline. At expiry deny access, then revoke its identities
+before removing its private and shared content. No operation may reactivate a revoked identity.
 
 A team reader can write, correct, retract and erase their own private memory.
 Shared mutations require current write permission and the applicable semantic
@@ -69,6 +71,14 @@ including copies made for another destination during migration. Invalidate
 dependent memory and fence stale retries and jobs. A hold on any affected
 copy blocks physical purge. Following lineage for erasure grants no ordinary
 access to another private space. Ambiguous legacy attribution stays sealed.
+
+Only the demo provisioner registers a new trial for automatic erasure.
+An editable label cannot authorize disposal. Earlier trials require a
+separately authorized selection. Defer the entire trial while any affected
+copy is held or unresolved. Erase eligible trial content, including shared
+Topic history, replay and diagnostics, in one transaction. Preserve the
+content-free audit, ownership and upgrade records needed to verify the
+installation. A restart must resume incomplete work without restoring access.
 
 ## Topics and equivalence
 

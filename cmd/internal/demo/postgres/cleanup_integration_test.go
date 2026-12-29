@@ -50,35 +50,38 @@ func TestDemoCleanupRepositorySelectsOnlyExpiredDemoTeamsInBatches(t *testing.T)
 		{id: uuid.New(), name: "demo-cleanup-nondemo", metadata: `{"demo":false,"demo_expires_at":"` + now.Add(-3*time.Hour).Format(time.RFC3339) + `"}`, createdAt: now.Add(-time.Hour)},
 	}
 	if err := storagepostgres.NewRLS().WithSystemTx(ctx, db, func(tx *gorm.DB) error {
-		for _, item := range fixtures {
+		for i, item := range fixtures {
 			if err := tx.Exec(`
 				INSERT INTO teams (id, name, metadata, created_at, updated_at, deleted_at)
 				VALUES (?, ?, ?::jsonb, ?, ?, ?)
 			`, item.id, item.name, item.metadata, item.createdAt, item.createdAt, item.deletedAt).Error; err != nil {
 				return err
 			}
+			// Only these rows were actually issued. The old tombstone has
+			// matching metadata but no registration and cannot authorize a purge.
+			if i < 3 || i == 4 {
+				expiry := now.Add(time.Duration(i-3) * time.Hour)
+				if err := tx.Exec("INSERT INTO demo_trials(team_id,expires_at,next_check_at) VALUES ($1,$2,$2)", item.id, expiry).Error; err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	}); err != nil {
 		require.NoError(t, err, "install demo cleanup fixture")
 	}
-	t.Cleanup(func() {
-		_ = storagepostgres.NewRLS().WithSystemTx(context.Background(), db, func(tx *gorm.DB) error {
-			ids := make([]uuid.UUID, 0, len(fixtures))
-			for _, item := range fixtures {
-				ids = append(ids, item.id)
-			}
-			return tx.Exec("DELETE FROM teams WHERE id IN ?", ids).Error
-		})
-	})
-
 	repository := NewRepository(db, storagepostgres.NewRLS())
-	ids, err := repository.ExpiredTeamIDs(ctx, now, 2)
+	ids, err := repository.DueTrials(ctx, 2)
 	require.NoError(t, err)
-	require.Equal(t, []uuid.UUID{fixtures[0].id, fixtures[1].id}, ids)
-	ids, err = repository.ExpiredTeamIDs(ctx, now, 100)
+	require.Len(t, ids, 2)
+	require.Equal(t, fixtures[0].id, ids[0].ID)
+	require.Equal(t, fixtures[1].id, ids[1].ID)
+	ids, err = repository.DueTrials(ctx, 100)
 	require.NoError(t, err)
-	require.Equal(t, []uuid.UUID{fixtures[0].id, fixtures[1].id, fixtures[2].id}, ids)
+	require.Len(t, ids, 3)
+	for i, trial := range ids {
+		require.Equal(t, fixtures[i].id, trial.ID)
+	}
 }
 
 func openDemoCleanupDatabase(t *testing.T) *gorm.DB {

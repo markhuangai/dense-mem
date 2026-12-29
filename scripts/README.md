@@ -32,6 +32,19 @@ in full remote PR CI. The existing [ci-check.sh](ci-check.sh) is the expanded
 repository gate; invoking the delivery workflow does not assign it to local
 execution. Follow [repository policy](../AGENTS.md) and the approved test map.
 
+### Disposable demo rehearsal
+
+With local Docker Compose, Node, the locked `web` dependencies and Playwright
+Chromium installed, run `timeout 30m scripts/e2e-demo-expiry.sh`. It builds
+the demo image and starts a unique local project with PostgreSQL, Redis,
+a synthetic provider and test-only session intake. The browser checks a
+real 24-hour key. A temporary fixture shortens one other trial at creation.
+The check covers access, both memory spaces, failed sign-ins, a blocked
+provider, holds, lock failure, restart and flushed database copies. It stops
+the project and removes its volumes and image tag. See the
+[operator procedure](../migrations/postgres/README.md#disposable-demo-trials)
+for the scope of cleanup.
+
 ### Choosing the test layer
 
 | Behavior | Smallest useful check |

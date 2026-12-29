@@ -3,6 +3,14 @@
   "capability": "server",
   "cases": [
     {
+      "id": "server/TestDemoTrialLifecycle",
+      "package": "./cmd/internal/demo/postgres",
+      "run": "^TestDemoTrialLifecycle$",
+      "phase": "precheck",
+      "source": "cmd/internal/demo/postgres/trial_integration_test.go",
+      "required_subtests": ["issuance", "restart", "retries", "workers"]
+    },
+    {
       "id": "server/TestServerLifecycleControlPortalRecovery",
       "package": "./cmd/internal/serverapp",
       "run": "^TestServerLifecycleControlPortalRecovery$",

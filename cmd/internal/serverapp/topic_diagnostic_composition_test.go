@@ -133,3 +133,15 @@ func TestOntologyFailureCaptureUsesPrivateSinkAndCompleteManifests(t *testing.T)
 	sink.err = errors.New("sink unavailable")
 	require.Error(t, diagnostic.RecordFailure(context.Background(), claim, result, recorder.Snapshot()))
 }
+
+func TestDemoLogSinkOnlyPersistsAttributedDetail(t *testing.T) {
+	dst := &ontologyDiagnosticTestSink{}
+	sink := trialLogSink{dst}
+	record := observability.LogRecord{Message: "test payload", CorrelationID: "test correlation", Error: "test failure",
+		Attrs: map[string]any{"payload_chunk": "test content"}}
+	require.NoError(t, sink.WriteLog(t.Context(), record))
+	require.Equal(t, observability.LogRecord{Message: "demo_operation", Attrs: map[string]any{"detail_omitted": "disposable_trial"}}, dst.records[0])
+	record.TeamID = uuid.NewString()
+	require.NoError(t, sink.WriteLog(t.Context(), record))
+	require.Equal(t, record, dst.records[1])
+}

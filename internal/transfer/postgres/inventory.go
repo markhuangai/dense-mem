@@ -75,6 +75,7 @@ var inventory = func() []relation {
 }()
 
 var exclusions = map[string]string{
+	"demo_trials":                                "Only the issuing host can schedule disposal of a trial.",
 	"app_config":                                 "Host configuration stays local. Selected team overrides require explicit local application.",
 	"search_index_generations":                   "B owns its physical search generations.",
 	"embedding_jobs":                             "Active provider work and leases stay local.",
@@ -179,7 +180,7 @@ func schemaTx(tx *gorm.DB) (string, error) {
 	rows, err := tx.Raw(`SELECT c.relname,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,a.attgenerated::text
         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_attribute a ON a.attrelid=c.oid
         WHERE n.nspname='public' AND c.relkind IN ('r','p') AND NOT c.relispartition AND a.attnum>0 AND NOT a.attisdropped
-        AND c.relname<>'operation_logs' ORDER BY c.relname,a.attnum`).Rows()
+        AND c.relname NOT IN ('operation_logs','demo_trials') ORDER BY c.relname,a.attnum`).Rows()
 	if err != nil {
 		return "", err
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
@@ -142,6 +143,30 @@ func TestWrapRegistryConsumesRetractEvidenceQuota(t *testing.T) {
 	_, err = retract.Invoke(context.Background(), "team-1", nil)
 	requireAPIErrorCode(t, err, httperr.RATE_LIMITED)
 	require.Equal(t, 1, calls)
+}
+
+func TestDemoRequestCannotOutliveCredential(t *testing.T) {
+	manager := demoservice.NewQuotaManager(&fakeCounterStore{}, demoservice.DefaultQuotas())
+	e := echo.New()
+	deadline := time.Now().Add(time.Minute)
+	called := false
+	handler := RequestQuotaMiddleware(manager)(func(c *echo.Context) error {
+		called = true
+		at, ok := c.Request().Context().Deadline()
+		require.True(t, ok)
+		require.Equal(t, deadline, at)
+		return nil
+	})
+	request := func() error {
+		ctx := httpmw.SetPrincipalForTest(t.Context(), &httpmw.Principal{TeamID: uuid.New(), CredentialExpiry: &deadline})
+		return handler(e.NewContext(httptest.NewRequestWithContext(ctx, "POST", "/mcp", nil), httptest.NewRecorder()))
+	}
+	require.NoError(t, request())
+	require.True(t, called)
+	called = false
+	deadline = time.Now().Add(-time.Second)
+	requireAPIErrorCode(t, request(), httperr.AUTH_INVALID)
+	require.False(t, called)
 }
 
 func TestRequestQuotaMiddlewareConsumesResolvedTeam(t *testing.T) {

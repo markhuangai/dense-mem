@@ -37,8 +37,10 @@ type SecurityServiceImpl struct {
 }
 
 type SecurityDiagnosticsOptions struct {
-	Protector observability.DiagnosticProtector
-	Logger    observability.LogProvider
+	// OmitAuthFailureRequest is a deployment choice, never a request parameter.
+	OmitAuthFailureRequest bool
+	Protector              observability.DiagnosticProtector
+	Logger                 observability.LogProvider
 }
 
 func NewSecurityServiceWithDiagnostics(repo settingscontract.SecurityRepository, audit accessservice.AuditService, options SecurityDiagnosticsOptions) *SecurityServiceImpl {
@@ -68,7 +70,16 @@ func (s *SecurityServiceImpl) CheckBan(ctx context.Context, ip string) (*domain.
 	return s.repo.GetActiveBan(ctx, normalized, s.now().UTC())
 }
 
+// OmitAuthFailureRequest also applies to the independent authentication audit.
+func (s *SecurityServiceImpl) OmitAuthFailureRequest() bool {
+	return s != nil && s.diagnostics.OmitAuthFailureRequest
+}
+
 func (s *SecurityServiceImpl) RecordAuthFailure(ctx context.Context, ip, surface, reason string, request *domain.SecurityAuthFailureRequest) (_ *domain.SecurityIPBan, resultErr error) {
+	// Discard the snapshot before installing the persistence-failure defer.
+	if s.OmitAuthFailureRequest() {
+		request = nil
+	}
 	started := time.Now()
 	normalized, ok := normalizeSecurityIP(ip)
 	if !ok {

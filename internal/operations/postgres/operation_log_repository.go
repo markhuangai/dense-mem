@@ -23,8 +23,9 @@ import (
 type OperationLogRepository = operationscontract.OperationLogRepository
 
 type OperationLogRepositoryImpl struct {
-	db  *gorm.DB
-	rls postgres.RLSHelper
+	filterTrials bool
+	db           *gorm.DB
+	rls          postgres.RLSHelper
 }
 
 var errOperationLogProbeRollback = errors.New("operation log readiness probe rollback")
@@ -58,6 +59,10 @@ func NewOperationLogRepository(db *gorm.DB, rls postgres.RLSHelper) *OperationLo
 	return &OperationLogRepositoryImpl{db: db, rls: rls}
 }
 
+// FilterErasedTrials is selected at demo composition only. A late record must
+// not reject the rest of a mixed batch, including unscoped operational logs.
+func (r *OperationLogRepositoryImpl) FilterErasedTrials() { r.filterTrials = true }
+
 func (r *OperationLogRepositoryImpl) AppendBatch(ctx context.Context, logs []domain.OperationLog) error {
 	if len(logs) == 0 {
 		return nil
@@ -81,10 +86,22 @@ func (r *OperationLogRepositoryImpl) AppendBatch(ctx context.Context, logs []dom
 		batch.attrs = append(batch.attrs, string(attrs))
 	}
 	// One statement per batch; an empty team or profile is NULL.
+	var lock, filter string
+	if r.filterTrials {
+		// FOR KEY SHARE conflicts with the purge's explicit FOR UPDATE. If a
+		// flush waits for that commit, it reads the new completed_at value.
+		lock = `WITH locked_trials AS MATERIALIZED (
+   SELECT team_id,completed_at FROM demo_trials
+    WHERE team_id=ANY(array_remove($7::text[],'')::uuid[])
+    ORDER BY team_id FOR KEY SHARE
+  ) `
+		filter = ` WHERE NOT EXISTS (SELECT FROM locked_trials d
+     WHERE d.team_id=NULLIF(entry.team_id,'')::uuid AND d.completed_at IS NOT NULL) `
+	}
 	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
-		return tx.Exec(`
-			INSERT INTO operation_logs (
-				id,
+		return tx.Exec(lock+`
+   INSERT INTO operation_logs (
+    id,
 				timestamp, severity, severity_rank, message, source,
 				team_id, profile_id, correlation_id, error, attrs
 			)
@@ -93,7 +110,7 @@ func (r *OperationLogRepositoryImpl) AppendBatch(ctx context.Context, logs []dom
 				NULLIF(entry.team_id, '')::uuid, NULLIF(entry.profile_id, '')::uuid, entry.correlation_id, entry.error, entry.attrs::jsonb
 			FROM unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::text[], $6::text[],
 				$7::text[], $8::text[], $9::text[], $10::text[], $11::text[])
-				AS entry(id, timestamp, severity, severity_rank, message, source, team_id, profile_id, correlation_id, error, attrs)
+				AS entry(id, timestamp, severity, severity_rank, message, source, team_id, profile_id, correlation_id, error, attrs)`+filter+`
 			ON CONFLICT (id, timestamp) DO NOTHING
 		`, pq.Array(batch.ids), pq.Array(batch.timestamps), pq.Array(batch.severities), pq.Array(batch.ranks),
 			pq.Array(batch.messages), pq.Array(batch.sources), pq.Array(batch.teams), pq.Array(batch.profiles),

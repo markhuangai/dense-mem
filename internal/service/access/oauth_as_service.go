@@ -265,12 +265,13 @@ type OAuthASCredentialAuthority interface {
 
 // OAuthASDeps wires the built-in authorization server.
 type OAuthASDeps struct {
-	Store              OAuthASStore
-	Authority          OAuthASAuthorityResolver
-	SSO                OAuthASSSOAuthority
-	SSOStore           OAuthASSSOStore
-	Credentials        OAuthASCredentialAuthority
-	CredentialVerifier interface {
+	BoundCredentialExpiry bool
+	Store                 OAuthASStore
+	Authority             OAuthASAuthorityResolver
+	SSO                   OAuthASSSOAuthority
+	SSOStore              OAuthASSSOStore
+	Credentials           OAuthASCredentialAuthority
+	CredentialVerifier    interface {
 		Verify(context.Context, string, string) (bool, error)
 	}
 	CredentialLookupPrefixes func(string) []string
@@ -305,12 +306,13 @@ var oauthScopeOrder = []string{CredentialScopeRead, CredentialScopeWrite, Creden
 
 // OAuthASService owns built-in authorization-server policy (ADR 0024).
 type OAuthASService struct {
-	store       OAuthASStore
-	authority   OAuthASAuthorityResolver
-	sso         OAuthASSSOAuthority
-	ssoStore    OAuthASSSOStore
-	credentials OAuthASCredentialAuthority
-	verifier    interface {
+	boundCredentialExpiry bool
+	store                 OAuthASStore
+	authority             OAuthASAuthorityResolver
+	sso                   OAuthASSSOAuthority
+	ssoStore              OAuthASSSOStore
+	credentials           OAuthASCredentialAuthority
+	verifier              interface {
 		Verify(context.Context, string, string) (bool, error)
 	}
 	lookupPrefixes func(string) []string
@@ -330,16 +332,17 @@ func NewOAuthASService(deps OAuthASDeps) *OAuthASService {
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	s := &OAuthASService{
-		store:          deps.Store,
-		authority:      deps.Authority,
-		sso:            deps.SSO,
-		ssoStore:       deps.SSOStore,
-		credentials:    deps.Credentials,
-		verifier:       deps.CredentialVerifier,
-		lookupPrefixes: deps.CredentialLookupPrefixes,
-		audit:          deps.Audit,
-		logger:         deps.Logger,
-		now:            now,
+		boundCredentialExpiry: deps.BoundCredentialExpiry,
+		store:                 deps.Store,
+		authority:             deps.Authority,
+		sso:                   deps.SSO,
+		ssoStore:              deps.SSOStore,
+		credentials:           deps.Credentials,
+		verifier:              deps.CredentialVerifier,
+		lookupPrefixes:        deps.CredentialLookupPrefixes,
+		audit:                 deps.Audit,
+		logger:                deps.Logger,
+		now:                   now,
 	}
 	s.cimd = newCIMDResolver(deps.CIMDTransport, deps.Store, now)
 	return s

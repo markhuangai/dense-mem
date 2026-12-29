@@ -88,6 +88,9 @@ func TestMigrationStartupRejectsIncompleteHistory(t *testing.T) {
 	require.NoError(t, m.Status(ctx))
 	require.ErrorContains(t, ValidateStartupMigrationState(ctx, db, MigrationsDir()), "pending v3 migrations")
 	require.NoError(t, m.RunUp(ctx))
+	var latest int64
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT max(version_id) FROM goose_db_version WHERE is_applied").Scan(&latest))
+	require.Equal(t, V3DemoVersion, latest)
 	require.ErrorIs(t, m.RunDown(ctx), ErrInvalidMigrationState)
 	require.NoError(t, m.Status(ctx))
 	require.NoError(t, ValidateStartupMigrationState(ctx, db, MigrationsDir()))

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"os/signal"
@@ -66,6 +67,7 @@ func demoRuntimeOptions() serverapp.RuntimeOptions {
 	var manager *demoservice.QuotaManager
 	return serverapp.RuntimeOptions{
 		ValidateStartup:      validateDemoStartupConfig,
+		DisposableTrials:     true,
 		DisableControlPortal: true,
 		RequireRedis:         true,
 		MetricsOnlyAddr:      ":8091",
@@ -74,13 +76,17 @@ func demoRuntimeOptions() serverapp.RuntimeOptions {
 			return demo.WrapRegistry(reg, manager)
 		},
 		RegisterRoutes: func(runtime serverapp.RuntimeContext) error {
-			provisioner := demoservice.NewProvisioner(runtime.TeamService, runtime.CredentialService, runtime.CounterStore, quotas)
+			teams, ok := runtime.TeamService.(demoservice.TrialTeams)
+			if !ok {
+				return errors.New("demo trial team service unavailable")
+			}
+			provisioner := demoservice.NewProvisioner(teams, runtime.CredentialService, runtime.CounterStore, quotas)
 			demo.RegisterRoutes(runtime.Echo, provisioner, os.Getenv("DEMO_PUBLIC_BASE_URL"), runtime.Config.UserPortalBasePath)
 			return nil
 		},
 		BuildWorker: func(_ context.Context, runtime serverapp.RuntimeContext) (serverapp.RuntimeWorker, error) {
 			repo := demopostgres.NewRepository(runtime.PostgresDB, runtime.RLS)
-			cleaner := demoservice.NewCleaner(repo, runtime.TeamService, 10*time.Minute)
+			cleaner := demoservice.NewCleaner(repo, runtime.TeamService, runtime.TrialEraser, runtime.Logger, 10*time.Minute)
 			return cleaner, nil
 		},
 		PostAuthMiddleware:   []echo.MiddlewareFunc{deferredDemoQuotaMiddleware(&manager)},

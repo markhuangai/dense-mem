@@ -174,7 +174,7 @@ const landingHTML = `<!doctype html>
         </section>
       </div>
       <aside class="stack">
-        <section class="notice"><h2>Test Data Only</h2><p>This hosted demo deletes expired teams and memory data. Store only disposable test information.</p></section>
+        <section class="notice"><h2>Test Data Only</h2><p>Store only disposable test information. Access ends at the displayed expiry. Database cleanup runs separately at startup and every 10 minutes. Holds or retries can delay removal.</p></section>
         <section>
           <h2>24 Hour Limits</h2>
           <div class="meta">

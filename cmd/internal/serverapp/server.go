@@ -161,6 +161,9 @@ func RunActiveServer(
 		}
 	}()
 	operationLogRepo := operationspostgres.NewOperationLogRepository(operationLogDB.GetDB(), rlsHelper)
+	if options.DisposableTrials {
+		operationLogRepo.FilterErasedTrials()
+	}
 	logger.Info(
 		"postgres authority enabled",
 		observability.String("mode", string(authority.Mode)),
@@ -176,11 +179,15 @@ func RunActiveServer(
 	appConfigService := buildDecisionConfigurationApplication(appConfigRepo, auditService, cfg, logger)
 	operationLogService := buildOperationLogApplication(operationLogRepo, appConfigService)
 	operationLogService.SetMinimumLevel(level)
+	var logSink observability.LogSink = operationLogService
+	if options.DisposableTrials {
+		logSink = trialLogSink{operationLogService}
+	}
 	if contextual, ok := logger.(interface{ ContextSlog() *slog.Logger }); ok {
 		operationLogService.SetPruneLogger(contextual.ContextSlog())
 	}
 	if root, ok := logger.(observability.SinkAttacher); ok {
-		if err := root.AttachSink(operationLogService); err != nil {
+		if err := root.AttachSink(logSink); err != nil {
 			return fmt.Errorf("attach operation log sink: %w", err)
 		}
 	}
@@ -202,9 +209,10 @@ func RunActiveServer(
 	if err != nil {
 		return fmt.Errorf("configure diagnostic protection: %w", err)
 	}
-	securityService := buildSecurityApplication(securityRepo, auditService, diagnosticProtector, logger)
+	securityService := buildSecurityApplication(securityRepo, auditService, diagnosticProtector, logger, options.DisposableTrials)
 	usageMetricsService := buildUsageMetricsApplication(usageMetricsRepo, logger)
 	accessApplication := buildAccessApplication(accessApplicationDependencies{
+		BoundCredentialExpiry: options.DisposableTrials,
 		ControlToken:          cfg.GetControlPortalToken(),
 		UserPortalBasePath:    cfg.UserPortalBasePath,
 		TeamRepo:              teamRepo,
@@ -246,6 +254,7 @@ func RunActiveServer(
 		return fmt.Errorf("private-memory erasure boot blocked: %w", err)
 	}
 	runtimeCtx := RuntimeContext{
+		TrialEraser:       privateMemoryRepo,
 		Config:            &cfg,
 		TeamService:       teamService,
 		CredentialService: credentialService,
@@ -302,7 +311,7 @@ func RunActiveServer(
 	sessionAssessmentLimits.MaxEvidenceItems = 100
 	topicMaintenance := buildTopicMaintenance(topicStore, appConfigService, assessorProvider, assessmentLimits, sessionModels.remember,
 		time.Duration(cfg.GetAIVerifierTimeoutSeconds())*time.Second, time.Duration(cfg.Decision.TimeoutSeconds)*time.Second,
-		auditService, rootDiagnosticLogger(logger), topics.MaintenanceDiagnostics(operationLogService, diagnosticProtector, rootDiagnosticLogger(logger)))
+		auditService, rootDiagnosticLogger(logger), topics.MaintenanceDiagnostics(logSink, diagnosticProtector, rootDiagnosticLogger(logger)))
 	rootLogger := rootDiagnosticLogger(logger)
 	topicAssignment := topics.NewAssignmentService(topicStore, appConfigService, assessorProvider, decisions, assessmentLimits, sessionModels.remember, rootLogger)
 	knowledgeStore.WithTopicAssignments(topicStore)

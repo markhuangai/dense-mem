@@ -87,7 +87,7 @@ func logRateLimit(c *echo.Context, auditSvc accessservice.AuditService, profileI
 	}
 
 	clientIP := c.RealIP()
-	correlationID := GetCorrelationID(c.Request().Context())
+	correlationID := auditCorrelationID(c)
 
 	metadata := map[string]interface{}{
 		"route_path": routePath,

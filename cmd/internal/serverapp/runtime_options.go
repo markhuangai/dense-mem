@@ -3,6 +3,7 @@ package serverapp
 import (
 	"context"
 
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 	"gorm.io/gorm"
 
@@ -21,6 +22,9 @@ type CounterStore interface {
 }
 
 type RuntimeContext struct {
+	TrialEraser interface {
+		EraseTrial(context.Context, uuid.UUID) error
+	}
 	Echo              *echo.Echo
 	HTTPAddress       string
 	Config            *config.Config
@@ -43,6 +47,7 @@ type RuntimeOptions struct {
 	// ValidateStartup lets a command add its required startup configuration
 	// checks while the shared bootstrap owns the process and database setup.
 	ValidateStartup      func(*config.Config) error
+	DisposableTrials     bool
 	DisableControlPortal bool
 	RequireRedis         bool
 	MetricsOnlyAddr      string

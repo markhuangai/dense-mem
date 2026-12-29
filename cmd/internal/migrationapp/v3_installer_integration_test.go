@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	"github.com/markhuangai/dense-mem/internal/operations"
@@ -49,7 +51,7 @@ func v3Startup(t *testing.T, db *gorm.DB, origin string) *strings.Replacer {
 	require.NoError(t, m.Status(ctx))
 	var latest int64
 	require.NoError(t, db.Raw("SELECT max(version_id) FROM goose_db_version").Row().Scan(&latest))
-	if latest == storage.V3IntegrityVersion {
+	if latest == storage.V3DemoVersion {
 		require.ErrorIs(t, m.RunDown(ctx), storage.ErrInvalidMigrationState)
 	}
 	return checkPartitions(t, db)
@@ -79,6 +81,51 @@ func v3Checkpoint(t *testing.T, db *gorm.DB, spans bool) schemaData {
 	return fixture
 }
 
+// Check restart against the actual upgrade receipts, including the retained
+// hold, operation, idempotency and historical marker keys of this fixture.
+func verifyTrialRestart(t *testing.T, db *gorm.DB, origin string, f schemaData) {
+	t.Helper()
+	ctx, rls := t.Context(), storage.NewRLS()
+	repo := accesspg.NewTeamRepository(db, rls)
+	p := privacy.NewStore(db, rls)
+	var team uuid.UUID
+	if f.a == nil {
+		trial := &domain.Team{Name: "fresh-trial"}
+		require.NoError(t, repo.CreateTrial(ctx, trial, time.Now().Add(-time.Hour)))
+		team = trial.ID
+	} else {
+		team = f.a.TeamID
+		_, released, err := p.ReleaseLegalHold(ctx, f.a.MemorySpaceID)
+		require.NoError(t, err)
+		require.True(t, released)
+		op, err := p.ClaimNext(ctx, "installer-trial", time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, op)
+		require.Equal(t, f.erasure, op.ID)
+		_, err = p.ExecuteClaim(ctx, op.ID, op.WorkerID, op.Fence, nil)
+		require.NoError(t, err)
+		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			return tx.Exec("INSERT INTO demo_trials(team_id,expires_at,next_check_at) VALUES(?,now(),now())", team).Error
+		}))
+	}
+	require.NoError(t, repo.SoftDelete(ctx, team))
+	require.NoError(t, p.EraseTrial(ctx, team))
+	v3Startup(t, db, origin)
+	require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+		var ok bool
+		err := tx.Raw(`SELECT EXISTS(SELECT FROM demo_trials WHERE team_id=$1 AND completed_at IS NOT NULL)
+    AND NOT EXISTS(SELECT FROM evidence_fragments WHERE team_id=$1)
+    AND NOT EXISTS(SELECT FROM credentials WHERE team_id=$1)`, team).Row().Scan(&ok)
+		require.True(t, ok)
+		return err
+	}))
+	if f.c != nil {
+		other, err := repo.GetByID(ctx, f.c.TeamID)
+		require.NoError(t, err)
+		require.NotNil(t, other)
+	}
+}
+
 func TestV3Installer(t *testing.T) {
 	s := newSchemaCluster(t)
 	ref := s.open(t, "reference", "")
@@ -91,11 +138,13 @@ func TestV3Installer(t *testing.T) {
 	const staging = `WHEN (public.dense_mem_transfer_staging_team(NEW.team_id) IS NOT TRUE) `
 	s.setup(t, "reference", scope+staging+inherit)
 	s.refuse(t, "reference", ref, "semantic_assessments")
-	ddl, err := os.ReadFile(filepath.Join(storage.MigrationsDir(), "v2_9", "20261228010000_v3_integrity.sql"))
-	require.NoError(t, err)
-	up, _, found := strings.Cut(string(ddl), "-- +goose Down")
-	require.True(t, found)
-	require.NoError(t, ref.Exec(up).Error)
+	for _, script := range []string{"20261228010000_v3_integrity.sql", "20261229035322_demo_trial_expiry.sql"} {
+		ddl, err := os.ReadFile(filepath.Join(storage.MigrationsDir(), "v2_9", script))
+		require.NoError(t, err)
+		up, _, found := strings.Cut(string(ddl), "-- +goose Down")
+		require.True(t, found)
+		require.NoError(t, ref.Exec(up).Error)
+	}
 	want := s.captureSchema(t, "reference", ref, reference)
 	for _, name := range []string{"fresh", "checkpoint", "rc"} {
 		t.Run(name, func(t *testing.T) {
@@ -157,7 +206,7 @@ func TestV3Installer(t *testing.T) {
 				require.JSONEq(t, assertDefaults(t, ref, ""), assertDefaults(t, db, ""))
 				var versions []int64
 				require.NoError(t, db.Raw("SELECT version_id FROM goose_db_version ORDER BY id").Scan(&versions).Error)
-				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion}, versions)
+				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3DemoVersion}, versions)
 			} else {
 				checkReceipts(true)
 				require.Equal(t, history, v3History(t, db, 20261223120001))
@@ -169,6 +218,7 @@ func TestV3Installer(t *testing.T) {
 			_, restart := s.dump(t, name, "--data-only")
 			require.Empty(t, schemaDiff(t, data, restart))
 			if name == "fresh" {
+				verifyTrialRestart(t, db, origin, fixture)
 				s.setup(t, name, scope+inherit)
 				s.refuse(t, name, db, "semantic_assessments")
 			} else {
@@ -183,6 +233,7 @@ func TestV3Installer(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, created)
 				v3Startup(t, db, origin)
+				verifyTrialRestart(t, db, origin, fixture)
 			}
 		})
 	}
@@ -217,9 +268,9 @@ func TestV3Installer(t *testing.T) {
 			require.NoError(t, m.RunUp(t.Context()))
 			assertCurrentAuthority(t, target)
 			assertNextMigration(t, target)
-			before := v3History(t, target, storage.V3IntegrityVersion+1)
+			before := v3History(t, target, storage.V3DemoVersion+1)
 			require.NoError(t, m.RunUp(t.Context()))
-			require.Equal(t, before, v3History(t, target, storage.V3IntegrityVersion+1))
+			require.Equal(t, before, v3History(t, target, storage.V3DemoVersion+1))
 			require.NoError(t, m.RunDown(t.Context()))
 			assertCurrentAuthority(t, target)
 			require.ErrorIs(t, m.RunDown(t.Context()), storage.ErrInvalidMigrationState)
@@ -262,7 +313,7 @@ func TestV3Installer(t *testing.T) {
 			require.NoError(t, err)
 			version, err := evalharness.SeedSchemaVersion(t.Context(), pool)
 			require.NoError(t, err)
-			require.Equal(t, storage.V3IntegrityVersion, version)
+			require.Equal(t, storage.V3DemoVersion, version)
 		}
 		require.Equal(t, hashes[0], hashes[1])
 		s.verifySeparateRoles(t)
@@ -293,16 +344,16 @@ func TestV3Installer(t *testing.T) {
 		}}
 		require.NoError(t, RunUp(t.Context(), db, time.Minute, hook))
 		require.Equal(t, 1, loads)
-		before := v3History(t, db, storage.V3IntegrityVersion)
+		before := v3History(t, db, storage.V3DemoVersion)
 		require.ErrorContains(t, RunUp(t.Context(), db, time.Minute, hook), "source")
 		require.Equal(t, 2, loads)
-		require.Equal(t, before, v3History(t, db, storage.V3IntegrityVersion))
+		require.Equal(t, before, v3History(t, db, storage.V3DemoVersion))
 		assertV3Failure(t, logger, "source", "v3_entry", "unverified", "not_started")
 		require.NoError(t, os.WriteFile(filepath.Join(root, "v2_9", "20261226010000_v3_retirement.sql"), []byte("invalid"), 0600))
 		logs := newProgressLog(t)
 		require.ErrorContains(t, RunUp(t.Context(), db, time.Minute, logs.logger), "source")
 		assertV3Failure(t, logs, "source", "v3_retirement", "unverified", "not_started")
-		require.Equal(t, before, v3History(t, db, storage.V3IntegrityVersion))
+		require.Equal(t, before, v3History(t, db, storage.V3DemoVersion))
 	})
 }
 
@@ -417,7 +468,7 @@ func installerCopy(t *testing.T) string {
 func extraMigration(t *testing.T) {
 	t.Helper()
 	root := installerCopy(t)
-	name := "v2_9/20261228010001_test_next.sql"
+	name := fmt.Sprintf("v2_9/%d_test_next.sql", storage.V3DemoVersion+1)
 	body := []byte(`-- +goose Up
 SET LOCAL app.tx_mode='system';
 INSERT INTO app_config(key,value) VALUES ('fixture_next', 'applied');
@@ -438,7 +489,7 @@ func assertNextMigration(t *testing.T, db *gorm.DB) {
 	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {
 		var ok bool
 		require.NoError(t, tx.Raw(`SELECT (SELECT count(*)=1 FROM app_config WHERE key='fixture_next' AND value='applied')
- AND (SELECT count(*)=1 FROM goose_db_version WHERE version_id=20261228010001 AND is_applied)`).Row().Scan(&ok))
+ AND (SELECT count(*)=1 FROM goose_db_version WHERE version_id=? AND is_applied)`, storage.V3DemoVersion+1).Row().Scan(&ok))
 		require.True(t, ok)
 		return nil
 	}))
@@ -487,7 +538,7 @@ func assertV3Failure(t *testing.T, logs *progressLog, stage, object, checkpoint,
 		} else if object == "v3_retirement" {
 			version = storage.V3RetirementVersion
 		} else if object == "v3_migration" {
-			version = storage.V3IntegrityVersion + 1
+			version = storage.V3DemoVersion + 1
 		}
 		require.EqualValues(t, version, event["migration_version"])
 		if stage == "fence" {
