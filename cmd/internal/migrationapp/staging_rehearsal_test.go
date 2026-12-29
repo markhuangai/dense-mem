@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -54,29 +55,25 @@ var stagingEvidenceTables = []string{
 }
 
 func TestStagingMigrationRehearsal(t *testing.T) {
-	db, dsn, port := openStagingDatabase(t, stagingPostgresPort, ephemeralRehearsalPostgresPort)
-
-	migrationCtx, migrationCancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer migrationCancel()
-	shouldStopStagingServer := port == stagingPostgresPort
-	t.Logf("staging migration rehearsal target: rehearsal_port=%d stop_staging_server=%t", port, shouldStopStagingServer)
-	if shouldStopStagingServer {
-		homeDirectory, err := os.UserHomeDir()
-		if err != nil {
-			t.Fatal("staging migration rehearsal could not resolve the staging directory")
+	protectRehearsal(t, func(result *rehearsalResult) {
+		db, dsn, _ := openStagingDatabase(t, ephemeralRehearsalPostgresPort)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		if retentionReportAuthorized() {
+			result.Measurements = &retentionComparison{}
 		}
-		stopCtx, stopCancel := context.WithTimeout(migrationCtx, time.Minute)
-		defer stopCancel()
-		// Legacy port 15433 targets the shared staging container, so stop staging workers first.
-		if err := stopStagingServer(stopCtx, filepath.Join(homeDirectory, "dense-mem-stage")); err != nil {
-			t.Fatal("staging migration rehearsal could not stop the staging server; details suppressed")
-		}
-	}
-	rehearseStagingMigrations(t, migrationCtx, db, dsn)
+		runRehearsal(t, ctx, db, dsn, result)
+	})
 }
 
 func rehearseStagingMigrations(t *testing.T, migrationCtx context.Context, db *gorm.DB, dsn string) {
 	t.Helper()
+	runRehearsal(t, migrationCtx, db, dsn, &rehearsalResult{})
+}
+
+func runRehearsal(t *testing.T, migrationCtx context.Context, db *gorm.DB, dsn string, result *rehearsalResult) {
+	t.Helper()
+	result.Stage = "admission"
 	migrator, err := storagepostgres.NewMigrator(db)
 	require.NoError(t, err)
 	t.Setenv("POSTGRES_DSN", dsn)
@@ -86,6 +83,7 @@ func rehearseStagingMigrations(t *testing.T, migrationCtx context.Context, db *g
 	logger := observability.NewWithProtector(slog.LevelInfo, observability.NewCredentialProtector(dsn, connection.Password))
 	var before map[string]string
 	migrator.WithPreflight(func(pending, empty bool) error {
+		result.Stage = "preflight"
 		var preflight bytes.Buffer
 		if err := serverapp.RunPrivateMemoryPreflight(migrationCtx, &preflight); err != nil {
 			return err
@@ -100,15 +98,21 @@ func rehearseStagingMigrations(t *testing.T, migrationCtx context.Context, db *g
 		if pending && !empty {
 			before = stagingEvidenceFingerprints(t, migrationCtx, db)
 		}
-		t.Logf("staging migration rehearsal state: private_memory_status=%s has_pending=%t fingerprints=%t", report.Status, pending, before != nil)
+		if m := result.Measurements; m != nil {
+			result.Stage = "inventory_before"
+			m.Before = migrationapp.RetentionSnapshot(t, migrationCtx, db)
+		}
+		result.Stage = "migration"
 		return nil
 	})
 	if err := migrator.WithLogger(logger.Slog()).RunUp(migrationCtx); err != nil {
 		t.Fatalf("staging migration rehearsal failed: %s", storagepostgres.MigrationFailureReason(err))
 	}
+	result.Stage = "fingerprints"
 	if before != nil {
-		require.Equal(t, before, stagingEvidenceFingerprints(t, migrationCtx, db), "Evidence identity/content/provenance changed through startup migration")
+		checkEvidenceFingerprints(t, before, stagingEvidenceFingerprints(t, migrationCtx, db))
 	}
+	result.Stage = "validation"
 	validationCtx, validationCancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer validationCancel()
 	if err := storagepostgres.CheckPGVectorExtension(validationCtx, db); err != nil {
@@ -116,7 +120,18 @@ func rehearseStagingMigrations(t *testing.T, migrationCtx context.Context, db *g
 	}
 	assertStagingEvidenceOnlyCatalog(t, validationCtx, db, false)
 
-	t.Log("staging migrations and startup migration state validation completed")
+	if m := result.Measurements; m != nil {
+		result.Stage = "inventory_after"
+		m.After = migrationapp.RetentionSnapshot(t, validationCtx, db)
+	}
+	result.Stage = "validated"
+}
+
+func checkEvidenceFingerprints(t *testing.T, before, after map[string]string) {
+	t.Helper()
+	if !maps.Equal(before, after) {
+		t.Fatal("Evidence identity/content/provenance changed through startup migration")
+	}
 }
 
 func stagingEvidenceFingerprints(t *testing.T, ctx context.Context, db *gorm.DB) map[string]string {
@@ -376,7 +391,7 @@ func validateStagingDSN(connectionConfig *pgconn.Config, allowedPorts ...uint16)
 }
 
 func TestValidateStagingDSN(t *testing.T) {
-	rehearsalPorts := []uint16{stagingPostgresPort, ephemeralRehearsalPostgresPort}
+	rehearsalPorts := []uint16{ephemeralRehearsalPostgresPort}
 	tests := []struct {
 		name         string
 		dsn          string
@@ -397,11 +412,13 @@ func TestValidateStagingDSN(t *testing.T) {
 			name:         "staging loopback ipv4",
 			dsn:          "postgres://user:password@127.0.0.1:15433/dense-mem",
 			allowedPorts: rehearsalPorts,
+			wantErr:      true,
 		},
 		{
 			name:         "staging loopback localhost",
 			dsn:          "postgres://user:password@localhost:15433/dense-mem",
 			allowedPorts: rehearsalPorts,
+			wantErr:      true,
 		},
 		{
 			name:         "staging image verification allows 15433",
@@ -609,10 +626,57 @@ func TestStagingMigrationRehearsalFreshDatabase(t *testing.T) {
 
 	rehearseStagingMigrations(t, ctx, db, dsn)
 	fingerprintCalls = 0
-	rehearseStagingMigrations(t, ctx, db, dsn)
+	measured := &rehearsalResult{Measurements: &retentionComparison{}}
+	runRehearsal(t, ctx, db, dsn, measured)
+	require.Equal(t, "validated", measured.Stage)
+	require.Positive(t, measured.Measurements.Before.Tables["goose_db_version"].Rows)
+	require.Equal(t, measured.Measurements.Before.Tables["goose_db_version"].Rows, measured.Measurements.After.Tables["goose_db_version"].Rows)
 	require.Zero(t, fingerprintCalls, "second rehearsal pass with no pending migrations must skip Evidence fingerprinting")
 	require.NoError(t, compareStagingEvidenceSnapshot(t, ctx, db, snapshot))
 
+	t.Run("changed current image with recomputed checksum", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "migrations", "postgres")
+		require.NoError(t, os.CopyFS(dir, os.DirFS(storagepostgres.MigrationsDir())))
+		_, err := validateStagingImageMigrations(t, ctx, db, dir)
+		require.NoError(t, err)
+		script := filepath.Join(dir, "v2_9", "20261228010000_v3_integrity.sql")
+		body, err := os.ReadFile(script)
+		require.NoError(t, err)
+		modified := append([]byte("-- altered\n"), body...)
+		require.NoError(t, os.WriteFile(script, modified, 0600))
+		manifest := filepath.Join(dir, "v3.sha256")
+		data, err := os.ReadFile(manifest)
+		require.NoError(t, err)
+		updated := bytes.Replace(data, fmt.Appendf(nil, "%x", sha256.Sum256(body)), fmt.Appendf(nil, "%x", sha256.Sum256(modified)), 1)
+		require.NotEqual(t, data, updated)
+		require.NoError(t, os.WriteFile(manifest, updated, 0600))
+		_, err = validateStagingImageMigrations(t, ctx, db, dir)
+		require.ErrorContains(t, err, "differs from the trusted installer")
+	})
+	t.Run("selected RC image requires exact entry state", func(t *testing.T) {
+		entry, _ := stagingMigrationTestDatabase(t, ctx)
+		migrationapp.StopAtV3Entry(t, entry)
+		current := storagepostgres.MigrationsDir()
+		old := filepath.Join(t.TempDir(), "migrations", "postgres")
+		require.NoError(t, os.CopyFS(old, os.DirFS(current)))
+		data, err := os.ReadFile(filepath.Join(old, "v3.sha256"))
+		require.NoError(t, err)
+		lines := strings.SplitAfter(string(data), "\n")
+		require.NoError(t, os.WriteFile(filepath.Join(old, "v3.sha256"), []byte(lines[0]+lines[1]), 0600))
+		require.NoError(t, os.Remove(filepath.Join(old, "v2_9", "20261228010000_v3_integrity.sql")))
+		_, err = validateStagingImageMigrations(t, ctx, entry, old)
+		require.NoError(t, err)
+		_, err = validateStagingImageMigrations(t, ctx, entry, current)
+		require.Error(t, err)
+		_, err = validateStagingImageMigrations(t, ctx, db, old)
+		require.Error(t, err)
+		pool, err := entry.DB()
+		require.NoError(t, err)
+		require.ErrorContains(t, storagepostgres.ValidateStartupMigrationState(ctx, pool, old), "missing manifest")
+		require.NoError(t, os.WriteFile(filepath.Join(old, "v2_9", "20261226010001_v3_entry.sql"), []byte("changed"), 0600))
+		_, err = validateStagingImageMigrations(t, ctx, entry, old)
+		require.Error(t, err)
+	})
 	t.Run("pending post-private-memory migrations verify fingerprints twice then skip", func(t *testing.T) {
 		pendingDB, pendingDSN := stagingMigrationTestDatabase(t, ctx)
 		require.NoError(t, storagepostgres.RunLegacyUp(ctx, pendingDB))
@@ -718,7 +782,7 @@ func validateStagingImageMigrations(t *testing.T, ctx context.Context, db *gorm.
 		return false, err
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "v3.sha256")); !errors.Is(err, os.ErrNotExist) {
-		return false, storagepostgres.ValidateStartupMigrationState(ctx, sqlDB, dir)
+		return false, storagepostgres.ValidateSelectedImage(ctx, sqlDB, dir)
 	}
 	root := filepath.Dir(filepath.Dir(dir))
 	if dir == "" || filepath.Clean(dir) != filepath.Join(root, "migrations", "postgres") {

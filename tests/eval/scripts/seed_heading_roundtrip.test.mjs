@@ -50,17 +50,18 @@ test("provider-free prepared seed boots, migrates once and rejects independent h
   // Keep the original boot fixture intact. Exercise the production query
   // with a maintenance receipt inserted after a higher ordinary version.
   const entry = 20261226010001;
+  const integrity = 20261228010000;
   const histories = [];
   for (const earlier of [[], [20261223120001]]) {
-    const versions = [0, ...earlier, entry, entry + 1];
+    const versions = [0, ...earlier, entry, integrity, integrity + 1];
     sql(pg, "TRUNCATE goose_db_version RESTART IDENTITY; INSERT INTO goose_db_version(version_id,is_applied) VALUES " +
       versions.map(version => "(" + version + ",true)").join(","));
     const before = migrationHistory(pg);
-    assert.equal(before.version, entry + 1);
+    assert.equal(before.version, integrity + 1);
     assert.equal(before.entries, versions.length);
     sql(pg, "INSERT INTO goose_db_version(version_id,is_applied) VALUES (20261226010000,true)");
     const retired = migrationHistory(pg);
-    assert.equal(retired.version, entry + 1);
+    assert.equal(retired.version, integrity + 1);
     assert.equal(retired.entries, before.entries + 1);
     assert.notEqual(retired.steps, before.steps);
     assert.throws(() => verifyHistory(before, retired), /history changed/);

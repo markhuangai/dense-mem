@@ -517,10 +517,10 @@ function UserContextBar({ api, session }: { api: UserApi; session: UserSession }
   // a new credential still belongs to this team.
   useEffect(() => { setOpen(false); }, [api]);
   return <Dialog open={open} onOpenChange={setOpen}><DialogTrigger asChild><Button variant="outline" size="sm"><Network size={16} aria-hidden="true" /><span>Connect</span></Button></DialogTrigger>
-    <DialogContent className="max-h-[85dvh] overflow-auto sm:max-w-2xl"><DialogHeader><DialogTitle>Connect to Dense-Mem</DialogTitle><DialogDescription>Check setup and copy a runnable client configuration.</DialogDescription></DialogHeader>
+    <DialogContent className="max-h-[85dvh] overflow-auto sm:max-w-2xl"><DialogHeader><DialogTitle>Connect to Dense-Mem</DialogTitle><DialogDescription>Copy the full MCP URL into your remote client and choose Streamable HTTP. No Dense-Mem package is required.</DialogDescription></DialogHeader>
       <div className="connection-details min-w-0">
-        <div><h3>Current portal team</h3><strong>{session.team.name}</strong><code aria-label="Team ID">{session.team.id}</code></div>
         {open && <OnboardingConnection api={api} ordinaryBase={session.public_base_url} canShowCredential={canShowMyCredential(session)} onClose={() => setOpen(false)} />}
+        <div><h3>Current portal team</h3><strong>{session.team.name}</strong><code className="break-all" aria-label="Team ID">{session.team.id}</code></div>
       </div>
     </DialogContent>
   </Dialog>;

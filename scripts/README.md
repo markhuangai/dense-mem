@@ -122,16 +122,21 @@ The exclusive `onboarding` production scenario starts with required settings
 and no seeded team. A separate startup check rejects missing required settings.
 The normal candidate keeps structural readiness through a deterministic
 provider failure, complete repairs, explicit retest and existing administration.
-It verifies the mounted Control and user paths, scopes, OAuth resources, and
-eight unmodified clipboard outputs in clean Node, Python, ADK and LangChain
-clients. Chromium and Pixel 7 projects each run with one worker.
+Chromium and Pixel 7 exercise the mounted Connect dialog, exact default and
+named addresses, direct key and OAuth, rejected settings, copy fallback,
+access denial and unchanged credential and memory state.
 
-Use the existing trusted production-image E2E queue after current-head
-review and local offline regressions when the worker has no Docker. The
-run must name `onboarding`, the exact source and image digest, both browser
-projects, all intended clipboard executions and successful resource cleanup.
-No live evaluation is part of setup validation. Raw protected provider payloads
-stay in the disposable controller, not in CI logs or browser artifacts.
+The installed Node SDK checks discovery and a single private inventory page.
+Separate explicit writes check deduplication, provenance, Recall, Trace,
+isolation and replay. The installed ADK example runs twice with a named
+OAuth grant and must leave one event and one occurrence. Run `python_client`,
+`google_adk_memory` and `langchain_retriever` for the remaining installed
+wheel cases, and `mcp_sdk_transport` and `mcp_sdk_parity` for protocol coverage.
+
+Record each selection, tested source, hosted image digest, browser outcomes
+and teardown. Keep provider payloads in the private controller. The reporter
+emits bounded stage results without screenshots, traces or client output.
+No evaluation is part of setup validation.
 
 ## Pull-request validation
 
@@ -160,7 +165,7 @@ Never place credentials in inputs, PR comments, or committed files.
   to rehearse guided v1 conversion, released v2.8.0, offline restore and
   v2.9.9. Run `bash scripts/verify-v3-installer.sh candidate origin/main`
   from a clean task checkout to check amd64 production and demo layers,
-  compare production bytes, exercise both entry paths, test rejection and
+  compare production bytes, exercise both entry paths and RC.6–8 upgrades, test rejection and
   verify recovery. The candidate run includes the archive rehearsal.
   See [the migration guide](../migrations/postgres/README.md#v3-installer)
   for authority, maintenance and future schema changes.

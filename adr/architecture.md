@@ -397,6 +397,14 @@ installations to retain their v2 lineage. Reject unknown or incomplete states.
 Resume only a verified committed prefix. Keep separately approved control
 retirement outside the ordinary sequence.
 
+Verify historical conversion receipts through the v3 integrity migration.
+Preserve the complete Goose journal and prior lineage. After the migration,
+the installer continues to validate the journal and installed schema. Ordinary
+startup, authority checks, writes and erasure use v3 integrity records and
+current data without reading historical conversion progress. Retain historical
+checks for audit, recovery and explicit maintenance. Refuse service if
+required v3 proof is missing or inconsistent.
+
 Both origins install the same assessment placement trigger at v3 entry.
 A legacy assessment can be sealed separately from its parent ingest. Only
 a fenced destination transfer may preserve that placement on insert. Other
