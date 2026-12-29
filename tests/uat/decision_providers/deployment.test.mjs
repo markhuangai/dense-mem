@@ -112,6 +112,29 @@ for (const [variant, service] of [["base", "server"], ["expert", "server"]]) {
   }
 }
 
+test("telemetry overlays only publish metrics and leave Prometheus independent", () => {
+  const retired = { TELEMETRY_PROMETHEUS_URL: "http://unused.invalid", TELEMETRY_PROMETHEUS_JOB: "old", TELEMETRY_QUERY_TIMEOUT_SECONDS: "invalid" };
+  const env = { PATH: process.env.PATH, POSTGRES_PASSWORD: "fixture-database", CONTROL_PORTAL_TOKEN: "fixture-control",
+    AI_VERIFIER_MODEL: "fixture", AI_API_KEY: "fixture-model", TELEMETRY_SCRAPE_TOKEN: "fixture-scrape", ...retired };
+  for (const variant of ["base", "expert"]) {
+    for (const layers of [[variant], [variant, "telemetry"]]) {
+      const result = spawnSync("docker", ["compose", "--env-file", "/dev/null",
+        ...layers.flatMap((name) => ["-f", `examples/docker-compose.${name}.yml`]), "config", "--format", "json"],
+      { env, encoding: "utf8" });
+      assert.equal(result.status, 0, `render ${layers.join(" + ")}`);
+      const services = JSON.parse(result.stdout).services;
+      const app = services.server;
+      for (const key of Object.keys(retired)) assert(!Object.hasOwn(app.environment, key), key);
+      if (layers.length > 1) {
+        assert(services.prometheus);
+        assert(!app.depends_on?.prometheus);
+        assert.equal(app.environment.TELEMETRY_ENABLED, "true");
+        assert.equal(app.environment.TELEMETRY_SCRAPE_TOKEN, env.TELEMETRY_SCRAPE_TOKEN);
+      }
+    }
+  }
+});
+
 test("YAML Compose and base override mount a private file without creating it", () => {
   const env = { PATH: process.env.PATH, DENSE_MEM_IMAGE: "dense-mem:fixture", POSTGRES_PASSWORD: "synthetic-db" };
   const render = (variant, input) => {

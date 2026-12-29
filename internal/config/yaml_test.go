@@ -47,7 +47,7 @@ func TestYAMLMappingParity(t *testing.T) {
 		"session":      {"ingest_enabled": true},
 		"recall":       {"expansion_enabled": true, "disable_query_embedding": true},
 		"memory":       {"auto_write_confidence_threshold": 0.6},
-		"telemetry":    {"enabled": true, "prometheus_url": "http://localhost:9090", "prometheus_job": "fixture", "query_timeout_seconds": 4, "scrape_token": "private-marker-scrape"},
+		"telemetry":    {"enabled": true, "scrape_token": "private-marker-scrape"},
 		"otlp":         {"enabled": true, "trace_endpoint": "https://example.org/traces", "metric_endpoint": "https://example.org/metrics", "trace_headers_file": headers, "metric_headers_file": headers},
 		"exports":      {"audit_enabled": true, "diagnostic_bundle_enabled": true},
 	}
@@ -135,7 +135,7 @@ func TestYAMLMappingParity(t *testing.T) {
 	compare()
 	groups["postgres"] = map[string]any{"dsn": dsn}
 	compare()
-	require.Len(t, seen, 79) // Multi-hop Recall is administered only through the Control Portal.
+	require.Len(t, seen, 76)
 	require.NotContains(t, yamlFields, "recall.multi_hop_enabled")
 	require.NotContains(t, seen, "RECALL_MULTI_HOP_ENABLED")
 	require.Len(t, yamlFields, len(seen))
@@ -343,5 +343,15 @@ func TestYAMLRejectsRetiredRecallHop(t *testing.T) {
 		path := privateFixture(t, "version: 2\nrecall:\n  multi_hop_enabled: "+value+"\n")
 		_, err := readYAML(path, map[string]position{})
 		require.ErrorContains(t, err, "unknown setting under recall")
+	}
+}
+
+func TestYAMLRejectsRetiredTelemetryQueries(t *testing.T) {
+	for _, key := range []string{"prometheus_url", "prometheus_job", "query_timeout_seconds"} {
+		for _, value := range []string{`""`, "5"} {
+			path := privateFixture(t, "version: 2\ntelemetry:\n  enabled: false\n  "+key+": "+value+"\n")
+			_, err := readYAML(path, map[string]position{})
+			require.ErrorContains(t, err, "unknown setting under telemetry")
+		}
 	}
 }
