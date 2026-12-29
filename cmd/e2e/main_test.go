@@ -603,7 +603,7 @@ func TestDatabaseCaseFragmentsPreserveInventoryAndWave6Partition(t *testing.T) {
 			t.Fatalf("reserved fragment %s unexpectedly owns cases", capability)
 		}
 	}
-	for _, capability := range []string{"recall", "conflict", "index-retirement"} {
+	for _, capability := range []string{"recall", "conflict"} {
 		path := filepath.Join(root, "scripts", "e2e-db-cases", capability+".json")
 		contents, err := os.ReadFile(path)
 		if err != nil {

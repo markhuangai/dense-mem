@@ -215,7 +215,8 @@
       "package": "./internal/transfer/postgres",
       "run": "^TestTeamTransferPrivacyLineageRebase$",
       "phase": "precheck",
-      "source": "internal/transfer/postgres/privacy_integration_test.go"
+      "source": "internal/transfer/postgres/privacy_integration_test.go",
+      "required_subtests": ["held_source", "held_destination"]
     },
     {
       "id": "transfer/TestTeamTransferAbortedStagingDisposal",

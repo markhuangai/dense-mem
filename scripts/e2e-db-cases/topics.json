@@ -1018,13 +1018,6 @@
       "source": "internal/topics/postgres/maintenance_retirement_integration_test.go"
     },
     {
-      "id": "repository/TestOntologyMaintenanceBudgetRetirementRejectsUnfinishedWork",
-      "package": "./internal/topics/postgres",
-      "run": "^TestOntologyMaintenanceBudgetRetirementRejectsUnfinishedWork$",
-      "phase": "precheck",
-      "source": "internal/topics/postgres/maintenance_retirement_integration_test.go"
-    },
-    {
       "id": "repository/TestOntologyMaintenanceBudgetRetirementRejectsLegacyWriters",
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceBudgetRetirementRejectsLegacyWriters$",

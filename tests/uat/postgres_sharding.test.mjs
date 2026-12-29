@@ -104,7 +104,9 @@ test("bootstrap partitions the exact current Go inventory and automatically resi
   const smaller=schedule("e2e",[...rows,fresh],[{times:timings}]);
   assert.equal(smaller.workers.length,7);
   assert.equal(smaller.times[fresh.id],11000);
-  const slow={times:Object.fromEntries(rows.map(r=>[key(r),15000]))};
+  // Saturate ten workers even when old conversion cases leave the registry.
+  const saturated=Math.ceil(10*TARGET/rows.length);
+  const slow={times:Object.fromEntries(rows.map(r=>[key(r),saturated]))};
   const larger=schedule("e2e",rows,[slow]);
   assert.equal(larger.workers.length,10);
   assert.ok(larger.peak>TARGET);
@@ -674,12 +676,13 @@ test("one exact package/root join preserves the full registry and all five Postg
   const joined=scheduler.joinInventory(inventory,profiles);
   const policyGroups=Object.groupBy(profiles,r=>r.profile);
   const selected=Object.fromEntries(Object.entries(policyGroups).map(([name,list])=>[name,list.length]));
-  assert.deepEqual(selected,{ordinary:153,evidence_only:41,audit:17,session:38,parallel:20});
+  assert.deepEqual(selected,{ordinary:152,evidence_only:35,audit:17,session:38,parallel:20});
   const cases=new Set(inventory.map(key));
-  assert.equal(profiles.filter(r=>cases.has(key(r))).length,233);
-  assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,123);
-  assert.equal(inventory.length,802);
-  assert.equal(inventory.flatMap(r=>r.subs).length,111);
+  const registered=profiles.filter(r=>cases.has(key(r))).length;
+  assert.equal(registered,226);
+  assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,122);
+  assert.equal(inventory.length,714);
+  assert.equal(inventory.flatMap(r=>r.subs).length,119);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
   assert.deepEqual(joined.filter(r=>r.profile).map(signature).sort(),profiles.map(signature).sort());
@@ -709,7 +712,7 @@ test("one exact package/root join preserves the full registry and all five Postg
   assert.deepEqual(plan.workers.flatMap(w=>w.stages.flat()).sort(),combined.map(r=>r.id).sort());
   assert.equal(plan.workers.filter(w=>w.part==="core").length,1);
   const shared=joined.filter(r=>r.profile&&!r.coverageOnly);
-  console.log({shared:shared.length,separate:233-shared.length,peak:plan.peak,waves:plan.waves});
+  console.log({shared:shared.length,separate:registered-shared.length,peak:plan.peak,waves:plan.waves});
   assert.ok(shared.every(r=>!(/Measurement|Pacing/).test(r.name)));
   for(const root of [
     "./internal/topics/postgres/TestOntologyMaintenanceFinalizationCancellationAndDiscovery",
@@ -756,7 +759,7 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
   const live=new Set(rows.map(r=>r.id));
   const archived=Object.entries(seed).filter(([id])=>!live.has(id))
     .map(([id,[pkg]])=>({id,name:id.split("/")[1],package:pkg,subs:[]}));
-  assert.equal(archived.length,22);
+  assert.equal(archived.length,21+88+1); // #1154, #1188 and #1195
   const original=[...rows.filter(r=>!unobserved.has(r.id)),...archived];
   assert.equal(original.length,788);
   const keys=original.map(key).sort();

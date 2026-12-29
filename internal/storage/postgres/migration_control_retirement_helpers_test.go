@@ -5,17 +5,12 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"io"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	"gorm.io/gorm"
 )
 
 func runMigrationControlRetirementOnly(t *testing.T, ctx context.Context, db *sql.DB) error {
@@ -31,42 +26,6 @@ func runMigrationControlRetirementOnly(t *testing.T, ctx context.Context, db *sq
 	require.NoError(t, err)
 	_, err = provider.UpTo(ctx, migrationControlRetirementVersion)
 	return err
-}
-
-func openMigrationControlRetirementBackupContainer(t *testing.T, ctx context.Context) (testcontainers.Container, *sql.DB, string, func()) {
-	t.Helper()
-	container, err := testfixture.Run(ctx, "pgvector/pgvector:0.8.2-pg18-trixie", postgresTestContainerOptions()...)
-	require.NoError(t, err)
-	sourceDSN, err := postgresTestContainerDSN(ctx, container)
-	require.NoError(t, err)
-	db, err := Open(ctx, &testConfig{dsn: sourceDSN})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	cleanup := func() {
-		_ = sqlDB.Close()
-		_ = container.Terminate(ctx)
-	}
-	return container, sqlDB, sourceDSN, cleanup
-}
-
-func openRetirementBackupDatabase(t *testing.T, ctx context.Context, sourceDSN, databaseName string) *gorm.DB {
-	t.Helper()
-	parsed, err := url.Parse(sourceDSN)
-	require.NoError(t, err)
-	parsed.Path = "/" + databaseName
-	db, err := Open(ctx, &testConfig{dsn: parsed.String()})
-	require.NoError(t, err)
-	return db
-}
-
-func containerExec(t *testing.T, ctx context.Context, container testcontainers.Container, command []string) {
-	t.Helper()
-	exitCode, output, err := container.Exec(ctx, command)
-	require.NoError(t, err)
-	outputBytes, readErr := io.ReadAll(output)
-	require.NoError(t, readErr)
-	require.Zero(t, exitCode, "container command failed: %s", strings.TrimSpace(string(outputBytes)))
 }
 
 func seedMigrationControlRetirementFixture(t *testing.T, ctx context.Context, db *sql.DB) {
