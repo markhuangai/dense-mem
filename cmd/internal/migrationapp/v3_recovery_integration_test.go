@@ -507,16 +507,21 @@ func TestV3Recovery(t *testing.T) {
 	})
 	t.Run("retirement", func(t *testing.T) {
 		fresh, upgraded := s.open(t, "remove_fresh", ""), s.open(t, "remove_upgrade", "")
-		checkStartup(t, upgraded)
+		v3Checkpoint(t, upgraded, true)
 		v3Startup(t, fresh, domain.V3Fresh)
 		v3Startup(t, upgraded, domain.V3Upgrade)
 		extraMigration(t)
 		for name, db := range map[string]*gorm.DB{"remove_fresh": fresh, "remove_upgrade": upgraded} {
 			logs := newProgressLog(t)
 			run := func() error { return RunMigrationControlRetirement(ctx, db, time.Minute, logs.logger) }
-			require.Error(t, run())
+			require.ErrorContains(t, run(), "latest migration run lacks approved detached-release retirement preflight")
 			assertNextMigration(t, db)
-			s.approveRetirement(t, name)
+			admin := s.approveRetirement(t, name)
+			if !t.Run(name, func(t *testing.T) {
+				s.checkRetirementGuards(t, name, admin, run)
+			}) {
+				return
+			}
 			s.setup(t, name, suppressHistory)
 			_, guarded := s.dump(t, name, "--format=plain")
 			require.ErrorIs(t, run(), storage.ErrInvalidMigrationState)
@@ -535,8 +540,12 @@ func TestV3Recovery(t *testing.T) {
 			_, after := s.dump(t, name, "--format=plain")
 			require.Empty(t, schemaDiff(t, before, after))
 			s.setup(t, name, "DROP EVENT TRIGGER fail_retirement; DROP FUNCTION rehearsal.inject_failure(); DROP SCHEMA rehearsal")
+			backup, _ := s.dump(t, name, "--format=plain")
+			_, approved := s.dump(t, name, "--data-only")
+			markers := retirementMarkers(t, db)
 			require.NoError(t, run())
 			assertRetired(t, db, storage.V3RetirementVersion)
+			require.Equal(t, markers, retirementMarkers(t, db))
 			before = v3History(t, db, storage.V3OAuthRetirementVersion+1)
 			require.NoError(t, run())
 			pool, err := db.DB()
@@ -551,6 +560,20 @@ func TestV3Recovery(t *testing.T) {
 			require.Equal(t, before, v3History(t, db, storage.V3OAuthRetirementVersion+1))
 			assertRetired(t, db, storage.V3RetirementVersion)
 			assertNextMigration(t, db)
+			require.Equal(t, markers, retirementMarkers(t, db))
+
+			// A stopped-writer backup must restore the populated controls. A
+			// normal startup must leave them for the separate maintenance command.
+			restored := s.open(t, name+"_restored", backup)
+			v3Startup(t, restored, origin)
+			_, actual := s.dump(t, name+"_restored", "--data-only")
+			// pg_dump can reorder mutually referencing tables after restore.
+			// Compare complete sections so each COPY stays with its rows.
+			const section = "\n--\n-- "
+			require.ElementsMatch(t, strings.Split(approved, section), strings.Split(actual, section))
+			require.NoError(t, RunMigrationControlRetirement(ctx, restored, time.Minute, logs.logger))
+			assertRetired(t, restored, storage.V3RetirementVersion)
+			require.Equal(t, markers, retirementMarkers(t, restored))
 		}
 	})
 	t.Run("restore", func(t *testing.T) {
@@ -591,6 +614,103 @@ func TestV3Recovery(t *testing.T) {
 		fixture.verify(t, restored)
 		assertMarkerProtected(t, restored)
 	})
+}
+
+func retirementMarkers(t *testing.T, db *gorm.DB) string {
+	t.Helper()
+	var snapshot string
+	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT jsonb_agg(to_jsonb(m) ORDER BY marker_id)::text
+ FROM v2_compatibility_markers m`).Row().Scan(&snapshot)
+	}))
+	require.Contains(t, snapshot, "v2_retirement_fixture")
+	return snapshot
+}
+
+func (s schemaCluster) checkRetirementGuards(t *testing.T, name string, admin *gorm.DB, run func() error) {
+	t.Helper()
+	// Only the fixture administrator changes evidence. The command always
+	// runs as the restricted schema owner, after all ordinary migrations.
+	refuse := func(want string) {
+		t.Helper()
+		_, before := s.dump(t, name, "--format=plain")
+		require.ErrorContains(t, run(), want)
+		_, after := s.dump(t, name, "--format=plain")
+		require.Empty(t, schemaDiff(t, before, after))
+	}
+	change := func(query string, args ...any) {
+		t.Helper()
+		result := admin.Exec(query, args...)
+		require.NoError(t, result.Error)
+		require.EqualValues(t, 1, result.RowsAffected)
+	}
+	var checks, metadata string
+	require.NoError(t, admin.Raw(`SELECT r.preflight_checks::text, a.metadata::text
+ FROM v2_migration_runs r JOIN v2_migration_operator_actions a USING(run_id)
+ WHERE a.action='retire_migration_control'`).Row().Scan(&checks, &metadata))
+	for _, gate := range []string{"detached_release_deployed", "current_main_rehearsal", "backup_restore_rehearsal", "coordinated_stop", "catalog_preflight"} {
+		change("UPDATE v2_migration_runs SET preflight_checks=preflight_checks - ?::text", gate)
+		refuse("latest migration run lacks approved detached-release retirement preflight")
+		change("UPDATE v2_migration_runs SET preflight_checks=?::jsonb", checks)
+		change("UPDATE v2_migration_gate_results SET outcome='fail' WHERE gate_name=?", gate)
+		refuse("required operational gate evidence is incomplete")
+		change("UPDATE v2_migration_gate_results SET outcome='pass' WHERE gate_name=?", gate)
+	}
+	for _, field := range []string{"approved_commit", "detached_release_receipt", "current_main_rehearsal", "backup_restore_rehearsal", "coordinated_stop", "node_fence", "catalog_preflight"} {
+		if field == "approved_commit" {
+			change("UPDATE v2_migration_operator_actions SET metadata=metadata - ?::text", field)
+		} else {
+			change(`UPDATE v2_migration_operator_actions SET metadata=metadata || jsonb_build_object(?::text,'wrong receipt')`, field)
+		}
+		refuse("explicit operator authorization is incomplete")
+		change("UPDATE v2_migration_operator_actions SET metadata=?::jsonb", metadata)
+	}
+	change(`UPDATE v2_migration_runs SET preflight_checks=jsonb_set(preflight_checks,'{row_counts,v2_migration_runs}','2')`)
+	refuse("approved row-count snapshot")
+	change("UPDATE v2_migration_runs SET preflight_checks=?::jsonb", checks)
+
+	change("UPDATE v2_compatibility_markers SET version='wrong' WHERE marker_kind IN ('v3_fresh','v3_upgrade')")
+	refuse("v3 authority: invalid origin or integrity receipt")
+	change("UPDATE v2_compatibility_markers SET version=? WHERE marker_kind IN ('v3_fresh','v3_upgrade')", domain.V3AuthorityVersion)
+	if name == "remove_upgrade" {
+		change("UPDATE goose_db_version SET version_id=1 WHERE version_id=20260913010001")
+		refuse("complete the pinned v2.9.9 route")
+		change("UPDATE goose_db_version SET version_id=20260913010001 WHERE version_id=1")
+	}
+	s.setup(t, name, "ALTER TABLE knowledge_ingests ADD COLUMN migration_run_id uuid")
+	refuse("knowledge_ingests: catalog differs from checkpoint")
+	s.setup(t, name, "ALTER TABLE knowledge_ingests DROP COLUMN migration_run_id")
+	s.setup(t, name, "ALTER TABLE v2_migration_runs ADD COLUMN unexpected text")
+	refuse("v2_migration_runs: catalog differs from checkpoint")
+	s.setup(t, name, "ALTER TABLE v2_migration_runs DROP COLUMN unexpected")
+	// Keep the name and predicate intact. Only the indexed key changes.
+	s.setup(t, name, `SET ROLE schema_owner; DROP INDEX v2_migration_corpus_run_ingest_idx;
+ CREATE INDEX v2_migration_corpus_run_ingest_idx ON v2_migration_corpus_items (run_id, team_id) WHERE ingest_id IS NOT NULL`)
+	refuse("v2_migration_corpus_items: catalog differs from checkpoint")
+	s.setup(t, name, `SET ROLE schema_owner; DROP INDEX v2_migration_corpus_run_ingest_idx;
+ CREATE INDEX v2_migration_corpus_run_ingest_idx ON v2_migration_corpus_items (run_id, team_id, ingest_id) WHERE ingest_id IS NOT NULL`)
+	s.setup(t, name, "CREATE TABLE unexpected_child () INHERITS (v2_migration_runs)")
+	refuse("catalog: unexpected object")
+	s.setup(t, name, "DROP TABLE unexpected_child")
+	s.setup(t, name, "CREATE SCHEMA rehearsal; ALTER TABLE v2_migration_errors SET SCHEMA rehearsal")
+	refuse("retirement: detached tables and receipt disagree")
+	s.setup(t, name, "ALTER TABLE rehearsal.v2_migration_errors SET SCHEMA public")
+
+	// Outside public, admission passes and the retirement SQL itself must
+	// catch both a catalog dependency and an untracked routine reference.
+	s.setup(t, name, "CREATE VIEW rehearsal.jobs AS SELECT run_id FROM public.v2_migration_runs")
+	refuse("unexpected dependency on retired tables")
+	s.setup(t, name, `DROP VIEW rehearsal.jobs;
+ CREATE FUNCTION rehearsal.jobs() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM public.v2_migration_runs'`)
+	refuse("unexpected retained definition references")
+	s.setup(t, name, "DROP FUNCTION rehearsal.jobs(); DROP SCHEMA rehearsal")
+
+	// ACCESS SHARE blocks the exclusive retirement fence on the control tables.
+	blocker := admin.Begin()
+	require.NoError(t, blocker.Error)
+	defer blocker.Rollback()
+	require.NoError(t, blocker.Exec("LOCK TABLE v2_migration_runs IN ACCESS SHARE MODE").Error)
+	refuse("lock timeout")
 }
 
 func tracePrivateCopy(t *testing.T, db *gorm.DB, team, owner, member, space uuid.UUID, generation int64, original, copied string) {
