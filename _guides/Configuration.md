@@ -744,6 +744,29 @@ The storage threshold is available in builds containing the operation-log mainte
 
 Rate-card keys are `TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS`, `TELEMETRY_COST_VERIFIER_OUTPUT_USD_PER_MILLION_TOKENS`, `TELEMETRY_COST_EMBEDDING_INPUT_USD_PER_MILLION_TOKENS`, and `TELEMETRY_COST_MODEL_PRICES_JSON`. Operational interpretation belongs to [Telemetry]({{ '/Telemetry/' | relative_url }}).
 
+## Audit log retention
+
+In builds with audit retention, open **Service settings → Audit log retention**
+in Control. The installation-wide `AUDIT_LOG_RETENTION_DAYS` setting defaults
+to **30 days**. Save a whole number from 1 to 365. Clearing the field and
+saving restores 30 days. Zero cannot disable cleanup. Operation log settings
+and their storage threshold do not affect audit events.
+
+Cleanup starts when the server starts and runs hourly. It removes eligible
+local team and system events older than the selected number of 24-hour
+periods, including maintenance, erasure and deleted-team events. Events
+remain visible to authorized readers until a batch commits. A large backlog
+can take several batches. Holds on related copies, transfer freezes and
+active erasure delay deletion. A queued erasure alone does not. Transfer
+archives, released sources, accounting, Evidence, separate receipts and
+existing backups keep their own lifecycle.
+
+**Shortening the window can permanently remove history.** Increasing it
+later cannot restore deleted events. Review [upgrade precautions]({{ '/Operations-Runbook/#audit-retention-upgrade' | relative_url }})
+and [export limits]({{ '/Telemetry/#enterprise-exports' | relative_url }}).
+If Control shows an invalid value, cleanup pauses until an administrator
+saves a valid window or explicitly resets it.
+
 ## Enterprise Exports
 
 | YAML field | Default or requirement |

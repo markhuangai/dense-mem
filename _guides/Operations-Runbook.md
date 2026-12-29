@@ -15,6 +15,8 @@ Follow the [pod replacement procedure]({{ '/Cloud-Deployment-References/#replace
 
 ## Startup And Readiness
 
+Before starting a build with audit retention, read [Audit retention upgrade](#audit-retention-upgrade).
+
 The control portal exchanges the operator token for an HttpOnly browser session. A browser using a stored token from an older version must sign in again. The cookie follows the access protocol, supporting both HTTP and HTTPS; protect private HTTP traffic with the deployment's network controls. Sign-out revokes the individual session, and rotating the configured operator token invalidates sessions after each instance adopts the new token. Direct control API token headers remain supported.
 
 This session behavior is introduced by [application revision 422d9567](https://github.com/markhuangai/dense-mem/commit/422d956707fc32569a7c9c71bf7d454baf9b1b68) and takes effect when a build containing that revision is deployed.
@@ -437,6 +439,24 @@ After handoff, submit new erasure, retention and credential retirement requests 
 Completed and aborted moves can also show **Approve staging disposal on A/B**. This is a separate decision that removes temporary encrypted fragments and derived search copies. It preserves canonical memory. An aborted source becomes the sole authority only after its operator reopens it; held staging stays tracked. After a completed move, removing temporary files does not remove A's retained canonical-copy obligations.
 
 Keep access to both control portals until every covered copy is accounted for, and resolve those obligations before decommissioning either installation. Decision and receipt recovery remain available independently of expired or revoked download access. Ordinary download permission cannot authorize a later purge.
+
+## Audit retention upgrade
+
+Check the target image for migration `20261229180059`. The migration installs
+database safeguards. The **first server startup after upgrade** can permanently
+delete eligible audit events older than 30 days before Control is available.
+This applies even when audit export is disabled.
+
+Before upgrading, settle team transfers and preserve the events you need.
+Stop writers and verify an offline backup by restoring it in isolation.
+A rollback of the schema cannot reconstruct deleted rows. Restore only
+before reopening traffic. After writes resume, repair forward.
+
+Check the [effective setting]({{ '/Configuration/#audit-log-retention' | relative_url }})
+and protected console events named `audit_retention`. Compare the run ID,
+stage, cutoff, scanned and deleted counts, SQLSTATE and next attempt.
+For a lock timeout, check for overlapping maintenance and confirm a later
+successful batch. A protected record can remain after a successful sweep.
 
 ## Backup
 
