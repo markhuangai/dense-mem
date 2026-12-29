@@ -238,10 +238,9 @@ promote_preview() {
 candidate_receipt() {
 	local layout="$1" tag="$2" revision="$3" variant="$4" run="$5" attempt="$6" expected="${7:-}"
 	[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ && "$revision" =~ ^[0-9a-f]{40}$ ]] || fail "invalid candidate source"
-	[[ "$variant" == production || "$variant" == demo ]] || fail "invalid candidate variant"
+	[[ "$variant" == production ]] || fail "invalid candidate variant"
 	[[ "$run" =~ ^[1-9][0-9]*$ && "$attempt" =~ ^[1-9][0-9]*$ ]] || fail "invalid candidate producer"
-	local ref="ocidir://${layout}:${variant}" digest version="$tag" platform child config
-	[[ "$variant" != demo ]] || version="demo-${tag}"
+	local ref="ocidir://${layout}:${variant}" digest platform child config
 	digest="$("${REGCTL_BIN}" manifest head "$ref")"
 	[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "missing candidate digest"
 	[[ -z "$expected" || "$digest" == "$expected" ]] || fail "candidate digest changed expected=${expected} actual=${digest} source=${revision} variant=${variant}"
@@ -253,7 +252,7 @@ candidate_receipt() {
 		config="$(manifest_json "ocidir://${layout}@${child}" | jq -er '.config.digest')"
 		[[ "$child" =~ ^sha256:[0-9a-f]{64}$ && "$config" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "invalid candidate child"
 		"${REGCTL_BIN}" image inspect "$ref" --platform "$platform" --format '{{json .}}' |
-			jq -e --arg version "$version" --arg revision "$revision" --arg variant "$variant" --arg run "$run" --arg attempt "$attempt" --arg architecture "${platform#*/}" '
+			jq -e --arg version "$tag" --arg revision "$revision" --arg variant "$variant" --arg run "$run" --arg attempt "$attempt" --arg architecture "${platform#*/}" '
 				.config.Labels["org.opencontainers.image.version"] == $version and
 				.config.Labels["org.opencontainers.image.revision"] == $revision and
 				.config.Labels["org.opencontainers.image.variant"] == $variant and

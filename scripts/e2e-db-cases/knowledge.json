@@ -38,27 +38,6 @@
       "source": "internal/knowledge/postgres/owner_write_integration_test.go"
     },
     {
-      "id": "postgres/TestOverdueConflictResolutionMigrationAvoidsLegacySystemProfileNameCollision",
-      "package": "./internal/storage/postgres",
-      "run": "^TestOverdueConflictResolutionMigrationAvoidsLegacySystemProfileNameCollision$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/overdue_conflict_resolution_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestSemanticLedgerMigrationGuardedRollbackRejectsCanonicalAuthority",
-      "package": "./internal/storage/postgres",
-      "run": "^TestSemanticLedgerMigrationGuardedRollbackRejectsCanonicalAuthority$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/client_integration_test.go"
-    },
-    {
-      "id": "postgres/TestSemanticLedgerMigrationRejectsLegacyDerivedAuthority",
-      "package": "./internal/storage/postgres",
-      "run": "^TestSemanticLedgerMigrationRejectsLegacyDerivedAuthority$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/client_integration_test.go"
-    },
-    {
       "id": "postgres/TestSemanticLedgerMigrationUpgradesPopulated1703",
       "package": "./internal/storage/postgres",
       "run": "^TestSemanticLedgerMigrationUpgradesPopulated1703$",

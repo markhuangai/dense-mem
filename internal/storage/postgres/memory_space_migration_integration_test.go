@@ -13,11 +13,11 @@ import (
 )
 
 func TestMemorySpacePrivateInitializerCanUpsertUnderForceRLS(t *testing.T) {
-	ctx := context.Background()
-	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
-	defer cleanup()
+	testV3Origins(t, checkPrivateInitializer)
+}
 
-	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunUp(ctx))
+func checkPrivateInitializer(t *testing.T, sqlDB *sql.DB) {
+	ctx := t.Context()
 	teamID := uuid.New()
 	ownerID, membershipID := uuid.New(), uuid.New()
 	require.NoError(t, execPostgresTxMode(ctx, sqlDB, "system", func(tx *sql.Tx) error {
