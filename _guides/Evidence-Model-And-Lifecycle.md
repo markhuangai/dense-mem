@@ -80,8 +80,9 @@ Authorization rules live in [Request Lifecycle And Security]({{ '/Request-Lifecy
 | View | Meaning |
 | --- | --- |
 | Current recall | Currently eligible Evidence within authenticated visibility. |
-| `valid_at` | The requested real-world time view. |
-| `known_at` | The requested system-knowledge time view. |
+| `known_at` | Exclude Evidence recorded after the cutoff. Current permissions still apply. |
 | Trace | Authorized original occurrences, source revisions, decisions, lifecycle events, and search metadata. |
+
+If a policy took effect Friday and someone first recorded it Monday, a Friday cutoff excludes that note. Dense-Mem does not infer effective dates from text. A cutoff between source revisions can miss both versions ([#1060](https://github.com/markhuangai/dense-mem/issues/1060)). Use Trace with an authorized Evidence ID to inspect retained history.
 
 Topic metadata remains current during temporal Evidence reads. Trace budgets can omit or truncate content/history explicitly; an incomplete trace is not a complete ledger.

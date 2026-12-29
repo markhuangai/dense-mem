@@ -58,31 +58,9 @@ The database retains a strong password hash and bounded display/lookup metadata.
 
 ## OAuth Bearer Authentication For MCP
 
-One OAuth authority serves MCP at a time: a customer IdP or the [built-in authorization server](#built-in-authorization-server). [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) owns the precedence. This diagram shows customer-IdP tokens.
+For [images with the issuer upgrade]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}), only Dense-Mem issues MCP access tokens. A direct company JWT receives `401` before any provider or key lookup. [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) lists the discovery modes.
 
-```mermaid
-%%{init: {"sequence": {"rightAngles": true}}}%%
-sequenceDiagram
-  participant C as MCP client
-  participant DM as Dense-Mem
-  participant IdP as Customer IdP
-  participant PG as PostgreSQL
-  C->>DM: Read RFC 9728 protected-resource metadata
-  DM-->>C: Configured resource, issuer and external scopes
-  C->>IdP: Obtain access token
-  C->>DM: Bearer JWT on /mcp
-  DM->>IdP: Discovery/JWKS when refresh is needed
-  DM->>DM: Validate algorithm, signature, issuer, audience and claims
-  DM->>PG: Resolve active identity and entitled membership
-  DM->>DM: Intersect mapped token scopes and membership grants
-  DM-->>C: Result under immutable team context
-```
-
-Tokens require an allowlisted asymmetric algorithm, matching public key, exact issuer/audience, subject, expiry, configured identity claim, active identity, and active membership. MCP tokens cannot auto-provision membership. Dense-Mem does not acquire, refresh, issue, or persist these access tokens.
-
-At `/mcp` or a named connection, Dense-Mem selects the single eligible membership or checks the issuer’s signed team claim against current membership. A multi-team employee without the claim receives HTTP 400 `team_required`. Obtain a fresh token from the issuer with an entitled Dense-Mem team UUID. A direct API key already identifies its team.
-
-RFC 9728 metadata and the `401` challenge's `resource_metadata` link require the configured `PUBLIC_BASE_URL`. The configured address determines the advertised origin and path. Disabled providers are not advertised. Endpoint paths are in [Technical Reference]({{ '/Technical-Reference/#http-surface' | relative_url }}).
+RFC 9728 metadata and the `401` challenge's `resource_metadata` link require the configured `PUBLIC_BASE_URL`. The configured address determines the advertised origin and path. Endpoint paths are in [Technical Reference]({{ '/Technical-Reference/#http-surface' | relative_url }}).
 
 ### Built-In Authorization Server
 
@@ -162,7 +140,7 @@ flowchart TB
 | Trace | Read authorization for the Evidence target and exposed provenance. |
 | Topic assignment | Eligible shared sources in the current space generation. |
 
-Every API credential has its own private space through its API-client membership. SSO, customer-IdP OAuth, and built-in SSO grants use the user's selected team membership private space; a built-in team-API-key grant uses that credential's private space. Credentials issued by one SSO user remain isolated from each other and from that user's membership-private space. A manager cannot read another user's private memory merely by being a manager.
+Every API credential has its own private space through its API-client membership. SSO and employee-backed grants use the user's selected team membership private space; a built-in team-API-key grant uses that credential's private space. Credentials issued by one SSO user remain isolated from each other and from that user's membership-private space. A manager cannot read another user's private memory merely by being a manager.
 
 Payloads cannot provide actual team/owner/space IDs as authorization. A denied shared write is never redirected. Destination participates in replay identity. Scopes and feature visibility are rechecked for both `tools/list` and `tools/call`.
 

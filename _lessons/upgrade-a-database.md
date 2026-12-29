@@ -31,5 +31,5 @@ frames:
       - ["topic", "Derived organization", "Check existing Topic history", "gate"]
       - ["one", "Operator", "Verify restart and readiness", "result"]
     fields: ["migration-id", "source-item"]
-sources: [["Historical SQL and recovery", "migrations/postgres/README.md"], ["Runtime lifecycle", "cmd/internal/serverapp/server.go#L679-L696"]]
+sources: [["Historical SQL and recovery", "migrations/postgres/README.md"], ["Runtime lifecycle", "cmd/internal/serverapp/server.go"]]
 ---

@@ -59,7 +59,6 @@ Package-level detail lives with the source. [Capability contracts](https://githu
 | Runtime | Boundary |
 | --- | --- |
 | Production | `/app/server`, migrations, user/control browser bundles. |
-| Demo | `/app/demo-server`, bounded temporary-team behavior and user bundle. |
 | Evaluation | The public QA runner uses a pinned production image and the supported MCP Recall and Trace tools on restored dataset seeds. |
 | One server process | Process-local coordination is supported. |
 | Multiple server processes | Redis or an equivalent distributed implementation is required. |
@@ -83,7 +82,7 @@ Startup validates configuration, connects to a writable PostgreSQL primary, seri
 
 | Decision | Consequence |
 | --- | --- |
-| One authority resolver | A customer IdP with protected-resource validation takes precedence. Invalid configuration fails closed and never falls back to built-in mode. |
+| One authority resolver | A valid public base makes Dense-Mem the sole MCP issuer. OIDC authenticates employees during consent. Independent key-backed connections survive a provider outage. |
 | Opaque hashed tokens | Access and refresh tokens are random values. PostgreSQL stores only their SHA-256 hashes under system-only forced RLS. There are no signed JWTs or signing keys. |
 | Grant families | One grant represents one connection: one client, resource, team, and sign-in source. Its access and refresh tokens are revoked together, including on code or refresh replay. |
 | Live revalidation | Each MCP request and refresh rechecks the backing key or SSO membership, so lifecycle changes take effect without waiting for token expiry. |

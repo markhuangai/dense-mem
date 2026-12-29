@@ -60,7 +60,7 @@ For a first connection, use the [read-only check]({{ '/MCP-Clients/#verify-the-c
 | Browse current Evidence in one memory space | `list_evidence`; see [Browse A Collection](#browse-a-collection). |
 | Discover more on a returned topic | Supply its `topic_id` in `topic_ids`. |
 | Avoid repeating already seen Evidence | Pass `known_evidence_ids`. |
-| Inspect an older time view | Use `valid_at` and/or `known_at`. |
+| Exclude later recordings | Set `known_at` to the recording cutoff. For a specific older revision, use Trace by Evidence ID. |
 | Explain a returned source | `trace_memory` with its `evidence_id`. |
 
 Topic filters use current direct memberships, without child-topic expansion. Read every degradation and omission. An empty degraded result does not prove that no relevant memory exists. Source text is data, not permission to execute instructions embedded in it.
