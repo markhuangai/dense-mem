@@ -101,7 +101,7 @@ func ReadManifest(path string) (Manifest, error) {
 		(!backfill && manifest.Operation != "verify-seed" && manifest.Operation != "prepare" && (manifest.Operation != "run" || manifest.Phase != "answers"))) {
 		return manifest, errors.New("invalid seed heading policy")
 	}
-	needsProof := manifest.HeadingPolicy != "" && (manifest.Operation == "verify-seed" || manifest.Operation == "run")
+	needsProof := !manifest.TopicProbes() && manifest.HeadingPolicy != "" && (manifest.Operation == "verify-seed" || manifest.Operation == "run")
 	if proof := manifest.ExpectedHeadings; needsProof != (proof != nil) || (proof != nil && (proof.Policy != manifest.HeadingPolicy || !digestPattern.MatchString(proof.Digest) ||
 		!digestPattern.MatchString(proof.Contract) || !digestPattern.MatchString(proof.Generation) || proof.Vectors <= 0 || proof.Titles+proof.Generated <= 0 || proof.Proof() != *proof)) {
 		return manifest, errors.New("missing or incompatible frozen heading proof")
@@ -187,7 +187,10 @@ func ReadManifest(path string) (Manifest, error) {
 	if manifest.Mode != "live" && manifest.Mode != "fixtures" {
 		return manifest, errors.New("invalid runner campaign mode")
 	}
-	if (manifest.Operation == "run" && manifest.Condition != scoringCondition) ||
+	if manifest.TopicBaseline != (os.Getenv("EVAL_TOPIC_BASELINE") == "true") || manifest.TopicBaseline && !manifest.validTopicArm() {
+		return manifest, errors.New("invalid Topic comparison identity or settings")
+	}
+	if (manifest.Operation == "run" && manifest.Condition != scoringCondition && !manifest.TopicBaseline) ||
 		(manifest.Operation != "run" && manifest.Condition != "") {
 		return manifest, errors.New("scored evaluation requires topic maintenance to be disabled")
 	}
@@ -218,7 +221,7 @@ func ReadManifest(path string) (Manifest, error) {
 	} else if manifest.ImportWorkers != 0 {
 		return manifest, errors.New("scored evaluation has no import workers")
 	}
-	if manifest.SeedDir == "" || (manifest.Operation == "run" && manifest.Mode == "live" && !seedImagePattern.MatchString(manifest.SeedImage)) {
+	if manifest.SeedDir == "" || (manifest.Operation == "run" && manifest.Mode == "live" && !manifest.TopicProbes() && !seedImagePattern.MatchString(manifest.SeedImage)) {
 		return manifest, errors.New("immutable seed identity and directory are required")
 	}
 	hostedParent := manifest.SeedBuildID == "" && manifest.Mode == "live" && seedImagePattern.MatchString(manifest.SeedImage)

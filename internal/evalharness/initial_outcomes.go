@@ -14,6 +14,7 @@ import (
 // InitialOutcome contains only roster IDs, opaque references and measurements.
 // A missing result has no latency. An empty validated result has a latency.
 type InitialOutcome struct {
+	Sources      *InitialSources    `json:"sources,omitempty"`
 	Assignment   string             `json:"assignment_sha256,omitempty"`
 	Digest       string             `json:"initial_sha256,omitempty"`
 	Transport    []TransportAttempt `json:"transport,omitempty"`
@@ -272,6 +273,7 @@ func (m *InitialMeasurements) restore(dir, name, seed string) error {
 }
 
 type TransportAttempt struct {
+	Timeout     bool          `json:"timeout,omitempty"`
 	Evidence    *CallEvidence `json:"evidence"`
 	Server      *CallTiming   `json:"server_timing"`
 	Number      int           `json:"attempt"`
