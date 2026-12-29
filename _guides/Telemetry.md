@@ -17,10 +17,20 @@ flowchart LR
   Operation["Authenticated operation"] --> Metrics["Bounded aggregate metrics"]
   Operation --> Logs["Structured console and operation logs"]
   Operation --> Captures["Protected admitted payload captures"]
-  Metrics --> Dashboard["Scoped dashboards and optional OTLP"]
+  Metrics --> Scrape["Protected /metrics"]
+  Scrape --> Prometheus --> Grafana
+  Metrics --> OTLP["Optional OTLP export"]
+  Operation --> Usage["Local usage buckets"]
+  Usage --> Control
   Logs --> Control["Private operator investigation"]
   Captures --> Control
 ```
+
+In builds containing [#1190](https://github.com/markhuangai/dense-mem/issues/1190), Control shows the last hour of team activity and dependency checks through `GET /control/api/metrics`. Open Logs for a failed request or follow a saved investigation link. These views work independently of Prometheus. Check the deployed image and [remove retired settings]({{ '/Configuration/#telemetry-and-logging' | relative_url }}) before upgrading.
+
+For a team's request rate, open **Dense-Mem Team and Credential Usage** in [Grafana](https://github.com/markhuangai/dense-mem/blob/main/examples/grafana/README.md), select the team and read **Team request rate**. It groups traffic by attribution. Use **Requests by credential** to filter by key. Restrict dashboard and datasource access to authorized operators. A team filter alone provides no access control.
+
+Move reports using the retired `GET /control/api/telemetry` to the monitoring system. Use the panel's PromQL with your job and time window in the Prometheus query API. Authenticate separately with monitoring credentials. Keep Control and scrape tokens out of report queries. See [query examples](#query-examples).
 
 ## Active Metrics
 
@@ -36,7 +46,7 @@ flowchart LR
 | Topic maintenance | `densemem_topic_maintenance_batches_total` by `stage` and `outcome` (`ok`, `failed`, `interrupted`), `densemem_topic_maintenance_slow_lock_wait_seconds` by `lock`. |
 | Usage/cost | `densemem_ai_operation_tokens_total`, `densemem_ai_operation_cost_usd_total`, `densemem_ai_operation_items_total`, `densemem_ai_operation_unpriced_total`. |
 
-The source collector and ordered dashboard catalog define exact audience, scope, labels, and prerequisites. Queries, source text, operational credentials, result IDs, and comments do not belong in metric labels. System-only assessor and Topic maintenance series have no team/profile labels.
+The [collectors](https://github.com/markhuangai/dense-mem/tree/main/internal/observability) define the labels. The [dashboard queries](https://github.com/markhuangai/dense-mem/blob/main/examples/grafana/generate_dashboards.mjs) define the scope and prerequisites for each panel. Queries, source text, operational credentials, result IDs, and comments do not belong in metric labels. System-only assessor and Topic maintenance series have no team/profile labels.
 
 The embedding request and duration families count every attempted chunk or retry, including capacity waits, for Remember, session intake, search reconciliation, Recall, and Topic embedding backfill. The error family counts terminal failures and deadlines. Provider-attempt usage tracks dispatched HTTP calls separately.
 
@@ -231,14 +241,13 @@ Set `MIGRATION_EXECUTION_ID` to the observed execution ID. WARN-level filtering 
 
 ## Dashboard States
 
-| State | Meaning |
+| Observation | What to check |
 | --- | --- |
-| `ready` | Verified available value, including a supported zero. |
-| `inactive` | No activity or a disabled feature under the catalog's rules. |
-| `unavailable` | Failed/missing source, usage, or pricing. |
-| `unsupported` | That audience/scope does not support the measurement. |
-
-Partial failures retain successful items and mark degradation. Missing Prometheus series, unknown usage, failed ledger reads, and unpriced work must not become invented zeroes. Operator-only diagnostics/cost/assessor items are not exposed as user cards.
+| Zero embedding errors | Confirm there were embedding requests in that window. Zero errors can be a valid result. |
+| No feedback or cost value | Check for recorded feedback, missing provider usage and unpriced operations. Treat incomplete cost as unknown. |
+| Scrape health is zero | Prometheus can answer queries but failed to scrape Dense-Mem. Check the target, network and scrape token. |
+| Grafana reports a datasource error | Check Grafana's connection to Prometheus and its permissions. Query failure says nothing about traffic volume. |
+| Canonical ledger collection failed | Treat lifecycle values as stale until collection recovers. |
 
 ## Cost Rate Card
 
@@ -248,19 +257,29 @@ The server snapshots rates through the normal configuration cache. Missing/inval
 
 ## Query Examples
 
+A report can use the following five-minute rate for an authorized team. Set the actual job and team ID. For the dashboard's treatment of a new series' first sample, use the full **Team request rate** expression from its [definition](https://github.com/markhuangai/dense-mem/blob/main/examples/grafana/generate_dashboards.mjs#L269).
+
+```promql
+sum by (team_id, attribution) (
+  rate(densemem_usage_http_requests_total{job="dense-mem",team_id="<team-uuid>"}[5m])
+)
+```
+
+For Recall activity and latency, use the same job and team selectors.
+
 ```promql
 sum by (outcome) (
-  rate(densemem_recall_requests_total{team_id="<team-uuid>"}[5m])
+  rate(densemem_recall_requests_total{job="dense-mem",team_id="<team-uuid>"}[5m])
 )
 ```
 
 ```promql
 histogram_quantile(0.95,
-  sum by (le) (rate(densemem_recall_duration_seconds_bucket{team_id="<team-uuid>"}[5m]))
+  sum by (le) (rate(densemem_recall_duration_seconds_bucket{job="dense-mem",team_id="<team-uuid>"}[5m]))
 )
 ```
 
-Use bounded windows and supported scope labels. `telemetry.prometheus_job` adds the configured job selector to dashboard queries. Diagnose changes with activity, latency, errors, and source readiness together.
+Use bounded windows and supported scope labels. Select the scrape job in Grafana or add a matching `job` selector to PromQL. Diagnose changes with activity, latency, errors, and source readiness together.
 
 ## Enterprise Exports
 
