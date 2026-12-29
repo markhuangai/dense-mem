@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
-for (const [variant, service] of [["base", "server"], ["expert", "server"], ["demo", "demo"]]) {
+for (const [variant, service] of [["base", "server"], ["expert", "server"]]) {
   for (const mode of ["inline", "file", "missing", "conflict", "managed_identity"]) {
     test(`${variant} deployment renders ${mode} provider credential sources`, () => {
       const env = {
@@ -67,7 +67,7 @@ for (const variant of ["base", "config-v2"]) {
   });
 }
 
-for (const [variant, service] of [["base", "server"], ["expert", "server"], ["demo", "demo"]]) {
+for (const [variant, service] of [["base", "server"], ["expert", "server"]]) {
   for (const [provider, url, model] of [
     ["microsoft", "https://test.services.ai.azure.com/providers/microsoft/v1", "deployment-one"],
     ["openai", "https://api.openai.com/v1", "gpt-6-luna"],

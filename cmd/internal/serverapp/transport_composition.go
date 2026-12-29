@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/labstack/echo/v5"
@@ -36,13 +35,10 @@ import (
 // infrastructure ports needed to bind supported HTTP, portal, MCP, and SSE
 // surfaces. It deliberately contains no transport policy beyond these ports.
 type transportCompositionInputs struct {
-	startupCtx               context.Context
 	cfg                      config.Config
 	pgDB                     *postgres.DB
 	authority                authorityBootstrap
 	backend                  *backendBundle
-	rls                      postgres.RLSHelper
-	options                  RuntimeOptions
 	logger                   observability.LogProvider
 	credentialLookupPrefixes httpcontract.CredentialLookupPrefixes
 	searchRepo               searchcontract.SearchRepository
@@ -82,10 +78,8 @@ type transportCompositionInputs struct {
 }
 
 type transportComposition struct {
-	e                   *echo.Echo
-	controlServer       *http.Server
-	telemetryServer     *http.Server
-	telemetryServerAddr string
+	e             *echo.Echo
+	controlServer *http.Server
 }
 
 func buildTransportComposition(deps transportCompositionInputs) (*transportComposition, error) {
@@ -95,20 +89,6 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 	if deps.credentialVerifier == nil || deps.credentialLookupPrefixes == nil {
 		return nil, fmt.Errorf("transport: credential verifier and prefix lookup are required")
 	}
-
-	streamLifecycle := sse.NewStreamLifecycleWithConfig(
-		deps.backend.concurrencyLimiter,
-		sse.NewHeartbeatSenderWithInterval(time.Duration(deps.cfg.GetSSEHeartbeatSeconds())*time.Second),
-		time.Duration(deps.cfg.GetSSEMaxDurationSeconds())*time.Second,
-	)
-	mcpHandler := handler.NewMCPHandlerWithLifecycleAndRuntimeConfig(
-		deps.toolRegistry,
-		rootDiagnosticLogger(deps.logger),
-		streamLifecycle,
-		deps.appConfig,
-	)
-	mcpHandler.SetStreamKeepAlive(time.Duration(deps.cfg.GetSSEHeartbeatSeconds()) * time.Second)
-	mcpHandler.SetOperationObserver(observability.NewMCPObserver(registry.ContractToolNames(), deps.telemetry.Metrics, deps.telemetry.Exports))
 
 	checks := []densehttp.HealthCheck{
 		{Name: "postgres", Check: func(ctx context.Context) error {
@@ -138,10 +118,97 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 		Degraded: deps.backend.degraded,
 		Reason:   deps.backend.reason,
 	}).WithSharedDependencyChecks()
+	e, err := buildPublicServer(deps, healthConfig)
+	if err != nil {
+		return nil, err
+	}
+	var auditExport densehttp.AuditExportReader
+	if deps.cfg.AuditExportEnabled {
+		var ok bool
+		auditExport, ok = deps.auditService.(*auditapp.Service)
+		if !ok {
+			return nil, fmt.Errorf("audit export application is unavailable")
+		}
+	}
+	var diagnostics densehttp.DiagnosticBundleReader
+	if deps.cfg.DiagnosticBundleEnabled {
+		diagnosticChecks := make([]operations.DiagnosticCheck, 0, len(checks))
+		for _, check := range checks {
+			diagnosticChecks = append(diagnosticChecks, operations.DiagnosticCheck{Name: check.Name, Check: check.Check})
+		}
+		diagnostics = operations.NewDiagnosticService(operations.DiagnosticPresence{
+			Telemetry: deps.cfg.TelemetryEnabled, OTLP: deps.cfg.OTLPEnabled,
+			TraceDestination: deps.cfg.OTLPTraceEndpoint != "", MetricDestination: deps.cfg.OTLPMetricEndpoint != "",
+			TraceHeaders: deps.cfg.OTLPTraceHeadersFile != "", MetricHeaders: deps.cfg.OTLPMetricHeadersFile != "",
+			AuditExport: deps.cfg.AuditExportEnabled, DiagnosticBundle: deps.cfg.DiagnosticBundleEnabled, Redis: deps.cfg.RedisAddr != "",
+		}, diagnosticChecks, deps.usageMetrics, deps.telemetry.Exports, deps.authority)
+	}
+	pool, err := deps.pgDB.GetDB().DB()
+	if err != nil {
+		return nil, fmt.Errorf("read PostgreSQL pool for control metrics: %w", err)
+	}
+	poolObservedSince := time.Now().UTC()
+	var controlOAuth densehttp.ControlPortalOAuthService
+	if deps.oauthAS != nil {
+		controlOAuth = deps.oauthAS
+	}
+	controlServices := densehttp.ControlPortalServices{
+		Onboarding:          deps.onboarding,
+		OAuth:               controlOAuth,
+		AuditExport:         auditExport,
+		Diagnostics:         diagnostics,
+		Reader:              deps.telemetry.Reader,
+		HTTPMetrics:         deps.telemetry.HTTPMetrics,
+		ScrapeHandler:       deps.telemetry.ScrapeHandler,
+		ScrapeToken:         deps.cfg.GetTelemetryScrapeToken(),
+		SSO:                 deps.ssoService,
+		Directory:           deps.directoryIdentity,
+		ControlIdentity:     deps.controlIdentity,
+		TeamTransfer:        deps.teamTransfer,
+		Config:              deps.appConfig,
+		Decisions:           deps.decisionConfig,
+		Logs:                deps.operationLogs,
+		RecallFeedback:      deps.recallFeedback,
+		TopicMaintenance:    deps.topicMaintenance,
+		EvidenceConflicts:   deps.evidenceConflicts,
+		Convergence:         deps.convergence,
+		RememberAttempts:    deps.rememberAttempts,
+		RememberInvocations: deps.rememberInvocations,
+		PrivateMemory:       deps.privateMemory,
+		PostgresPool: func() densehttp.PostgresPoolMetrics {
+			stats := pool.Stats()
+			return densehttp.PostgresPoolMetrics{ProcessStartedAt: poolObservedSince, WaitCount: stats.WaitCount, WaitDurationNS: stats.WaitDuration.Nanoseconds()}
+		},
+	}
+	if deps.providerTest != nil {
+		controlServices.ProviderTest = deps.providerTest
+	}
+	controlServer, err := densehttp.NewControlPortalServerWithServices(&deps.cfg, deps.teamService, deps.credentialService, deps.usageMetrics, controlServices, healthConfig, deps.logger, deps.securityService)
+	if err != nil {
+		return nil, fmt.Errorf("build control portal server: %w", err)
+	}
+	return &transportComposition{e: e, controlServer: densehttp.NewHTTPServer(controlServer, deps.logger)}, nil
+}
+
+func buildPublicServer(deps transportCompositionInputs, healthConfig densehttp.HealthConfig) (*echo.Echo, error) {
+	streamLifecycle := sse.NewStreamLifecycleWithConfig(
+		deps.backend.concurrencyLimiter,
+		sse.NewHeartbeatSenderWithInterval(time.Duration(deps.cfg.GetSSEHeartbeatSeconds())*time.Second),
+		time.Duration(deps.cfg.GetSSEMaxDurationSeconds())*time.Second,
+	)
+	mcpHandler := handler.NewMCPHandlerWithLifecycleAndRuntimeConfig(
+		deps.toolRegistry,
+		rootDiagnosticLogger(deps.logger),
+		streamLifecycle,
+		deps.appConfig,
+	)
+	mcpHandler.SetStreamKeepAlive(time.Duration(deps.cfg.GetSSEHeartbeatSeconds()) * time.Second)
+	mcpHandler.SetOperationObserver(observability.NewMCPObserver(registry.ContractToolNames(), deps.telemetry.Metrics, deps.telemetry.Exports))
+
 	e := densehttp.NewServer(deps.cfg, deps.logger, healthConfig)
 	e.Use(middleware.CorrelationIDMiddleware(), middleware.ClientIPMiddleware())
 	e.Use(middleware.SecurityBanMiddleware(deps.securityService))
-	if !deps.options.DisableControlPortal && deps.teamTransfer != nil {
+	if deps.teamTransfer != nil {
 		densehttp.RegisterTeamTransferRoutes(e, deps.teamTransfer, deps.backend.rateLimitService, &deps.cfg, deps.logger)
 	}
 	densehttp.RegisterOAuthProtectedResourceRoutes(e, deps.ssoService, deps.logger)
@@ -163,22 +230,6 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 		Config:        &deps.cfg,
 	}); err != nil {
 		return nil, fmt.Errorf("register directory SCIM routes: %w", err)
-	}
-
-	runtimeCtx := RuntimeContext{
-		Echo:              e,
-		Config:            &deps.cfg,
-		TeamService:       deps.teamService,
-		CredentialService: deps.credentialService,
-		CounterStore:      deps.backend.counterStore,
-		PostgresDB:        deps.pgDB.GetDB(),
-		RLS:               deps.rls,
-		Logger:            deps.logger,
-	}
-	if deps.options.RegisterRoutes != nil {
-		if err := deps.options.RegisterRoutes(runtimeCtx); err != nil {
-			return nil, fmt.Errorf("register runtime routes: %w", err)
-		}
 	}
 
 	protectedDeps := densehttp.ProtectedDeps{
@@ -203,7 +254,6 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 	if deps.oauthGrantActivity != nil {
 		protectedDeps.OAuthGrantActivity = deps.oauthGrantActivity
 	}
-	protectedDeps.PostAuthMiddleware = append(protectedDeps.PostAuthMiddleware, deps.options.PostAuthMiddleware...)
 	if deps.telemetry.HTTPMetrics != nil {
 		protectedDeps.PostAuthMiddleware = append(protectedDeps.PostAuthMiddleware, middleware.TelemetryHTTPMiddleware(deps.telemetry.HTTPMetrics))
 	}
@@ -236,91 +286,10 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 	if deps.oauthAS != nil {
 		userPortalDeps.OAuthGrants = deps.oauthAS
 	}
-	userPortalDeps.ExtraMiddleware = append(userPortalDeps.ExtraMiddleware, deps.options.UserPortalMiddleware...)
 	if deps.telemetry.HTTPMetrics != nil {
 		userPortalDeps.ExtraMiddleware = append(userPortalDeps.ExtraMiddleware, middleware.TelemetryHTTPMiddleware(deps.telemetry.HTTPMetrics))
 	}
 	densehttp.RegisterUserPortal(e, userPortalDeps)
 
-	composition := &transportComposition{e: e}
-	if !deps.options.DisableControlPortal {
-		var auditExport densehttp.AuditExportReader
-		if deps.cfg.AuditExportEnabled {
-			var ok bool
-			auditExport, ok = deps.auditService.(*auditapp.Service)
-			if !ok {
-				return nil, fmt.Errorf("audit export application is unavailable")
-			}
-		}
-		var diagnostics densehttp.DiagnosticBundleReader
-		if deps.cfg.DiagnosticBundleEnabled {
-			diagnosticChecks := make([]operations.DiagnosticCheck, 0, len(checks))
-			for _, check := range checks {
-				diagnosticChecks = append(diagnosticChecks, operations.DiagnosticCheck{Name: check.Name, Check: check.Check})
-			}
-			diagnostics = operations.NewDiagnosticService(operations.DiagnosticPresence{
-				Telemetry: deps.cfg.TelemetryEnabled, OTLP: deps.cfg.OTLPEnabled,
-				TraceDestination: deps.cfg.OTLPTraceEndpoint != "", MetricDestination: deps.cfg.OTLPMetricEndpoint != "",
-				TraceHeaders: deps.cfg.OTLPTraceHeadersFile != "", MetricHeaders: deps.cfg.OTLPMetricHeadersFile != "",
-				AuditExport: deps.cfg.AuditExportEnabled, DiagnosticBundle: deps.cfg.DiagnosticBundleEnabled, Redis: deps.cfg.RedisAddr != "",
-			}, diagnosticChecks, deps.usageMetrics, deps.telemetry.Exports, deps.authority)
-		}
-		pool, err := deps.pgDB.GetDB().DB()
-		if err != nil {
-			return nil, fmt.Errorf("read PostgreSQL pool for control metrics: %w", err)
-		}
-		poolObservedSince := time.Now().UTC()
-		var controlOAuth densehttp.ControlPortalOAuthService
-		if deps.oauthAS != nil {
-			controlOAuth = deps.oauthAS
-		}
-		controlServices := densehttp.ControlPortalServices{
-			Onboarding:          deps.onboarding,
-			OAuth:               controlOAuth,
-			AuditExport:         auditExport,
-			Diagnostics:         diagnostics,
-			Reader:              deps.telemetry.Reader,
-			HTTPMetrics:         deps.telemetry.HTTPMetrics,
-			ScrapeHandler:       deps.telemetry.ScrapeHandler,
-			ScrapeToken:         deps.cfg.GetTelemetryScrapeToken(),
-			SSO:                 deps.ssoService,
-			Directory:           deps.directoryIdentity,
-			ControlIdentity:     deps.controlIdentity,
-			TeamTransfer:        deps.teamTransfer,
-			Config:              deps.appConfig,
-			Decisions:           deps.decisionConfig,
-			Logs:                deps.operationLogs,
-			RecallFeedback:      deps.recallFeedback,
-			TopicMaintenance:    deps.topicMaintenance,
-			EvidenceConflicts:   deps.evidenceConflicts,
-			Convergence:         deps.convergence,
-			RememberAttempts:    deps.rememberAttempts,
-			RememberInvocations: deps.rememberInvocations,
-			PrivateMemory:       deps.privateMemory,
-			PostgresPool: func() densehttp.PostgresPoolMetrics {
-				stats := pool.Stats()
-				return densehttp.PostgresPoolMetrics{ProcessStartedAt: poolObservedSince, WaitCount: stats.WaitCount, WaitDurationNS: stats.WaitDuration.Nanoseconds()}
-			},
-		}
-		if deps.providerTest != nil {
-			controlServices.ProviderTest = deps.providerTest
-		}
-		controlServer, err := densehttp.NewControlPortalServerWithServices(&deps.cfg, deps.teamService, deps.credentialService, deps.usageMetrics, controlServices, healthConfig, deps.logger, deps.securityService)
-		if err != nil {
-			return nil, fmt.Errorf("build control portal server: %w", err)
-		}
-		composition.controlServer = densehttp.NewHTTPServer(controlServer, deps.logger)
-	} else if deps.telemetry.ScrapeHandler != nil {
-		addr := strings.TrimSpace(deps.options.MetricsOnlyAddr)
-		if addr == "" {
-			addr = ":8091"
-		}
-		telemetryServer, err := newTelemetryScrapeServer(deps.telemetry.ScrapeHandler, deps.cfg.GetTelemetryScrapeToken(), deps.logger)
-		if err != nil {
-			return nil, fmt.Errorf("build telemetry scrape server: %w", err)
-		}
-		composition.telemetryServer = telemetryServer
-		composition.telemetryServerAddr = addr
-	}
-	return composition, nil
+	return e, nil
 }

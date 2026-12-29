@@ -68,15 +68,15 @@ func RunMigrationControlRetirement(processCtx context.Context) (err error) {
 // RunFromEnvironment performs the common release bootstrap and starts the
 // active server. The command owns process cancellation; this function owns
 // initialization and database cleanup.
-func RunFromEnvironment(processCtx context.Context, options RuntimeOptions) (err error) {
+func RunFromEnvironment(processCtx context.Context) error {
+	return runFromEnvironment(processCtx, nil)
+}
+
+func runFromEnvironment(processCtx context.Context, probe startupProbe) (err error) {
 	if processCtx == nil {
 		processCtx = context.Background()
 	}
-	validateStartup := options.ValidateStartup
-	if validateStartup == nil {
-		validateStartup = (*config.Config).ValidateServerStartup
-	}
-	cfg, log, err := prepareCommand(processCtx, "serve", validateStartup)
+	cfg, log, err := prepareCommand(processCtx, "serve", (*config.Config).ValidateServerStartup)
 	if err != nil {
 		return err
 	}
@@ -117,7 +117,7 @@ func RunFromEnvironment(processCtx context.Context, options RuntimeOptions) (err
 	if err != nil {
 		return fmt.Errorf("bootstrap authority: %w", err)
 	}
-	if err := RunActiveServer(processCtx, postMigrationCtx, cfg, pgDB, logger, level, authority, options); err != nil {
+	if err := runActiveServer(processCtx, postMigrationCtx, cfg, pgDB, logger, level, authority, probe); err != nil {
 		if errors.Is(err, ErrRuntimeShutdownTimeout) {
 			// A live worker may still be using PostgreSQL. Leave the adapter open
 			// for the terminating process instead of closing it underneath work.

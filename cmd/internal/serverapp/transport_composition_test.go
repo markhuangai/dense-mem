@@ -2,7 +2,6 @@ package serverapp
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -16,43 +15,21 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/crypto"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	densehttp "github.com/markhuangai/dense-mem/internal/http"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
-	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
-	"github.com/markhuangai/dense-mem/internal/transfer"
 )
 
-func TestTransportCompositionPreservesRouteAndUserHookOrder(t *testing.T) {
+func TestTransportCompositionRegistersAuthenticatedRoutes(t *testing.T) {
 	backend, err := buildInMemoryBackend(config.Config{SSEMaxConcurrentStreams: 2})
 	if err != nil {
 		t.Fatalf("build in-memory backend: %v", err)
-	}
-	var routeRegistered bool
-	var mcpPresentDuringRegister bool
-	var userHooks []string
-	var postAuthHooks []string
-	markHook := func(marker string) echo.MiddlewareFunc {
-		return func(next echo.HandlerFunc) echo.HandlerFunc {
-			return func(c *echo.Context) error {
-				userHooks = append(userHooks, marker)
-				return next(c)
-			}
-		}
-	}
-	markPostAuthHook := func(marker string) echo.MiddlewareFunc {
-		return func(next echo.HandlerFunc) echo.HandlerFunc {
-			return func(c *echo.Context) error {
-				postAuthHooks = append(postAuthHooks, marker)
-				return next(c)
-			}
-		}
 	}
 	teamID := uuid.New()
 	credential := &domain.Credential{
@@ -65,9 +42,8 @@ func TestTransportCompositionPreservesRouteAndUserHookOrder(t *testing.T) {
 		Scopes:          []string{"read", "write"},
 		Role:            "manager",
 	}
-	composition, err := buildTransportComposition(transportCompositionInputs{
+	e, err := buildPublicServer(transportCompositionInputs{
 		cfg:                      config.Config{},
-		pgDB:                     &postgres.DB{},
 		backend:                  backend,
 		logger:                   observability.New(slog.LevelInfo),
 		credentialLookupPrefixes: crypto.GetLookupPrefixes,
@@ -76,33 +52,14 @@ func TestTransportCompositionPreservesRouteAndUserHookOrder(t *testing.T) {
 		credentialRepo:           transportCredentialRepository{credential: credential},
 		credentialVerifier:       transportCredentialVerifier{},
 		teamService:              transportTeamService{team: &domain.Team{ID: teamID, Name: "transport-test"}},
-		options: RuntimeOptions{
-			DisableControlPortal: true,
-			RegisterRoutes: func(runtime RuntimeContext) error {
-				routeRegistered = true
-				for _, route := range runtime.Echo.Router().Routes() {
-					if route.Path == "/mcp" {
-						mcpPresentDuringRegister = true
-					}
-				}
-				runtime.Echo.GET("/registered-before-protected", func(*echo.Context) error { return nil })
-				return nil
-			},
-			PostAuthMiddleware:   []echo.MiddlewareFunc{markPostAuthHook("post-auth-1"), markPostAuthHook("post-auth-2")},
-			UserPortalMiddleware: []echo.MiddlewareFunc{markHook("user-1"), markHook("user-2")},
-		},
-	})
-	if err != nil {
-		t.Fatalf("build transport composition: %v", err)
-	}
-	if !routeRegistered {
-		t.Fatal("RegisterRoutes hook was not called")
-	}
-
-	routes := composition.e.Router().Routes()
+	}, densehttp.HealthConfig{})
+	require.NoError(t, err)
+	routes := e.Router().Routes()
 	mcpRegistered := false
 	sessionRegistered := false
 	for _, route := range routes {
+		require.False(t, route.Method == http.MethodGet && route.Path == "/")
+		require.False(t, route.Method == http.MethodPost && route.Path == "/ui/api/demo/session")
 		if route.Path == "/mcp" && route.Method == http.MethodPost {
 			mcpRegistered = true
 		}
@@ -110,27 +67,19 @@ func TestTransportCompositionPreservesRouteAndUserHookOrder(t *testing.T) {
 			sessionRegistered = true
 		}
 	}
-	if mcpPresentDuringRegister || !mcpRegistered {
-		t.Fatalf("protected route registration order: present during callback=%t registered afterward=%t", mcpPresentDuringRegister, mcpRegistered)
-	}
-	if !sessionRegistered {
-		t.Fatal("user portal session route was not registered")
-	}
+	require.True(t, mcpRegistered)
+	require.True(t, sessionRegistered)
+	landing := httptest.NewRecorder()
+	e.ServeHTTP(landing, httptest.NewRequest(http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusNotFound, landing.Code)
+	require.Empty(t, landing.Header().Values("Set-Cookie"))
 
-	postAuthRequest := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
-	postAuthRequest.Header.Set("Authorization", "Bearer dm_live_transport-test-key-1234567890")
-	postAuthRequest.Header.Set("MCP-Protocol-Version", "2025-06-18")
-	postAuthRequest.Header.Set("Accept", "application/json")
-	composition.e.ServeHTTP(httptest.NewRecorder(), postAuthRequest)
-	if got, want := postAuthHooks, []string{"post-auth-1", "post-auth-2"}; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("post-auth middleware order = %v; want %v", got, want)
-	}
-
-	request := httptest.NewRequest(http.MethodGet, "/ui/api/session", nil)
-	composition.e.ServeHTTP(httptest.NewRecorder(), request)
-	if got, want := userHooks, []string{"user-1", "user-2"}; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Fatalf("user middleware order = %v; want %v", got, want)
-	}
+	// The portal authenticates its catch-all before returning a missing route.
+	session := httptest.NewRecorder()
+	e.ServeHTTP(session, httptest.NewRequest(http.MethodPost, "/ui/api/demo/session", nil))
+	require.Equal(t, http.StatusUnauthorized, session.Code)
+	require.Contains(t, session.Body.String(), `"code":"AUTH_MISSING"`)
+	require.Empty(t, session.Header().Values("Set-Cookie"))
 }
 
 type transportCredentialRepository struct {
@@ -188,18 +137,17 @@ func TestTransportCompositionWiresPostHeartbeat(t *testing.T) {
 				}
 			}
 			require.NoError(t, reg.Register(tool))
-			composition, err := buildTransportComposition(transportCompositionInputs{
-				cfg: cfg, pgDB: &postgres.DB{}, backend: backend, logger: observability.New(slog.LevelError),
+			e, err := buildPublicServer(transportCompositionInputs{
+				cfg: cfg, backend: backend, logger: observability.New(slog.LevelError),
 				credentialLookupPrefixes: crypto.GetLookupPrefixes, toolRegistry: reg,
 				directoryIdentity: accessservice.NewDirectoryIdentityService(nil, accessservice.DirectoryIdentityConfig{}),
 				credentialRepo:    transportCredentialRepository{credential: credential}, credentialVerifier: transportCredentialVerifier{},
 				teamService: transportTeamService{team: &domain.Team{ID: teamID, Name: "heartbeat-test"}},
-				options:     RuntimeOptions{DisableControlPortal: true},
-			})
+			}, densehttp.HealthConfig{})
 			require.NoError(t, err)
 			serverConn, clientConn := net.Pipe()
 			listener := &transportPipeListener{connection: serverConn, closed: make(chan struct{})}
-			server := &http.Server{Handler: composition.e}
+			server := &http.Server{Handler: e}
 			serveDone := make(chan struct{})
 			go func() { defer close(serveDone); _ = server.Serve(listener) }()
 			t.Cleanup(func() {
@@ -277,24 +225,4 @@ func (l *transportPipeListener) Accept() (net.Conn, error) {
 func (l *transportPipeListener) Close() error { l.once.Do(func() { close(l.closed) }); return nil }
 func (l *transportPipeListener) Addr() net.Addr {
 	return &net.UnixAddr{Name: "heartbeat-pipe", Net: "unix"}
-}
-
-func TestTeamTransferRouteAbsentWhenControlPortalDisabled(t *testing.T) {
-	cfg := config.Config{SSEMaxConcurrentStreams: 2}
-	backend, err := buildInMemoryBackend(cfg)
-	require.NoError(t, err)
-	team := uuid.New()
-	credential := &domain.Credential{ID: uuid.New(), ActorIdentityID: uuid.New(), MembershipID: uuid.New(), OwnerID: uuid.New(), TeamID: team, Scopes: []string{"read"}, Role: "member"}
-	composition, err := buildTransportComposition(transportCompositionInputs{
-		cfg: cfg, pgDB: &postgres.DB{}, backend: backend, logger: observability.New(slog.LevelError),
-		credentialLookupPrefixes: crypto.GetLookupPrefixes, toolRegistry: registry.New(),
-		directoryIdentity: accessservice.NewDirectoryIdentityService(nil, accessservice.DirectoryIdentityConfig{}),
-		credentialRepo:    transportCredentialRepository{credential: credential}, credentialVerifier: transportCredentialVerifier{},
-		teamService:  transportTeamService{team: &domain.Team{ID: team, Name: "transfer route admission"}},
-		teamTransfer: &transfer.Service{}, options: RuntimeOptions{DisableControlPortal: true},
-	})
-	require.NoError(t, err)
-	for _, route := range composition.e.Router().Routes() {
-		require.False(t, route.Path == transfer.Route && route.Method == http.MethodPost, "demo/control-disabled composition must omit the peer route")
-	}
 }

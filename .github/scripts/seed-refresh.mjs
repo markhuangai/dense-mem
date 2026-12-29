@@ -23,9 +23,12 @@ const same = (expected, observed, reason) => {
 };
 
 export function releaseIdentity(run, jobs, attempt) {
+  // Older releases used the combined promotion job. A mixed history is ambiguous.
+  const promotions = jobs.filter(job => job.name === "Promote release image" || job.name === "Promote release and demo images");
   if (run.repository?.full_name !== repo || run.head_repository?.full_name !== repo ||
       run.head_branch !== "main" || run.path !== ".github/workflows/release.yml" || run.event !== "workflow_dispatch" ||
-      run.status !== "completed" || run.run_attempt !== attempt || !oneSuccess(jobs, "Promote release and demo images")) {
+      run.status !== "completed" || run.run_attempt !== attempt ||
+      promotions.length !== 1 || !oneSuccess(promotions, promotions[0].name)) {
     throw new Error("Untrusted, stale or incomplete release promotion");
   }
   const published = jobs.filter(job => job.name.startsWith("Create GitHub Release "));

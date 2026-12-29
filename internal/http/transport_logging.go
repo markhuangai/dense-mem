@@ -69,12 +69,6 @@ func TransportLogContext(c *echo.Context) context.Context {
 	return context.WithoutCancel(c.Request().Context())
 }
 
-// TransportRequestAttrs exposes the bounded completion fields to the private
-// metrics listener, which shares the same root-backed transport contract.
-func TransportRequestAttrs(c *echo.Context, values middleware.RequestLoggerValues) []httpcontract.LogAttr {
-	return transportRequestAttrs(c, values)
-}
-
 func requestTransportStatus(values middleware.RequestLoggerValues) string {
 	status := transportStatus(values.Status)
 	if values.Error != nil && values.Status < http.StatusBadRequest {

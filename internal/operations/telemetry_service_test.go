@@ -161,7 +161,7 @@ func TestPrometheusTelemetryService_QueriesTypedScope(t *testing.T) {
 	}))
 	defer prom.Close()
 
-	svc := NewPrometheusTelemetryService(operationsprometheus.NewClient(prom.URL, time.Second), time.Second, "dense-mem-demo", nil)
+	svc := NewPrometheusTelemetryService(operationsprometheus.NewClient(prom.URL, time.Second), time.Second, "dense-mem-custom", nil)
 	svc.now = func() time.Time { return time.Unix(1770000060, 0).UTC() }
 
 	snapshot, err := svc.Snapshot(context.Background(), TelemetryFilter{
@@ -194,7 +194,7 @@ func TestPrometheusTelemetryService_QueriesTypedScope(t *testing.T) {
 	})
 	require.Condition(t, func() bool {
 		for _, query := range queries {
-			if !strings.Contains(query, `job="dense-mem-demo"`) {
+			if !strings.Contains(query, `job="dense-mem-custom"`) {
 				return false
 			}
 		}
@@ -290,7 +290,7 @@ func TestPrometheusTelemetryService_ValidationBranches(t *testing.T) {
 	require.Equal(t, `{"team_id":"11111111-1111-4111-8111-111111111111"}`, mustMarshalStringMap(t, scopeLabels(scope)))
 	require.Equal(t, `{kind="total"}`, telemetrySelectorWithRaw("", `kind="total"`))
 	require.Equal(t, `{status_class=~"4xx|5xx"}`, telemetrySelector(TelemetryScope{}, map[string]string{"status_class": `~"4xx|5xx"`}))
-	require.Equal(t, `{job="dense-mem-demo",status_class=~"4xx|5xx"}`, telemetrySelector(TelemetryScope{}, mergeTelemetryLabels(map[string]string{"job": "dense-mem-demo"}, map[string]string{"status_class": `~"4xx|5xx"`})))
+	require.Equal(t, `{job="dense-mem-custom",status_class=~"4xx|5xx"}`, telemetrySelector(TelemetryScope{}, mergeTelemetryLabels(map[string]string{"job": "dense-mem-custom"}, map[string]string{"status_class": `~"4xx|5xx"`})))
 	feedbackRateQuery := telemetryRecallFeedbackRate(TelemetryScope{}, nil, map[string]string{"used": "true"}, "1h")
 	require.Contains(t, feedbackRateQuery, `min_over_time(densemem_recall_feedback_total{used="true"}[1h]) unless ignoring(__name__) last_over_time(densemem_recall_feedback_total{used="true"}[1h] offset 1h)`)
 	require.Contains(t, feedbackRateQuery, `0 * increase(densemem_recall_feedback_total{used="true"}[1h])`)

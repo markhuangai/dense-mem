@@ -19,7 +19,7 @@ func main() {
 	var err error
 	switch {
 	case len(os.Args) == 1:
-		err = serverapp.RunFromEnvironment(processCtx, serverapp.RuntimeOptions{})
+		err = serverapp.RunFromEnvironment(processCtx)
 	case len(os.Args) == 2 && os.Args[1] == migrationControlRetirementCommand:
 		err = serverapp.RunMigrationControlRetirement(processCtx)
 	case len(os.Args) == 2 && os.Args[1] == privateMemoryPreflightCommand:
