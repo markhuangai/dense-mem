@@ -679,12 +679,11 @@ Use an absolute HTTPS URL, up to 2,048 bytes. HTTP is accepted only for loopback
 
 | Configuration | Authority | Discovery and built-in endpoints |
 | --- | --- | --- |
-| Provider list cannot be read | `unavailable` | HTTP 503 |
-| A valid enabled provider accepts OAuth JWTs on MCP | `external` | The resource advertises the configured external issuer with a valid public base. Built-in authorization endpoints return 404. |
-| External protected-resource configuration is unusable | `unavailable` | HTTP 503. Repair the provider configuration. |
-| No external authority and the runtime configuration cannot be read or has an invalid public base | `unavailable` | HTTP 503. Repair the saved settings. |
-| No external authority and the public base is empty | `dormant` | Built-in discovery returns 404. Direct API keys work at `/mcp`. |
-| No external authority and a valid public base | `builtin` | Dense-Mem serves discovery, consent and token endpoints. |
+| Runtime settings are unreadable or the base is invalid | `unavailable` | HTTP 503. Restore access or correct the base. |
+| Empty public base | `dormant` | Discovery returns 404. Direct API keys work at `/mcp`. |
+| Valid public base | `builtin` | Dense-Mem serves discovery, consent and token endpoints. |
+
+On [images with the single issuer change]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}), an unreadable login provider list leaves discovery and independent team-key consent available. Consent shows that employee sign-in is unavailable. A failed sign-in or required entitlement check denies the affected request. Remove `protected_resource` from provider create and update requests. Sending it returns 422 without changing the provider.
 
 Control reports the resolved mode, reason, public base and active grant count. To use employee SSO during built-in consent, configure an enabled login provider and register the employee callback with that provider. An issuer using a path prefix must publish both its prefixed endpoints and the advertised RFC well-known paths at the origin. With `app.user_portal_base_path` unconfigured (empty or `/`), the portal loads assets at the origin’s `/ui/`; ingress must serve or rewrite those assets. To mount the portal under the same prefix, set `app.user_portal_base_path` and recreate the server; see [path-prefix setup and discovery routing]({{ '/User-Portal-SSO/#knowledge-portal-behind-a-path-prefix' | relative_url }}). [Provider setup]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}) · [OAuth operations]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }})
 
@@ -696,7 +695,7 @@ Before upgrading an installation with separate `SSO_PUBLIC_BASE_URL` and `MCP_PU
 | --- | --- |
 | Both empty | Saves an empty shared setting. Direct keys continue to work. |
 | Only MCP is valid | Preserves that issuer and its root and named grants. Employee sign-in uses the callback under that base. |
-| Only SSO is valid | Uses the SSO base and activates built-in MCP OAuth automatically when no external authority owns discovery. Users approve fresh connections. |
+| Only SSO is valid | Uses the SSO base and activates built-in MCP OAuth automatically. Users approve fresh connections. |
 | Both valid and equal after trailing-slash normalization | Preserves the complete address. |
 | Two different nonempty values or either populated value is invalid | Stops before changing the settings or grants. Repair the old settings and retry. |
 
