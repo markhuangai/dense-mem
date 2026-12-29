@@ -115,7 +115,7 @@ func TestSSOAuthorityRecovery(t *testing.T) {
 		copy, lookup := *p, *p.EntitlementLookup
 		lookup.ProjectID = "new-project"
 		copy.EntitlementLookup = &lookup
-		return r.UpdateProviderSettings(ctx, &copy, true, false)
+		return r.UpdateProviderSettings(ctx, &copy, false)
 	})
 	requireOAuthASFamilyRevoked(t, ctx, admin, rls, grant.ID, domain.OAuthRevokedUnderlyingAuth)
 	require.ErrorIs(t, repo(db).SetEntitlementCache(ctx, cache), access.ErrSSOEntitlementSuperseded)

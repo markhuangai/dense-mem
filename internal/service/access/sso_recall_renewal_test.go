@@ -55,22 +55,9 @@ func TestRecallHopSSORenewalThroughBuiltinBearerAndBrowserSession(t *testing.T) 
 	}
 }
 
-func TestRecallHopSSORenewalThroughWarmExternalJWT(t *testing.T) {
-	f := newSSOOAuthFixture(t)
-	f.provider.GroupsEndpoint = "https://idp.example.test/users/{subject}/groups"
-	f.provider.ClientSecretEnv = oauthTestGroupsSecretEnv
-	f.provider.GroupsScopes = []string{"groups.read"}
-	f.service.groupResolver = &ssoGroupResolverStub{groups: []string{"memory-users"}}
-	raw := f.token(t, true)
-	checkSSORenewalProjection(t, f.service, f.repo, func(ctx context.Context) (*domain.AuthenticatedActor, error) {
-		return f.service.AuthenticateOAuthBearer(ctx, raw)
-	}, "cache", ErrOAuthProviderUnavailable, ErrOAuthAccessDenied)
-	require.Equal(t, 1, f.compatibility.jwksRequests("entra"), "this exercises entitlement renewal, not a JWKS refresh")
-}
-
 func checkSSORenewalProjection(t *testing.T, sso *SSOService, store *ssoRepositoryStub, authenticate func(context.Context) (*domain.AuthenticatedActor, error), phase string, ordinaryErr, deniedErr error) {
 	t.Helper()
-	// Warm any real local JWT fixture and admit a still-valid entitlement.
+	// Admit a still-valid entitlement.
 	admitted, err := authenticate(t.Context())
 	require.NoError(t, err)
 	require.NotNil(t, admitted)

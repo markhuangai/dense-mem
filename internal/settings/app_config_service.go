@@ -170,7 +170,9 @@ func (s *AppConfigServiceImpl) SSORuntimeConfig(ctx context.Context) (accessserv
 	if err != nil {
 		return accessservice.SSORuntimeConfig{}, err
 	}
-	return cache.sso, nil
+	cfg := cache.sso
+	cfg.RefreshError = cache.refreshErr
+	return cfg, nil
 }
 
 func (s *AppConfigServiceImpl) GetOperationLogSettings(ctx context.Context) (*domain.OperationLogConfigSettings, error) {
@@ -237,8 +239,12 @@ func (s *AppConfigServiceImpl) loadCache(ctx context.Context, requireFresh bool)
 		}
 	}
 
+	// An interrupted read must not advance the shared refresh interval.
 	updateTime, err := s.repo.GetUpdateTime(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, err
+		}
 		return s.cachedOrError(now, err)
 	}
 	s.mu.Lock()
@@ -254,6 +260,9 @@ func (s *AppConfigServiceImpl) loadCache(ctx context.Context, requireFresh bool)
 
 	entries, err := s.repo.List(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, err
+		}
 		return s.cachedOrError(now, err)
 	}
 	next, err := buildAppConfigCache(entries, now)

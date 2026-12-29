@@ -58,9 +58,10 @@ var (
 	// NOT NULL names differently during a strict pg_dump/psql round trip.
 	// Each object can have either exact rendering. A logical restore followed
 	// by later v2 migrations mixes restored tables with newly created ones.
-	checkpointCatalog = catalogDigests("v3_catalog.sha256")
-	integrityCatalog  = catalogDigests("v3_integrity.sha256")
-	dailyPartition    = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
+	checkpointCatalog      = catalogDigests("v3_catalog.sha256")
+	integrityCatalog       = catalogDigests("v3_integrity.sha256")
+	oauthRetirementCatalog = catalogDigests("v3_oauth_retirement.sha256")
+	dailyPartition         = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
 )
 
 func catalogDigests(file string) map[string][]string {
@@ -301,7 +302,7 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 		if !known && integrityCatalog[name] == nil {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
+		if !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
 		observed[name] = digest
@@ -312,6 +313,11 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string, a admission) error {
 	if (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
 		return refused("semantic_assessments", "placement trigger and entry history disagree")
+	}
+	for name, hashes := range oauthRetirementCatalog {
+		if slices.Contains(hashes, observed[name]) != (a.applied >= 3) {
+			return refused(name, "OAuth retirement and catalog disagree")
+		}
 	}
 	for name, hashes := range integrityCatalog {
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 2) {

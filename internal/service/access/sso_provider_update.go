@@ -10,14 +10,13 @@ import (
 )
 
 func (s *SSOService) UpdateProvider(ctx context.Context, provider domain.SSOProvider) (*domain.SSOProvider, error) {
-	return s.UpdateProviderConfig(ctx, provider, false, provider.EntitlementLookup == nil)
+	return s.UpdateProviderConfig(ctx, provider, provider.EntitlementLookup == nil)
 }
 
-func (s *SSOService) UpdateProviderPreservingProtectedResource(ctx context.Context, provider domain.SSOProvider) (*domain.SSOProvider, error) {
-	return s.UpdateProviderConfig(ctx, provider, true, provider.EntitlementLookup == nil)
-}
-
-func (s *SSOService) UpdateProviderConfig(ctx context.Context, provider domain.SSOProvider, preserveProtectedResource, preserveLookup bool) (result *domain.SSOProvider, resultErr error) {
+func (s *SSOService) UpdateProviderConfig(ctx context.Context, provider domain.SSOProvider, preserveLookup bool) (result *domain.SSOProvider, resultErr error) {
+	if s == nil || s.repo == nil {
+		return nil, fmt.Errorf("sso provider repository is unavailable")
+	}
 	defer func() {
 		logged := provider
 		if result != nil {
@@ -39,27 +38,12 @@ func (s *SSOService) UpdateProviderConfig(ctx context.Context, provider domain.S
 			provider.EntitlementLookup = stored.EntitlementLookup
 		}
 	}
-	if preserveProtectedResource {
-		stored, err := s.repo.GetProvider(ctx, provider.ID)
-		if err != nil {
-			s.debugSSOProviderFailure("sso update provider config load failed", err, &provider)
-			return nil, err
-		}
-		if stored != nil {
-			provider.ProtectedResource = stored.ProtectedResource
-		}
-	}
 	if err := normalizeSSOProviderForWrite(&provider); err != nil {
 		s.debugSSOProviderFailure("sso update provider validation failed", err, &provider)
 		return nil, err
 	}
-	if err := s.validateProtectedResourceProviderSet(ctx, &provider); err != nil {
-		s.debugSSOProviderFailure("sso update protected-resource set validation failed", err, &provider)
-		return nil, err
-	}
-	err := s.repo.UpdateProviderSettings(ctx, &provider, preserveProtectedResource, preserveLookup)
+	err := s.repo.UpdateProviderSettings(ctx, &provider, preserveLookup)
 	if err != nil {
-		err = ssoProviderWriteError(err, provider.IssuerURL)
 		s.debugSSOProviderFailure("sso update provider query failed", err, &provider)
 		return nil, err
 	}

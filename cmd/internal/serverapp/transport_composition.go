@@ -240,7 +240,6 @@ func buildPublicServer(deps transportCompositionInputs, healthConfig densehttp.H
 		AuditService:             deps.auditService,
 		SecurityService:          deps.securityService,
 		SSOAuthenticator:         deps.ssoService,
-		OAuthAuthenticator:       deps.ssoService,
 		OAuthMetadata:            deps.ssoService,
 		Config:                   &deps.cfg,
 		Logger:                   deps.logger,

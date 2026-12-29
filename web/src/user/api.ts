@@ -173,6 +173,7 @@ export type OAuthConsentRequest = {
   connection_alias: string | null;
   requested_scopes: string[];
   expires_at: string;
+  sso_unavailable?: boolean;
   sso_providers: Array<{ id: string; name: string }>;
 };
 

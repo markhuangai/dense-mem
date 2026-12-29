@@ -226,41 +226,6 @@
       "source": "internal/access/postgres/directory_identity_repository_integration_test.go"
     },
     {
-      "id": "repository/TestSSOProviderProtectedResourceConfigRoundTripAndStrictRead",
-      "package": "./internal/access/postgres",
-      "run": "^TestSSOProviderProtectedResourceConfigRoundTripAndStrictRead$",
-      "phase": "precheck",
-      "source": "internal/access/postgres/sso_oauth_repository_integration_test.go"
-    },
-    {
-      "id": "repository/TestSSOProviderProtectedResourceDefaultIsDormant",
-      "package": "./internal/access/postgres",
-      "run": "^TestSSOProviderProtectedResourceDefaultIsDormant$",
-      "phase": "precheck",
-      "source": "internal/access/postgres/sso_oauth_repository_integration_test.go"
-    },
-    {
-      "id": "repository/TestSSOProviderProtectedResourceIssuerUniquenessIsAtomic",
-      "package": "./internal/access/postgres",
-      "run": "^TestSSOProviderProtectedResourceIssuerUniquenessIsAtomic$",
-      "phase": "precheck",
-      "source": "internal/access/postgres/sso_oauth_repository_integration_test.go"
-    },
-    {
-      "id": "repository/TestSSOProviderProtectedResourceOmittedUpdatePreservesConcurrentConfig",
-      "package": "./internal/access/postgres",
-      "run": "^TestSSOProviderProtectedResourceOmittedUpdatePreservesConcurrentConfig$",
-      "phase": "precheck",
-      "source": "internal/access/postgres/sso_oauth_repository_integration_test.go"
-    },
-    {
-      "id": "repository/TestSSOProviderProtectedResourceProfileLimitIsAtomic",
-      "package": "./internal/access/postgres",
-      "run": "^TestSSOProviderProtectedResourceProfileLimitIsAtomic$",
-      "phase": "precheck",
-      "source": "internal/access/postgres/sso_oauth_repository_integration_test.go"
-    },
-    {
       "id": "repository/TestSSORuntimeEntitlementsExcludeArchivedTeams",
       "package": "./internal/access/postgres",
       "run": "^TestSSORuntimeEntitlementsExcludeArchivedTeams$",

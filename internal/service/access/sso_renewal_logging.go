@@ -77,10 +77,10 @@ func (s *SSOService) logSSOProviderChange(ctx context.Context, provider domain.S
 	if !ok {
 		return
 	}
-	attrs := append(ssoProviderLogAttrs(&provider), observability.String("operation", operation), observability.LogAttr{Key: "setting_names", Value: []string{"identity", "membership_source", "protected_resource", "enabled"}}, observability.Int("authority_revision", int(provider.AuthorityRevision)), observability.Int("invalidated_cache_count", int(provider.InvalidatedEntitlements)))
+	attrs := append(ssoProviderLogAttrs(&provider), observability.String("operation", operation), observability.LogAttr{Key: "setting_names", Value: []string{"identity", "membership_source", "enabled"}}, observability.Int("authority_revision", int(provider.AuthorityRevision)), observability.Int("invalidated_cache_count", int(provider.InvalidatedEntitlements)))
 	if err != nil {
 		var invalid *domain.SSOConfigurationError
-		if errors.As(err, &invalid) || strings.HasPrefix(err.Error(), "sso ") || strings.HasPrefix(err.Error(), "OAuth ") {
+		if errors.As(err, &invalid) || strings.HasPrefix(err.Error(), "sso ") {
 			logger.WarnContext(ctx, "sso_provider_change", append(attrs, observability.String("reason_code", "configuration_invalid"), observability.String("transaction_outcome", "rejected"))...)
 		} else {
 			logger.ErrorContext(ctx, "sso_provider_change", nil, append(attrs, observability.String("reason_code", "provider_write_unavailable"), observability.String("transaction_outcome", "failed"))...)

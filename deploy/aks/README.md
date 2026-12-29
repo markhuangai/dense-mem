@@ -34,9 +34,9 @@ The service account `dense/runtime-reader` uses federated identity with Key Vaul
 
 ## Entra before opening ingress
 
-1. Register a single-tenant API and authorized clients. Configure access token version 2, delegated API scopes, consent and exact callback URIs. Register a separate web callback at `https://<domain>/ui/api/sso/callback` if portal SSO is enabled.
-2. Via private Control, set `PUBLIC_BASE_URL` to the HTTPS origin. Select the external authority for MCP with `https://login.microsoftonline.com/<tenant-guid>/v2.0` as issuer, its trusted discovery JWKS URL and the API application GUID as audience. Match signed access token `iss`, `aud`, `sub`, tenant and expiry. Map `oid` to the entitled identity and `scp` to permitted scopes. Verify active team membership and entitlement expiry. Keep refresh tokens at the client.
-3. Reject ID tokens, opaque tokens, an incorrect audience or tenant, unknown subjects, missing scopes, expired entitlements and disabled memberships. Do not enable a second issuer or route SCIM through the user gateway. Use an approved dedicated private provisioning path if required.
+1. Register the employee web application in the intended Entra tenant with `https://<domain>/ui/api/sso/callback`.
+2. In private Control, set `PUBLIC_BASE_URL` to the HTTPS origin. Configure the tenant issuer `https://login.microsoftonline.com/<tenant-guid>/v2.0`, browser client and `oid` identity claim. Map entitled groups to teams with the minimum grants.
+3. Verify the callback, team choice and Dense-Mem PKCE exchange. Confirm Entra access and ID tokens fail directly at MCP. Keep SCIM behind dedicated private ingress.
 
 ## Recovery
 

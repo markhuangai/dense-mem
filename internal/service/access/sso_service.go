@@ -56,6 +56,8 @@ type SSORuntimeConfigProvider interface {
 }
 
 type SSORuntimeConfig struct {
+	// RefreshError distinguishes a cached SSO fallback from a verified MCP issuer.
+	RefreshError         error `json:"-"`
 	PublicBaseURL        string
 	SCIMPublicBaseURL    string
 	ControlPublicBaseURL string
@@ -92,7 +94,6 @@ type SSOService struct {
 	roleReader          SSORoleReader
 	logger              observability.LogProvider
 	now                 func() time.Time
-	oauth               oauthProtectedResourceState
 }
 
 type SSOLoginStart struct {
@@ -216,6 +217,9 @@ func (s *SSOService) ListProviders(ctx context.Context) ([]*domain.SSOProvider, 
 }
 
 func (s *SSOService) CreateProvider(ctx context.Context, provider domain.SSOProvider) (result *domain.SSOProvider, resultErr error) {
+	if s == nil || s.repo == nil {
+		return nil, fmt.Errorf("sso provider repository is unavailable")
+	}
 	defer func() { s.logSSOProviderChange(ctx, provider, "create", resultErr) }()
 	if provider.ID == uuid.Nil {
 		provider.ID = uuid.New()
@@ -224,12 +228,7 @@ func (s *SSOService) CreateProvider(ctx context.Context, provider domain.SSOProv
 		s.debugSSOProviderFailure("sso create provider validation failed", err, &provider)
 		return nil, err
 	}
-	if err := s.validateProtectedResourceProviderSet(ctx, &provider); err != nil {
-		s.debugSSOProviderFailure("sso create protected-resource set validation failed", err, &provider)
-		return nil, err
-	}
 	if err := s.repo.CreateProvider(ctx, &provider); err != nil {
-		err = ssoProviderWriteError(err, provider.IssuerURL)
 		s.debugSSOProviderFailure("sso create provider query failed", err, &provider)
 		return nil, err
 	}

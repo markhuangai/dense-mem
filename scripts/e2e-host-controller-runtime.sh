@@ -213,11 +213,10 @@ run_scenario() {
 
   fi
 
-  local oauth_token="" oauth_harness="" helper_runtime="${helper_dir}/runtime.env"
+  local oauth_token="" helper_runtime="${helper_dir}/runtime.env"
   local oauth_session_token="oauth-session-${run_id}-${scenario}" oauth_csrf_token="oauth-csrf-${run_id}-${scenario}"
   if [[ -f "$helper_runtime" ]]; then
     oauth_token="$(helper_env_value "$helper_runtime" DENSE_MEM_E2E_OAUTH_FIXTURE_TOKEN 2>/dev/null || true)"
-    oauth_harness="$(helper_env_value "$helper_runtime" DENSE_MEM_E2E_OAUTH_HARNESS_URL 2>/dev/null || true)"
   fi
   local result_file="/results/${scenario}-result.json"
   local container_name="${project}-test-${scenario//_/-}"
@@ -296,14 +295,7 @@ run_scenario() {
       -e "DENSE_MEM_E2E_OAUTH_FIXTURE_TOKEN=${oauth_token}"
       -e "DENSE_MEM_E2E_OAUTH_INTERNAL_URL=https://oauth-provider-mock:9444"
       -e "DENSE_MEM_E2E_OAUTH_MOCK_URL=https://oauth-provider-mock:9444"
-      -e "DENSE_MEM_E2E_OAUTH_ISSUER_BASE=https://oauth-provider-mock:9444"
     )
-    if [[ -n "$oauth_harness" ]]; then
-      docker_args+=(
-        -e "DENSE_MEM_E2E_OAUTH_HARNESS_URL=${oauth_harness}"
-        -e "DENSE_MEM_E2E_OAUTH_COMPOSE_FILE=/ci/helper-compose.yml"
-      )
-    fi
   fi
   if [[ -n "$grafana_password" ]]; then
     docker_args+=(-e "DENSE_MEM_E2E_GRAFANA_ADMIN_PASSWORD=${grafana_password}")

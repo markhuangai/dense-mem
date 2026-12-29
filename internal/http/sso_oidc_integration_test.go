@@ -184,6 +184,13 @@ func TestSSOOIDCCallbackSkipsArchivedTeamMappingIntegration(t *testing.T) {
 
 func setupSSOHTTPIntegrationDB(t *testing.T) *gorm.DB {
 	t.Helper()
+	db := emptySSOHTTPIntegrationDB(t)
+	require.NoError(t, storagepostgres.RunUp(t.Context(), db))
+	return db
+}
+
+func emptySSOHTTPIntegrationDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	if os.Getenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS") != "1" {
 		t.Skip("set DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 to run disposable SSO HTTP integration tests")
 	}
@@ -208,9 +215,6 @@ func setupSSOHTTPIntegrationDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
-	migrator, err := storagepostgres.NewMigrator(db)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUp(ctx))
 	t.Cleanup(func() {
 		sqlDB, err := db.DB()
 		if err == nil {

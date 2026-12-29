@@ -22,7 +22,7 @@ export type SSOConfigInput = {
   }>;
 };
 
-export type OAuthAuthorityMode = "dormant" | "external" | "builtin" | "unavailable";
+export type OAuthAuthorityMode = "dormant" | "builtin" | "unavailable";
 
 export type OAuthStatus = {
   authority_mode: OAuthAuthorityMode;
