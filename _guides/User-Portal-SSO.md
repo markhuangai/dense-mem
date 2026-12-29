@@ -77,7 +77,7 @@ flowchart LR
   Operator -->|separate private ingress| Control[Control listener]
 ```
 
-A `PUBLIC_BASE_URL` whose path differs from `app.user_portal_base_path` blocks portal SSO start with `503`. SSO-assisted built-in consent also requires an active built-in issuer at that public base. A mismatch blocks that SSO flow and removes its provider choices from consent; Control reports `portal_base_mismatch`, and protected diagnostics report `user portal public base mismatch` or `user portal oauth base mismatch` and identify the settings to correct. Team-key consent remains available if the built-in issuer is independently valid. Dormant and external OAuth authority keep their existing behavior. See [the compatibility checks](https://github.com/markhuangai/dense-mem/blob/main/internal/service/access/sso_service.go#L1128-L1152).
+A `PUBLIC_BASE_URL` whose path differs from `app.user_portal_base_path` blocks portal SSO start with `503`. SSO-assisted built-in consent also requires an active built-in issuer at that public base. A mismatch blocks that SSO flow and removes its provider choices from consent; Control reports `portal_base_mismatch`, and protected diagnostics report `user portal public base mismatch` or `user portal oauth base mismatch` and identify the settings to correct. Team-key consent remains available if the built-in issuer is independently valid. See [the compatibility checks](https://github.com/markhuangai/dense-mem/blob/main/internal/service/access/sso_service.go#L1128-L1152).
 
 | Browser state | Set, refresh, and clear scope at this mount |
 | --- | --- |
@@ -119,30 +119,9 @@ Configure providers under **Identity & access → Providers** in the control por
 | Groups scopes | Scopes for the groups endpoint. If a groups endpoint is configured, these are also requested during browser login. |
 | Enabled | Enables the provider for login after the rest of the setup is correct. |
 
-The same provider can separately validate OAuth access tokens for MCP. This is
-not the browser login flow and remains disabled until its protected-resource
-settings are complete:
+Use these settings for browser sign-in. A first successful callback can establish the employee’s mapped membership. During [MCP consent]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}), select one entitled team and approve the requested access. Dense-Mem issues the client tokens. Control administrator sign-in remains separate.
 
-| Protected-resource field | Meaning |
-| --- | --- |
-| Accept OAuth JWTs on MCP | Under **MCP access tokens**. Enables access-token validation and RFC 9728 discovery for this issuer. |
-| Allowed audiences | Exact accepted `aud` values; at least one is required. |
-| JWKS source | `discovery` reads the issuer's OIDC document; `static` uses the configured JWKS URL. |
-| JWKS URL | Absolute HTTPS public-key endpoint, required only for `static`. |
-| Signature algorithms | Explicit asymmetric allowlist; `RS256` is the initial default. |
-| Scope claim | Token claim containing a space-delimited string or string array, commonly `scope` or `scp`. |
-| Team claim | Signed claim containing an entitled Dense-Mem team UUID. Required for an employee with multiple eligible memberships using a token issued by this provider. A single eligible membership can be resolved without the claim. |
-| Scope mappings | Maps each external OAuth scope to bounded Dense-Mem grants. Effective access is the intersection with the selected membership. |
-
-Dense-Mem matches the token subject through the provider's configured identity
-claim and requires an existing active SSO identity and team membership. It does
-not auto-provision from an MCP token and never stores the token.
-
-Enabling **Accept OAuth JWTs on MCP** on any enabled provider makes that
-customer IdP the MCP OAuth authority and turns off built-in MCP sign-in. An
-invalid protected-resource provider makes discovery fail closed. See
-[MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}).
-With external authority, HTTP 400 `team_required` means the issuer must supply a fresh token carrying the configured team claim for an eligible team. With built-in authority, employees choose an entitled team in the browser and Dense-Mem issues the client’s access and refresh tokens. [Browser sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }})
+If the company provider is unreachable, the employee sees a sign-in error. A colleague using an independent API key can still connect. Keys owned by employees still require current entitlement checks.
 
 Group mappings connect provider group values to Dense-Mem teams:
 
@@ -186,7 +165,7 @@ deployment address in **Settings → SSO runtime → Public base URL** (`PUBLIC_
    to ask an administrator to check their group and team mapping. Sign-in from
    a different tenant is denied.
 
-Directory provisioning can stay inactive for this flow. The same employee sign-in supplies the team choices for built-in MCP consent. Enable **Accept OAuth JWTs on MCP** only when the company identity provider should issue MCP access tokens itself. Entra can omit the group
+Directory provisioning can stay inactive for this flow. The same employee sign-in supplies the team choices for built-in MCP consent. Entra can omit the group
 list from a JWT for users with more than 200 groups. See Microsoft’s guidance
 for [redirect URIs](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)
 and [group claims](https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims).
@@ -410,7 +389,7 @@ with the claim at the identity provider.
 
 For deployments containing team transfer, the compatibility summary shows how each incoming provider will be handled. A matching issuer alone does not establish the same user. Reuse requires compatible provider kind, issuer, tenant, identity claim and subject namespace, with consistent subject and external identity. A matching email or display name cannot merge users.
 
-New providers and their mappings remain disabled until B's operator reviews local configuration, binds required credentials, verifies entitlement and previews any directory provisioning effects. Missing provider secrets or IdP callback registration can require deployment or IdP administration outside the portals. Affected users and their personal API keys remain blocked until setup is ready. Imported configuration cannot enable protected-resource OAuth or grant Control Portal administration.
+New providers and their mappings remain disabled until B's operator reviews local configuration, binds required credentials, verifies entitlement and previews any directory provisioning effects. Missing provider secrets or IdP callback registration can require deployment or IdP administration outside the portals. Affected users and their personal API keys remain blocked until setup is ready. Imported configuration cannot grant Control Portal administration.
 
 Users sign in again after moving. OAuth clients grant consent against B's local authority. The [transfer procedure]({{ '/Operations-Runbook/#transfer-a-team-between-installations' | relative_url }}) owns the full move and recovery sequence.
 
