@@ -46,7 +46,7 @@ For exact user-event ingestion, preserve event IDs, text, and original timestamp
 
 ### Verify A Private Round Trip
 
-For a first connection, use a harmless test note in your own private space. The [portal examples]({{ '/MCP-Clients/#copy-a-client-example' | relative_url }}) discover tools for the actual bearer. A successful sign-in or a copied URL is not evidence that a write or read worked.
+For a first connection, use the [read-only check]({{ '/MCP-Clients/#verify-the-connection' | relative_url }}). The following optional test writes a note to your own private memory and can use provider quota. Choose text you intend to store.
 
 1. Keep the exact request and a new operation key. With a permitted writer, call `remember` using `dense-mem.v2.8.0` and `target_space: private`. The server selects the actual private space. Inspect the completed result, private space kind, and returned Evidence IDs; a progress event is not a receipt.
 2. If `ingest_session` is available, use a **different** retained operation key and immutable user events. Accept the direct terminal result: `stored` and `no_memory` are both completed outcomes. Do not poll for a later completion or claim that `no_memory` created Evidence. If delivery is uncertain, retry only the original request with its original key.

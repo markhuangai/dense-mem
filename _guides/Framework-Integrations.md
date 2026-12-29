@@ -7,6 +7,8 @@ workflows: ["client","session"]
 
 # Framework Integrations
 
+For a remote MCP client, start with [direct setup and a read-only check]({{ '/MCP-Clients/#verify-the-connection' | relative_url }}). You only need a package here if you are developing an integration.
+
 The Python package provides a typed MCP core client, a Google ADK memory service, and a read-only LangChain retriever. Python 3.11–3.14 and MCP SDK `>=1.30.0,<2` are supported. Install the published core client from the official [densemem PyPI project](https://pypi.org/project/densemem/):
 
 ```bash
@@ -19,23 +21,11 @@ For an unpublished revision, build and verify its wheel using the [development c
 
 ### Run The Copied Python Examples
 
-A build containing guided setup offers **Python**, **Google ADK**, and **LangChain**, each with a **Static API key** or **Caller OAuth access token**. Select and copy one complete program from [Connect]({{ '/MCP-Clients/#copy-a-client-example' | relative_url }}). Start in an empty directory with Python 3.11–3.14 and save the copy unchanged as `connect.py`. For source previews, use **one verified wheel from the same application source** rather than assuming the latest public package matches. Set `WHEEL` to its absolute filename.
+Use the [maintained Python examples](https://github.com/markhuangai/dense-mem/tree/main/packages/python/examples) from the same revision as your installed wheel. Supply `DENSEMEM_ENDPOINT` and `DENSEMEM_TOKEN` privately. Check your installed version and the deployed server before relying on source features.
 
-```bash
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install "${WHEEL:?set the absolute wheel filename}"
-python -m pip check
-python connect.py
-```
-
-That installs the **Python** core example. For **Google ADK** or **LangChain**, start in a separate empty directory and fresh virtual environment; replace only the install line with `python -m pip install "${WHEEL}[adk]"` or `python -m pip install "${WHEEL}[langchain]"`. Prepare the selected credential and operation keys privately **before** running any copy. The core requires `mcp>=1.30.0,<2`; the ADK extra pins `google-adk==2.14.1`; the LangChain extra supports `langchain-core>=1.5.4,<2`. A core install does not install either framework.
-
-For ADK, resolve the credential for the actual **(app name, user ID)** pair, not one global token shared across arbitrary callers. The copy runs Recall and Trace even when session ingest is disabled or not granted. Before running it, make sure its Recall query has matching Evidence visible to the same API key or OAuth access token the copy uses. If needed, have an already authorized writer add it in a space that credential can read rather than adding write scopes to the reader.
-
-The optional session write runs only when the copied requests include it and the server advertises `ingest_session` to that bearer. On success, the ADK example prints `Trace evidence:` followed by the recalled Evidence ID. This confirms that Trace returned the same ID. It does not confirm that the optional session write stored new Evidence. For replay, retain the immutable events and session ID.
-
-For LangChain, create matching visible Evidence beforehand: the retriever does not add a memory when nothing is found. The server, not the examples, controls which tools and spaces the actual bearer can use.
+- `remember.py` and `session.py` write to private memory. Give each operation its own retained `DENSEMEM_OPERATION_KEY` and replay only the exact request.
+- `adk_memory.py` submits an ADK Session as a bound user and searches. This is an explicit write that requires `ingest_session`. Preserve the original event identities, text and timestamps on retry.
+- `langchain_retriever.py` reads visible documents and prints their contents and IDs. Keep output private. Use the same credential in the core client for any separate Trace call.
 
 ## Authentication And Operations
 
@@ -204,29 +194,7 @@ A disconnect/cancellation can lose delivery after commit. With MCP SDK 1.30's pr
 python -m pip install 'densemem[adk]'
 ```
 
-```python
-from densemem.adk import DenseMemMemoryService
-
-memory = DenseMemMemoryService(endpoint, token=alice_token, bound_user_id="alice")
-snapshot = session.model_copy(deep=True)
-await memory.add_session_to_memory(snapshot)
-response = await memory.search_memory(
-    app_name=snapshot.app_name, user_id="alice", query="Ari Go"
-)
-```
-
-Use actual ADK Session/Event types. A static token requires `bound_user_id` and rejects other users, including empty ingestion. For multiple users, resolve their distinct credentials through your existing credential manager:
-
-```python
-async def credential_provider(app_name: str, user_id: str) -> str:
-    return await credentials.access_token(app_name, user_id)
-
-memory = DenseMemMemoryService(endpoint, credential_provider=credential_provider)
-await memory.add_events_to_memory(
-    app_name=session.app_name, user_id=session.user_id,
-    session_id=session.id, events=session.events,
-)
-```
+Use the [ADK service examples](https://github.com/markhuangai/dense-mem/blob/main/packages/python/README.md#google-adk-2141) to pass a real Session to `add_session_to_memory` or a batch of events to `add_events_to_memory`. Bind a static credential to one user with `bound_user_id`. For multiple users, resolve each application and user pair to its own authorized credential.
 
 | ADK behavior | Contract |
 | --- | --- |
@@ -263,18 +231,7 @@ python -m pip install 'densemem[langchain]'
 
 The adapter checks the installed Core version against the requirement in the installed Dense-Mem package metadata. Keep the wheel and source revision matched when diagnosing an import error.
 
-```python
-from densemem.langchain import DenseMemRetriever
-
-retriever = DenseMemRetriever(endpoint=endpoint, token=api_key, k=10)
-documents = retriever.invoke("Which database does this project use?")
-```
-
-Inside an event loop, use:
-
-```python
-documents = await retriever.ainvoke("Which database does this project use?")
-```
+See the [sync and async retrieval examples](https://github.com/markhuangai/dense-mem/blob/main/packages/python/README.md#langchain-core-1x). Use `ainvoke` inside an event loop.
 
 | Option or result | Contract |
 | --- | --- |
