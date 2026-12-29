@@ -146,6 +146,8 @@ export function diagnoseOnboardingWindow(window, known, responseBindings) {
     assert(scoped.every((record) => record.operation_id === start.operation_id && !record.team_id), "operation scope changed or a synthetic identifier became an actor");
     const terminal = scoped.filter((record) => ["onboarding.probe.failed", "onboarding.probe.completed"].includes(record.msg));
     assert.equal(terminal.length, 1, "probe terminal receipt is incomplete");
+    assert([start.structured_timeout_ms, start.embedding_timeout_ms].every((ms) => Number.isSafeInteger(ms) && ms > 0) &&
+      Number.isSafeInteger(terminal[0].elapsed_ms) && terminal[0].elapsed_ms >= 0, "invalid onboarding probe timing");
     const logged = new Map();
     let currentExchange;
     for (const record of scoped.filter((item) => item.msg === "ai_exchange_payload")) {

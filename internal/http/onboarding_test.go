@@ -170,9 +170,15 @@ func TestOnboardingAuthenticatedReadsAreNoStoreAndDoNotProbe(t *testing.T) {
 	require.Equal(t, "provider_not_tested", control.Steps[2].Reason)
 
 	var user access.UserOnboarding
-	require.NoError(t, json.Unmarshal(read("/ui/api/onboarding", rawKey), &user))
+	body := read("/ui/api/onboarding", rawKey)
+	require.NoError(t, json.Unmarshal(body, &user))
+	// Older browsers check contract before dereferencing requests. Retire both together.
+	var wire struct{ Connection map[string]json.RawMessage }
+	require.NoError(t, json.Unmarshal(body, &wire))
+	require.Contains(t, wire.Connection, "resource")
+	require.NotContains(t, wire.Connection, "contract")
+	require.NotContains(t, wire.Connection, "requests")
 	require.Equal(t, "key", user.Viewer)
-	require.Equal(t, domain.ContractVersion, user.Connection.Contract)
 	require.Equal(t, "https://memory.example.test/mcp", user.Connection.Resource)
 	require.False(t, user.CanRotateKey)
 	require.Equal(t, []uuid.UUID{teamID}, inputs.keyReads)

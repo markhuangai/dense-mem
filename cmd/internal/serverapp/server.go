@@ -362,9 +362,6 @@ func RunActiveServer(
 	onboardingStatus := &accessservice.OnboardingService{
 		Teams: teamService, Keys: teamRepo, Settings: appConfigService, EmployeeSSO: ssoService, ControlSSO: controlIdentityService,
 		PortalMount: cfg.UserPortalBasePath, TypedDecisionsConfigured: decisions != nil, Logger: rootLogger,
-		Examples: func(ctx context.Context, grants []string, privateWrite bool) map[string]map[string]any {
-			return registry.ConnectionExampleRequests(ctx, toolRegistry, grants, privateWrite)
-		},
 	}
 	var providerTest *onboarding.Probe
 	if !options.DisableControlPortal {

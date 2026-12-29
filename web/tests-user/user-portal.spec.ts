@@ -523,8 +523,6 @@ async function mockOnboarding(page: Page, viewer: UserOnboarding["viewer"], acto
     can_rotate_key: viewer === "key" && actor.scopes.includes("write"),
     steps: [],
     connection: {
-      contract: "dense-mem.v2.8.0",
-      requests: {},
       allow_browser_key_fallback: true,
       oauth_mode: "builtin",
       allow_oauth: false,

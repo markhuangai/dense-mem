@@ -108,48 +108,6 @@ func TestTransitionalSchemaCleanupPreservesSemanticOwnersAndInstallsDirectForeig
 	require.Contains(t, retentionIndex, "status = ANY (ARRAY['completed'::text, 'stale'::text, 'cancelled'::text])")
 }
 
-func TestTransitionalSchemaCleanupEmbeddingMismatchRollsBackOnlyDestructiveMigration(t *testing.T) {
-	ctx := context.Background()
-	db, cleanup := openMigrationSQLDB(t, ctx)
-	defer cleanup()
-	runGooseUpTo(t, ctx, db, 2026081501)
-
-	contractID := uuid.NewString()
-	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO embedding_contracts (
-				embedding_contract_id, contract_key, version, provider, model, dimensions,
-				distance_metric, vector_normalization, document_format_version,
-				query_format_version, lifecycle_state
-			) VALUES ($1::uuid, $2, 1, 'openai', 'canonical-model', 3,
-				'cosine', 'provider', 1, 1, 'active')
-		`, contractID, "mismatch-contract-"+contractID); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO embedding_config (id, model, dimensions)
-			VALUES (1, 'legacy-model', 3)
-		`)
-		return err
-	}))
-
-	err := migrationUpTo(ctx, db, 2026081602)
-	require.ErrorContains(t, err, "embedding_config does not match")
-	require.True(t, tableExists(t, ctx, db, "semantic_team_refs"))
-	require.True(t, tableExists(t, ctx, db, "semantic_profile_refs"))
-	require.True(t, tableExists(t, ctx, db, "embedding_config"))
-	require.True(t, indexExists(t, ctx, db, "embedding_jobs_terminal_retention_idx"))
-
-	var applied bool
-	require.NoError(t, db.QueryRowContext(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM goose_db_version
-			WHERE version_id = 2026081602 AND is_applied
-		)
-	`).Scan(&applied))
-	require.False(t, applied)
-}
-
 func countValidatedRestrictForeignKeys(t *testing.T, ctx context.Context, db *sql.DB, sourceTables []string, targetTable string) int {
 	t.Helper()
 	var count int

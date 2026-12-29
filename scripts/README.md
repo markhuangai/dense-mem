@@ -54,6 +54,24 @@ The [hosted planner](../.github/workflows/README.md#postgresql-scheduling)
 owns coverage selection. Keep the original `go-packages.sh --coverage` input
 stable for older trusted controllers.
 
+### Historical PostgreSQL tests
+
+Use the [complete v2.9.9 checkout](../migrations/postgres/README.md#historical-regressions)
+for tests of old conversions. [#1188](https://github.com/markhuangai/dense-mem/issues/1188)
+lists the cases, their children, the remaining fixtures and the exact replay
+commands. For the database selection, copy the issue's `ids` assignment,
+check `go -C cmd/e2e run . --phase precheck --case "${ids:?}" --list` against
+those IDs, then execute the isolated command from the issue. Check every
+expected child in Go's JSON events. A skipped child leaves the proof incomplete.
+Historical timings stay in scheduling replay even after a case leaves the registry.
+
+The eleven SQL text checks run without a database or registry entry.
+
+```bash
+test "$(git rev-parse HEAD)" = baeca4fab64388f9bd390ac4114de32bc4f68f51 || exit 1
+go test -mod=readonly -json -count=1 -timeout 15m -run '^Test(EmbeddingReconciliationMigrationHasOneRestartGatedBackfill|EvidenceFirstRememberPrimitivesMigrationContainsContract|OperationLogInvocationIndexMigrationContract|RememberAttemptDiagnostics(GlobalIndexes|Indexes|UnavailableCapture)?MigrationContract|RememberInvocationDiagnosticsMigrationDefinesAppendOnlyBoundedRLSStore|RememberReliabilityMigrationContainsFinalV26Contract|RememberRetryActivationMigrationContainsForwardOnlyIndexRecovery|SynchronousWriteFoundationMigrationContract)$' ./internal/storage/postgres
+```
+
 ## Development E2E on GitHub-hosted runners
 
 Repository admins can test a pushed same-repository commit before opening a PR:
@@ -122,16 +140,21 @@ The exclusive `onboarding` production scenario starts with required settings
 and no seeded team. A separate startup check rejects missing required settings.
 The normal candidate keeps structural readiness through a deterministic
 provider failure, complete repairs, explicit retest and existing administration.
-It verifies the mounted Control and user paths, scopes, OAuth resources, and
-eight unmodified clipboard outputs in clean Node, Python, ADK and LangChain
-clients. Chromium and Pixel 7 projects each run with one worker.
+Chromium and Pixel 7 exercise the mounted Connect dialog, exact default and
+named addresses, direct key and OAuth, rejected settings, copy fallback,
+access denial and unchanged credential and memory state.
 
-Use the existing trusted production-image E2E queue after current-head
-review and local offline regressions when the worker has no Docker. The
-run must name `onboarding`, the exact source and image digest, both browser
-projects, all intended clipboard executions and successful resource cleanup.
-No live evaluation is part of setup validation. Raw protected provider payloads
-stay in the disposable controller, not in CI logs or browser artifacts.
+The installed Node SDK checks discovery and a single private inventory page.
+Separate explicit writes check deduplication, provenance, Recall, Trace,
+isolation and replay. The installed ADK example runs twice with a named
+OAuth grant and must leave one event and one occurrence. Run `python_client`,
+`google_adk_memory` and `langchain_retriever` for the remaining installed
+wheel cases, and `mcp_sdk_transport` and `mcp_sdk_parity` for protocol coverage.
+
+Record each selection, tested source, hosted image digest, browser outcomes
+and teardown. Keep provider payloads in the private controller. The reporter
+emits bounded stage results without screenshots, traces or client output.
+No evaluation is part of setup validation.
 
 ## Pull-request validation
 

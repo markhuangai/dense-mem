@@ -38,6 +38,8 @@ func TestMigratorRunUpSerializesConcurrentStartup(t *testing.T) {
 		defer sqlDB.Close()
 	}
 
+	// Two independent pools must serialize entry from the same checkpoint.
+	require.NoError(t, NewLegacyMigratorWithDB(dbs[0]).RunUp(ctx))
 	start := make(chan struct{})
 	errs := make(chan error, len(dbs))
 	var ready sync.WaitGroup
@@ -46,7 +48,7 @@ func TestMigratorRunUpSerializesConcurrentStartup(t *testing.T) {
 		go func(sqlDB *sql.DB) {
 			ready.Done()
 			<-start
-			errs <- NewLegacyMigratorWithDB(sqlDB).RunUp(ctx)
+			errs <- NewMigratorWithDB(sqlDB).RunUp(ctx)
 		}(db)
 	}
 	ready.Wait()
@@ -67,20 +69,11 @@ func TestMigratorRunUpSerializesConcurrentStartup(t *testing.T) {
 		) AS duplicates
 	`).Scan(&duplicateVersions))
 	require.Zero(t, duplicateVersions)
+	require.NoError(t, ValidateStartupMigrationState(ctx, dbs[0], MigrationsDir()))
 }
 
-func TestMigratorRunUpAsRuntimeRoleWithoutCreateRole(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-
-	dsn, cleanup := skipIfNoPostgres(t, ctx)
-	defer cleanup()
-	if os.Getenv("DATABASE_URL") != "" {
-		isolatedDSN, isolatedCleanup := createMigrationTestDatabase(t, ctx, dsn)
-		dsn = isolatedDSN
-		defer isolatedCleanup()
-	}
-
+func restrictedMigrationDB(t *testing.T, ctx context.Context, dsn string) *sql.DB {
+	t.Helper()
 	adminDB, err := Open(ctx, &testConfig{dsn: dsn})
 	require.NoError(t, err)
 	adminSQLDB, err := adminDB.DB()
@@ -119,7 +112,7 @@ func TestMigratorRunUpAsRuntimeRoleWithoutCreateRole(t *testing.T) {
 	require.NoError(t, err)
 	sqlDB, err := runtimeDB.DB()
 	require.NoError(t, err)
-	defer sqlDB.Close()
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 
 	var isSuperuser, canCreateDatabase, canCreateRole, canReplicate, bypassesRLS bool
 	var ownsDatabase, canCreateInDatabase, canCreateInSchema bool
@@ -155,6 +148,22 @@ func TestMigratorRunUpAsRuntimeRoleWithoutCreateRole(t *testing.T) {
 	require.True(t, canCreateInDatabase)
 	require.True(t, canCreateInSchema)
 
+	return sqlDB
+}
+
+func TestMigratorRunUpAsRuntimeRoleWithoutCreateRole(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+
+	dsn, cleanup := skipIfNoPostgres(t, ctx)
+	t.Cleanup(cleanup)
+	if os.Getenv("DATABASE_URL") != "" {
+		isolatedDSN, isolatedCleanup := createMigrationTestDatabase(t, ctx, dsn)
+		dsn = isolatedDSN
+		t.Cleanup(isolatedCleanup)
+	}
+
+	sqlDB := restrictedMigrationDB(t, ctx, dsn)
 	require.NoError(t, migrationUpTo(ctx, sqlDB, 2026080803))
 	teamID, profileID := insertMigrationTeamProfile(t, ctx, sqlDB)
 	contractID := uuid.NewString()
@@ -403,6 +412,13 @@ func TestMigratorRunUpAsRuntimeRoleWithoutCreateRole(t *testing.T) {
 	require.Equal(t, 3, appendOnlyTriggerCount)
 	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunUp(ctx))
 	assertEvidenceOnlyCatalog(t, ctx, sqlDB)
+	require.NoError(t, NewMigratorWithDB(sqlDB).RunUp(ctx))
+	var retainedOwner string
+	require.NoError(t, execPostgresTxMode(ctx, sqlDB, "system", func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT owner_profile_id::text FROM evidence_fragments
+			WHERE team_id=$1 AND fragment_id=$2`, teamID, lineageFragmentID).Scan(&retainedOwner)
+	}))
+	require.Equal(t, profileID, retainedOwner)
 
 	var cleanupApplied, temporaryCleanupPolicyExists bool
 	require.NoError(t, sqlDB.QueryRowContext(ctx, `

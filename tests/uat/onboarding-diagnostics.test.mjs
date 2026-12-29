@@ -118,7 +118,7 @@ test("onboarding ties ordered attempts and real retest contracts to the protecte
   });
   const retries = [1, 2, 3].map((attempt) => slot("initial-partition", attempt));
   const partitionSlot = slot("retest-partition"), assessmentSlot = slot("retest-assessment"), embeddingSlot = slot("retest-embedding");
-  const start = (scope) => ({ ...scope, msg: "onboarding.probe.started", level: "INFO", model: "fixture", policy: "fixture" });
+  const start = (scope) => ({ ...scope, structured_timeout_ms: 2000, embedding_timeout_ms: 3000, msg: "onboarding.probe.started", level: "INFO", model: "fixture", policy: "fixture" });
   const transport = (scope, row, request, response) => Object.entries({ request, response }).flatMap(([direction, body]) =>
     parts(JSON.stringify(body)).map((part) => ({ ...scope, ...row, ...part, msg: "ai_exchange_payload", direction, status_code: 200 })));
   const chat = (scope, row, schema, passed, fault) => {
@@ -180,7 +180,7 @@ test("onboarding ties ordered attempts and real retest contracts to the protecte
       },
     ]),
     ledger(failed, retries, partition, false),
-    { ...failed, msg: "onboarding.probe.failed", level: "ERROR", reason: "invalid_after_repair", attempts: 3 },
+    { ...failed, msg: "onboarding.probe.failed", elapsed_ms: 55, level: "ERROR", reason: "invalid_after_repair", attempts: 3 },
     start(retest),
     ...chat(retest, partitionSlot, partition, true, fault),
     ledger(retest, [partitionSlot], partition, true),
@@ -189,13 +189,21 @@ test("onboarding ties ordered attempts and real retest contracts to the protecte
     { ...retest, ...embeddingSlot, msg: "onboarding.probe.embedding", configured_dimensions: 2 },
     ...transport(retest, embeddingSlot, { input: [sample] }, { data: [{ embedding: [1, 0] }] }),
     { ...retest, ...embeddingSlot, msg: "onboarding.probe.embedding_validated", observed_dimensions: 2 },
-    { ...retest, msg: "onboarding.probe.completed", level: "INFO", last_completed_step: "embedding" },
+    { ...retest, msg: "onboarding.probe.completed", elapsed_ms: 0, level: "INFO", last_completed_step: "embedding" },
   ];
   const verify = (records) => diagnoseOnboardingWindow(records.map((record) => JSON.stringify(record)).join("\n"), [], bindings);
   assert.deepEqual(verify(fixture()), {
     failed: "missing_security_results_after_three_complete_responses",
     repaired: "complete_security_and_assessment_with_valid_vector",
   });
+  for (const [event, invalid] of [
+    ["onboarding.probe.started", { structured_timeout_ms: 0 }],
+    ["onboarding.probe.started", { embedding_timeout_ms: undefined }],
+    ["onboarding.probe.failed", { elapsed_ms: -1 }],
+    ["onboarding.probe.completed", { elapsed_ms: undefined }],
+  ]) {
+    assert.throws(() => verify(fixture().map((row) => row.msg === event ? { ...row, ...invalid } : row)), /invalid onboarding probe timing/);
+  }
   assert.throws(() => verify(fixture(assessment, "missing-items")), /partition validator did not report the missing security result/);
   assert.throws(() => verify(fixture(assessment, "missing-items").map((record) => record.issues
     ? { ...record, issues: [partitionIssue()] } : record)), /protected log does not show the exact incompatible result/);

@@ -15,7 +15,6 @@ import (
 
 const (
 	oauthAuthorizationServerMigrationVersion int64 = 20261129010000
-	oauthAuthorizationServerPreviousVersion  int64 = 20261128010001
 )
 
 var oauthAuthorizationServerTables = []string{
@@ -119,38 +118,6 @@ func TestOAuthAuthorizationServerMigrationCreatesSystemOnlyTables(t *testing.T) 
 		require.NoError(t, err)
 		require.Equal(t, want, visible, mode)
 	}
-}
-
-func TestOAuthAuthorizationServerMigrationDownRefusesWhileClientsExist(t *testing.T) {
-	ctx := context.Background()
-	db, cleanup := openMigrationSQLDB(t, ctx)
-	defer cleanup()
-	require.NoError(t, runtimeMigrationUpTo(ctx, db, oauthAuthorizationServerMigrationVersion))
-
-	clientID := "dmc_rollback_" + uuid.NewString()
-	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO oauth_clients (client_id, registration_kind, redirect_uris)
-			VALUES ($1, 'dcr', ARRAY['http://127.0.0.1/callback'])
-		`, clientID)
-		return err
-	}))
-	err := runtimeMigrationDownTo(ctx, db, oauthAuthorizationServerPreviousVersion)
-	require.ErrorContains(t, err, "refusing built-in OAuth rollback while OAuth clients or active grants exist")
-	for _, table := range oauthAuthorizationServerTables {
-		require.True(t, tableExists(t, ctx, db, table), table)
-	}
-
-	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM oauth_clients WHERE client_id = $1`, clientID)
-		return err
-	}))
-	require.NoError(t, runtimeMigrationDownTo(ctx, db, oauthAuthorizationServerPreviousVersion))
-	for _, table := range oauthAuthorizationServerTables {
-		require.False(t, tableExists(t, ctx, db, table), table)
-	}
-	require.NoError(t, runtimeMigrationUpTo(ctx, db, oauthAuthorizationServerMigrationVersion))
-	require.True(t, tableExists(t, ctx, db, "oauth_refresh_tokens"))
 }
 
 // oauthMigrationStatementState runs one statement in a rolled-back system

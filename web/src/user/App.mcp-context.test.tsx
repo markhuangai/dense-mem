@@ -98,8 +98,7 @@ describe("UserPortalApp MCP context", () => {
       expect(screen.getByText(/This browser address supports a directly configured API key/)).toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: "Copy MCP URL" }));
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(`${origin}/mcp`);
-      if (localName) expect(screen.queryByLabelText("Integration authorization")).not.toBeInTheDocument();
-      else expect(screen.getByRole("option", { name: "Caller OAuth access token" })).toBeDisabled();
+      expect(screen.queryByText(/Sign in with OAuth/)).not.toBeInTheDocument();
     } else {
       expect(screen.getByText(/No verified configuration to copy/)).toBeVisible();
       expect(screen.queryByRole("button", { name: "Copy MCP URL" })).not.toBeInTheDocument();
@@ -108,7 +107,7 @@ describe("UserPortalApp MCP context", () => {
   });
 
   it.each([
-    { mount: "", copyOnly: true, name: "copies the exact checked public prefix at the root without guided examples" },
+    { mount: "", copyOnly: true, name: "copies the exact checked public prefix at the root without enabling OAuth" },
     { mount: "/other", copyOnly: false, name: "withholds Copy when an explicit portal mount does not match the public prefix" },
   ])("$name", async ({ mount, copyOnly }) => {
     const meta = document.createElement("meta");
@@ -129,7 +128,6 @@ describe("UserPortalApp MCP context", () => {
             : "Align the public base prefix and the mounted user portal; copying is disabled.",
         }],
         connection: {
-          contract: "dense-mem.v2.8.0", requests: {},
           resource: copyOnly ? expectedURL : undefined,
           allow_browser_key_fallback: false, allow_oauth: false, oauth_mode: "builtin",
         },
@@ -155,8 +153,7 @@ describe("UserPortalApp MCP context", () => {
         expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
       }
       expect(dialog.queryByLabelText("MCP connection alias URL")).not.toBeInTheDocument();
-      expect(dialog.queryByLabelText("Integration authorization")).not.toBeInTheDocument();
-      expect(dialog.queryByRole("heading", { name: "Runnable client examples" })).not.toBeInTheDocument();
+      expect(dialog.queryByText(/Sign in with OAuth/)).not.toBeInTheDocument();
       expect(dialog.queryByText(/This browser address supports/)).not.toBeInTheDocument();
     } finally {
       meta.remove();
@@ -177,7 +174,7 @@ describe("UserPortalApp MCP context", () => {
       const expectedURL = configured + "/mcp";
       expect(screen.getByText(expectedURL)).toBeInTheDocument();
       expect(await screen.findByLabelText("MCP connection alias URL")).toHaveTextContent(expectedURL + "/c/<alias>");
-      expect(screen.getByRole("option", { name: "Caller OAuth access token" })).toBeEnabled();
+      expect(screen.getByText(/Sign in with OAuth/)).toBeVisible();
       const copy = await screen.findByRole("button", { name: "Copy MCP URL" });
       await waitFor(() => expect(copy).toBeEnabled());
       await userEvent.click(copy);
@@ -198,7 +195,7 @@ describe("UserPortalApp MCP context", () => {
         can_manage_team: false, can_manage_personal: false, can_rotate_key: false,
         steps: [{ id: "ingress", required: true, state: "unavailable", reason: "settings_unavailable",
           next_action: "Cannot verify current public settings. Ask the Control operator to check configuration and retry." }],
-        connection: { contract: "dense-mem.v2.8.0", requests: {}, allow_browser_key_fallback: false,
+        connection: { allow_browser_key_fallback: false,
           allow_oauth: false, oauth_mode: "unavailable" },
       } });
     mockUserSession({ ...baseSession, public_base_url: configured, memory_access: { ...freshAccess, private: { read: true, write: true } } }, "", onboarding);
@@ -216,8 +213,6 @@ describe("UserPortalApp MCP context", () => {
     expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1);
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(configured + "/mcp");
     expect(dialog.queryByLabelText("MCP connection alias URL")).not.toBeInTheDocument();
-    expect(dialog.queryByLabelText("Integration authorization")).not.toBeInTheDocument();
-    expect(dialog.queryByRole("button", { name: "Copy client example" })).not.toBeInTheDocument();
     expect(dialog.queryByText(/This browser address supports/)).not.toBeInTheDocument();
 
     await userEvent.click(dialog.getByRole("button", { name: "Retry setup status" }));
@@ -248,7 +243,7 @@ function mockUserSession(session: UserSession, mount = "", onboarding?: () => Re
       if (onboarding) return onboarding();
       return jsonResponse({data:{viewer:session.credential?"key":"sso",memory_access:session.memory_access,
         can_manage_team:false,can_manage_personal:!session.credential,can_rotate_key:false,steps:[],
-        connection:{contract:"dense-mem.v2.8.0",requests:{},resource:session.public_base_url?session.public_base_url+"/mcp":undefined,
+        connection:{resource:session.public_base_url?session.public_base_url+"/mcp":undefined,
           named_resource:session.public_base_url?session.public_base_url+"/mcp/c/dense-mem-setup":undefined,
           allow_browser_key_fallback:!session.public_base_url,allow_oauth:Boolean(session.public_base_url),oauth_mode:"builtin"}}});
     }

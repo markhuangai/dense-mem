@@ -151,10 +151,23 @@ public upstream into temporary storage. To use an offline mirror, set
 containing that commit. An incomplete mirror or checksum mismatch stops the
 test. The v3 server has no archive dependency.
 
-The 21 conversion cases listed in [#1154](https://github.com/markhuangai/dense-mem/issues/1154)
-belong to [v2.9.9](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51).
-Run the issue’s PostgreSQL command from that complete revision. The current
-registry no longer selects those cases. Other historical tests still use the SQL archive.
+Run the conversion checks in [#1154](https://github.com/markhuangai/dense-mem/issues/1154)
+and [#1188](https://github.com/markhuangai/dense-mem/issues/1188) from a complete
+checkout of the pinned release. Each issue records its own selection. This
+example replays the old system profile name collision on disposable PostgreSQL.
+
+```bash
+test "$(git rev-parse HEAD)" = baeca4fab64388f9bd390ac4114de32bc4f68f51 || exit 1
+id=postgres/TestOverdueConflictResolutionMigrationAvoidsLegacySystemProfileNameCollision
+env -i HOME="$HOME" PATH="$PATH" DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 \
+  DENSE_MEM_REQUIRE_POSTGRES_TESTS=1 go -C cmd/e2e run . --phase precheck \
+  --case "$id" --timeout 45m --total-timeout 120m
+```
+
+Keep tests of current behavior on both v3 origins. Some still need the archive
+to seed an intermediate state, such as control retirement before the feature
+snapshot or private copies under a hold. The [test guide](../../scripts/README.md#historical-postgresql-tests)
+explains how to check the selection and replay the SQL assertions.
 
 ### Reference and recovery
 
