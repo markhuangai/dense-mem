@@ -98,7 +98,11 @@ func scanAuditPage(ctx context.Context, conn gorm.ConnPool, after contract.Reten
 	if !after.Until.IsZero() && after.Until.Before(until) {
 		until = after.Until
 	}
-	args := []any{until, auditBatchSize}
+	limit := after.Limit
+	if limit <= 0 || limit > auditBatchSize {
+		limit = auditBatchSize
+	}
+	args := []any{until, limit}
 	if after.ID != "" {
 		query += " AND (timestamp,id)>($3,$4::uuid)"
 		args = append(args, after.Timestamp, after.ID)
@@ -109,8 +113,8 @@ func scanAuditPage(ctx context.Context, conn gorm.ConnPool, after contract.Reten
 		return nil, err
 	}
 	defer rows.Close()
-	last := contract.RetentionCursor{Until: until}
-	ids := make([]string, 0, auditBatchSize)
+	last := contract.RetentionCursor{Until: until, Limit: after.Limit}
+	ids := make([]string, 0, limit)
 	for rows.Next() {
 		if err := rows.Scan(&last.Timestamp, &last.ID); err != nil {
 			return nil, err
@@ -121,7 +125,7 @@ func scanAuditPage(ctx context.Context, conn gorm.ConnPool, after contract.Reten
 		return nil, err
 	}
 	b.Scanned = len(ids)
-	if len(ids) == auditBatchSize {
+	if len(ids) == limit {
 		b.Next = last
 	}
 	return ids, nil

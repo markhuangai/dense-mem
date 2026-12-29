@@ -291,6 +291,23 @@ func TestAuditRetention(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 128, next.Deleted)
 	})
+	t.Run("reduced_pages", func(t *testing.T) {
+		exec(`INSERT INTO audit_log(team_id,timestamp,operation,entity_type,entity_id,actor_role,correlation_id)
+			SELECT ?,now()-interval '60 days','CREATE','team',i::text,'system','retention' FROM generate_series(1,5) i`, team)
+		cursor := contract.RetentionCursor{Limit: 2}
+		for _, count := range []int{2, 2, 1} {
+			page, err := repo.PruneAuditBatch(ctx, cursor)
+			require.NoError(t, err)
+			require.Equal(t, count, page.Scanned)
+			require.Equal(t, count, page.Deleted)
+			cursor = page.Next
+			if count == 2 {
+				require.Equal(t, 2, cursor.Limit)
+				require.NotEmpty(t, cursor.ID)
+			}
+		}
+		require.Empty(t, cursor)
+	})
 }
 
 type retentionSnapshot struct {

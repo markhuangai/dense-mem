@@ -41,9 +41,19 @@ func (s *Service) RunRetention(ctx context.Context, logger *slog.Logger) {
 			if batch.Stage == "policy" && state == "" {
 				action = "check_audit_retention_setting"
 			}
+			// A timed-out DELETE rolled back the whole page. Retry from the
+			// same position with less work, keeping the sweep finite.
+			if batch.Stage == "delete" && state == "57014" && batch.Scanned > 1 {
+				cursor.Limit = batch.Scanned / 2
+				if cursor.Until.IsZero() || batch.Cutoff.Before(cursor.Until) {
+					cursor.Until = batch.Cutoff
+				}
+				action = "retry_smaller_page"
+				break
+			}
 			// A busy audit row must not pin later pages. Wrap and retry it on
 			// the next sweep. Never advance for an incomplete scan.
-			if batch.Stage == "delete" && batch.Next.ID != "" {
+			if batch.Stage == "delete" {
 				cursor = batch.Next
 			}
 		case batch.Busy:
