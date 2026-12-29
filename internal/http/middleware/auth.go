@@ -84,10 +84,6 @@ type UserPortalSessionAuthenticator interface {
 	AuthenticateSession(ctx context.Context, sessionToken, csrfToken string, requireCSRF bool) (*domain.AuthenticatedActor, error)
 }
 
-type OAuthBearerAuthenticator interface {
-	AuthenticateOAuthBearer(ctx context.Context, rawToken string) (*domain.AuthenticatedActor, error)
-}
-
 // BuiltinOAuthAuthenticator validates opaque dmoa_ access tokens issued by the
 // built-in authorization server for exactly one MCP resource target.
 type BuiltinOAuthAuthenticator interface {
@@ -101,7 +97,6 @@ type AuthOptions struct {
 	SSOEntitlementValidator        SSOEntitlementValidator
 	SSOSessionAuthenticator        SSOSessionAuthenticator
 	UserPortalSessionAuthenticator UserPortalSessionAuthenticator
-	OAuthBearerAuthenticator       OAuthBearerAuthenticator
 	// BuiltinOAuthAuthenticator is set only for MCP routes. A nil value rejects
 	// dmoa_ bearers, which keeps them out of /ui/api and other surfaces.
 	BuiltinOAuthAuthenticator BuiltinOAuthAuthenticator
@@ -173,43 +168,11 @@ func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc acce
 				logAuthFailure(c, auditSvc, securitySvc, nil, "MCP_ALIAS_INVALID", "malformed mcp connection alias")
 				return httperr.New(httperr.NOT_FOUND, "mcp connection not found")
 			}
-			if accessservice.IsJWTBearer(rawKey) {
-				if opts.OAuthBearerAuthenticator == nil {
-					logMCPOAuthFailure(c, "external_oauth_idp", target, "surface_forbidden")
-					logOAuthAuthFailure(c, auditSvc, securitySvc, nil, "OAUTH_INVALID", "oauth bearer authentication is unavailable")
-					return httperr.New(httperr.AUTH_INVALID, "invalid bearer token")
-				}
-				actor, err := opts.OAuthBearerAuthenticator.AuthenticateOAuthBearer(c.Request().Context(), rawKey)
-				if err != nil {
-					var failureSecurity SecurityBanService
-					if errors.Is(err, accessservice.ErrOAuthTokenExpired) ||
-						errors.Is(err, accessservice.ErrOAuthTokenInvalid) ||
-						errors.Is(err, accessservice.ErrOAuthAccessDenied) {
-						failureSecurity = securitySvc
-					}
-					logMCPOAuthFailure(c, "external_oauth_idp", target, mcpOAuthFailureReason(err))
-					logOAuthAuthFailure(c, auditSvc, failureSecurity, nil, "OAUTH_DENIED", "oauth bearer authentication failed")
-					return oauthAuthError(err)
-				}
-				principal, actorContext, err := principalAndActorContext(actor, "oauth", "")
-				if err != nil {
-					return err
-				}
-				ctx := c.Request().Context()
-				ctx = context.WithValue(ctx, principalContextKey{}, principal)
-				ctx = requestctx.WithActor(ctx, actorContext)
-				ctx = requestctx.WithAuthenticationVerified(ctx)
-				ctx = withRecallReadRefresh(ctx, "oauth", func(live context.Context) (*domain.AuthenticatedActor, error) {
-					actor, err := opts.OAuthBearerAuthenticator.AuthenticateOAuthBearer(accessservice.WithCancellableOAuthJWKSWait(live), rawKey)
-					if err != nil {
-						return nil, recallRefreshError(live, err, oauthAuthError(err))
-					}
-					return actor, nil
-				})
-				req := c.Request().Clone(ctx)
-				req.Header.Del("Authorization")
-				c.SetRequest(req)
-				return next(c)
+			// Neither opaque OAuth tokens nor team keys contain JWT separators.
+			if strings.Count(rawKey, ".") == 2 {
+				logMCPOAuthFailure(c, "unsupported", target, "unsupported_bearer_format")
+				logOAuthAuthFailure(c, auditSvc, securitySvc, nil, "AUTH_INVALID", "unsupported bearer format")
+				return httperr.New(httperr.AUTH_INVALID, "invalid bearer token")
 			}
 			if accessservice.IsBuiltinOAuthRefreshToken(rawKey) {
 				// A refresh token is never a resource credential; reject it before
@@ -417,8 +380,6 @@ func mcpOAuthFailureReason(err error) string {
 		return "token_expired"
 	case errors.Is(err, accessservice.ErrOAuthTokenInvalid):
 		return "token_invalid"
-	case errors.Is(err, accessservice.ErrOAuthTeamRequired):
-		return "team_required"
 	case errors.Is(err, accessservice.ErrOAuthAccessDenied):
 		return "access_denied"
 	case errors.Is(err, accessservice.ErrOAuthProviderUnavailable):
@@ -445,8 +406,6 @@ func oauthAuthError(err error) error {
 		return httperr.New(httperr.AUTH_EXPIRED, "oauth access token expired")
 	case errors.Is(err, accessservice.ErrOAuthTokenInvalid):
 		return httperr.New(httperr.AUTH_INVALID, "invalid oauth access token")
-	case errors.Is(err, accessservice.ErrOAuthTeamRequired):
-		return httperr.New(httperr.TEAM_REQUIRED, "obtain a new access token with the configured team claim for an entitled team")
 	case errors.Is(err, accessservice.ErrOAuthAccessDenied):
 		return httperr.New(httperr.FORBIDDEN, "oauth membership access denied")
 	case errors.Is(err, accessservice.ErrOAuthProviderUnavailable):

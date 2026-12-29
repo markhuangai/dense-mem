@@ -122,6 +122,7 @@ func TestRecallOverlapEligibility(t *testing.T) {
 	r := recallExecutionRequest{RecallRequest: RecallRequest{Query: "Ada Lovelace"}}
 	require.True(t, s.canOverlap(r))
 	for _, change := range []func(*recallExecutionRequest){
+		func(v *recallExecutionRequest) { v.KnownAt = new(time.Time) },
 		func(v *recallExecutionRequest) { v.organizationEnabled = true }, func(v *recallExecutionRequest) { v.KnownEvidenceIDs = []string{"known"} },
 		func(v *recallExecutionRequest) { v.TopicIDs = []string{} }, func(v *recallExecutionRequest) { v.MetadataFilter = map[string]string{"a": "b"} },
 		func(v *recallExecutionRequest) { v.Query = "" }, func(v *recallExecutionRequest) { v.organizationConfigDegraded = true },

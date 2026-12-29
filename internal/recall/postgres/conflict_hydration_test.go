@@ -214,22 +214,10 @@ func TestRecallConflictHydrationReadErrorsRemainVisible(t *testing.T) {
 }
 
 func TestRecallConflictTimeInputs(t *testing.T) {
-	early, late := recallTime, recallTime.Add(time.Hour)
-	for _, tc := range []struct {
-		name                string
-		valid, known, event *time.Time
-	}{
-		{"current", nil, nil, nil}, {"valid", &early, nil, &early}, {"known", nil, &late, &late}, {"valid-first", &early, &late, &late}, {"known-first", &late, &early, &early},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			in := RecallEvidenceInput{ValidAt: tc.valid, KnownAt: tc.known}
-			args := evidenceConflictPositionEligibilityArgs(in)
-			require.Equal(t, []any{tc.event, tc.event, tc.event, tc.event, tc.known, tc.event, tc.known, tc.known}, args)
-			_, direct := recallEvidenceEligibility(in, "fragment", false)
-			require.Len(t, direct, 7)
-			for _, at := range direct {
-				require.Equal(t, tc.known, at)
-			}
-		})
+	for _, at := range []*time.Time{nil, &recallTime} {
+		in := RecallEvidenceInput{KnownAt: at}
+		require.Equal(t, []any{at, at, at, at, at, at, at, at}, evidenceConflictPositionEligibilityArgs(in))
+		_, direct := recallEvidenceEligibility(in, "fragment", false)
+		require.Equal(t, []any{at, at, at, at, at, at, at}, direct)
 	}
 }

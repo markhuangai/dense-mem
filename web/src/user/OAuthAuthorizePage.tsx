@@ -242,6 +242,9 @@ export function OAuthAuthorizePage({
             Continue as {signedInAs}
           </Button>
         )}
+        {request.sso_unavailable && (
+          <p role="alert">Company sign-in is temporarily unavailable. Try again later or use a team key.</p>
+        )}
         {request.sso_providers.length > 0 && (
           <div className="sso-provider-list" role="group" aria-label="Sign in with SSO">
             {request.sso_providers.map((provider) => (

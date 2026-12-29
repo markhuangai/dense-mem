@@ -57,7 +57,7 @@ func lexicalCandidates(ctx context.Context, tx *gorm.DB, input RecallEvidenceInp
 		match += " && plainto_tsquery('simple', ?)"
 		params = append(params, strings.Join(plan.Required, " "))
 	}
-	params = append(params, pq.Array(plan.Terms), input.TeamID, contract.EmbeddingContractID, recallEventAt(input.ValidAt, input.KnownAt))
+	params = append(params, pq.Array(plan.Terms), input.TeamID, contract.EmbeddingContractID, input.KnownAt)
 	filter, args := recallEvidenceEligibility(input, "source_fragment", true)
 	params = append(params, args...)
 	params = append(params, limit)

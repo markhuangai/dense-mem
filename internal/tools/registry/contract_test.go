@@ -59,6 +59,28 @@ func TestContractFixtures(t *testing.T) {
 	}
 }
 
+func TestRecallRecordedTimeContract(t *testing.T) {
+	tool := toolMap(t)[ToolRecallMemory]
+	props := schemaProperties(tool.InputSchema)
+	require.Contains(t, props, "known_at")
+	require.NotContains(t, props, "valid_at")
+	scopes := []string{"read"}
+	args := map[string]any{"query": "probe", "known_at": "2026-01-05T12:00:00Z", "metadata_filter": map[string]any{"valid_at": "literal"}}
+	require.NoError(t, ValidateContractInput(tool, args, scopes))
+	for _, v := range []any{nil, "2025-06-01T00:00:00Z", "private-value", false} {
+		args["valid_at"] = v
+		result := ValidateContractInputIssues(tool, args, scopes)
+		require.Len(t, result.Issues, 1)
+		require.Equal(t, "/valid_at", result.Issues[0].Path)
+		require.Equal(t, "valid_at_retired", result.Issues[0].Code)
+		require.NotContains(t, result.Issues[0].Message, "private-value")
+		require.ErrorContains(t, ValidateContractInput(tool, args, scopes), "Remove valid_at")
+	}
+	require.Equal(t, "missing_scope", ValidateContractInputIssues(tool, args, nil).Issues[0].Code)
+	args["team_id"] = "invalid"
+	require.Equal(t, "tenant_override", ValidateContractInputIssues(tool, args, scopes).Issues[0].Code)
+}
+
 func TestContractRememberBoundaryContent(t *testing.T) {
 	tools := toolMap(t)
 	remember, err := requireTool(tools, ToolRemember)

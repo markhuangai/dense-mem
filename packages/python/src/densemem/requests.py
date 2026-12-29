@@ -43,7 +43,6 @@ class RecallRequest(TypedDict):
     topic_ids: NotRequired[list[str]]
     topic_limit: NotRequired[int]
     known_at: NotRequired[str | None]
-    valid_at: NotRequired[str | None]
     known_evidence_ids: NotRequired[list[str]]
     metadata_filter: NotRequired[dict[str, str]]
 

@@ -70,7 +70,7 @@ func (r *Store) readOrganization(ctx context.Context, tx *gorm.DB, input RecallE
 	if r.organizationFailure != "" {
 		return topiccontract.RecallOrganization{Degradation: r.organizationFailure}, nil
 	}
-	if input.ValidAt != nil || input.KnownAt != nil {
+	if input.KnownAt != nil {
 		return topiccontract.RecallOrganization{Degradation: "ontology_temporal_not_supported"}, nil
 	}
 	if r.organizationReader == nil {
@@ -218,7 +218,7 @@ func (r *Store) resolveTopicFilter(ctx context.Context, tx *gorm.DB, input *Reca
 
 func (r *Store) topicEvidenceCandidates(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract, limit int) ([]SearchHit, error) {
 	filter, args := recallEvidenceEligibility(input, "fragment", true)
-	parameters := []any{input.TeamID, contract.EmbeddingContractID, recallEventAt(input.ValidAt, input.KnownAt)}
+	parameters := []any{input.TeamID, contract.EmbeddingContractID, input.KnownAt}
 	parameters = append(parameters, args...)
 	parameters = append(parameters, limit)
 	rows, err := tx.WithContext(ctx).Raw(`SELECT document.team_id::text,document.search_document_id::text,

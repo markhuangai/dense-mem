@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 )
@@ -136,6 +137,8 @@ func (s *Server) invokeTool(ctx context.Context, name string, args map[string]an
 		reasonCode := "contract_validation_failed"
 		if registry.HasTenantOverrideArgs(args) {
 			reasonCode = "tenant_override_rejected"
+		} else if validation.Issues[0].Code == recallcontract.RetiredValidAtReason {
+			reasonCode = recallcontract.RetiredValidAtReason
 		}
 		s.logToolInputRejected(ctx, tool.Name, reasonCode)
 		return nil, &rpcError{
@@ -220,6 +223,9 @@ func (s *Server) logToolInputRejected(ctx context.Context, toolName, reasonCode 
 		slog.String("reference_type", "mcp_tool"),
 		slog.String("reference_id", toolName),
 		slog.String("reason_code", reasonCode),
+	}
+	if reasonCode == recallcontract.RetiredValidAtReason {
+		attrs = append(attrs, slog.String("remediation", recallcontract.RetiredValidAtGuidance))
 	}
 	if actor, ok := requestctx.ActorFromContext(ctx); ok && actor.OwnerID != uuid.Nil {
 		attrs = append(attrs, slog.String("profile_id", actor.OwnerID.String()))

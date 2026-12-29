@@ -28,7 +28,7 @@ func accuracyFrozenLock(t *testing.T) evalharness.RecallAccuracyLock {
 	t.Helper()
 	actual, err := evalharness.GenerateRecallAccuracy(filepath.Join(t.TempDir(), "cohort"))
 	require.NoError(t, err)
-	data, err := os.ReadFile("../../testfixture/evaluation/testdata/recall_accuracy_v1.json")
+	data, err := os.ReadFile("../../testfixture/evaluation/testdata/recall_accuracy_v2.json")
 	require.NoError(t, err)
 	var frozen evalharness.RecallAccuracyLock
 	require.NoError(t, json.Unmarshal(data, &frozen))
@@ -103,7 +103,7 @@ func TestRecallAccuracyVariations(t *testing.T) {
 						require.Len(t, grouped.RankedSources, 1)
 						require.ElementsMatch(t, []string{c.Sources[0].ID, c.Sources[1].ID}, grouped.RankedSources[0])
 					}
-					if c.Case.CaseID == evalharness.RecallAccuracySeedID+":predicate_meaningful_predicate" || c.Case.CaseID == evalharness.RecallAccuracySeedID+":name_common_word" {
+					if c.Case.CaseID == evalharness.RecallAccuracyCasePrefix+"predicate_meaningful_predicate" || c.Case.CaseID == evalharness.RecallAccuracyCasePrefix+"name_common_word" {
 						observation := f.observe(t, c, true, "meaningful_query_control")
 						require.Contains(t, flattenedAccuracySources(observation), c.Sources[0].ID)
 					}

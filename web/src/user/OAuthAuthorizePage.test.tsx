@@ -91,6 +91,17 @@ afterEach(() => {
 });
 
 describe("OAuthAuthorizePage team key consent", () => {
+  it("keeps key consent available when company sign-in cannot load", async () => {
+    const fetchMock = mockConsent({
+      ["GET " + base]: () => jsonResponse({ data: { ...requestView, sso_unavailable: true } }),
+    });
+    renderPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Company sign-in is temporarily unavailable");
+    expect(screen.getByLabelText("Team key")).toBeEnabled();
+    expect(screen.queryByRole("link", { name: /Sign in with/ })).not.toBeInTheDocument();
+    expect(callsTo(fetchMock, "GET", base)).toHaveLength(1);
+  });
+
   it("shows the request, previews a team key, and connects without persisting the key", async () => {
     const fetchMock = mockConsent({
       [`GET ${base}`]: () => jsonResponse({ data: requestView }),

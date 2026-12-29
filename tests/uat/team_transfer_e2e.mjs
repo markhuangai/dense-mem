@@ -393,7 +393,7 @@ async function verifySSO(data) {
   const reused = providers.find((provider) => provider.id === existing.id);
   assert(reused?.enabled && reused.name === existing.name && reused.client_secret_env === existing.client_secret_env, "existing provider changed");
   const inert = providers.find((provider) => provider.id === added.id);
-  assert(inert?.enabled === false && inert.client_secret_env === "" && !inert.protected_resource?.enabled, "new provider imported local authority or secret binding");
+  assert(inert?.enabled === false && inert.client_secret_env === "" && !("protected_resource" in inert), "new provider imported local authority or secret binding");
   const sharedMappings = await control(bControl, bToken, `/sso/providers/${existing.id}/mappings`);
   for (const expected of [incoming, preserved]) {
     assert(sharedMappings.some((item) => item.id === expected.id && item.team_id === expected.team_id && item.enabled &&

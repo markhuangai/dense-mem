@@ -38,17 +38,16 @@ func (r *store) recheckJobMappingsTx(tx *gorm.DB, job transfer.Job, challenge st
 			continue
 		}
 		var value struct {
-			IdentityTag        string    `json:"identity_tag"`
-			SubjectTag         string    `json:"subject_tag"`
-			ExternalTag        string    `json:"external_tag"`
-			ProviderBinding    string    `json:"provider_binding"`
-			SourceProviderID   uuid.UUID `json:"source_provider_id"`
-			IncomingMembership bool      `json:"incoming_membership"`
+			IdentityTag      string    `json:"identity_tag"`
+			SubjectTag       string    `json:"subject_tag"`
+			ExternalTag      string    `json:"external_tag"`
+			ProviderBinding  string    `json:"provider_binding"`
+			SourceProviderID uuid.UUID `json:"source_provider_id"`
 		}
 		if json.Unmarshal(mapping.Body, &value) != nil {
 			return transfer.ErrIntegrity
 		}
-		comparisons = append(comparisons, transfer.IdentityComparison{IdentityTag: value.IdentityTag, SubjectTag: value.SubjectTag, ExternalTag: value.ExternalTag, ProviderBinding: value.ProviderBinding, ProviderID: value.SourceProviderID, IncomingMembership: value.IncomingMembership})
+		comparisons = append(comparisons, transfer.IdentityComparison{IdentityTag: value.IdentityTag, SubjectTag: value.SubjectTag, ExternalTag: value.ExternalTag, ProviderBinding: value.ProviderBinding, ProviderID: value.SourceProviderID})
 	}
 	compared, err := compareIdentityBatchTx(tx, challenge, comparisons)
 	if err != nil {
@@ -62,13 +61,12 @@ func (r *store) recheckJobMappingsTx(tx *gorm.DB, job transfer.Job, challenge st
 		switch mapping.Kind {
 		case "identity":
 			var expected struct {
-				IdentityTag        string     `json:"identity_tag"`
-				SubjectTag         string     `json:"subject_tag"`
-				ExternalTag        string     `json:"external_tag"`
-				ProviderBinding    string     `json:"provider_binding"`
-				SourceProviderID   uuid.UUID  `json:"source_provider_id"`
-				DestinationID      *uuid.UUID `json:"destination_id"`
-				IncomingMembership bool       `json:"incoming_membership"`
+				IdentityTag      string     `json:"identity_tag"`
+				SubjectTag       string     `json:"subject_tag"`
+				ExternalTag      string     `json:"external_tag"`
+				ProviderBinding  string     `json:"provider_binding"`
+				SourceProviderID uuid.UUID  `json:"source_provider_id"`
+				DestinationID    *uuid.UUID `json:"destination_id"`
 			}
 			if json.Unmarshal(mapping.Body, &expected) != nil {
 				return transfer.ErrIntegrity
@@ -84,18 +82,6 @@ func (r *store) recheckJobMappingsTx(tx *gorm.DB, job transfer.Job, challenge st
 			}
 			if conflict || current != destination {
 				return transfer.ErrStale
-			}
-			if current != uuid.Nil && expected.IncomingMembership {
-				if r.accessOwner == nil {
-					return transfer.ErrBlocked
-				}
-				ambiguous, err := r.accessOwner.TeamTransferOAuthAmbiguousTx(tx.Statement.Context, tx, current)
-				if err != nil {
-					return err
-				}
-				if ambiguous {
-					return transfer.ErrStale
-				}
 			}
 		case "group":
 			var expected struct {

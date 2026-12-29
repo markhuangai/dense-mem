@@ -134,9 +134,9 @@ func (r *Retrieval) guardHopRerank(ctx context.Context, in rc.RecallEvidenceInpu
 					return proofError(e)
 				}
 			}
-			if in.ValidAt != nil || in.KnownAt != nil {
+			if in.KnownAt != nil {
 				current := in
-				current.ValidAt, current.KnownAt = nil, nil
+				current.KnownAt = nil
 				live, e := repo.HydrateEvidence(attempt, current, contract, ids)
 				if e != nil {
 					return proofError(e)

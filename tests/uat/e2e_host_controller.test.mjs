@@ -295,7 +295,7 @@ test("Client overlays retain ordinary settings and reserve a bounded request bud
     for (const hosted of ["0", "1"]) for (const name of ["onboarding", "google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "ontology_organization", "memory_space_isolation", "mcp_transport_cancellation", ...traceWithoutTelemetry]) {
       const destination = join(fixture, `${name}.yml`);
       await run(process.execPath, [
-        generator, destination, "synchronous_write", "", "", "fixture-model", "1536",
+        generator, destination, "synchronous_write", "", "fixture-model", "1536",
         name, "adk-overlay-test", "30",
       ], { env: { DENSE_MEM_CI_HOSTED: hosted, AI_API_EMBEDDING_OMIT_DIMENSIONS: "true", DENSE_MEM_E2E_EXPORT_PERFORMANCE: "1", DENSE_MEM_E2E_EXPORT_PERF_STATE: "disabled" } });
       const overlay = await readFile(destination, "utf8");
@@ -2043,11 +2043,10 @@ test("diagnostics complete large output with a delayed reader", { timeout: 15000
   assert.equal(output, input.replaceAll("secret-secret", "[REDACTED]"));
 });
 
-test("OAuth compatibility harness keeps root logs in the Compose stream", () => {
-  assert.match(stack, /while \[ ! -f \/e2e\/harness-ready \]/);
-  assert.match(stack, /chown densemem:densemem \/e2e\/ca\.pem \/e2e\/server\.key \/e2e\/config\.json/);
-  assert.match(stack, /exec \/app\/oauth-compat-harness --listen=:9445/);
-  assert.doesNotMatch(stack, /docker exec -d "\$harness" \/app\/oauth-compat-harness/);
+test("OAuth scenarios retain both browser sign-in fixtures", () => {
+  assert.match(stack, /node \/e2e\/oauth-provider-mock\.mjs/);
+  assert.match(stack, /node \/e2e\/entra-mock\.mjs/);
+  assert.match(stack, /DNS:oauth-provider-mock,DNS:entra-mock/);
 });
 
 function assertHostedScenarioWorkflows(production, reusable) {
