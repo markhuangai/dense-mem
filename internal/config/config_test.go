@@ -271,7 +271,7 @@ func TestLoadTelemetryConfig(t *testing.T) {
 	setRequiredEnv()
 	os.Setenv("TELEMETRY_ENABLED", "true")
 	os.Setenv("TELEMETRY_PROMETHEUS_URL", "http://prometheus:9090")
-	os.Setenv("TELEMETRY_PROMETHEUS_JOB", " dense-mem-demo ")
+	os.Setenv("TELEMETRY_PROMETHEUS_JOB", " dense-mem-custom ")
 	// Removed read settings from a previous deployment cannot affect the scrape listener.
 	t.Setenv("TELEMETRY_QUERY_TIMEOUT_SECONDS", "invalid")
 	os.Setenv("TELEMETRY_SCRAPE_TOKEN", "scrape-secret")

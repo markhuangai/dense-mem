@@ -31,7 +31,6 @@ network_release_pid=""
 remember_fixture=""
 remember_project=""
 candidate_alias=""
-demo_alias=""
 
 fail() {
   printf 'real rootless controller test: %s\n' "$*" >&2
@@ -67,7 +66,6 @@ cleanup() {
   [[ -n "$remember_fixture" ]] && docker rm -f "$remember_fixture" >/dev/null 2>&1 || true
   [[ -n "$remember_project" ]] && remember_fixture_controller cleanup_remember_failure_diagnostics "$remember_project" >/dev/null 2>&1 || true
   [[ -z "$candidate_alias" ]] || docker image rm "$candidate_alias" >/dev/null 2>&1
-  [[ -z "$demo_alias" ]] || docker image rm "$demo_alias" >/dev/null 2>&1
   rm -r -- "$TEST_ROOT"
   exit "$status"
 }
@@ -161,7 +159,7 @@ const runtimeUser = mode === "bootstrap-role"
     : "densemem";
 const gooseStatements = [
   "CREATE TABLE IF NOT EXISTS public.goose_db_version (version_id bigint PRIMARY KEY, is_applied boolean NOT NULL);",
-  "INSERT INTO public.goose_db_version (version_id, is_applied) VALUES (0, TRUE), (20261226010001, TRUE), (20261228010000, TRUE) ON CONFLICT (version_id) DO UPDATE SET is_applied = EXCLUDED.is_applied;",
+  "INSERT INTO public.goose_db_version (version_id, is_applied) VALUES (0, TRUE), (20261226010001, TRUE), (20261228010000, TRUE), (20261229031632, TRUE) ON CONFLICT (version_id) DO UPDATE SET is_applied = EXCLUDED.is_applied;",
 ];
 const rlsStatements = [
   "CREATE TABLE IF NOT EXISTS public.user_portal_sessions (id integer PRIMARY KEY, key_id text NOT NULL);",
@@ -520,7 +518,7 @@ fi
 docker rm -f "$protected_phase_container" >/dev/null
 protected_phase_container=""
 
-helper_image="${stale_project}-oauth-compat-harness:latest"
+helper_image="${stale_project}-test-helper:latest"
 printf '%s\n' 'FROM alpine:3.24' > "${TEST_ROOT}/Dockerfile"
 docker build \
   --label io.dense-mem.ci.contract=dense-mem-ci-e2e.v1 \
@@ -541,16 +539,4 @@ fi
 for state_dir in "$JOB_DIR" "$CONFIG_DIR"; do
   [[ ! -e "${state_dir}/leases" && ! -e "${state_dir}/runs" ]] || fail "controller created persistent lease/run state in ${state_dir}"
 done
-# Automatic releases require the separate stamped-demo verification job.
-if [[ "${DENSE_MEM_CI_RELEASE_VALIDATION:-false}" != true ]]; then
-  demo_alias="dense-mem-candidate-${run_one}-${fixture_attempt}:demo"
-  docker build --file "$ROOT_DIR/Dockerfile.demo" --tag "$demo_alias" \
-    --build-arg IMAGE_VERSION=demo-controller-acceptance \
-    --build-arg "IMAGE_REVISION=$(git -C "$ROOT_DIR" rev-parse HEAD)" "$ROOT_DIR" >/dev/null
-  demo_image_id="$(docker image inspect "$demo_alias" --format '{{.Id}}')"
-  DENSE_MEM_CI_CANDIDATE_ALIAS="$demo_alias" DENSE_MEM_CI_CANDIDATE_IMAGE_ID="sha256:$(printf '%064d' 0)" \
-    expect_failure bash "$ROOT_DIR/scripts/e2e-demo-candidate.sh"
-  DENSE_MEM_CI_CANDIDATE_ALIAS="$demo_alias" DENSE_MEM_CI_CANDIDATE_IMAGE_ID="$demo_image_id" \
-    GITHUB_RUN_ID="$run_one" GITHUB_RUN_ATTEMPT="$fixture_attempt" bash "$ROOT_DIR/scripts/e2e-demo-candidate.sh"
-fi
 printf '%s\n' 'real rootless Docker controller tests passed'

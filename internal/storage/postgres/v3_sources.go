@@ -19,13 +19,14 @@ import (
 )
 
 const (
-	V3IntegrityVersion  int64 = 20261228010000
-	V3EntryVersion      int64 = 20261226010001
-	V3RetirementVersion int64 = 20261226010000
-	v3Manifest                = "v3.sha256"
+	V3OAuthRetirementVersion int64 = 20261229031632
+	V3IntegrityVersion       int64 = 20261228010000
+	V3EntryVersion           int64 = 20261226010001
+	V3RetirementVersion      int64 = 20261226010000
+	v3Manifest                     = "v3.sha256"
 )
 
-//go:embed v2_checkpoint.txt v2_receipts.sql v3_retained.sql v2_private_mappings.sql v3_catalog.sql v3_catalog.sha256 v3_integrity.sha256 v3schema/*.sql
+//go:embed v2_checkpoint.txt v2_receipts.sql v3_retained.sql v2_private_mappings.sql v3_catalog.sql v3_catalog.sha256 v3_integrity.sha256 v3_oauth_retirement.sha256 v3schema/*.sql
 var reference embed.FS
 
 // Use numeric manifest versions and fixed descriptions in protected logs.
@@ -43,6 +44,8 @@ func (e *sourceFailure) object() string {
 	switch e.version {
 	case V3RetirementVersion:
 		return "v3_retirement"
+	case V3OAuthRetirementVersion:
+		return "v3_oauth_retirement"
 	case V3IntegrityVersion:
 		return "v3_integrity"
 	case V3EntryVersion:
@@ -54,12 +57,12 @@ func (e *sourceFailure) object() string {
 // A bundle belongs to one startup. Do not cache live admission decisions
 // alongside it, or reuse it for another attempt.
 type v3Bundle struct {
-	event                        *installation
-	entry, retirement, integrity string
-	historical                   bool
-	privateFingerprint           string
-	versions                     []int64
-	files                        fstest.MapFS
+	event                                         *installation
+	entry, retirement, integrity, oauthRetirement string
+	historical                                    bool
+	privateFingerprint                            string
+	versions                                      []int64
+	files                                         fstest.MapFS
 }
 
 func loadV3(dir string) (*v3Bundle, error) {
@@ -131,7 +134,7 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 			return nil, &sourceFailure{version, "invalid Goose directives"}
 		}
 		switch version {
-		case V3RetirementVersion, V3EntryVersion, V3IntegrityVersion:
+		case V3RetirementVersion, V3EntryVersion, V3IntegrityVersion, V3OAuthRetirementVersion:
 			up, _, ok := strings.Cut(string(body), "-- +goose Down")
 			if !ok || !strings.Contains(up, "-- +goose Up") {
 				return nil, &sourceFailure{version, "invalid Goose directives"}
@@ -139,6 +142,10 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 			if version == V3RetirementVersion {
 				b.retirement = up
 				continue
+			}
+			if version == V3OAuthRetirementVersion {
+				b.oauthRetirement = up
+				break
 			}
 			if version == V3IntegrityVersion {
 				b.integrity = up
@@ -149,7 +156,7 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 				return nil, &sourceFailure{version, "v3 baseline checksum mismatch"}
 			}
 		default:
-			if version < V3IntegrityVersion {
+			if version < V3OAuthRetirementVersion {
 				return nil, errors.New("v3 manifest: reserved checkpoint range")
 			}
 			b.files[parts[1]] = &fstest.MapFile{Data: body, Mode: 0444}
@@ -170,6 +177,9 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 	if b.integrity == "" && !(trustedManifest != nil && fmt.Sprintf("%x", sha256.Sum256(manifest)) == "ebbea330da9c50908480bde6055ea8b6ed49d538042c0569f5100f73b4518c30") {
 		return nil, &sourceFailure{V3IntegrityVersion, "missing manifest entry"}
 	}
+	if b.integrity != "" && b.oauthRetirement == "" {
+		return nil, &sourceFailure{V3OAuthRetirementVersion, "missing manifest entry"}
+	}
 	return b, nil
 }
 
@@ -179,7 +189,7 @@ func (b *v3Bundle) provider(db *sql.DB, locker *admissionLock, maintenance bool)
 			return b.transition(ctx, tx, version, sqlText)
 		}}, &goose.GoFunc{RunTx: func(context.Context, *sql.Tx) error { return errors.New("v3 boundary is irreversible") }})
 	}
-	items := []*goose.Migration{migration(V3EntryVersion, b.entry), migration(V3IntegrityVersion, b.integrity)}
+	items := []*goose.Migration{migration(V3EntryVersion, b.entry), migration(V3IntegrityVersion, b.integrity), migration(V3OAuthRetirementVersion, b.oauthRetirement)}
 	if maintenance {
 		items = append(items, migration(V3RetirementVersion, b.retirement))
 	}

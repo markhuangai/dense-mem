@@ -33,10 +33,10 @@ tools = await client.list_tools()
 Pass exactly one of token or token_provider. A provider is an async callable
 returning a caller-owned access token. The client resolves it once per operation;
 it does not acquire or refresh OAuth credentials. Use the URL from the portal’s
-**Connect** dialog. For built-in OAuth, use an access token bound to the exact
-MCP resource URL, including its mount path and any named target. For external
-OAuth, use a trusted issuer’s access token with the audience and scopes configured
-for that issuer in Dense-Mem. The audience need not be the endpoint URL.
+**Connect** dialog. For OAuth, supply a Dense-Mem access token for
+the exact MCP resource, including its mount path and any named target.
+Reconnect company-token clients through browser consent with a team key or
+mapped employee sign-in. Choose the intended team and minimum permissions.
 
 Never use a refresh token, browser cookie or Control token as the bearer.
 Check the connected client's actual tool list. A team reader can still write
@@ -432,8 +432,14 @@ metadata and batch/abatch behavior remain available. The adapter adds no content
 or credential logging; caller-configured LangChain callbacks receive the normal
 queries and returned Documents.
 
+Remove `valid_at` before upgrading to the first server build containing #1200,
+even if its value is `None`. The updated LangChain adapter rejects this option
+at construction. Raw calls through the core client surface the server’s
+`DenseMemProtocolError`. Use `known_at` only for an RFC 3339 recording cutoff.
+Omit it for current search. A cutoff between revisions can miss both versions.
+
 k defaults to 10 and accepts only integers from 1 through 50. recall_options
-accepts topic_ids, topic_limit, valid_at, known_at, known_evidence_ids, and
+accepts topic_ids, topic_limit, known_at, known_evidence_ids, and
 metadata_filter. Values pass to the server unchanged and are validated there. Query, limit, team and space overrides are
 rejected; invocation-time recall overrides are unsupported. Options are copied
 for each call. Server validation and authorization remain authoritative.

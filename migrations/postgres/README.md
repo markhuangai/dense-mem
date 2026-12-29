@@ -25,7 +25,7 @@ The directory affects neither runtime ordering nor the MCP contract.
 The [offline upgrade decision](../../adr/architecture.md#offline-upgrades)
 sets v2.9.9 as the final v2 checkpoint. Its last ordinary version is
 `20261223120001`. A v3 server reads only [the manifest](v3.sha256) and its
-listed scripts. All three scripts in `v2_9` belong to v3. That directory remains
+listed scripts. All four scripts in `v2_9` belong to v3. That directory remains
 the destination until stable v3 changes the release policy.
 
 Databases upgraded from v0.1.0 or v0.1.1 can retain all seven
@@ -47,6 +47,24 @@ required through integrity publication.
   index for unfinished conversions. The migration rechecks state under lock.
   It locks the marker and index targets exclusively with writers stopped.
   A failed transaction leaves the entry and original indexes available for retry.
+- `20261229031632` retires direct company tokens. Before stopping all
+  instances, [settle team transfers](../../internal/transfer/README.md),
+  check private Control `/control/api/oauth/status` and enabled providers
+  for external authority, and verify a backup. Treat unreadable settings as
+  potentially affected. Run the ordinary offline upgrade. Under system RLS
+  and ordered locks (five-second wait), active external or unreadable
+  settings expire pending requests and unused codes, revoke live key and
+  SSO grant families and invalidate their tokens. Check protected installer
+  logs for `postgres_v3_oauth_reconnect_required` and confirm commit.
+  Disabled, retired or readable login-only settings alone preserve grants.
+  Consent, audit and fenced released-source history remain. Exclusive locks
+  on `sso_providers` and `team_transfer_identity_mappings` allow metadata-only
+  removal of `protected_resource_config`, its check and index, and
+  `incoming_membership`. No heap rewrite or cascading drop is needed.
+  Irreversible after commit. Restore the verified backup only before reopening
+  and reconcile peers. After reopening, repair forward. Verify discovery,
+  reconnect affected clients with fresh least-privilege consent or a team key,
+  and confirm old tokens fail. Company scopes never carry over.
 - `20260917010001` and `20261226010000` are separate control-retirement
   versions. Ordinary startup leaves all eight detached tables in place unless
   the matching retirement is already recorded. The explicit
@@ -57,7 +75,8 @@ required through integrity publication.
 - Add future Goose SQL to the manifest in numeric order with SHA-256 hashes
   relative to this directory. Update the catalog checks for each affected
   prefix, including supported restore and index shapes. Exercise both origins,
-  interrupted startup, status and restart. Down cannot cross the integrity step or entry.
+  interrupted startup, status and restart. Down cannot cross OAuth retirement,
+  the integrity step or entry.
 
 The shared Go entry replaces `semantic_assessments_inherited_scope` on both
 paths before publishing authority. The existing write fence covers this
@@ -103,10 +122,23 @@ public upstream into temporary storage. To use an offline mirror, set
 containing that commit. An incomplete mirror or checksum mismatch stops the
 test. The v3 server has no archive dependency.
 
-The 21 conversion cases listed in [#1154](https://github.com/markhuangai/dense-mem/issues/1154)
-belong to [v2.9.9](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51).
-Run the issue’s PostgreSQL command from that complete revision. The current
-registry no longer selects those cases. Other historical tests still use the SQL archive.
+Run the conversion checks in [#1154](https://github.com/markhuangai/dense-mem/issues/1154)
+and [#1188](https://github.com/markhuangai/dense-mem/issues/1188) from a complete
+checkout of the pinned release. Each issue records its own selection. This
+example replays the old system profile name collision on disposable PostgreSQL.
+
+```bash
+test "$(git rev-parse HEAD)" = baeca4fab64388f9bd390ac4114de32bc4f68f51 || exit 1
+id=postgres/TestOverdueConflictResolutionMigrationAvoidsLegacySystemProfileNameCollision
+env -i HOME="$HOME" PATH="$PATH" DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 \
+  DENSE_MEM_REQUIRE_POSTGRES_TESTS=1 go -C cmd/e2e run . --phase precheck \
+  --case "$id" --timeout 45m --total-timeout 120m
+```
+
+Keep tests of current behavior on both v3 origins. Some still need the archive
+to seed an intermediate state, such as control retirement before the feature
+snapshot or private copies under a hold. The [test guide](../../scripts/README.md#historical-postgresql-tests)
+explains how to check the selection and replay the SQL assertions.
 
 ### Reference and recovery
 

@@ -224,7 +224,6 @@ jobs:
     timeout-minutes: 30
     env:
       DENSE_MEM_CI_REPOSITORY: ${{ github.repository }}
-      DENSE_MEM_CI_RELEASE_VALIDATION: ${{ github.event_name == 'workflow_run' && inputs.candidate != '' }}
     steps:
       - &manual-policy
         name: Checkout manual production policy

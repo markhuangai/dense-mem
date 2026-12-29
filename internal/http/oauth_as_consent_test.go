@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
@@ -260,4 +261,23 @@ func TestOAuthConsentSSOOptions(t *testing.T) {
 	req = oauthConsentRequest(nethttp.MethodGet, "/oauth/requests/request-id/sso", "")
 	req.AddCookie(&nethttp.Cookie{Name: accessservice.SSOSessionCookieName, Value: "expired-session"})
 	requireConsentErrorCode(t, server.serve(req), nethttp.StatusUnauthorized, "AUTH_MISSING")
+}
+
+func TestOAuthConsentProviderListFailureLeavesKeyConsentAvailable(t *testing.T) {
+	e := echo.New()
+	e.HTTPErrorHandler = httperr.ErrorHandler
+	service := &fakeOAuthAS{authority: domain.OAuthAuthority{Mode: domain.OAuthAuthorityBuiltin, BaseURL: oauthTestIssuer},
+		consentView: &accessservice.OAuthConsentView{RequestID: "request-id", CSRFToken: "csrf", Resource: oauthTestIssuer + "/mcp"}}
+	logs := &oauthLogRecorder{}
+	RegisterOAuthAuthorizationServerRoutes(e, OAuthASRouteDeps{Service: service, Logger: logs,
+		Browser: fakeOAuthBrowser{secure: true, providersErr: errors.New("private fixture failure")}})
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, oauthConsentRequest(nethttp.MethodGet, "/oauth/requests/request-id", ""))
+	require.Equal(t, nethttp.StatusOK, rec.Code)
+	data := decodeConsentData(t, rec)
+	require.Equal(t, true, data["sso_unavailable"])
+	require.Empty(t, data["sso_providers"])
+	require.Equal(t, "csrf", data["csrf_token"])
+	require.NotContains(t, rec.Body.String(), "private fixture failure")
+	require.NotNil(t, logs.find("warn", "reason_code", "provider_list_unavailable"))
 }

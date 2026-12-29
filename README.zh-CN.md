@@ -13,10 +13,6 @@
 </p>
 
 <p align="center">
-  <a href="https://demo-dense-mem.markhuang.ai"><img src="https://img.shields.io/badge/Try%20Dense--Mem%20live-Open%20hosted%20demo-0f766e?style=for-the-badge" alt="在线体验 Dense-Mem" /></a>
-</p>
-
-<p align="center">
   <a href="https://github.com/markhuangai/dense-mem"><img src="https://img.shields.io/github/stars/markhuangai/dense-mem?style=flat-square&logo=github" alt="GitHub stars" /></a>
   <a href="https://github.com/markhuangai/dense-mem/issues"><img src="https://img.shields.io/github/issues/markhuangai/dense-mem?style=flat-square&logo=github" alt="GitHub issues" /></a>
   <a href="https://github.com/markhuangai/dense-mem/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="License: Apache-2.0" /></a>
@@ -36,11 +32,6 @@ Dense-Mem 是使用 Streamable HTTP 的独立 HTTP MCP 记忆服务器。AI 客�
 
 PostgreSQL 与 pgvector 是唯一持久权威。Redis 只负责协调：单节点部署可以使用
 进程内协调；多实例部署需要 Redis 或等效的分布式协调实现。
-
-## 在线体验
-
-[打开在线演示](https://demo-dense-mem.markhuang.ai)，创建临时隔离团队，
-用一次性测试数据体验记忆流程，再决定如何自行部署。
 
 <p align="center">
   <a href="https://youtu.be/pmoCIWFI8tg">

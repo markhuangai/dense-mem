@@ -5,7 +5,6 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -68,84 +67,6 @@ func TestMigrationStartupClassifierCoversFreshLegacyBridgeAndCleanStates(t *test
 	require.Equal(t, MigrationStateClean, state.Kind)
 	require.False(t, migrationControlRetirementApplied(t, ctx, sqlDB))
 	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, LegacyMigrationsDir()))
-}
-
-func TestIdentityBridgeReconcilesLegacyWritesAndRLS(t *testing.T) {
-	ctx := context.Background()
-	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
-	defer cleanup()
-	runGooseUpTo(t, ctx, sqlDB, 2026081001)
-
-	teamA, teamB, profileID := uuid.New(), uuid.New(), uuid.New()
-	require.NoError(t, execPostgresTxMode(ctx, sqlDB, "migration", func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO teams (id, name) VALUES ($1, 'team-a'), ($2, 'team-b')`, teamA, teamB); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO team_profiles (id, team_id, key_hash, key_prefix, name, scopes)
-			VALUES ($1, $2, 'hash', 'dm_bridge_write', 'bridge-write', ARRAY['read'])
-		`, profileID, teamA)
-		return err
-	}))
-	roleName := "dense_mem_identity_bridge_rls"
-	quotedRole := quoteMigrationIdentifier(roleName)
-	if _, err := sqlDB.ExecContext(ctx, "CREATE ROLE "+quotedRole+" NOLOGIN NOBYPASSRLS"); err != nil {
-		if isPostgresInsufficientPrivilege(err) {
-			t.Skipf("identity bridge RLS test requires role administration: %v", err)
-		}
-		require.NoError(t, err)
-	}
-	defer func() { _, _ = sqlDB.ExecContext(ctx, "DROP ROLE IF EXISTS "+quotedRole) }()
-	for _, grant := range []string{
-		"GRANT USAGE ON SCHEMA public TO " + quotedRole,
-		"GRANT SELECT, UPDATE ON team_profiles TO " + quotedRole,
-		"GRANT SELECT ON credentials, team_memberships, membership_grants TO " + quotedRole,
-	} {
-		require.NoError(t, func() error { _, err := sqlDB.ExecContext(ctx, grant); return err }())
-	}
-	require.NoError(t, execPostgresTxMode(ctx, sqlDB, "team", func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "SET LOCAL ROLE "+quotedRole); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_team_id', $1, true), set_config('app.current_profile_id', $2, true)`, teamA, profileID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE team_profiles SET scopes = ARRAY['read','write'] WHERE id = $1`, profileID); err != nil {
-			return err
-		}
-		var credentialScopes, membershipMaximum string
-		if err := tx.QueryRowContext(ctx, `
-			SELECT c.scopes::text, m.maximum_grants::text
-			FROM credentials c
-			JOIN team_memberships m ON m.legacy_profile_id = c.legacy_profile_id
-			WHERE c.legacy_profile_id = $1 AND m.team_id = $2
-		`, profileID, teamA).Scan(&credentialScopes, &membershipMaximum); err != nil {
-			return err
-		}
-		if credentialScopes != "{read,write}" || membershipMaximum != "{read,write}" {
-			return fmt.Errorf("legacy team-mode write was not reconciled: credentials=%s membership=%s", credentialScopes, membershipMaximum)
-		}
-		return nil
-	}))
-
-	var count int
-	require.NoError(t, execPostgresTxMode(ctx, sqlDB, "team", func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_team_id', $1, true), set_config('app.current_profile_id', $1, true)`, teamA); err != nil {
-			return err
-		}
-		return tx.QueryRowContext(ctx, `SELECT count(*) FROM credentials WHERE team_id = $1`, teamA).Scan(&count)
-	}))
-	require.Equal(t, 1, count)
-	require.NoError(t, execPostgresTxMode(ctx, sqlDB, "team", func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "SET LOCAL ROLE "+quotedRole); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `SELECT set_config('app.current_team_id', $1, true), set_config('app.current_profile_id', $1, true)`, teamB); err != nil {
-			return err
-		}
-		return tx.QueryRowContext(ctx, `SELECT count(*) FROM credentials WHERE team_id = $1`, teamA).Scan(&count)
-	}))
-	require.Zero(t, count)
 }
 
 func TestIdentityBridgePreservesGovernanceAliasesAndSSOExternalLinks(t *testing.T) {

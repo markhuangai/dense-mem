@@ -47,23 +47,15 @@ func TestServerLifecycleDrainsRequestsBeforeAdapters(t *testing.T) {
 		defer cancel()
 		runDone := make(chan error, 1)
 		go func() {
-			runDone <- RunFromEnvironment(processCtx, RuntimeOptions{
-				DisableControlPortal: true,
-				RegisterRoutes: func(runtime RuntimeContext) error {
-					runtime.Echo.GET("/__lifecycle", func(c *echo.Context) error {
-						close(requestEntered)
-						<-requestRelease
-						return c.NoContent(http.StatusNoContent)
-					})
-					return nil
-				},
-				BuildWorker: func(_ context.Context, runtime RuntimeContext) (RuntimeWorker, error) {
-					if runtime.Echo == nil || runtime.HTTPAddress == "" {
-						return nil, errors.New("lifecycle probe received no bound listener")
-					}
-					probe.addresses <- runtime.HTTPAddress
-					return probe, nil
-				},
+			runDone <- runFromEnvironment(processCtx, func(l *runtimeLifecycle, e *echo.Echo, address string) error {
+				e.GET("/__lifecycle", func(c *echo.Context) error {
+					close(requestEntered)
+					<-requestRelease
+					return c.NoContent(http.StatusNoContent)
+				})
+				probe.addresses <- address
+				l.start(probe.Name(), probe.Run)
+				return nil
 			})
 		}()
 
@@ -154,12 +146,9 @@ func TestServerLifecycleRejectsOccupiedListenerBeforeWorkers(t *testing.T) {
 		configureLifecycleEnvironment(t, occupied.Addr().String())
 
 		var buildCalls atomic.Int32
-		err = RunFromEnvironment(context.Background(), RuntimeOptions{
-			DisableControlPortal: true,
-			BuildWorker: func(context.Context, RuntimeContext) (RuntimeWorker, error) {
-				buildCalls.Add(1)
-				return nil, nil
-			},
+		err = runFromEnvironment(context.Background(), func(*runtimeLifecycle, *echo.Echo, string) error {
+			buildCalls.Add(1)
+			return nil
 		})
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "bind server listener")
@@ -171,12 +160,9 @@ func TestServerLifecycleBuildWorkerFailureUsesStartupAbort(t *testing.T) {
 	withLifecyclePostgres(t, func(t *testing.T) {
 		configureLifecycleEnvironment(t, "127.0.0.1:0")
 		var boundAddress string
-		err := RunFromEnvironment(context.Background(), RuntimeOptions{
-			DisableControlPortal: true,
-			BuildWorker: func(_ context.Context, runtime RuntimeContext) (RuntimeWorker, error) {
-				boundAddress = runtime.HTTPAddress
-				return nil, errors.New("worker construction failed")
-			},
+		err := runFromEnvironment(context.Background(), func(_ *runtimeLifecycle, _ *echo.Echo, address string) error {
+			boundAddress = address
+			return errors.New("worker construction failed")
 		})
 		require.ErrorContains(t, err, "failed to start runtime background jobs: worker construction failed")
 		require.NotEmpty(t, boundAddress)
@@ -200,20 +186,14 @@ func TestServerLifecycleForcesListenerCloseAfterCancellation(t *testing.T) {
 		addressCh := make(chan string, 1)
 		runDone := make(chan error, 1)
 		go func() {
-			runDone <- RunFromEnvironment(processCtx, RuntimeOptions{
-				DisableControlPortal: true,
-				RegisterRoutes: func(runtime RuntimeContext) error {
-					runtime.Echo.GET("/__lifecycle-force", func(c *echo.Context) error {
-						close(requestEntered)
-						<-requestRelease
-						return c.NoContent(http.StatusNoContent)
-					})
-					return nil
-				},
-				BuildWorker: func(_ context.Context, runtime RuntimeContext) (RuntimeWorker, error) {
-					addressCh <- runtime.HTTPAddress
-					return nil, nil
-				},
+			runDone <- runFromEnvironment(processCtx, func(l *runtimeLifecycle, e *echo.Echo, address string) error {
+				e.GET("/__lifecycle-force", func(c *echo.Context) error {
+					close(requestEntered)
+					<-requestRelease
+					return c.NoContent(http.StatusNoContent)
+				})
+				addressCh <- address
+				return nil
 			})
 		}()
 
@@ -297,12 +277,9 @@ func TestRunActiveServerCanceledBeforeWorkersDoesNotBuildRuntimeWorker(t *testin
 		cancel()
 
 		var buildCalls atomic.Int32
-		err = RunActiveServer(processCtx, startupCtx, cfg, pgDB, logger, slog.LevelError, authority, RuntimeOptions{
-			DisableControlPortal: true,
-			BuildWorker: func(context.Context, RuntimeContext) (RuntimeWorker, error) {
-				buildCalls.Add(1)
-				return nil, nil
-			},
+		err = runActiveServer(processCtx, startupCtx, cfg, pgDB, logger, slog.LevelError, authority, func(*runtimeLifecycle, *echo.Echo, string) error {
+			buildCalls.Add(1)
+			return nil
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		require.Equal(t, int32(0), buildCalls.Load())
@@ -319,12 +296,10 @@ func TestServerLifecycleCancelsPreHandoffRuntimeWorkerBeforeRun(t *testing.T) {
 		defer cancel()
 		runDone := make(chan error, 1)
 		go func() {
-			runDone <- RunFromEnvironment(processCtx, RuntimeOptions{
-				DisableControlPortal: true,
-				BuildWorker: func(ctx context.Context, _ RuntimeContext) (RuntimeWorker, error) {
-					workerContext <- ctx
-					return worker, nil
-				},
+			runDone <- runFromEnvironment(processCtx, func(l *runtimeLifecycle, _ *echo.Echo, _ string) error {
+				workerContext <- l.Context()
+				l.start(worker.Name(), worker.Run)
+				return nil
 			})
 		}()
 
@@ -394,9 +369,8 @@ func (w *startupBlockingWorker) Name() string {
 	return "startup blocking worker"
 }
 
-func (w *startupBlockingWorker) Run(context.Context) error {
+func (w *startupBlockingWorker) Run(context.Context) {
 	close(w.runStarted)
-	return nil
 }
 
 func newLifecycleProbeWorker() *lifecycleProbeWorker {
@@ -410,14 +384,13 @@ func newLifecycleProbeWorker() *lifecycleProbeWorker {
 
 func (w *lifecycleProbeWorker) Name() string { return "lifecycle probe" }
 
-func (w *lifecycleProbeWorker) Run(ctx context.Context) error {
+func (w *lifecycleProbeWorker) Run(ctx context.Context) {
 	if w.starts.Add(1) == 1 {
 		close(w.started)
 	}
 	<-ctx.Done()
 	close(w.canceled)
 	<-w.releaseCh
-	return nil
 }
 
 func (w *lifecycleProbeWorker) release() {

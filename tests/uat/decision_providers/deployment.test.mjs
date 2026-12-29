@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
-for (const [variant, service] of [["base", "server"], ["expert", "server"], ["demo", "demo"]]) {
+for (const [variant, service] of [["base", "server"], ["expert", "server"]]) {
   for (const mode of ["inline", "file", "missing", "conflict", "managed_identity"]) {
     test(`${variant} deployment renders ${mode} provider credential sources`, () => {
       const env = {
@@ -67,7 +67,7 @@ for (const variant of ["base", "config-v2"]) {
   });
 }
 
-for (const [variant, service] of [["base", "server"], ["expert", "server"], ["demo", "demo"]]) {
+for (const [variant, service] of [["base", "server"], ["expert", "server"]]) {
   for (const [provider, url, model] of [
     ["microsoft", "https://test.services.ai.azure.com/providers/microsoft/v1", "deployment-one"],
     ["openai", "https://api.openai.com/v1", "gpt-6-luna"],
@@ -116,16 +116,14 @@ test("telemetry overlays only publish metrics and leave Prometheus independent",
   const retired = { TELEMETRY_PROMETHEUS_URL: "http://unused.invalid", TELEMETRY_PROMETHEUS_JOB: "old", TELEMETRY_QUERY_TIMEOUT_SECONDS: "invalid" };
   const env = { PATH: process.env.PATH, POSTGRES_PASSWORD: "fixture-database", CONTROL_PORTAL_TOKEN: "fixture-control",
     AI_VERIFIER_MODEL: "fixture", AI_API_KEY: "fixture-model", TELEMETRY_SCRAPE_TOKEN: "fixture-scrape", ...retired };
-  for (const variant of ["base", "expert", "demo"]) {
-    const service = variant === "demo" ? "demo" : "server";
-    const overlay = variant === "demo" ? "demo.telemetry" : "telemetry";
-    for (const layers of [[variant], [variant, overlay]]) {
+  for (const variant of ["base", "expert"]) {
+    for (const layers of [[variant], [variant, "telemetry"]]) {
       const result = spawnSync("docker", ["compose", "--env-file", "/dev/null",
         ...layers.flatMap((name) => ["-f", `examples/docker-compose.${name}.yml`]), "config", "--format", "json"],
       { env, encoding: "utf8" });
       assert.equal(result.status, 0, `render ${layers.join(" + ")}`);
       const services = JSON.parse(result.stdout).services;
-      const app = services[service];
+      const app = services.server;
       for (const key of Object.keys(retired)) assert(!Object.hasOwn(app.environment, key), key);
       if (layers.length > 1) {
         assert(services.prometheus);

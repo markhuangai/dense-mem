@@ -37,7 +37,9 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
   const state = microsoft || vendor === "typesafe" ? payload.state : JSON.parse(payload.input);
   const questions = vendor === "openai" ? payload.questions : Object.entries(payload.questions).map(([name, question]) => ({ ...question, name }));
   if (scoredBatches && questions.some(q => q.type === "score")) {
-    scoredBatches.push({vendor, groups: questions.map(q => ({
+    const recordedOnly = Object.hasOwn(state.shared ?? {}, "known_at") && !Object.hasOwn(state.shared, "valid_at") &&
+      questions.every(q => q.instructions?.includes("known_at") && !q.instructions.includes("valid_at"));
+    scoredBatches.push({vendor, recordedOnly, groups: questions.map(q => ({
       name: q.name, type: q.type, id_hash: fingerprint(state[q.name]?.evidence?.EvidenceID),
       query_hash: fingerprint(state.shared?.query),
     }))});

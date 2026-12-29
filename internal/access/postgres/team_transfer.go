@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -67,23 +66,12 @@ func (r *sSORepository) CheckTeamTransferDirectoryTx(ctx context.Context, tx *go
 	return hex.EncodeToString(hash.Sum(nil)), conflict, nil
 }
 
-func (r *sSORepository) TeamTransferOAuthAmbiguousTx(ctx context.Context, tx *gorm.DB, identity uuid.UUID) (bool, error) {
-	var ambiguous bool
-	err := tx.WithContext(ctx).Raw(`SELECT EXISTS(SELECT 1 FROM sso_identities identity JOIN sso_providers provider ON provider.id=identity.provider_id
-		JOIN team_memberships membership ON membership.actor_identity_id=identity.id JOIN teams team ON team.id=membership.team_id
-		WHERE identity.id=? AND identity.active AND provider.enabled AND provider.retired_at IS NULL
-		AND provider.protected_resource_config @> '{"enabled":true}'::jsonb AND COALESCE(provider.protected_resource_config->>'team_claim','')=''
-		AND membership.status='active' AND NOT membership.transfer_access_denied AND team.status='active' AND team.deleted_at IS NULL)`, identity).Row().Scan(&ambiguous)
-	return ambiguous, err
-}
-
 func (r *sSORepository) TeamTransferProviderReadinessTx(ctx context.Context, tx *gorm.DB, provider uuid.UUID) (bool, bool, string, error) {
 	var binding string
-	var protected json.RawMessage
 	var directory bool
-	if err := tx.WithContext(ctx).Raw(`SELECT client_secret_env,protected_resource_config,
+	if err := tx.WithContext(ctx).Raw(`SELECT client_secret_env,
 		EXISTS(SELECT 1 FROM sso_directory_connectors WHERE provider_id=provider.id AND status='active')
-		FROM sso_providers provider WHERE id=?`, provider).Row().Scan(&binding, &protected, &directory); err != nil {
+		FROM sso_providers provider WHERE id=?`, provider).Row().Scan(&binding, &directory); err != nil {
 		return false, false, "", err
 	}
 	var state string
@@ -96,7 +84,6 @@ func (r *sSORepository) TeamTransferProviderReadinessTx(ctx context.Context, tx 
 		return false, false, "", err
 	}
 	hash := sha256.New()
-	_, _ = hash.Write(protected)
 	_, _ = hash.Write([]byte(state))
 	return binding != "", directory, hex.EncodeToString(hash.Sum(nil)), nil
 }

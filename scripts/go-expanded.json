@@ -2,7 +2,6 @@
   "version": 1,
   "storage": {
     "packages": [
-      "./cmd/internal/demo/postgres",
       "./internal/access/postgres",
       "./internal/conflict/postgres",
       "./internal/knowledge/postgres",

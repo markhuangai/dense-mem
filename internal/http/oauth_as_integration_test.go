@@ -247,6 +247,13 @@ func TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration(t *testing.T) {
 }
 
 func TestMCPConnectionCutoverHistoricalOAuthStateIntegration(t *testing.T) {
+	for _, affected := range []bool{false, true} {
+		name := "builtin"
+		if affected {
+			name = "external"
+		}
+		t.Run(name, func(t *testing.T) { checkOAuthAuthorityCutover(t, affected) })
+	}
 	ctx := t.Context()
 	env := newOAuthIntegrationEnv(t, setupSSOHTTPIntegrationDB(t), nil)
 	issuer := env.server.URL
@@ -354,7 +361,6 @@ func newOAuthIntegrationEnv(t *testing.T, db *gorm.DB, transport nethttp.RoundTr
 		TeamSvc:                   accessservice.NewTeamService(accesspostgres.NewTeamRepository(db, rls), nil, nil),
 		RateLimitService:          rateLimit,
 		SSOAuthenticator:          ssoService,
-		OAuthAuthenticator:        ssoService,
 		OAuthMetadata:             ssoService,
 		BuiltinOAuthAuthenticator: oauthAS,
 		Config:                    cfg,
@@ -729,4 +735,59 @@ func mustParseOAuthIntegrationURL(t *testing.T, raw string) *url.URL {
 	parsed, err := url.Parse(raw)
 	require.NoError(t, err)
 	return parsed
+}
+
+// Carry real, usable authorization material across the last pre-retirement
+// schema. The same base and membership remain in place for both transitions.
+func checkOAuthAuthorityCutover(t *testing.T, affected bool) {
+	ctx := t.Context()
+	db := emptySSOHTTPIntegrationDB(t)
+	storagepostgres.StopAtIntegrityForTest(t, db)
+	env := newOAuthIntegrationEnv(t, db, nil)
+	issuer := env.server.URL
+	env.runtime.setPublicBaseURL(issuer)
+	client := newOAuthIntegrationClient(t, env.server, "")
+	registered, err := oauthex.RegisterClient(ctx, issuer+"/oauth/register", &oauthex.ClientRegistrationMetadata{
+		RedirectURIs: []string{oauthIntegrationRedirectURI},
+	}, client.discovery)
+	require.NoError(t, err)
+	team, key := env.createTeamKey(t, ctx)
+	root, alias, endpoint := issuer+"/mcp", issuer+"/mcp/c/work", issuer+"/oauth/token"
+	in := oauthIntegrationAuthorization{issuer: issuer, clientID: registered.ClientID, resource: alias, teamID: team, teamKey: key}
+	grant := func() oauthIntegrationTokens {
+		code, verifier := client.authorizeWithTeamKey(t, in)
+		return client.exchangeCode(t, endpoint, in.clientID, code, verifier)
+	}
+	named := grant()
+	in.resource = root
+	plain := grant()
+	pending := client.beginConsent(t, in)
+	code, verifier := client.authorizeWithTeamKey(t, in)
+	require.NoError(t, env.rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO sso_providers(name,kind,issuer_url,client_id,enabled,protected_resource_config)
+		VALUES('employee','generic_oidc','https://issuer.example.test','browser',true,jsonb_build_object('enabled',?::boolean))`, affected).Error
+	}))
+	require.NoError(t, storagepostgres.RunUp(ctx, db))
+	require.NoError(t, storagepostgres.RunUp(ctx, db))
+	direct := client.mcp(t, root, key)
+	require.Equal(t, nethttp.StatusOK, direct.status)
+	require.Equal(t, team.String(), direct.jsonObject(t)["team_id"])
+	for resource, tokens := range map[string]oauthIntegrationTokens{root: plain, alias: named} {
+		if affected {
+			require.Equal(t, nethttp.StatusUnauthorized, client.mcp(t, resource, tokens.accessToken).status)
+			client.requireInvalidGrant(t, endpoint, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tokens.refreshToken}, "client_id": {in.clientID}})
+		} else {
+			require.Equal(t, team.String(), client.mcpTeam(t, resource, tokens.accessToken))
+			renewed := client.refresh(t, endpoint, in.clientID, tokens.refreshToken)
+			require.Equal(t, team.String(), client.mcpTeam(t, resource, renewed.accessToken))
+		}
+	}
+	if affected {
+		require.Equal(t, nethttp.StatusBadRequest, client.do(t, nethttp.MethodGet, pending.path, nil, nil).status)
+		client.requireInvalidGrant(t, endpoint, oauthIntegrationCodeForm(in.clientID, code, verifier))
+		require.Equal(t, team.String(), client.mcpTeam(t, root, grant().accessToken))
+	} else {
+		require.Equal(t, nethttp.StatusOK, client.do(t, nethttp.MethodGet, pending.path, nil, nil).status)
+		require.Equal(t, team.String(), client.mcpTeam(t, root, client.exchangeCode(t, endpoint, in.clientID, code, verifier).accessToken))
+	}
 }

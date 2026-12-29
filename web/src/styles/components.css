@@ -46,7 +46,7 @@
   :where([data-slot="label"]) { display: flex; align-items: center; gap: 8px; font-weight: 500; line-height: 1.4; }
   :where(label[data-slot="label"]:has(> [data-slot="input"], > [data-slot="textarea"], > [data-slot="native-select-wrapper"]):not(.search-input-wrap, .table-page-size)) { display: grid; gap: 6px; }
   [data-slot="checkbox"] { flex: 0 0 auto; }
-  :where([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"], .oauth-provider-config) {
+  :where([data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"], [data-slot="popover-content"]) {
     --border-strong: var(--border-on-elevated);
   }
   [data-slot="dialog-content"], [data-slot="alert-dialog-content"] { max-height: calc(100dvh - 32px); overflow-y: auto; }

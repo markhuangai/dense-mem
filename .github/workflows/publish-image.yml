@@ -7,11 +7,6 @@ on:
         description: "Existing prerelease Git tag to publish, without refs/tags/ (example: v1.0.0-rc.0)"
         required: true
         type: string
-      variant:
-        description: Image variant to publish
-        type: choice
-        options: [production, demo]
-        default: production
   workflow_call:
     outputs:
       receipt:
@@ -26,10 +21,6 @@ on:
         description: "Existing prerelease Git tag to publish, without refs/tags/ (example: v1.0.0-rc.0)"
         required: true
         type: string
-      variant:
-        description: Image variant to publish
-        type: string
-        default: production
 
 permissions:
   contents: read
@@ -39,14 +30,14 @@ env:
   REGISTRY: ghcr.io
 
 concurrency:
-  group: ${{ github.workflow == 'Publish prerelease Docker image' && 'release-version-tags' || format('image-{0}-{1}', github.run_id, inputs.variant) }}
+  group: ${{ github.workflow == 'Publish prerelease Docker image' && 'release-version-tags' || format('image-{0}-production', github.run_id) }}
   cancel-in-progress: false
   queue: max
 
 jobs:
   publish:
     if: inputs.candidate-source == ''
-    name: ${{ inputs.variant == 'demo' && 'Build and push demo image' || 'Build and push prerelease image' }}
+    name: Build and push prerelease image
     runs-on: ubuntu-latest
 
     steps:
@@ -55,7 +46,6 @@ jobs:
         shell: bash
         env:
           INPUT_TAG: ${{ inputs.tag }}
-          INPUT_VARIANT: ${{ inputs.variant }}
         run: |
           set -euo pipefail
 
@@ -66,28 +56,7 @@ jobs:
             exit 1
           fi
 
-          case "${INPUT_VARIANT}" in
-            production)
-              version="${tag}"
-              dockerfile=./Dockerfile
-              target=production
-              cache_scope=dense-mem-release
-              ;;
-            demo)
-              version="demo-${tag}"
-              dockerfile=./Dockerfile.demo
-              target=
-              cache_scope=dense-mem-demo
-              ;;
-            *)
-              echo "::error::Invalid prerelease image variant. Choose production or demo."
-              exit 1
-              ;;
-          esac
-
-          printf 'Preparing %s image %s from Git tag %s\n' "${INPUT_VARIANT}" "${version}" "${tag}"
-          printf '%s\n' "tag=${tag}" "version=${version}" "dockerfile=${dockerfile}" \
-            "target=${target}" "cache_scope=${cache_scope}" >> "${GITHUB_OUTPUT}"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -133,28 +102,28 @@ jobs:
           context: git
           images: ${{ steps.image.outputs.name }}
           tags: |
-            type=raw,value=${{ steps.version.outputs.version }}
+            type=raw,value=${{ steps.version.outputs.tag }}
 
       - name: Build and push image
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ${{ steps.version.outputs.dockerfile }}
-          target: ${{ steps.version.outputs.target }}
+          file: ./Dockerfile
+          target: production
           platforms: linux/amd64,linux/arm64/v8
           push: true
           provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            IMAGE_VERSION=${{ steps.version.outputs.version }}
+            IMAGE_VERSION=${{ steps.version.outputs.tag }}
             IMAGE_REVISION=${{ steps.source.outputs.revision }}
             IMAGE_CREATED=${{ steps.source.outputs.created }}
-          cache-from: type=gha,scope=${{ steps.version.outputs.cache_scope }}
-          cache-to: type=gha,mode=max,scope=${{ steps.version.outputs.cache_scope }}
+          cache-from: type=gha,scope=dense-mem-release
+          cache-to: type=gha,mode=max,scope=dense-mem-release
 
   candidate:
-    name: Build stamped ${{ inputs.variant }} candidate
+    name: Build stamped production candidate
     if: inputs.candidate-source != '' && github.event_name == 'workflow_run' && github.workflow == 'Release prerelease'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -167,13 +136,11 @@ jobs:
         env:
           SOURCE: ${{ inputs.candidate-source }}
           TAG: ${{ inputs.tag }}
-          VARIANT: ${{ inputs.variant }}
           UPSTREAM: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           [[ "$SOURCE" =~ ^[0-9a-f]{40}$ && "$SOURCE" == "$UPSTREAM" ]]
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]
-          [[ "$VARIANT" == production || "$VARIANT" == demo ]]
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
@@ -206,27 +173,23 @@ jobs:
         env:
           SOURCE: ${{ inputs.candidate-source }}
           TAG: ${{ inputs.tag }}
-          VARIANT: ${{ inputs.variant }}
           REGCTL_BIN: ${{ runner.temp }}/regctl
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE"
-          options=(--file Dockerfile --target production)
-          version="$TAG"
-          [[ "$VARIANT" != demo ]] || { options=(--file Dockerfile.demo); version="demo-$TAG"; }
-          docker buildx build "${options[@]}" --platform linux/amd64,linux/arm64/v8 --provenance=false \
-            --cache-from "type=gha,scope=dense-mem-release-$VARIANT" \
-            --cache-to "type=gha,mode=max,scope=dense-mem-release-$VARIANT" \
+          docker buildx build --file Dockerfile --target production --platform linux/amd64,linux/arm64/v8 --provenance=false \
+            --cache-from "type=gha,scope=dense-mem-release-production" \
+            --cache-to "type=gha,mode=max,scope=dense-mem-release-production" \
             --label "io.dense-mem.release.run-id=$GITHUB_RUN_ID" --label "io.dense-mem.release.run-attempt=$GITHUB_RUN_ATTEMPT" \
-            --build-arg "IMAGE_VERSION=$version" --build-arg "IMAGE_REVISION=$SOURCE" \
+            --build-arg "IMAGE_VERSION=$TAG" --build-arg "IMAGE_REVISION=$SOURCE" \
             --build-arg "IMAGE_CREATED=$(git show -s --format=%cI HEAD)" \
-            --output "type=oci,dest=$RUNNER_TEMP/candidate,tar=false,name=dense-mem-candidate:$VARIANT" .
-          .ci-workflow/.github/scripts/oci-image.sh candidate-receipt "$RUNNER_TEMP/candidate" "$TAG" "$SOURCE" "$VARIANT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/candidate/candidate.json"
+            --output "type=oci,dest=$RUNNER_TEMP/candidate,tar=false,name=dense-mem-candidate:production" .
+          .ci-workflow/.github/scripts/oci-image.sh candidate-receipt "$RUNNER_TEMP/candidate" "$TAG" "$SOURCE" "production" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/candidate/candidate.json"
           echo "digest=$(jq -er .digest "$RUNNER_TEMP/candidate/candidate.json")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         id: upload
         with:
-          name: rc-${{ inputs.variant }}-${{ inputs.candidate-source }}-${{ github.run_attempt }}
+          name: rc-production-${{ inputs.candidate-source }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate
           compression-level: 0
           retention-days: 1

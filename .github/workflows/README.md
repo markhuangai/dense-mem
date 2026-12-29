@@ -9,7 +9,7 @@
 | Clean temporary images | `pr-image-cleanup-request.yml` records a manual cleanup request for `dense-mem-preview`. `pr-image-cleanup.yml` consumes it and handles PR-close, prerelease completion, and scheduled cleanup of `dense-mem-preview`. `development-e2e-cleanup.yml` handles completed development runs and its recovery sweep. | The cleanup workflows own distinct packages (`dense-mem-preview` vs `dense-mem-e2e`) and verify run or PR ownership before deletion. |
 | Run evaluation | On explicit request, manually dispatch [Run evaluation](../../tests/eval/README.md#run-an-evaluation) with a Dense-Mem preview, prerelease or release tag. | Both answer modes share the first Recall on every image. Fixtures remain synthetic. |
 | Refresh evaluation seeds | `refresh-evaluation-seeds.yml` follows stable image promotion and GitHub Release creation on main. | The [seed publisher](../../tests/eval/README.md#stable-seed-refresh) shares a queue with stable image promotion and GitHub Release creation. Migrations run outside the queue. |
-| Release and deploy | `release-rc.yml` follows successful main CI, verifies the combined revision and its stamped candidates, and skips stale heads without marking `no-release`. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds either prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` authorizes the target revision on `ubuntu-latest` (supporting `release-rc.yml` and owner-dispatched same-repository revisions from `main`) and requires the resolved commit to include the [ephemeral rehearsal cutover](https://github.com/markhuangai/dense-mem/commit/71ff70d3c6c9f60d86250e7c1968d4066b9564f7) before scheduling the self-hosted job. It runs the rehearsal via the host `rehearsal-db.sh` on a disposable ephemeral PostgreSQL copy (`127.0.0.1:15434`) cloned from the sanitized physical base, leaving persistent `pgvector-stage` (`15433`) untouched. |
+| Release and deploy | `release-rc.yml` follows successful main CI, verifies the combined revision and its stamped production candidate, and skips stale heads without marking `no-release`. Use `start-prerelease.yml` to start a release line, `release.yml` for stable promotion, and `deploy-stage.yml` for staging deployment. | `publish-image.yml` builds the production prerelease image. `publish-python.yml` verifies package artifacts and supports manual recovery. `staging-migration-rehearsal.yml` authorizes the target revision on `ubuntu-latest` (supporting `release-rc.yml` and owner-dispatched same-repository revisions from `main`) and requires the resolved commit to include the [ephemeral rehearsal cutover](https://github.com/markhuangai/dense-mem/commit/71ff70d3c6c9f60d86250e7c1968d4066b9564f7) before scheduling the self-hosted job. It runs the rehearsal via the host `rehearsal-db.sh` on a disposable ephemeral PostgreSQL copy (`127.0.0.1:15434`) cloned from the sanitized physical base, leaving persistent `pgvector-stage` (`15433`) untouched. |
 | Publish documentation | Merge a checked documentation PR to `docs-source`. | `content.markhuang.ai` syncs the structured source to the documentation site. |
 
 Interrupted automatic prerelease publications must retry only failed jobs in the original
@@ -176,7 +176,7 @@ The core job runs ordinary packages shared with coverage once. The ordinary
 Go job runs the remainder. CI requires **more than 90% statement coverage**
 before rounding for each of five inventories. They cover historical Go,
 shipped Go, web, the MCP proxy and installed Python. The shipped Go inventory
-includes files linked into either server binary on Linux amd64 and arm64,
+includes files linked into the production server on Linux amd64 and arm64,
 including startup and unexecuted adapters. Each Python matrix case combines
 its installed suites by source path and counts unimported modules. A failure
 in one inventory blocks CI regardless of the results for the others.
@@ -301,18 +301,16 @@ Keep GitHub Pages disabled. Only `content.markhuang.ai` publishes the site.
 The automatic workflow reuses the exact successful main CI result, requires
 processed CodeQL analyses, and tests one release-stamped production candidate.
 The controller, upstream PostgreSQL proof, candidate scenario matrix and cleanup
-must pass. Migration rehearsal, demo startup and Python verification overlap.
+must pass. Migration rehearsal and Python verification run in parallel.
 After a reproducible build, five Python jobs install the same stamped
 distribution pair in parallel. Only matching successful main functional
 tests can be reused. The [Python release checks](../../packages/python/README.md#development-and-release)
 still verify the actual package, dependencies, attestations and PyPI contents.
-The demo check starts and stops a disposable candidate. It leaves the live
-demo unchanged.
 
-Production and demo OCI layouts remain same-run Actions artifacts until all
-gates pass. They are accessible to repository readers and contain no credentials.
+The production OCI layout stays in the workflow run until all gates pass.
+Repository readers can access the artifact, which contains no credentials.
 The publisher checks the latest main before its first write, creates an immutable
-Git tag, copies the tested image digests, verifies registry and any PyPI uploads,
+Git tag, copies the tested image by digest, verifies registry and any PyPI uploads,
 then creates the public GitHub prerelease. After the first write, recovery keeps
 the selected source and version. A conflicting existing object blocks recovery.
 Runtime E2E runs on amd64. ARM64 manifests and metadata are verified.
@@ -320,7 +318,7 @@ Runtime E2E runs on amd64. ARM64 manifests and metadata are verified.
 ```mermaid
 flowchart LR
   A[Successful main CI] --> B[Verify security and candidate source]
-  B --> C[Production E2E and demo smoke]
+  B --> C[Production E2E]
   B --> D[Migration rehearsal]
   B --> E[Parallel Python verification]
   C --> F[Require all matching results]
@@ -349,15 +347,9 @@ from `main`.
 ```bash
 gh workflow run publish-image.yml --repo markhuangai/dense-mem --ref main \
   -f tag='<existing-prerelease-tag>'
-
-gh workflow run publish-image.yml --repo markhuangai/dense-mem --ref main \
-  -f tag='<existing-prerelease-tag>' -f variant=demo
 ```
 
-Production publishes the version tag. Demo publishes the same version with a
-`demo-` prefix. The second command replaces the former demo image workflow.
-
-For validation and staging procedures, see [Development And Testing](https://markhuang.ai/docs/dense-mem/guides/development-and-testing) and the [Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook).
+The workflow publishes the production image with the selected version tag.
 
 ## Clean PR preview images
 

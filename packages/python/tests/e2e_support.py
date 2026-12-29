@@ -1,8 +1,10 @@
 import json
 import os
-import ssl
+import secrets
 import subprocess
+from base64 import urlsafe_b64encode
 from hashlib import sha256
+from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 import httpx
@@ -83,19 +85,6 @@ def oauth_credentials():
             "groups_endpoint": "",
             "groups_scopes": [],
             "enabled": True,
-            "protected_resource": {
-                "enabled": True,
-                "audiences": ["dense-mem-entra"],
-                "jwks_source": "discovery",
-                "jwks_uri": "",
-                "algorithms": ["RS256"],
-                "scope_claim": "scp",
-                "team_claim": "dense_mem_team_id",
-                "scope_mappings": [
-                    {"external_scope": "memory.read", "internal_scopes": ["read"]},
-                    {"external_scope": "memory.write", "internal_scopes": ["write"]},
-                ],
-            },
         },
     )
     control(
@@ -144,25 +133,63 @@ def oauth_credentials():
     SELECT dense_mem_ensure_private_space('{TEAM}','{membership}');
     COMMIT;
     """)
-    trust = ssl.create_default_context(cafile=os.environ["NODE_EXTRA_CA_CERTS"])
-    with httpx.Client(verify=trust) as client:
-        response = client.post(
-            os.environ["DENSE_MEM_E2E_OAUTH_MOCK_URL"].rstrip("/") + "/fixture/token",
-            headers={"Authorization": "Bearer " + os.environ["DENSE_MEM_E2E_OAUTH_FIXTURE_TOKEN"]},
-            json={
-                "profile": "entra",
-                "claims": {
-                    "oid": subject,
-                    "sub": subject,
-                    "dense_mem_team_id": TEAM,
-                    "groups": [group],
-                    "scp": "memory.read memory.write",
-                },
-            },
+    base = "https://dense-mem.example.test"
+    control("/config/sso", {"items": [
+        {"key": "PUBLIC_BASE_URL", "value": base},
+        {"key": "SSO_COOKIE_SECURE", "value": "false"},
+    ]}, "PATCH")
+    redirect = "http://127.0.0.1:47631/callback"
+    verifier, state = secrets.token_urlsafe(32), secrets.token_urlsafe(16)
+    SECRETS.append(verifier)
+    challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
+    with httpx.Client(base_url=USER_URL, timeout=30) as client:
+        registration = client.post("/oauth/register", json={
+            "client_name": "Python E2E",
+            "redirect_uris": [redirect],
+            "token_endpoint_auth_method": "none",
+        })
+        assert registration.status_code == 201
+        binding = {
+            "client_id": registration.json()["client_id"],
+            "redirect_uri": redirect,
+            "resource": base + "/mcp",
+        }
+        authorization = client.get("/oauth/authorize", params={
+            **binding, "response_type": "code", "code_challenge_method": "S256",
+            "code_challenge": challenge, "state": state,
+        }, headers={"Accept": "text/html"})
+        assert authorization.status_code == 302
+        request_id = parse_qs(urlparse(authorization.headers["location"]).query)["request"][0]
+        SECRETS.extend((request_id, client.cookies["dense_mem_oauth_browser"]))
+        path = "/oauth/requests/" + request_id
+        client.cookies.update({
+            "dense_mem_sso_session": session_token,
+            "dense_mem_sso_csrf": csrf_token,
+        })
+        client.headers["Sec-Fetch-Site"] = "same-origin"
+        view = client.get(path)
+        assert view.status_code == 200
+        csrf = view.json()["data"]["csrf_token"]
+        SECRETS.append(csrf)
+        approval = client.post(
+            path + "/approve",
+            json={"method": "sso", "team_id": TEAM},
+            headers={"X-Dense-Mem-OAuth-CSRF": csrf, "X-Dense-Mem-CSRF": csrf_token},
         )
-        assert response.is_success, "signed OAuth fixture failed"
-        token = response.json()["token"]
-    SECRETS.append(token)
+        assert approval.status_code == 200
+        location = urlparse(approval.json()["data"]["redirect_url"])
+        assert location._replace(query="").geturl() == redirect
+        params = parse_qs(location.query)
+        assert params["state"] == [state] and params["iss"] == [base]
+        code = params["code"][0]
+        SECRETS.append(code)
+        client.cookies.clear()
+        exchange = client.post("/oauth/token", data={
+            **binding, "grant_type": "authorization_code", "code": code, "code_verifier": verifier,
+        })
+        assert exchange.status_code == 200
+        token = exchange.json()["access_token"]
+        SECRETS.extend((token, exchange.json()["refresh_token"]))
     response = httpx.post(
         USER_URL + "/ui/api/sso/credentials",
         cookies={"dense_mem_sso_session": session_token, "dense_mem_sso_csrf": csrf_token},
@@ -231,13 +258,14 @@ def assert_no_credentials_in_logs():
     query = " OR ".join("strpos(value," + literal(token) + ")>0" for token in SECRETS[1:])
     assert (
         sql(
-            "SELECT count(*) FROM (SELECT protected_resource_config::text AS value "
-            "FROM sso_providers UNION ALL SELECT metadata::text FROM audit_log "
+            "BEGIN; SET LOCAL app.tx_mode='system'; "
+            "SELECT count(*) FROM (SELECT to_jsonb(p)::text AS value "
+            "FROM sso_providers p UNION ALL SELECT metadata::text FROM audit_log "
             "UNION ALL SELECT COALESCE(before_payload::text,'') FROM audit_log "
             "UNION ALL SELECT COALESCE(after_payload::text,'') FROM audit_log) persisted "
-            "WHERE " + query + ";"
+            "WHERE " + query + "; ROLLBACK;"
         )
-        == "0"
+        == "BEGIN\nSET\n0\nROLLBACK"
     )
     return response.stdout
 

@@ -13,10 +13,6 @@
 </p>
 
 <p align="center">
-  <a href="https://demo-dense-mem.markhuang.ai"><img src="https://img.shields.io/badge/Try%20Dense--Mem%20live-Open%20hosted%20demo-0f766e?style=for-the-badge" alt="Try Dense-Mem live" /></a>
-</p>
-
-<p align="center">
   <a href="https://github.com/markhuangai/dense-mem"><img src="https://img.shields.io/github/stars/markhuangai/dense-mem?style=flat-square&logo=github" alt="GitHub stars" /></a>
   <a href="https://github.com/markhuangai/dense-mem/issues"><img src="https://img.shields.io/github/issues/markhuangai/dense-mem?style=flat-square&logo=github" alt="GitHub issues" /></a>
   <a href="https://github.com/markhuangai/dense-mem/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue?style=flat-square" alt="License: Apache-2.0" /></a>
@@ -37,11 +33,6 @@ sources and lifecycle, and retrieves authorized memory across conversations.
 PostgreSQL with pgvector is the durable authority. Redis is coordination only:
 a single-node deployment can use process memory; a multi-instance deployment
 requires Redis or equivalent distributed coordination.
-
-## Try the demo
-
-[Open the hosted demo](https://demo-dense-mem.markhuang.ai) to create a temporary,
-isolated team and try disposable memory before self-hosting.
 
 <p align="center">
   <a href="https://youtu.be/pmoCIWFI8tg">

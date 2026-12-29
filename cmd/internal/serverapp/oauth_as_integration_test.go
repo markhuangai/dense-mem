@@ -30,7 +30,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
-	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 )
 
@@ -103,23 +102,12 @@ func TestOAuthASServerCompositionIntegration(t *testing.T) {
 	})
 	require.NotNil(t, access.OAuthAS)
 	require.NotNil(t, access.OAuthGrantActivity)
-	// Same lifecycle observer wiring as RunActiveServer.
+	// Same lifecycle observer wiring as runActiveServer.
 	credentialRepo.WithOAuthGrantRevocationObserver(access.OAuthAS)
 
-	var admitted *middleware.Principal
-	recordPrincipal := func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c *echo.Context) error {
-			admitted = middleware.GetPrincipal(c.Request().Context())
-			return next(c)
-		}
-	}
-	composition, err := buildTransportComposition(transportCompositionInputs{
-		startupCtx:               ctx,
+	e, err := buildPublicServer(transportCompositionInputs{
 		cfg:                      cfg,
-		pgDB:                     &storagepostgres.DB{},
 		backend:                  backend,
-		rls:                      rls,
-		options:                  RuntimeOptions{DisableControlPortal: true, PostAuthMiddleware: []echo.MiddlewareFunc{recordPrincipal}},
 		logger:                   logger,
 		credentialLookupPrefixes: crypto.GetLookupPrefixes,
 		toolRegistry:             registry.New(),
@@ -135,9 +123,18 @@ func TestOAuthASServerCompositionIntegration(t *testing.T) {
 		directoryIdentity:        access.DirectoryIdentity,
 		controlIdentity:          access.ControlIdentity,
 		auditService:             auditService,
-	})
+	}, densehttp.HealthConfig{})
 	require.NoError(t, err)
-	e := composition.e
+	var admitted *middleware.Principal
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			err := next(c)
+			if c.Request().URL.Path == "/mcp/c/"+oauthCompositionAlias {
+				admitted = middleware.GetPrincipal(c.Request().Context())
+			}
+			return err
+		}
+	})
 
 	// RFC 8414 metadata is served by the composed routes.
 	metadata := serveOAuthComposition(t, e, http.MethodGet, "/.well-known/oauth-authorization-server", nil, nil)
