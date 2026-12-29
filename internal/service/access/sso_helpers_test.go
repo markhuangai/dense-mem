@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,7 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
 )
 
@@ -169,41 +167,9 @@ func TestNormalizeSSOProviderAndMapping(t *testing.T) {
 		IdentityClaim: "sub",
 		ClientID:      "browser-client",
 		Enabled:       true,
-		ProtectedResource: domain.SSOProtectedResourceConfig{
-			Enabled: true,
-			OAuthProtectedResourceConfig: domain.OAuthProtectedResourceConfig{
-				Audiences:  []string{"api://dense-mem"},
-				JWKSSource: "discovery",
-				Algorithms: []string{"RS256"},
-				ScopeClaim: "scope",
-				ScopeMappings: []domain.OAuthScopeMapping{{
-					ExternalScope:  "memory.read",
-					InternalScopes: []string{CredentialScopeRead},
-				}},
-			},
-		},
 	}
 	require.NoError(t, normalizeSSOProviderForWrite(&protectedProvider))
 	assert.Equal(t, "https://issuer.example.com/", protectedProvider.IssuerURL)
-
-	invalidProtected := protectedProvider
-	invalidProtected.ProtectedResource.ScopeMappings = []domain.OAuthScopeMapping{{
-		ExternalScope:  "memory.admin",
-		InternalScopes: []string{"admin"},
-	}}
-	require.ErrorContains(t, normalizeSSOProviderForWrite(&invalidProtected), "read, write, or feedback:read")
-
-	disabledProtected := domain.SSOProvider{
-		ID:        uuid.New(),
-		Name:      "Dormant",
-		Kind:      domain.SSOProviderKindGenericOIDC,
-		IssuerURL: "https://dormant.example.com",
-		ClientID:  "browser-client",
-	}
-	require.NoError(t, normalizeSSOProviderForWrite(&disabledProtected))
-	assert.Equal(t, "discovery", disabledProtected.ProtectedResource.JWKSSource)
-	assert.Equal(t, []string{"RS256"}, disabledProtected.ProtectedResource.Algorithms)
-	assert.Equal(t, "scope", disabledProtected.ProtectedResource.ScopeClaim)
 
 	mapping := domain.SSOGroupMapping{
 		ProviderID: uuid.New(),
@@ -417,14 +383,6 @@ func TestSSOSetupErrorMessage(t *testing.T) {
 	message, ok := SSOSetupErrorMessage(errors.New("plain error"))
 	assert.False(t, ok)
 	assert.Empty(t, message)
-}
-
-func TestSSOProviderWriteErrorMapsProtectedResourceProfileLimit(t *testing.T) {
-	err := ssoProviderWriteError(fmt.Errorf("wrapped: %w", accesscontract.ErrSSOProtectedResourceProfileLimit), "")
-	require.EqualError(t, err, fmt.Sprintf(
-		"OAuth protected-resource config requires between 1 and %d profiles",
-		domain.OAuthProtectedResourceMaximumProfiles,
-	))
 }
 
 func TestSSOEntitlementCacheHelpers(t *testing.T) {

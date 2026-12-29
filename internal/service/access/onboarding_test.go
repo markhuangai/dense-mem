@@ -325,24 +325,10 @@ func TestOnboardingEmployeeSSOAvailabilityMatchesPortalMount(t *testing.T) {
 	}
 }
 
-func TestOnboardingExternalOAuthGuidanceUsesConfiguredAudience(t *testing.T) {
+func TestOnboardingKeyOAuthGuidanceDuringSSOOutage(t *testing.T) {
 	const base = "https://memory.example.test"
-	const audience = "fixture-resource-audience"
-	provider := &domain.SSOProvider{
-		ID: uuid.New(), Name: "External fixture", Kind: domain.SSOProviderKindGenericOIDC,
-		IssuerURL: "https://issuer.example.test", ClientID: "fixture-client", Enabled: true,
-		ProtectedResource: domain.SSOProtectedResourceConfig{
-			Enabled: true,
-			OAuthProtectedResourceConfig: domain.OAuthProtectedResourceConfig{
-				Audiences: []string{audience},
-				ScopeMappings: []domain.OAuthScopeMapping{
-					{ExternalScope: "memory.read", InternalScopes: []string{CredentialScopeRead}},
-				},
-			},
-		},
-	}
 	status := &OnboardingService{
-		EmployeeSSO: NewSSOService(&ssoRepositoryStub{t: t, providerList: []*domain.SSOProvider{provider}}, SSOConfig{PublicBaseURL: base}),
+		EmployeeSSO: NewSSOService(&ssoRepositoryStub{t: t, listProvidersErr: errors.New("provider list unavailable")}, SSOConfig{PublicBaseURL: base}),
 		Settings: onboardingSettingsFunc(func(context.Context) (OnboardingSettings, error) {
 			return OnboardingSettings{PublicBaseURL: base, VerifiedAt: time.Now()}, nil
 		}),
@@ -354,14 +340,12 @@ func TestOnboardingExternalOAuthGuidanceUsesConfiguredAudience(t *testing.T) {
 	view, err := status.User(ctx)
 	require.NoError(t, err)
 	require.True(t, view.Connection.AllowOAuth)
-	require.Equal(t, domain.OAuthAuthorityExternal, view.Connection.OAuthMode)
+	require.Equal(t, domain.OAuthAuthorityBuiltin, view.Connection.OAuthMode)
 	require.Equal(t, base+"/mcp/c/dense-mem-setup", view.Connection.NamedResource)
 	credential := onboardingStepByID(t, view.Steps, "credential")
 	require.Contains(t, credential.NextAction, "My credentials")
 	require.NotContains(t, credential.NextAction, "authorize")
 	step := onboardingStepByID(t, view.Steps, "oauth")
-	require.Equal(t, "external_authority_configured", step.Reason)
-	require.Contains(t, step.NextAction, "audience and scopes")
-	require.NotContains(t, step.NextAction, "exact resource")
-	require.NotContains(t, step.NextAction, audience)
+	require.Equal(t, "builtin_authority_configured", step.Reason)
+	require.Contains(t, step.NextAction, "exact resource")
 }

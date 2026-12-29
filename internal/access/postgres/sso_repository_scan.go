@@ -10,12 +10,10 @@ import (
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 )
 
-const maximumSSOProtectedResourceConfigBytes = 64 * 1024
-
 func scanSSOProvider(rows *sql.Rows) (*domain.SSOProvider, error) {
 	var provider domain.SSOProvider
 	var kind string
-	var protectedResource, lookup []byte
+	var lookup []byte
 	if err := rows.Scan(
 		&provider.ID,
 		&provider.Name,
@@ -29,7 +27,6 @@ func scanSSOProvider(rows *sql.Rows) (*domain.SSOProvider, error) {
 		pq.Array(&provider.GroupClaims),
 		&provider.GroupsEndpoint,
 		pq.Array(&provider.GroupsScopes),
-		&protectedResource,
 		&provider.Enabled,
 		&provider.RetiredAt,
 		&provider.CreatedAt,
@@ -45,9 +42,6 @@ func scanSSOProvider(rows *sql.Rows) (*domain.SSOProvider, error) {
 		}
 	}
 	provider.Kind = domain.SSOProviderKind(kind)
-	if err := jsonstrict.Decode(bytes.NewReader(protectedResource), &provider.ProtectedResource, maximumSSOProtectedResourceConfigBytes); err != nil {
-		return nil, err
-	}
 	return &provider, nil
 }
 

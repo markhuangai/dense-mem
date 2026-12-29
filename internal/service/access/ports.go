@@ -95,12 +95,10 @@ type CredentialDeletionAuditInput = privacycontract.CredentialDeletionAuditInput
 type SSOStore interface {
 	GetSSOOwnedCredentialByID(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (*domain.Credential, error)
 	ListProviders(context.Context) ([]*domain.SSOProvider, error)
-	ListEnabledOAuthIssuer(context.Context, string) ([]*domain.SSOProvider, error)
 	ListEnabledProviders(context.Context) ([]*domain.SSOProvider, error)
 	GetProvider(context.Context, uuid.UUID) (*domain.SSOProvider, error)
 	CreateProvider(context.Context, *domain.SSOProvider) error
 	UpdateProvider(context.Context, *domain.SSOProvider) error
-	UpdateProviderPreservingProtectedResource(context.Context, *domain.SSOProvider) error
 	DeleteProvider(context.Context, uuid.UUID) error
 	ListMappings(context.Context, uuid.UUID) ([]*domain.SSOGroupMapping, error)
 	CreateMapping(context.Context, *domain.SSOGroupMapping) error
@@ -118,7 +116,7 @@ type SSOStore interface {
 	GetEntitlementCache(context.Context, uuid.UUID, string) (*domain.SSOEntitlementCache, error)
 	SetEntitlementCache(context.Context, domain.SSOEntitlementCache) error
 	StartEntitlementCheck(context.Context, domain.SSOEntitlementCheck) (domain.SSOEntitlementCheck, error)
-	UpdateProviderSettings(context.Context, *domain.SSOProvider, bool, bool) error
+	UpdateProviderSettings(context.Context, *domain.SSOProvider, bool) error
 	CreateOAuthState(context.Context, domain.SSOOAuthState) error
 	ConsumeOAuthState(context.Context, string) (*domain.SSOOAuthState, error)
 	DeleteExpiredOAuthStates(context.Context, time.Time) error
