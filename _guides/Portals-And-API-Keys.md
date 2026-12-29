@@ -163,7 +163,7 @@ Deleting a credential disables that credential and retires its own private space
 | Configure providers, maintenance, public origins, or telemetry | [Configuration]({{ '/Configuration/' | relative_url }}) |
 | Diagnose Remember or search convergence | [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}) |
 | Inspect Evidence conflicts | [Conflicts And Corrections]({{ '/Conflicts-And-Corrections/#operator-inspection-and-decision' | relative_url }}) |
-| Review operation logs, protected captures, and metrics | [Telemetry]({{ '/Telemetry/' | relative_url }}) |
+| Inspect last-hour team activity, dependency checks, logs and protected captures, or find historical charts in Grafana | [Telemetry]({{ '/Telemetry/#observation-surfaces' | relative_url }}) |
 | Review or revoke MCP OAuth connections | [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}) |
 | Organize shared Evidence | [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}) |
 

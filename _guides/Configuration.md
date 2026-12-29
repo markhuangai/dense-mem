@@ -70,7 +70,7 @@ Dots in the reference indicate nesting. For example, `ai.verifier.max_concurrenc
 | `session` | `ingest_enabled` |
 | `recall` | `expansion_enabled`, `disable_query_embedding` |
 | `memory` | `auto_write_confidence_threshold` |
-| `telemetry` | `enabled`, `prometheus_url`, `prometheus_job`, `query_timeout_seconds`, `scrape_token` |
+| `telemetry` | `enabled`, `scrape_token` |
 | `otlp` | `enabled`, `trace_endpoint`, `metric_endpoint`, `trace_headers_file`, `metric_headers_file` |
 | `exports` | `audit_enabled`, `diagnostic_bundle_enabled` |
 
@@ -244,7 +244,7 @@ postgres:
 
 Replace the example connection details. Percent-encode reserved password characters when assembling the URI. For example, `p@ss/word` becomes `p%40ss%2Fword`. Use the provider hostname matching its certificate. `verify-full` requires TLS and verifies the hostname and certificate chain against the provider CA bundle. See [pgx v5.13.0 TLS documentation](https://github.com/jackc/pgx/blob/v5.13.0/pgconn/doc.go#L15-L31).
 
-A full `postgres.dsn` takes precedence. `postgres.sslmode` applies when Dense-Mem builds the URI from component fields. See [configuration loading](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L856-L890).
+A full `postgres.dsn` takes precedence. `postgres.sslmode` applies when Dense-Mem builds the URI from component fields. See [configuration loading](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L838-L894).
 
 Mount the CA bundle at the readable `sslrootcert` path. The quickstart provisions a private database separately. Selecting an external DSN leaves that container unchanged.
 
@@ -337,7 +337,7 @@ ai:
 
 Recreate the server after editing `config.yaml`. An invalid boolean stops startup. Omission does not request a different vector size or truncate responses: a returned width mismatch fails the embedding operation with an `expected ... dimensions, got ...` diagnostic. Check the configured model and native width through the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}); equal widths alone do not make models compatible.
 
-Check your deployment revision for this option before using it. See [configuration loading](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L527-L530), [request serialization](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go#L183-L195), [response validation](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go#L299-L306).
+Check your deployment revision for this option before using it. See [configuration loading](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L518-L531), [request serialization](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go#L183-L195), [response validation](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go#L299-L306).
 
 For an HTTPS model endpoint signed by an operator-trusted CA, add this override to the bundled server service. Verify the public CA certificate with its issuer, save that one certificate as PEM in `./certs/model-provider-ca.pem`, and make it readable by the container's `densemem` user. A CA private key is never needed.
 
@@ -650,7 +650,7 @@ During an authenticated MCP POST event stream, a quiet tool call sends an SSE co
 
 Set each proxy's idle timeout above the heartbeat interval and disable response buffering where necessary. Verify that comments pass through your proxy path. `sse.max_duration_seconds` and proxy overall request limits still apply.
 
-Check your deployment revision for POST keepalive support. See [startup defaults](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L517-L519), [production composition](https://github.com/markhuangai/dense-mem/blob/main/cmd/internal/serverapp/transport_composition.go), [POST transport](https://github.com/markhuangai/dense-mem/blob/main/internal/mcp/sdk_server.go#L221-L255), and [stream duration enforcement](https://github.com/markhuangai/dense-mem/blob/main/internal/sse/lifecycle.go#L156-L179).
+Check your deployment revision for POST keepalive support. See [startup defaults](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L506-L519), [production composition](https://github.com/markhuangai/dense-mem/blob/main/cmd/internal/serverapp/transport_composition.go), [POST transport](https://github.com/markhuangai/dense-mem/blob/main/internal/mcp/sdk_server.go#L221-L255), and [stream duration enforcement](https://github.com/markhuangai/dense-mem/blob/main/internal/sse/lifecycle.go#L156-L179).
 
 Multiple instances require shared coordination. Redis failure cannot silently switch a distributed deployment to independent process counters. Deployment procedures are in [Public HTTPS And Redis]({{ '/Public-HTTPS-And-Redis/' | relative_url }}).
 
@@ -729,9 +729,11 @@ Feedback behavior belongs to [Recall Feedback]({{ '/Recall-Feedback/' | relative
 | --- | --- |
 | `logging.level` | `trace`; accepts trace/debug/info/warn/warning/error/fatal. |
 | `telemetry.enabled` | `false`. |
-| `telemetry.prometheus_url`, `telemetry.prometheus_job` | Empty. |
-| `telemetry.query_timeout_seconds` | `5`. |
 | `telemetry.scrape_token` | Required when telemetry is enabled. |
+
+**Before upgrading** to a build containing [#1190](https://github.com/markhuangai/dense-mem/issues/1190), remove `prometheus_url`, `prometheus_job` and `query_timeout_seconds` from `telemetry` in server YAML and `settings.telemetry` in Helm values. Both reject these keys even when empty or telemetry is disabled. Check saved release overrides before upgrading. Follow the [chart upgrade guidance](https://github.com/markhuangai/dense-mem/blob/main/charts/dense-mem/README.md) to avoid reusing obsolete keys and to plan for a restart when the ConfigMap checksum changes.
+
+Those builds ignore `TELEMETRY_PROMETHEUS_URL`, `TELEMETRY_PROMETHEUS_JOB` and `TELEMETRY_QUERY_TIMEOUT_SECONDS`. Remove them from deployment environments. Keep the scrape token and any OTLP configuration. Confirm the version of your deployed image separately from the chart and [move monitoring queries to Grafana or Prometheus]({{ '/Telemetry/#observation-surfaces' | relative_url }}).
 
 `fatal` records severity without exiting. Edit these runtime settings under **Settings → Operation Logs**.
 
