@@ -432,8 +432,14 @@ metadata and batch/abatch behavior remain available. The adapter adds no content
 or credential logging; caller-configured LangChain callbacks receive the normal
 queries and returned Documents.
 
+Remove `valid_at` before upgrading to the first server build containing #1200,
+even if its value is `None`. The updated LangChain adapter rejects this option
+at construction. Raw calls through the core client surface the server’s
+`DenseMemProtocolError`. Use `known_at` only for an RFC 3339 recording cutoff.
+Omit it for current search. A cutoff between revisions can miss both versions.
+
 k defaults to 10 and accepts only integers from 1 through 50. recall_options
-accepts topic_ids, topic_limit, valid_at, known_at, known_evidence_ids, and
+accepts topic_ids, topic_limit, known_at, known_evidence_ids, and
 metadata_filter. Values pass to the server unchanged and are validated there. Query, limit, team and space overrides are
 rejected; invocation-time recall overrides are unsupported. Options are copied
 for each call. Server validation and authorization remain authoritative.

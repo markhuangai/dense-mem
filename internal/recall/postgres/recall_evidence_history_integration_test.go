@@ -214,6 +214,22 @@ func measureRevisionHistory(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, positive.Results, 1)
 	require.Equal(t, a, positive.Results[0].EvidenceID)
+	// Check both sides of creation while A is still the active revision.
+	var created time.Time
+	require.NoError(t, f.admin.Raw("SELECT created_at FROM evidence_fragments WHERE team_id=? AND fragment_id=?", f.team, a).Row().Scan(&created))
+	earlier := created.Add(-time.Microsecond)
+	for _, actor := range []context.Context{owner, reader} {
+		at := input
+		at.KnownAt = &created
+		eligible, err := f.search.RecallEvidence(actor, at)
+		require.NoError(t, err)
+		require.Len(t, eligible.Results, 1)
+		require.Equal(t, a, eligible.Results[0].EvidenceID)
+		at.KnownAt = &earlier
+		absent, err := f.search.RecallEvidence(actor, at)
+		require.NoError(t, err)
+		require.Empty(t, absent.Results)
+	}
 	b, ingest, atB := publish("B", "A")
 	after := serverBoundary(t, f.admin)
 	require.NotEqual(t, a, b)
@@ -272,11 +288,12 @@ func measureRevisionHistory(t *testing.T) {
 		at                *time.Time
 		allowed, required string
 	}{
-		{"before-A", &before, "", ""}, {"between", &between, a, ""}, {"at-B", &atB, b, ""}, {"after-B", &after, b, b}, {"current", nil, b, b},
+		{"before-A", &before, "", ""}, {"at-A", &atA, a, ""}, {"between", &between, a, ""}, {"at-B", &atB, b, ""}, {"after-B", &after, b, b}, {"current", nil, b, b},
 	} {
 		t.Run(tc.name, func(t *testing.T) { observe(t, tc.at, tc.allowed, tc.required) })
 	}
 	foreignInput := input
+	foreignInput.KnownAt = &after
 	foreignInput.TeamID = foreign
 	foreignInput.SpaceID = foreignSpace
 	absent, err := f.search.RecallEvidence(outsider, foreignInput)

@@ -105,7 +105,7 @@ func GenerateRecallAccuracy(outputDir string) (RecallAccuracyLock, error) {
 	if err != nil {
 		return lock, err
 	}
-	lock = RecallAccuracyLock{SchemaVersion: "dense-mem.eval.recall_accuracy.v1", SeedID: RecallAccuracySeedID,
+	lock = RecallAccuracyLock{SchemaVersion: "dense-mem.eval.recall_accuracy.v2", SeedID: RecallAccuracySeedID,
 		CaseCount: len(cases), SourceCount: len(corpus), SeedHash: seedHash, ArtifactHashes: map[string]string{}}
 	lock.CohortHash, err = canonicalJSONHash(cohort)
 	if err != nil {

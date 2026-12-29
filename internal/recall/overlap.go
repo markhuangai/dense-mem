@@ -20,7 +20,7 @@ type preparedBranch struct {
 func (s *recallService) canOverlap(req recallExecutionRequest) bool {
 	return s.profile.Overlap() && !s.expansionEnabled && !req.organizationEnabled && !req.organizationConfigDegraded &&
 		!req.recallEmbeddingReady && !s.disableQueryEmbedding && s.provider != nil && req.Query != "" &&
-		req.ValidAt == nil && req.KnownAt == nil && req.TopicIDs == nil && len(req.MetadataFilter) == 0 && len(req.KnownEvidenceIDs) == 0
+		req.KnownAt == nil && req.TopicIDs == nil && len(req.MetadataFilter) == 0 && len(req.KnownEvidenceIDs) == 0
 }
 
 func (s *recallService) prepareRecall(ctx context.Context, actor requestctx.Actor, req *recallExecutionRequest, reader recallcontract.LexicalRepository) error {

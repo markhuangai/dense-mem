@@ -100,7 +100,7 @@ func TestRecallAccuracyGenerationMatchesFrozenLock(t *testing.T) {
 	second, err := GenerateRecallAccuracy(filepath.Join(t.TempDir(), "second"))
 	require.NoError(t, err)
 	require.Equal(t, first, second)
-	bytes, err := os.ReadFile("testdata/recall_accuracy_v1.json")
+	bytes, err := os.ReadFile("testdata/recall_accuracy_v2.json")
 	require.NoError(t, err)
 	var frozen RecallAccuracyLock
 	require.NoError(t, json.Unmarshal(bytes, &frozen))

@@ -107,15 +107,30 @@ describe("UserApi", () => {
     vi.stubGlobal("fetch",fetcher);
     const topicIDs = [data.related_topics[0].topic_id, "22222222-2222-4222-8222-222222222222"];
     const knownEvidenceIDs = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
-    const result=await new UserApi("key").recall("",10,{topicIDs,topicLimit:0,knownEvidenceIDs,knownAt:"2026-11-01T00:00:00Z",validAt:"2026-10-01T00:00:00Z"});
+    const result=await new UserApi("key").recall("",10,{topicIDs,topicLimit:0,knownEvidenceIDs,knownAt:"2026-11-01T00:00:00Z"});
     expect(result).toEqual(data);
     const url=new URL(fetcher.mock.calls[0][0],"http://localhost");
     expect(url.searchParams.getAll("topic_ids")).toEqual(topicIDs);
     expect(url.searchParams.get("topic_limit")).toBe("0");
     expect(url.searchParams.getAll("known_evidence_ids")).toEqual(knownEvidenceIDs);
     expect(url.searchParams.get("known_at")).toBe("2026-11-01T00:00:00Z");
-    expect(url.searchParams.get("valid_at")).toBe("2026-10-01T00:00:00Z");
+    expect(url.searchParams.has("valid_at")).toBe(false);
     expect(url.searchParams.has("relationship_limit")).toBe(false);
+  });
+
+  it("rejects stale date options before sending a different query", async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const api = new UserApi("key");
+    for (const options of [
+      { validAt: "2026-01-01T00:00:00Z", knownAt: "2026-01-02T00:00:00Z" },
+      { valid_at: null, topicLimit: 0 },
+    ]) {
+      await expect(api.recall("notes", 10, options)).rejects.toMatchObject({
+        status: 422, reason_code: "valid_at_retired", next_action: "correct_and_resubmit",
+      });
+    }
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("throws a typed error for unknown successful recall payloads", async () => {
