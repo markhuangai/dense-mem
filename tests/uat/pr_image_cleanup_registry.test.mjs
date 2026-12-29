@@ -890,7 +890,8 @@ test('real candidate OCI load and publication preserve OCI and Docker runtime id
     assert.throws(() => invoke('publish-candidate', layout, target, tag, revision, 'production', '999901', '1', index.digest), /existing candidate target has different bytes/);
     assert.equal(execFileSync(binary, ['manifest', 'head', target], { env, encoding: 'utf8' }).trim(), manifests[0].digest);
 
-    for (const [field, value] of [[1, 'v2.9.5-rc.4'], [2, 'b'.repeat(40)], [3, 'demo'], [6, `sha256:${'0'.repeat(64)}`]]) {
+    assert.throws(() => invoke('load-candidate', layout, tag, revision, 'demo', '999901', '1', index.digest), /invalid candidate variant/);
+    for (const [field, value] of [[1, 'v2.9.5-rc.4'], [2, 'b'.repeat(40)], [6, `sha256:${'0'.repeat(64)}`]]) {
       const args = [layout, tag, revision, 'production', '999901', '1', index.digest];
       args[field] = value;
       assert.throws(() => invoke('load-candidate', ...args));

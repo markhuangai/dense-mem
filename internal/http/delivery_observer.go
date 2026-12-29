@@ -305,12 +305,6 @@ func observeDelivery(next echo.HandlerFunc) echo.HandlerFunc {
 	}
 }
 
-// DeliveryObservationMiddleware wraps a listener response writer without
-// buffering its body and preserves the underlying optional capabilities.
-func DeliveryObservationMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
-	return observeDelivery(next)
-}
-
 func deliveryObserverFromContext(c *echo.Context) *DeliveryObservation {
 	if c == nil {
 		return nil

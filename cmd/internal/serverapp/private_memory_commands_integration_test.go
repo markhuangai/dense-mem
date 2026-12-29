@@ -198,7 +198,7 @@ func TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers(t *te
 	// Neither startup nor an explicit maintenance command may turn a
 	// pre-checkpoint installation into a new v3 database.
 	for _, err := range []error{
-		RunFromEnvironment(ctx, RuntimeOptions{DisableControlPortal: true}),
+		RunFromEnvironment(ctx),
 		RunMigrationControlRetirement(ctx),
 		RunPrivateMemoryMigration(ctx, nil, &bytes.Buffer{}),
 	} {

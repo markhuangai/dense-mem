@@ -29,19 +29,6 @@ func TestDockerComposeBaseExample_LocalOnly(t *testing.T) {
 	assertSessionModelOverrideEnvironment(t, server.Environment)
 }
 
-func TestDockerComposeDemoAllowsImageOverride(t *testing.T) {
-	text := readExample(t, "docker-compose.demo.yml")
-	compose := readComposeExample(t, "docker-compose.demo.yml")
-	demo := requireComposeService(t, compose, "demo")
-
-	assert.Equal(t, "${DENSE_MEM_DEMO_IMAGE:-ghcr.io/markhuangai/dense-mem:demo-latest}", demo.Image)
-	assert.Contains(t, text, "DENSE_MEM_DEMO_IMAGE")
-	assert.NotContains(t, text, "DENSE_MEM_DEMO_VERSION")
-	assert.NotContains(t, text, "DENSE_MEM_DEMO_REPOSITORY")
-	assert.NotContains(t, text, "dense-mem:demo\n")
-	assertSessionModelOverrideEnvironment(t, demo.Environment)
-}
-
 func TestDockerComposeExpertExample_HasOptionalProfiles(t *testing.T) {
 	text := readExample(t, "docker-compose.expert.yml")
 	compose := readComposeExample(t, "docker-compose.expert.yml")
@@ -85,7 +72,7 @@ func TestDockerComposePostgresTuning(t *testing.T) {
 		"-c", "maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}",
 		"-c", "shared_preload_libraries=${POSTGRES_SHARED_PRELOAD_LIBRARIES:-pg_stat_statements}",
 	}
-	for _, name := range []string{"docker-compose.base.yml", "docker-compose.expert.yml", "docker-compose.demo.yml", "docker-compose.config-v2.yml"} {
+	for _, name := range []string{"docker-compose.base.yml", "docker-compose.expert.yml", "docker-compose.config-v2.yml"} {
 		t.Run(name, func(t *testing.T) {
 			postgres := requireComposeService(t, readComposeExample(t, name), "postgres")
 			var command []string
