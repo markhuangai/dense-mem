@@ -53,15 +53,38 @@ Redis wakeups or short coordination leases do not replace these durable records.
 
 ## Migrations And Proof
 
-For images containing [#1153](https://github.com/markhuangai/dense-mem/issues/1153), follow the [v3 offline upgrade procedure]({{ '/Operations-Runbook/#v3-database-entry' | relative_url }}). The installer reads its checked sources once per start. It inspects PostgreSQL before writing, checks again under the Goose session lock before initializing history, and verifies the database again with table writes fenced. It checks schema definitions, ownership, grants, forced RLS, policies, rotating log partitions and generation-specific search indexes.
+For the installer merged in [#1178](https://github.com/markhuangai/dense-mem/pull/1178) for [#1153](https://github.com/markhuangai/dense-mem/issues/1153), follow the [v3 offline upgrade procedure]({{ '/Operations-Runbook/#v3-database-entry' | relative_url }}). The installer reads its checked sources once per start. It inspects PostgreSQL before writing, checks again under the Goose session lock before initializing history, and verifies the database again with table writes fenced. It checks schema definitions, ownership, grants, forced RLS, policies, rotating log partitions and generation-specific search indexes.
 
 | Starting state | History and authority after entry |
 | --- | --- |
 | Verified empty database | Goose records initialization and `20261226010001`. The same transaction creates the schema, defaults and `v3_fresh` authority. |
 | Completed v2.9.9 checkpoint or matching earlier RC | Every existing Goose row and the cutover, Evidence, private, feature, Topic and relational receipts remain in place. Entry appends `20261226010001` and `v3_upgrade` authority without copying user data. |
-| Valid v3 database | Startup verifies the recorded origin and applies later versions in order. An upgraded database must still prove its v2 lineage. |
+| Valid v3 database | Startup verifies the recorded origin and applies later versions in order. On upgraded databases, the installer in #1178 verifies v2 conversion receipts on every startup. |
 
 Both origins require a single compatible `dense-mem.v3.entry.v1` marker. Startup rejects missing, partial, inconsistent and newer histories. The eight detached control tables remain unless a separately approved retirement removed them. Historical `20260917010001` and v3 `20261226010000` are maintenance receipts, excluded from ordinary pending work. Their presence must match the catalog.
+
+The proposed integrity step `20261228010000` is pending merge to `main`
+and has not been released. Images that include it will require both fresh
+(`v3_fresh`) and upgraded (`v3_upgrade`) installations to complete it in a
+separate transaction after entry `20261226010001`. An installation that
+stopped after entry must resume and commit the `v3_integrity` record at
+`dense-mem.v3.integrity.v1` before serving requests.
+
+The installer will verify historical conversion receipts through that step
+and continue checking the complete Goose journal and installed schema on
+every restart. Once the step commits, ordinary startup, authority checks,
+writes and erasure will use v3 integrity records and current data without
+reading historical conversion progress. Historical records and checks remain
+available for audit, recovery and explicit maintenance. Missing or inconsistent
+v3 proof blocks service.
+
+On upgraded installations the step records the identities of existing local
+legal holds, including released holds. A legal hold prevents permanent
+deletion while it is active. A normal release keeps the record. A restore
+that loses an original hold fails validation even if newer holds have replaced
+its count. The check covers records present at the step and cannot recover
+older omissions. Follow the [offline procedure]({{ '/Operations-Runbook/#v3-database-entry' | relative_url }})
+before using an image that contains this migration.
 
 Entry changes one trigger on both paths. In v2, inserting a semantic assessment always assigned it to the parent ingest’s space. A converted assessment can belong to a sealed archive while its ingest is active. During v3 team transfer, only the matching job staging that team on the destination can preserve the source space and generation. Ordinary inserts still inherit the parent’s placement. Startup verifies the original trigger at the v2 checkpoint and the corrected definition on v3.
 
