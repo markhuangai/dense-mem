@@ -11,4 +11,4 @@ question: "Inspect this step"
 details: ["A successful network connection alone provides no proof that Remember or Recall is enabled. Inspect the available tools and their argument schema before testing."]
 ---
 
-Use authenticated tools/list, submit an exact Evidence item into the intended space, and recall it. Keep the terminal Evidence ID for Trace.
+Use authenticated tools/list and follow the read-only connection check in MCP Clients. Only if you intend to write memory, submit an exact Evidence item into the intended space, recall it and trace a returned Evidence ID.
