@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import proof from "../../scripts/postgres-proof.cjs";
 
 const tool=fileURLToPath(new URL("../../scripts/go-coverage.cjs",import.meta.url));
-test("shipped compiler spans cover testless commands, an unimported dependency and ordinary adapters", t=>{
+test("shipped compiler spans cover the server command, an unimported dependency and ordinary adapters", t=>{
   const cwd=mkdtempSync(join(tmpdir(),"go-projection-"));
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
   const put=(file,content)=>{
@@ -18,17 +18,16 @@ test("shipped compiler spans cover testless commands, an unimported dependency a
   const run=(cmd,...args)=>execFileSync(cmd,args,{cwd,encoding:"utf8",stdio:"pipe"}).trim();
   const invoke=(...args)=>run("node",tool,...args);
   put("go.mod","module example.test/fixture\n\ngo 1.26\n");
-  // Six statements here, one in the adapter and one per command. Missing is the tenth.
-  put("internal/example/value.go","package example\nfunc Value() int { i:=0; i++; i++; i--; i--; return i+1 }\n");
+  // Seven statements here, one in the adapter and one in main. Missing is the tenth.
+  put("internal/example/value.go","package example\nfunc Value() int { i:=0; i++; i++; i++; i--; i--; return i }\n");
   put("internal/untested/unused.go","package untested\nfunc Missing() int { return Default }\n");
   put("internal/untested/declarations.go","package untested\nconst Default = 2\n");
   put("internal/storage/redis/adapter.go",'package redis\nimport "example.test/fixture/internal/example"\nfunc Check() int { return example.Value() }\n');
   put("internal/storage/redis/adapter_test.go",'package redis\nimport "testing"\nfunc TestCheck(t *testing.T) { if Check()!=1 { t.Fatal() } }\n');
-  put("cmd/server/main.go",'package main\nimport ("os"; _ "example.test/fixture/internal/untested")\nfunc main() { os.Exit(1) }\n');
-  put("cmd/demo-server/main.go",'package main\nimport ("os"; _ "example.test/fixture/internal/storage/redis")\nfunc main() { os.Exit(1) }\n');
+  put("cmd/server/main.go",'package main\nimport ("os"; _ "example.test/fixture/internal/untested"; _ "example.test/fixture/internal/storage/redis")\nfunc main() { os.Exit(1) }\n');
   put("tests/integration/doc_test.go","package integration\n");
   const packages=invoke("targets").split("\n");
-  assert.equal(packages.length,5);
+  assert.equal(packages.length,4);
   assert.ok(!packages.some(p=>p.endsWith("/tests/integration")));
   invoke("startup",cwd);
   const legacy=run("bash",join(dirname(tool),"go-packages.sh"),"--root",cwd,"--coverage")
@@ -44,7 +43,6 @@ test("shipped compiler spans cover testless commands, an unimported dependency a
   assert.match(output,/untested\/unused.go:.* 0$/m);
   assert.match(output,/storage\/redis\/adapter.go:.* [1-9]/);
   assert.match(output,/cmd\/server\/main.go:.* [1-9]/);
-  assert.match(output,/cmd\/demo-server\/main.go:.* [1-9]/);
   const driver=readFileSync(join(dirname(tool),"coverage-report.sh"),"utf8");
   const helpers=driver.slice(driver.indexOf("profile_totals() {"),driver.indexOf("merge_profiles() {"));
   assert.throws(()=>run("bash","-c",helpers+"\nenforce_profile_threshold go-shipped.out shipped"),

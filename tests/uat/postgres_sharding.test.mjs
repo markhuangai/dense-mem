@@ -676,12 +676,12 @@ test("one exact package/root join preserves the full registry and all five Postg
   const joined=scheduler.joinInventory(inventory,profiles);
   const policyGroups=Object.groupBy(profiles,r=>r.profile);
   const selected=Object.fromEntries(Object.entries(policyGroups).map(([name,list])=>[name,list.length]));
-  assert.deepEqual(selected,{ordinary:153,evidence_only:35,audit:17,session:38,parallel:20});
+  assert.deepEqual(selected,{ordinary:152,evidence_only:35,audit:17,session:38,parallel:20});
   const cases=new Set(inventory.map(key));
   const registered=profiles.filter(r=>cases.has(key(r))).length;
   assert.equal(registered,226);
   assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,122);
-  assert.equal(inventory.length,710);
+  assert.equal(inventory.length,709);
   assert.equal(inventory.flatMap(r=>r.subs).length,120);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
@@ -753,13 +753,13 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
   // Preserve the exact historical key digest. New cases run in the current
   // plan at their forecast cost without borrowing an older case's timing.
   const unobserved=new Set(replay.unobserved);
-  // Retired conversion and direct OAuth cases remain historical. The seed
+  // Retired cleanup, conversion and direct OAuth tests remain historical. The seed
   // preserves their package names. Later observed cases come from the registry.
   const seed=require("./scripts/postgres-timing-seed.json").milliseconds;
   const live=new Set(rows.map(r=>r.id));
   const archived=Object.entries(seed).filter(([id])=>!live.has(id))
     .map(([id,[pkg]])=>({id,name:id.split("/")[1],package:pkg,subs:[]}));
-  assert.equal(archived.length,21+88+5); // #1154, #1188 and #1194
+  assert.equal(archived.length,21+88+1+5); // #1154, #1188, #1195 and #1194
   const original=[...rows.filter(r=>!unobserved.has(r.id)),...archived];
   assert.equal(original.length,788);
   const keys=original.map(key).sort();

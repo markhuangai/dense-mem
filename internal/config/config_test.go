@@ -274,7 +274,7 @@ func TestLoadTelemetryConfig(t *testing.T) {
 	setRequiredEnv()
 	os.Setenv("TELEMETRY_ENABLED", "true")
 	os.Setenv("TELEMETRY_PROMETHEUS_URL", "http://prometheus:9090")
-	os.Setenv("TELEMETRY_PROMETHEUS_JOB", " dense-mem-demo ")
+	os.Setenv("TELEMETRY_PROMETHEUS_JOB", " dense-mem-custom ")
 	os.Setenv("TELEMETRY_QUERY_TIMEOUT_SECONDS", "12")
 	os.Setenv("TELEMETRY_SCRAPE_TOKEN", "scrape-secret")
 
@@ -289,7 +289,7 @@ func TestLoadTelemetryConfig(t *testing.T) {
 	if got := cfg.GetTelemetryPrometheusURL(); got != "http://prometheus:9090" {
 		t.Errorf("GetTelemetryPrometheusURL() = %q", got)
 	}
-	if got := cfg.GetTelemetryPrometheusJob(); got != "dense-mem-demo" {
+	if got := cfg.GetTelemetryPrometheusJob(); got != "dense-mem-custom" {
 		t.Errorf("GetTelemetryPrometheusJob() = %q", got)
 	}
 	if got := cfg.GetTelemetryQueryTimeoutSeconds(); got != 12 {

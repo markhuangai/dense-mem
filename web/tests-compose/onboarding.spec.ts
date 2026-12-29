@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID, X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type APIResponse, type Page } from "@playwright/test";
 import { expectPageContained } from "../tests-support/portal";
 
 const base = required("DENSE_MEM_USER_URL");
@@ -30,6 +30,11 @@ test("desktop first boot repairs its provider and connects real clients", async 
     const before = await readiness(request);
     await test.step("first_boot_no_teams_or_provider_dispatch", async () => {
       const hitBefore = await counts(request);
+      // Use the mounted ingress so the proxy forwards both former trial routes.
+      await expectRetiredRoute(await request.get(base + "/", { maxRedirects: 0 }), 404);
+      const anonymous = await request.post(base + "/ui/api/demo/session", { maxRedirects: 0 });
+      await expectRetiredRoute(anonymous, 401);
+      expect((await anonymous.json()).code).toBe("AUTH_MISSING");
       const denied = await request.post(control + "/teams", { data: { name: "Unauthorized team", description: "must not persist" } });
       expect(denied.status()).toBe(401);
       publicEvidence.push(await denied.text());
@@ -162,6 +167,9 @@ test("desktop first boot repairs its provider and connects real clients", async 
       expect(created.status()).toBe(201);
       memberKey = (await created.json()).data.api_key;
       secrets.push(memberKey);
+      // The authenticated request passes the portal catch-all's auth check.
+      const retired = await request.post(base + "/ui/api/demo/session", { headers: teamHeaders, maxRedirects: 0 });
+      await expectRetiredRoute(retired, 404);
       const denied = await request.get(base + "/ui/api/sso/credentials", { headers: teamHeaders });
       expect(denied.status()).toBe(403);
       publicEvidence.push(await denied.text());
@@ -464,6 +472,12 @@ test("mobile setup keeps real prefix and denial UI contained", async ({ page, co
     diagnostics.assertNoCredentials(diagnostics.captureOnboardingWindow(since),secrets);
   }
 });
+
+async function expectRetiredRoute(response: APIResponse, status: number) {
+  expect(response.status()).toBe(status);
+  expect("set-cookie" in response.headers()).toBe(false);
+  expect(/"api_key"|"credential_id"|denseMem\.demoSession/.test(await response.text())).toBe(false);
+}
 
 async function signIntoControl(page: Page) {
   await page.goto(control.replace(/\/control\/api$/, ""));

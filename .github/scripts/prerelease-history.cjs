@@ -258,7 +258,8 @@ async function verifyMainAttempt({ github, repository, workflow, runId, source, 
   return { ...proof, artifact: artifacts[0].id, digest: artifacts[0].digest };
 }
 
-async function authorizeCandidate({ github, context, raw, variant = "production" }) {
+async function authorizeCandidate({ github, context, raw }) {
+  const variant = "production";
   const receipt = JSON.parse(raw);
   const { data: run } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: context.runId });
   const source = context.payload.workflow_run?.head_sha;
@@ -323,8 +324,8 @@ async function verifyProductionJobs({ github, context, matrix, postgresCount, mi
   }
 }
 
-async function verifyPublicationFence({ github, context, core, source, tag, upstream, production, demo,
-  verifiedProduction, verifiedDemo, python, registry, sourceProof, reserved = false }) {
+async function verifyPublicationFence({ github, context, core, source, tag, upstream, production,
+  verifiedProduction, python, registry, sourceProof, reserved = false }) {
   const { loggedGate } = require("./workflow-events.cjs");
   return loggedGate({ context, core, name: "prerelease_publication_fence", fields: { source, tag }, operation: async log => {
     const current = await verifyMainCI({ github, repository: context.repo, upstream, source, log,
@@ -333,27 +334,23 @@ async function verifyPublicationFence({ github, context, core, source, tag, upst
     await verifyMainCodeQL({ github, repository: context.repo, source, log });
     const jobs = await jobsThroughAttempt(github, context.repo, context.runId, Number(context.runAttempt));
     for (const name of ["Classify release changes", "Rehearse migrations on staging data / Authorize rehearsal revision",
-      "Rehearse migrations on staging data / Rehearse migrations on staging data", "Verify demo startup and cleanup",
+      "Rehearse migrations on staging data / Rehearse migrations on staging data",
       "Verify complete production candidate / Aggregate production E2E results", "Verify changed Python prerelease / Resolve Python release source",
       "Verify changed Python prerelease / Verify Python release artifacts"]) {
       log({ event: "release_component_evidence", expected: name, observed: jobs.filter(job => job.name === name).map(job => ({
         id: job.id, attempt: job.run_attempt, status: job.status, conclusion: job.conclusion })), source, tag });
       if (!oneSuccess(jobs, name)) throw new Error(`release component is missing or failed: ${name}`);
     }
-    const receipts = [];
-    for (const [variant, raw, verified] of [["production", production, verifiedProduction], ["demo", demo, verifiedDemo]]) {
-      const receipt = await authorizeCandidate({ github, context, raw, variant });
-      if (receipt.source !== source || receipt.tag !== tag || !isDeepStrictEqual(receipt, JSON.parse(verified))) {
-        throw new Error(`${variant} verification does not identify the current candidate artifact`);
-      }
-      const name = variant === "demo" ? "Verify demo startup and cleanup" : "Verify complete production candidate / Aggregate production E2E results";
-      if (jobs.find(job => job.name === name).run_attempt < Number(receipt.run_attempt)) throw new Error(`${variant} verification predates the build`);
-      log({ event: "release_artifact_evidence", source, tag, variant, artifact_id: receipt.artifact_id,
-        artifact_hash: receipt.artifact_hash, digest: receipt.digest, producer: receipt.producer_job, producer_attempt: receipt.run_attempt, outcome: "success" });
-      receipts.push(receipt);
+    const receipt = await authorizeCandidate({ github, context, raw: production });
+    if (receipt.source !== source || receipt.tag !== tag || !isDeepStrictEqual(receipt, JSON.parse(verifiedProduction))) {
+      throw new Error("production verification does not identify the current candidate artifact");
     }
+    const aggregate = jobs.find(job => job.name === "Verify complete production candidate / Aggregate production E2E results");
+    if (aggregate.run_attempt < Number(receipt.run_attempt)) throw new Error("production verification predates the build");
+    log({ event: "release_artifact_evidence", source, tag, variant: receipt.variant, artifact_id: receipt.artifact_id,
+      artifact_hash: receipt.artifact_hash, digest: receipt.digest, producer_job: receipt.producer_job, producer_attempt: receipt.run_attempt, outcome: "success" });
     await verifyProductionJobs({ github, context, postgresCount: 0, matrix: JSON.stringify({ include: registry.scenarios }),
-      minimumAttempt: Number(receipts[0].run_attempt), log });
+      minimumAttempt: Number(receipt.run_attempt), log });
     if (python.source_sha !== source || !Number.isSafeInteger(Number(python.decision_attempt)) || Number(python.decision_attempt) < 1) {
       throw new Error("Python decision does not match the candidate source");
     }

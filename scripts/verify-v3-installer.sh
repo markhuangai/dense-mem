@@ -23,7 +23,7 @@ cleanup() {
   trap - EXIT
   for id in $(docker ps -aq --filter "label=$label"); do docker rm -fv "$id" >/dev/null || status=1; done
   if docker network ls -q --filter "label=$label" | grep -q .; then docker network rm "$project" >/dev/null || status=1; fi
-  for tag in "$project-base" "$project-candidate" "$project-demo"; do
+  for tag in "$project-base" "$project-candidate"; do
     if docker image inspect "$tag" >/dev/null 2>&1; then docker image rm "$tag" >/dev/null || status=1; fi
   done
   rm -rf -- "$work"
@@ -128,7 +128,6 @@ if [[ $mode == candidate ]]; then
   }
   build_image base "$work/base" Dockerfile
   build_image candidate "$work/current" Dockerfile
-  build_image demo "$work/current" Dockerfile.demo
 fi
 # Only the outbound model transport is synthetic. Exercise the real legacy
 # reader, control API, migration supervisor, ledger and readiness gates.

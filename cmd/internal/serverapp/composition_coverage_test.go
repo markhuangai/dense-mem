@@ -82,12 +82,13 @@ func TestBootstrapWrappersAndEarlyServerGuards(t *testing.T) {
 	if err := checkActiveAuthority(authorityBootstrap{}); err == nil {
 		t.Fatal("inactive authority was accepted")
 	}
-	if err := RunActiveServer(context.Background(), context.Background(), config.Config{}, nil, nil, 0, authorityBootstrap{}, RuntimeOptions{}); err == nil {
+	if err := runActiveServer(context.Background(), context.Background(), config.Config{}, nil, nil, 0, authorityBootstrap{}, nil); err == nil {
 		t.Fatal("nil postgres database was accepted")
 	}
 	t.Setenv("POSTGRES_DSN", "postgres://user:pass@localhost/db?sslmode=disable")
 	t.Setenv("CONTROL_PORTAL_TOKEN", "control-secret")
-	if err := RunFromEnvironment(context.Background(), RuntimeOptions{ValidateStartup: func(*config.Config) error { return errors.New("startup validation") }}); err == nil || !strings.Contains(err.Error(), "startup validation") {
+	t.Setenv("AI_API_URL", "")
+	if err := RunFromEnvironment(context.Background()); err == nil || !strings.Contains(err.Error(), "AI_API_URL") {
 		t.Fatalf("RunFromEnvironment validation error = %v", err)
 	}
 }
@@ -160,9 +161,6 @@ func TestCompositionHelpersCoverTelemetryAndMaintenanceBranches(t *testing.T) {
 	if err == nil || searchStore != nil || !strings.Contains(err.Error(), "database") {
 		t.Fatalf("invalid search database result = %v, store=%v", err, searchStore)
 	}
-	if got := closeOptionalListener(nil); got != nil {
-		t.Fatalf("nil control listener close = %v", got)
-	}
 	if !isExpectedServerClose(nil) || !isExpectedServerClose(http.ErrServerClosed) || isExpectedServerClose(errors.New("unexpected")) {
 		t.Fatal("server close classification was incorrect")
 	}
@@ -202,13 +200,18 @@ func TestRunFromEnvironmentStopsAtLogLevelAndDatabaseBoundaries(t *testing.T) {
 	t.Setenv("POSTGRES_DSN", "postgres://user:pass@127.0.0.1:1/db?sslmode=disable&connect_timeout=1")
 	t.Setenv("CONTROL_PORTAL_TOKEN", "control-secret")
 	t.Setenv("LOG_LEVEL", "not-a-level")
-	if err := RunFromEnvironment(context.Background(), RuntimeOptions{ValidateStartup: func(*config.Config) error { return nil }}); err == nil || !strings.Contains(err.Error(), "parse log level") {
+	if err := RunFromEnvironment(context.Background()); err == nil || !strings.Contains(err.Error(), "parse log level") {
 		t.Fatalf("invalid log level error = %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	t.Setenv("LOG_LEVEL", "info")
-	if err := RunFromEnvironment(ctx, RuntimeOptions{ValidateStartup: func(*config.Config) error { return nil }}); err == nil || !strings.Contains(err.Error(), "connect to postgres") {
+	t.Setenv("AI_API_URL", "http://127.0.0.1:1/v1")
+	t.Setenv("AI_API_KEY", "test-key")
+	t.Setenv("AI_API_EMBEDDING_MODEL", "embedding")
+	t.Setenv("AI_API_EMBEDDING_DIMENSIONS", "3")
+	t.Setenv("AI_VERIFIER_MODEL", "verifier")
+	if err := RunFromEnvironment(ctx); err == nil || !strings.Contains(err.Error(), "connect to postgres") {
 		t.Fatalf("database connection error = %v", err)
 	}
 }
@@ -378,11 +381,11 @@ func TestRunActiveServerBootGuardsWithRealGORMWrapper(t *testing.T) {
 		SSEMaxConcurrentStreams: 1,
 	}
 	logger := observability.New(0)
-	if err := RunActiveServer(context.Background(), context.Background(), cfg, pgDB, logger, 0, authorityBootstrap{}, RuntimeOptions{}); err == nil || !strings.Contains(err.Error(), "active boot blocked") {
+	if err := runActiveServer(context.Background(), context.Background(), cfg, pgDB, logger, 0, authorityBootstrap{}, nil); err == nil || !strings.Contains(err.Error(), "active boot blocked") {
 		t.Fatalf("inactive authority boot error = %v", err)
 	}
 	authority := authorityBootstrap{Mode: authorityActive, ReadinessMessage: "ready", Marker: &domain.CompatibilityMarker{MarkerKind: domain.V3Fresh, Version: cutoverMarkerVersion, Status: domain.MigrationMarkerCompatible}}
-	if err := RunActiveServer(context.Background(), context.Background(), cfg, pgDB, logger, 0, authority, RuntimeOptions{ /* RLS is supplied through the composition boundary below. */ }); err == nil || !strings.Contains(err.Error(), "active search bootstrap blocked") {
+	if err := runActiveServer(context.Background(), context.Background(), cfg, pgDB, logger, 0, authority, nil); err == nil || !strings.Contains(err.Error(), "active search bootstrap blocked") {
 		t.Fatalf("search bootstrap error = %v", err)
 	}
 	_ = mock
