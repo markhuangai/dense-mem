@@ -753,13 +753,13 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
   // Preserve the exact historical key digest. New cases run in the current
   // plan at their forecast cost without borrowing an older case's timing.
   const unobserved=new Set(replay.unobserved);
-  // Retired cleanup, conversion and direct OAuth tests remain historical. The seed
+  // Retired cleanup, conversion, direct OAuth and feedback tests remain historical. The seed
   // preserves their package names. Later observed cases come from the registry.
   const seed=require("./scripts/postgres-timing-seed.json").milliseconds;
   const live=new Set(rows.map(r=>r.id));
   const archived=Object.entries(seed).filter(([id])=>!live.has(id))
     .map(([id,[pkg]])=>({id,name:id.split("/")[1],package:pkg,subs:[]}));
-  assert.equal(archived.length,21+88+1+5); // #1154, #1188, #1195 and #1194
+  assert.equal(archived.length,21+88+1+5+3); // #1154, #1188, #1195, #1194 and #1191
   const original=[...rows.filter(r=>!unobserved.has(r.id)),...archived];
   assert.equal(original.length,788);
   const keys=original.map(key).sort();

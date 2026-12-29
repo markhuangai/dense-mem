@@ -57,21 +57,6 @@ func contractTools(deps Dependencies) []Tool {
 	return tools
 }
 
-func objectArray(value any) []map[string]any {
-	items, ok := value.([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]map[string]any, 0, len(items))
-	for _, item := range items {
-		fields, ok := objectFields(item)
-		if ok {
-			out = append(out, fields)
-		}
-	}
-	return out
-}
-
 func ContractToolNames() []string {
 	names := make([]string, len(contractCatalog))
 	for i, entry := range contractCatalog {
