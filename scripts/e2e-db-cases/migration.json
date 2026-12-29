@@ -32,7 +32,7 @@
       "run": "^TestV3Recovery$",
       "phase": "precheck",
       "source": "cmd/internal/migrationapp/v3_recovery_integration_test.go",
-      "required_subtests": ["refusal", "zero", "interrupted", "concurrent", "fence", "retirement", "restore", "hold_pages"]
+      "required_subtests": ["refusal", "zero", "interrupted", "concurrent", "fence", "retirement", "retirement/remove_fresh", "retirement/remove_upgrade", "restore", "hold_pages"]
     },
     {
       "id": "migration/TestRunDownTimeoutRollsBackBlockedMigration",
