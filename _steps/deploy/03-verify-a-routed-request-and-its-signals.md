@@ -11,4 +11,4 @@ question: "Inspect this step"
 details: ["Progress, metrics, logs, and protected captures have distinct visibility and retention. Use the runbook to interpret degraded states."]
 ---
 
-Verify readiness and an authorized MCP request through the public endpoint. Use the control portal and configured telemetry to confirm routing and health.
+Verify readiness and an authorized MCP request through the public endpoint. Check the team’s last hour of activity and operation logs in Control. If monitoring is enabled, confirm that Prometheus scrapes the protected endpoint and that Grafana shows the team’s traffic.
