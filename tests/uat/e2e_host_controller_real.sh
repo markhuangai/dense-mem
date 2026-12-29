@@ -161,7 +161,7 @@ const runtimeUser = mode === "bootstrap-role"
     : "densemem";
 const gooseStatements = [
   "CREATE TABLE IF NOT EXISTS public.goose_db_version (version_id bigint PRIMARY KEY, is_applied boolean NOT NULL);",
-  "INSERT INTO public.goose_db_version (version_id, is_applied) VALUES (0, TRUE), (20261226010001, TRUE), (20261228010000, TRUE) ON CONFLICT (version_id) DO UPDATE SET is_applied = EXCLUDED.is_applied;",
+  "INSERT INTO public.goose_db_version (version_id, is_applied) VALUES (0, TRUE), (20261226010001, TRUE), (20261228010000, TRUE), (20261229031632, TRUE) ON CONFLICT (version_id) DO UPDATE SET is_applied = EXCLUDED.is_applied;",
 ];
 const rlsStatements = [
   "CREATE TABLE IF NOT EXISTS public.user_portal_sessions (id integer PRIMARY KEY, key_id text NOT NULL);",
@@ -520,7 +520,7 @@ fi
 docker rm -f "$protected_phase_container" >/dev/null
 protected_phase_container=""
 
-helper_image="${stale_project}-oauth-compat-harness:latest"
+helper_image="${stale_project}-test-helper:latest"
 printf '%s\n' 'FROM alpine:3.24' > "${TEST_ROOT}/Dockerfile"
 docker build \
   --label io.dense-mem.ci.contract=dense-mem-ci-e2e.v1 \

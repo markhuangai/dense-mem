@@ -843,3 +843,35 @@ func (f *oauthTestFixture) requireNoSecretsLogged() {
 func (f *oauthTestFixture) aliasResource(alias string) string {
 	return OAuthCanonicalResource(oauthTestBase, domain.OAuthResourceTarget{Kind: domain.OAuthResourceAlias, Alias: alias})
 }
+
+func newSSOOAuthMembership(providerID, identityID uuid.UUID, subject string, teamID uuid.UUID) *domain.SSOTeamMembership {
+	return &domain.SSOTeamMembership{
+		Team: domain.Team{ID: teamID, Name: "OAuth Team"},
+		Membership: domain.Membership{
+			ID:              uuid.New(),
+			MemorySpaceID:   uuid.New(),
+			ActorIdentityID: identityID,
+			TeamID:          teamID,
+			OwnerID:         uuid.New(),
+			Name:            "OAuth User",
+			Grants:          []string{CredentialScopeRead, CredentialScopeWrite},
+			Role:            CredentialRoleMember,
+			Status:          "active",
+			SSOProviderID:   &providerID,
+			SSOSubject:      subject,
+			SSOGroupID:      "memory-users",
+		},
+	}
+}
+
+func newSSOOAuthMapping(providerID, teamID uuid.UUID) *domain.SSOGroupMapping {
+	return &domain.SSOGroupMapping{
+		ID:         uuid.New(),
+		ProviderID: providerID,
+		TeamID:     teamID,
+		GroupID:    "memory-users",
+		Scopes:     []string{CredentialScopeRead},
+		Role:       CredentialRoleMember,
+		Enabled:    true,
+	}
+}

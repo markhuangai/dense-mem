@@ -109,12 +109,17 @@ from current grants before provider work and reauthorize at commit.
 ### OAuth
 
 Use one `PUBLIC_BASE_URL` for the public MCP resource and employee SSO
-callback. An enabled external protected-resource provider takes precedence.
-Invalid configuration or an unreadable provider list fails closed with 503.
-With no external authority, a valid base enables built-in OAuth 2.1 and an
-empty base leaves it dormant. Hide built-in endpoints when dormant or
-external. For external OAuth, require an entitled signed team claim or
-exactly one eligible membership when the claim is absent.
+callback. Dense-Mem alone issues MCP OAuth credentials. A valid base
+enables OAuth 2.1. An empty base leaves discovery and issuance dormant.
+An invalid or unreadable base fails closed. Company tokens cannot establish
+an MCP principal. This keeps team choice and scope ceilings under local
+control, including for employees entitled to several teams.
+
+A provider-list failure makes employee sign-in visibly unavailable while
+independent key consent and key-backed access continue. Always enforce
+required identity checks, including for employee-owned keys. A first OIDC
+callback can establish a mapped employee membership before consent.
+Keep Control sign-in independent.
 
 A built-in browser approval binds one grant to the exact resource, one team
 and one backing API credential or SSO membership. Bind credential grants to
@@ -187,6 +192,11 @@ listeners private. Browsers carry a public pairing request, approvals and
 bounded summaries. Transfer payloads and credential verifiers travel directly
 between servers with recipient encryption and authenticated messages. Pin peer
 identities and enforce TLS and public-address checks on every connection.
+
+Settle moves on matching versions before schema changes. Before release,
+finish or abort on A, explicitly reopen and reconcile. After release, finish
+on B. Repeat stale previews. Upgrading cannot release a fence or discard
+staging safely because a peer may already hold a signed decision.
 
 A authorizes a limited set of teams for preview. B requires explicit selection,
 a current compatibility review, acknowledgement of warnings and confirmation

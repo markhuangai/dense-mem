@@ -47,6 +47,24 @@ required through integrity publication.
   index for unfinished conversions. The migration rechecks state under lock.
   It locks the marker and index targets exclusively with writers stopped.
   A failed transaction leaves the entry and original indexes available for retry.
+- `20261229031632` retires direct company tokens. Before stopping all
+  instances, [settle team transfers](../../internal/transfer/README.md),
+  check private Control `/control/api/oauth/status` and enabled providers
+  for external authority, and verify a backup. Treat unreadable settings as
+  potentially affected. Run the ordinary offline upgrade. Under system RLS
+  and ordered locks (five-second wait), active external or unreadable
+  settings expire pending requests and unused codes, revoke live key and
+  SSO grant families and invalidate their tokens. Check protected installer
+  logs for `postgres_v3_oauth_reconnect_required` and confirm commit.
+  Disabled, retired or readable login-only settings alone preserve grants.
+  Consent, audit and fenced released-source history remain. Exclusive locks
+  on `sso_providers` and `team_transfer_identity_mappings` allow metadata-only
+  removal of `protected_resource_config`, its check and index, and
+  `incoming_membership`. No heap rewrite or cascading drop is needed.
+  Irreversible after commit. Restore the verified backup only before reopening
+  and reconcile peers. After reopening, repair forward. Verify discovery,
+  reconnect affected clients with fresh least-privilege consent or a team key,
+  and confirm old tokens fail. Company scopes never carry over.
 - `20260917010001` and `20261226010000` are separate control-retirement
   versions. Ordinary startup leaves all eight detached tables in place unless
   the matching retirement is already recorded. The explicit

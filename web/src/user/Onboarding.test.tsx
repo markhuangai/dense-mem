@@ -53,18 +53,17 @@ describe("user onboarding connection",()=>{
     expect(screen.getByText(/ask your private Control operator/i)).toHaveTextContent("team credential");
   });
 
-  it("copies the exact named resource and distinguishes the external OAuth audience", async () => {
+  it("copies the exact named resource for an independently authorized connection", async () => {
     const configured = "https://Memory.Example.test:443";
     const resource = configured + "/mcp";
     const named = resource + "/c/dense-mem-setup";
     const api = { onboarding: vi.fn().mockResolvedValue({
       ...view,
-      connection: { ...view.connection, resource, named_resource: named, allow_oauth: true, oauth_mode: "external" },
+      connection: { ...view.connection, resource, named_resource: named, allow_oauth: true, oauth_mode: "builtin" },
     }) } as unknown as UserApi;
     render(<OnboardingConnection api={api} ordinaryBase={configured} canShowCredential onClose={vi.fn()} />);
 
-    expect(await screen.findByText(/A named path does not create a separate audience/)).toHaveTextContent("configured issuer");
-    expect(screen.queryByText(/Each alias signs in separately/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Each alias signs in separately/)).toHaveTextContent("issued for that exact resource");
     await userEvent.selectOptions(screen.getByLabelText("Integration authorization"), "oauth");
     await userEvent.selectOptions(screen.getByLabelText("Integration resource"), "named");
     const copy = screen.getByTestId("onboarding-copy-text").textContent;

@@ -49,7 +49,7 @@ if (process.env.DENSE_MEM_E2E_OAUTH_FINAL_SECRET_SCAN === "1") {
   process.exit(0);
 }
 
-// Phase 1: external IdP protected-resource mode. These checks are unchanged.
+// Company providers authenticate the browser only.
 const secondTeam = await createTeam(`${runID} Team B`);
 const thirdTeam = await createTeam(`${runID} Team C`);
 await controlJSON("/config/sso", {
@@ -63,54 +63,40 @@ const providerInputs = {
     kind: "azure_ad",
     tenantID: "dense-mem-e2e-tenant",
     identityClaim: "oid",
-    audience: "dense-mem-entra",
-    algorithm: "RS256",
-    scopeClaim: "scp",
-    teamClaim: "dense_mem_team_id",
-    mappings: [
-      ["memory.read", ["read"]],
-      ["memory.write", ["write"]],
-    ],
   }),
   pingone: providerInput({
     name: `${runID} PingOne`,
     kind: "pingone",
     identityClaim: "sub",
-    audience: "urn:dense-mem:pingone",
-    algorithm: "PS256",
-    scopeClaim: "scope",
-    jwksSource: "static",
-    mappings: [
-      ["ping.read", ["read"]],
-      ["ping.write", ["write"]],
-    ],
   }),
   generic: providerInput({
     name: `${runID} Generic OIDC`,
     kind: "generic_oidc",
     identityClaim: "sub",
-    audience: "https://dense-mem.example.test/mcp",
-    algorithm: "ES256",
-    scopeClaim: "permissions",
-    teamClaim: "dense_mem_team_id",
-    mappings: [
-      ["generic.read", ["read"]],
-      ["generic.write", ["write"]],
-    ],
   }),
 };
 
+const listProviders = async () => (await controlJSON("/sso/providers")).data;
+const initialProviders = await listProviders();
 const strictProviderResponse = await controlRaw("/sso/providers", {
   method: "POST",
-  body: { ...providerInputs.generic, unsupported_field: true },
+  body: { ...providerInputs.generic, protected_resource: { enabled: true } },
 });
 assert(strictProviderResponse.status === 422, "provider configuration accepted an unknown field");
 
+deepStrictEqual(await listProviders(), initialProviders);
 const providers = {};
 for (const name of ["entra", "pingone", "generic"]) {
   providers[name] = (await controlJSON("/sso/providers", { method: "POST", body: providerInputs[name] })).data;
   assertUUID(providers[name]?.id, `${name} provider ID`);
 }
+
+const beforePatch = await listProviders();
+const obsoletePatch = await controlRaw("/sso/providers/" + providers.entra.id, {
+  method: "PATCH", body: { ...providerInputs.entra, enabled: false, protected_resource: { enabled: false } },
+});
+assert(obsoletePatch.status === 422, "provider PATCH accepted retired settings");
+deepStrictEqual(await listProviders(), beforePatch);
 
 const entraTeamAMapping = await createMapping(providers.entra.id, seedTeamID, "oauth-team-a", ["read", "write"]);
 await createMapping(providers.entra.id, secondTeam.id, "oauth-team-b", ["read", "write"]);
@@ -122,9 +108,6 @@ const identities = {
   entra: identityFixture(providers.entra.id, "entra-user", true),
   pingone: identityFixture(providers.pingone.id, "pingone-user", true),
   generic: identityFixture(providers.generic.id, "generic-user", true),
-  noMembership: identityFixture(providers.entra.id, "oauth-no-membership", true),
-  disabled: identityFixture(providers.entra.id, "oauth-disabled", false),
-  suspended: identityFixture(providers.entra.id, "oauth-suspended", true),
 };
 
 const memberships = [
@@ -133,23 +116,9 @@ const memberships = [
   membershipFixture(identities.pingone, seedTeamID, ["read", "write"], "ping-team", "active"),
   membershipFixture(identities.generic, seedTeamID, ["read", "write"], "generic-team", "active"),
   membershipFixture(identities.generic, secondTeam.id, ["read", "write"], "generic-team-b", "active"),
-  membershipFixture(identities.disabled, seedTeamID, ["read"], "oauth-disabled", "active"),
-  membershipFixture(identities.suspended, seedTeamID, ["read"], "oauth-suspended", "suspended"),
 ];
 seedOAuthPrincipals(Object.values(identities), memberships, memberships[0]);
 assertProfilePrivateSpaces(identities.entra.id, [seedTeamID, secondTeam.id], thirdTeam.id);
-
-const metadata = await publicJSON("/.well-known/oauth-protected-resource/mcp");
-assert(metadata.status === 200, "unscoped RFC 9728 metadata was unavailable");
-assert(metadata.payload.resource === `${mcpPublicBaseURL}/mcp`, "unscoped metadata resource did not use the configured public base URL");
-assert(metadata.payload.resource_name === "Dense-Mem MCP", "metadata resource name changed");
-assert(JSON.stringify(metadata.payload.bearer_methods_supported) === JSON.stringify(["header"]), "metadata bearer method changed");
-for (const name of ["entra", "pingone", "generic"]) {
-  assert(metadata.payload.authorization_servers?.includes(providerInputs[name].issuer_url), `${name} issuer was missing from metadata`);
-}
-for (const scope of ["memory.read", "memory.write", "ping.read", "ping.write", "generic.read", "generic.write"]) {
-  assert(metadata.payload.scopes_supported?.includes(scope), `metadata omitted external scope ${scope}`);
-}
 
 await assertChallenge("/mcp", `${mcpPublicBaseURL}/.well-known/oauth-protected-resource/mcp`);
 await assertRetiredMCPRoutes();
@@ -162,116 +131,25 @@ const cookieOnly = await mcpRequest(undefined, "/mcp", {
 });
 assert(cookieOnly.status === 401, "MCP accepted a browser SSO cookie without a bearer token");
 
-const entraTeamA = await issueToken("entra", {
-  claims: { dense_mem_team_id: seedTeamID, log_sentinel: logSentinel },
-});
-const entraTeamATools = await mcpTools(entraTeamA, "/mcp");
-assertMCPTools(entraTeamATools, { present: ["recall_memory", "remember", "retract_evidence"] });
-await assertMCPToolSuccess(entraTeamA, "/mcp", "recall_memory", { query: `${runID} OAuth profile private`, limit: 1 });
+for (const profile of ["entra", "pingone", "generic"]) {
+  const subject = identities[profile].subject;
+  const token = await issueToken(profile, { claims: { oid: subject, sub: subject, dense_mem_team_id: seedTeamID, log_sentinel: logSentinel } });
+  const before = await mockJSON("/fixture/stats", { profile });
+  for (const path of ["/mcp", "/mcp/c/team-a"]) {
+    const denied = await expectMCPError(token, path, 401, "AUTH_INVALID", profile);
+    expectOAuthLog(denied, "mcp_oauth_auth", "unsupported_bearer_format", profile);
+    assert(denied.headers.get("www-authenticate") === 'Bearer resource_metadata="' + mcpPublicBaseURL + '/.well-known/oauth-protected-resource' + path + '"', "missing reconnect challenge");
+  }
+  deepStrictEqual(await mockJSON("/fixture/stats", { profile }), before);
+}
+
 const privateOAuthRequest = {
   target_space: "private", idempotency_key: `${runID}:private-oauth`,
   evidence: [{ content: "Dense-Mem stores durable memory in PostgreSQL.", source_type: "manual" }],
 };
-const privateOAuth = await mcpRPC(entraTeamA, "/mcp", "tools/call", { name: "remember", arguments: privateOAuthRequest });
-assert(privateOAuth.payload.result?.isError !== true && privateOAuth.payload.result?.structuredContent?.processing_state === "completed", "team-read-only OAuth private Remember failed");
-assert(privateOAuth.payload.result.structuredContent.space_kind === "private", "OAuth private memory was misrouted");
-const sharedDenied = await mcpRPC(entraTeamA, "/mcp", "tools/call", { name: "remember", arguments: { ...privateOAuthRequest, target_space: "team_shared", idempotency_key: `${runID}:denied-shared` } });
-assert(sharedDenied.payload.result?.isError === true && sharedDenied.payload.result?.structuredContent?.reason_code === "memory_write_denied", "team-read-only OAuth shared write was not denied");
-
-const entraTeamB = await issueToken("entra", { claims: { dense_mem_team_id: secondTeam.id } });
-const entraTeamBTools = await mcpTools(entraTeamB, "/mcp");
-assertMCPTools(entraTeamBTools, { present: ["recall_memory", "remember"] });
-
-const entraMultipleAudiences = await issueToken("entra", {
-  claims: { aud: ["unrelated-audience", "dense-mem-entra"], dense_mem_team_id: seedTeamID },
-});
-assert((await mcpTools(entraMultipleAudiences, "/mcp")).status === 200, "valid audience array was rejected");
-
-const ambiguous = await issueToken("entra", { omit: ["dense_mem_team_id"] });
-for (const [path, kind] of [["/mcp", "default"], ["/mcp/c/second", "alias"]]) {
-  const denied = await expectMCPError(ambiguous, path, 400, "team_required");
-  expectOAuthLog(denied, "mcp_oauth_auth", "team_required", "multi-team token needs a signed team claim", "WARN", { auth_source: "external_oauth_idp", resource_kind: kind });
-}
-
-await assertMCPToolSuccess(entraTeamB, "/mcp", "recall_memory", { query: `${runID} Team B`, limit: 1 });
-const nonMemberClaim = await issueToken("entra", { claims: { dense_mem_team_id: thirdTeam.id } });
-await expectMCPError(nonMemberClaim, "/mcp", 403, "FORBIDDEN");
-
-const pingToken = await issueToken("pingone");
-assert((await mcpTools(pingToken, "/mcp")).status === 200, "PingOne PS256/static-JWKS token was rejected");
-const genericToken = await issueToken("generic", { claims: { dense_mem_team_id: seedTeamID } });
-assert((await mcpTools(genericToken, "/mcp")).status === 200, "generic OIDC ES256 token was rejected");
-
-for (const test of [
-  ["wrong issuer", { claims: { iss: `${oauthInternalURL}/unknown`, dense_mem_team_id: seedTeamID } }, 401, "AUTH_INVALID"],
-  ["wrong audience", { claims: { aud: "wrong-audience", dense_mem_team_id: seedTeamID } }, 401, "AUTH_INVALID"],
-  ["wrong key", { key: "wrong", claims: { dense_mem_team_id: seedTeamID } }, 401, "AUTH_INVALID"],
-  ["unknown kid", { kid: "unknown", claims: { dense_mem_team_id: seedTeamID } }, 401, "AUTH_INVALID"],
-  ["algorithm confusion", { header_alg: "PS256", sign_alg: "RS256", claims: { dense_mem_team_id: seedTeamID } }, 401, "AUTH_INVALID"],
-  ["expired", { claims: { exp: Math.floor(Date.now() / 1000) - 120, dense_mem_team_id: seedTeamID } }, 401, "AUTH_EXPIRED"],
-  ["not yet valid", { claims: { nbf: Math.floor(Date.now() / 1000) + 120, dense_mem_team_id: seedTeamID } }, 401, "AUTH_INVALID"],
-  ["future issued at", { claims: { iat: Math.floor(Date.now() / 1000) + 120, dense_mem_team_id: seedTeamID } }, 401, "AUTH_INVALID"],
-  ["duplicate header", { mode: "duplicate_header", claims: { dense_mem_team_id: seedTeamID } }, 401, "AUTH_INVALID"],
-  ["duplicate claim", { mode: "duplicate_claim", claims: { dense_mem_team_id: seedTeamID } }, 401, "AUTH_INVALID"],
-]) {
-  const [label, options, status, code] = test;
-  await expectMCPError(await issueToken("entra", options), "/mcp", status, code, label);
-}
-
-for (const claim of ["iss", "aud", "sub", "exp"]) {
-  const options = { omit: [claim], claims: { dense_mem_team_id: seedTeamID } };
-  await expectMCPError(await issueToken("entra", options), "/mcp", 401, "AUTH_INVALID", `missing ${claim}`);
-}
-await expectMCPError("not.a.jwt", "/mcp", 401, "AUTH_INVALID", "malformed JWT");
-
-const noMembership = await issueToken("entra", { claims: { oid: identities.noMembership.subject, dense_mem_team_id: seedTeamID } });
-await expectMCPError(noMembership, "/mcp", 403, "FORBIDDEN", "identity without membership");
-const disabledIdentity = await issueToken("entra", { claims: { oid: identities.disabled.subject, dense_mem_team_id: seedTeamID } });
-await expectMCPError(disabledIdentity, "/mcp", 403, "FORBIDDEN", "disabled identity");
-const suspendedMembership = await issueToken("entra", { claims: { oid: identities.suspended.subject, dense_mem_team_id: seedTeamID } });
-await expectMCPError(suspendedMembership, "/mcp", 403, "FORBIDDEN", "suspended membership");
-
-await controlJSON(`/sso/providers/${providers.entra.id}/mappings/${entraTeamAMapping.id}`, { method: "DELETE" });
-await expectMCPError(entraTeamA, "/mcp", 403, "FORBIDDEN", "revoked membership mapping");
-await controlJSON(`/sso/providers/${providers.entra.id}/mappings/${entraTeamAMapping.id}`, {
-  method: "PATCH",
-  body: {
-    team_id: seedTeamID,
-    group_id: "oauth-team-a",
-    group_name: "oauth-team-a",
-    scopes: ["read", "write"],
-    role: "member",
-    enabled: true,
-  },
-});
-assert((await mcpTools(entraTeamA, "/mcp")).status === 200, "restored membership mapping did not restore access");
-
-await setMockState("generic", { active_key: "secondary" });
-await delay(1_100);
-const rotatedGeneric = await issueToken("generic", { claims: { dense_mem_team_id: seedTeamID } });
-assert((await mcpTools(rotatedGeneric, "/mcp")).status === 200, "unknown rotated key did not trigger bounded JWKS refresh");
-await setMockState("generic", { jwks_outage: true });
-assert((await mcpTools(rotatedGeneric, "/mcp")).status === 200, "cached known key failed during a JWKS outage");
-await delay(1_100);
-const unavailableUnknownKey = await issueToken("generic", { key: "future", claims: { dense_mem_team_id: seedTeamID } });
-await expectMCPError(unavailableUnknownKey, "/mcp", 503, "SERVICE_UNAVAILABLE", "unknown key during outage");
-const statsAfterFailure = await mockJSON("/fixture/stats", { profile: "generic" });
-await expectMCPError(unavailableUnknownKey, "/mcp", 503, "SERVICE_UNAVAILABLE", "repeated unknown key during outage");
-const statsAfterRepeat = await mockJSON("/fixture/stats", { profile: "generic" });
-assert(statsAfterRepeat.jwks_requests === statsAfterFailure.jwks_requests, "provider outage caused an unbounded repeat refresh");
-await setMockState("generic", { jwks_outage: false });
-
 await assertCredentialEntitlementRefresh();
 
-// The activation below rewrites every provider's protected_resource_config, so
-// scan Phase 1 persistence first, as the external-IdP scenario always has.
-assertNoOAuthSecretsPersisted([...new Set([...issuedTokens, logSentinel])]);
-
-// Phase 1 -> Phase 2: providers stay enabled for browser SSO, but no provider
-// owns MCP protected-resource mode, so the built-in authorization server starts.
-await activateBuiltinAuthorizationServer();
-
-// Phase 2: built-in OAuth 2.1 authorization server through real HTTP.
+await checkAuthorizationServer();
 await assertBuiltinAuthorizationServer();
 
 const phaseSecrets = [...new Set([...issuedTokens, logSentinel])];
@@ -293,12 +171,11 @@ writeFileSync(resultFile, JSON.stringify({
   second_team_name: secondTeam.name,
   third_team_id: thirdTeam.id,
   topic_sources_team_id: topicsTeam,
-  provider_profiles: ["entra-rs256-discovery", "pingone-ps256-static", "generic-es256-discovery-trailing-slash"],
+  provider_profiles: ["entra", "pingone", "generic"],
   metadata_and_challenges: true,
   team_selection_and_scope_intersection: true,
   a_b_c_membership_private_authorization: true,
-  mcp_tool_invocation_for_both_token_families: true,
-  key_rotation_and_outage: true,
+  company_tokens_rejected_without_provider_calls: true,
   api_key_compatibility: true,
   sso_owned_credential_cache_refresh_and_owner_ceiling: true,
   sso_refresh_outage_and_unmapped_group_denied: true,
@@ -307,7 +184,7 @@ writeFileSync(resultFile, JSON.stringify({
   credential_actor_correlated_logs: true,
   browser_cookie_rejected: true,
   token_persistence_and_log_scan: true,
-  builtin_external_precedence_and_fail_closed: true,
+  key_consent_survives_provider_list_outage: true,
   builtin_dormant_without_public_base_url: true,
   builtin_discovery_dcr_and_cimd_rejections: true,
   builtin_alias_connections_without_cookie_clobbering: true,
@@ -459,16 +336,7 @@ async function assertCredentialSessionLifecycle(key, credentialID, cookie) {
   observe(await publicJSON("/ui/api/session", { headers: freshSession }), 401, "invalid user portal session");
 }
 
-async function activateBuiltinAuthorizationServer() {
-  const external = (await controlJSON("/oauth/status")).data;
-  assert(external?.authority_mode === "external" && external.reason_code === "", "external protected-resource providers did not own MCP OAuth");
-  assertNotFound(await httpRaw("/.well-known/oauth-authorization-server"), "RFC 8414 metadata while an external IdP owns MCP OAuth");
-  assertNotFound(await httpRaw("/oauth/register", { method: "POST", json: dcrInput() }), "/oauth/register while an external IdP owns MCP OAuth");
-  for (const name of ["entra", "pingone", "generic"]) {
-    const updated = await controlJSON(`/sso/providers/${providers[name].id}`, { method: "PATCH", body: browserOnlyProvider(name) });
-    assert(updated.data?.enabled === true && updated.data.protected_resource?.enabled === false, `${name} provider did not keep browser SSO without protected-resource mode`);
-  }
-  assert(await ssoPortalTeam() === seedTeamID, "disabling protected-resource mode disturbed the seeded SSO session");
+async function checkAuthorizationServer() {
   await assertDormantAuthorizationServer();
   const status = (await controlJSON("/oauth/status")).data;
   assert(status?.authority_mode === "builtin" && status.reason_code === "" && status.public_base_url === mcpPublicBaseURL,
@@ -478,7 +346,7 @@ async function activateBuiltinAuthorizationServer() {
 }
 
 async function assertDormantAuthorizationServer() {
-  // AC1: without PUBLIC_BASE_URL or a protected-resource provider, every OAuth surface is dormant.
+  // AC1: without PUBLIC_BASE_URL, every OAuth surface is dormant.
   await setPublicBaseURL("");
   try {
     const status = (await controlJSON("/oauth/status")).data;
@@ -506,7 +374,6 @@ async function assertDormantAuthorizationServer() {
 async function assertBuiltinAuthorizationServer() {
   issuedTokens.push(ssoSessionToken, ssoCSRFToken);
   await assertBuiltinDiscovery();
-  await assertCorruptExternalProviderFailsClosed();
   await assertUnservableBasePathRejected();
   const client = await assertDynamicClientRegistration();
   await assertClientMetadataDocumentRejections();
@@ -519,7 +386,7 @@ async function assertBuiltinAuthorizationServer() {
   };
   const portalTeam = await ssoPortalTeam();
   const connections = {
-    a: await connectOAuth(client, aliasResource("team-a"), teamKeyApproval(keys.a, seedTeamID)),
+    a: await connectDuringProviderListOutage(client, keys.a),
     // RFC 8252 section 7.3: the loopback port may differ from the registered one.
     b: await connectOAuth(client, aliasResource("team-b"), { method: "sso", teamID: secondTeam.id }, loopbackRedirect(50999)),
     c: await connectOAuth(client, aliasResource("team-c"), teamKeyApproval(keys.c, thirdTeam.id)),
@@ -858,23 +725,21 @@ async function assertBuiltinDiscovery() {
   }
 }
 
-async function assertCorruptExternalProviderFailsClosed() {
-  const corrupted = postgresCommand(`BEGIN; SELECT set_config('app.tx_mode', 'system', true);
-    UPDATE sso_providers SET protected_resource_config=protected_resource_config || '{"enabled":true,"jwks_source":"corrupted"}'::jsonb
-    WHERE id=${sqlLiteral(providers.pingone.id)}::uuid; COMMIT;`);
-  assert(corrupted.status === 0, "could not corrupt the external provider fixture");
-  try {
-    for (const path of ["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server"]) {
-      const unavailable = await httpRaw(path);
-      assert(unavailable.status === 503 && apiError(unavailable).code === "SERVICE_UNAVAILABLE", `${path} returned HTTP ${unavailable.status} with a corrupted external provider`);
-      expectOAuthLog(unavailable, "oauth_discovery", "external_provider_unavailable", `${path} with a corrupted external provider`);
-    }
-    const status = (await controlJSON("/oauth/status")).data;
-    assert(status?.authority_mode === "unavailable" && status.reason_code === "external_provider_unavailable", "control status hid the unavailable external provider");
-  } finally {
-    await controlJSON(`/sso/providers/${providers.pingone.id}`, { method: "PATCH", body: browserOnlyProvider("pingone") });
+async function connectDuringProviderListOutage(client, key) {
+  function setLookup(value) {
+    const result = postgresCommand("BEGIN; SET LOCAL app.tx_mode='system'; UPDATE sso_providers SET entitlement_lookup=" +
+      value + " WHERE id=" + sqlLiteral(providers.pingone.id) + "::uuid; COMMIT;");
+    assert(result.status === 0, "could not configure the provider-list fixture");
   }
-  assert((await httpRaw("/.well-known/oauth-authorization-server")).status === 200, "built-in metadata did not recover after the provider repair");
+  setLookup(sqlLiteral(JSON.stringify({ unrecognized: true })) + "::jsonb");
+  try {
+    assert((await httpRaw("/.well-known/oauth-authorization-server")).status === 200, "provider lookup blocked discovery");
+    const connection = await connectOAuth(client, aliasResource("team-a"), teamKeyApproval(key, seedTeamID), loopbackRedirect(47613), true);
+    await assertOAuthMCP(connection, "key during provider-list outage");
+    return connection;
+  } finally {
+    setLookup("NULL");
+  }
 }
 
 async function assertUnservableBasePathRejected() {
@@ -1182,14 +1047,14 @@ async function assertOperatorControls(a, grantA, keyA) {
   assert((await controlRaw(`/oauth/grants/${grantA.id}`, { method: "DELETE" })).status === 404, "operator revoked an inactive grant twice");
 }
 
-async function connectOAuth(client, resource, approval, redirectURI = loopbackRedirect(47613)) {
-  const started = await startConsent(client, resource, redirectURI);
+async function connectOAuth(client, resource, approval, redirectURI = loopbackRedirect(47613), ssoUnavailable = false) {
+  const started = await startConsent(client, resource, redirectURI, ssoCookies(), ssoUnavailable);
   const redirectURL = approval.method === "team_key" ? await approveWithTeamKey(started, approval) : await approveWithSSO(started, approval);
   const tokens = issuedTokenPair(await exchangeCode(client, started, authorizationCode(started, redirectURL)), `${resource} code exchange`);
   return { ...tokens, resource, path: new URL(resource).pathname };
 }
 
-async function startConsent(client, resource, redirectURI = loopbackRedirect(47613), sessionCookie = ssoCookies()) {
+async function startConsent(client, resource, redirectURI = loopbackRedirect(47613), sessionCookie = ssoCookies(), ssoUnavailable = false) {
   const verifier = randomSecret();
   const state = randomSecret(16);
   issuedTokens.push(verifier);
@@ -1216,7 +1081,12 @@ async function startConsent(client, resource, redirectURI = loopbackRedirect(476
   assert(data?.request_id === requestID && data.resource === resource && data.resource_kind === shape.kind, "consent view did not describe the requested resource");
   assert((data.connection_alias ?? null) === shape.alias && !("locked_team_id" in data), "consent view lost its alias or advertised a locked team");
   assert(data.client?.client_id === client.client_id && data.client.registration_kind === "dcr" && data.client.redirect_uri === redirectURI, "consent view did not bind the verified client and runtime redirect_uri");
-  assert(data.sso_providers?.some((provider) => provider.id === providers.entra.id), "consent view omitted the enabled SSO provider");
+  if (ssoUnavailable) {
+    assert(data.sso_unavailable === true && data.sso_providers.length === 0, "SSO failure was hidden");
+    expectOAuthLog(view, "oauth_consent_auth", "provider_list_unavailable", "SSO options unavailable");
+  } else {
+    assert(data.sso_providers?.some((provider) => provider.id === providers.entra.id), "consent view omitted the enabled SSO provider");
+  }
   assert(typeof data.csrf_token === "string" && data.csrf_token.length >= 32, "consent view omitted its CSRF token");
   issuedTokens.push(data.csrf_token);
   for (const name of [seedTeamName, secondTeam.name, thirdTeam.name]) assert(!view.text.includes(name), "pre-authentication consent revealed a team name");
@@ -1435,11 +1305,6 @@ async function ssoPortalTeam() {
   return session.payload.data?.team?.id;
 }
 
-function browserOnlyProvider(name) {
-  const input = providerInputs[name];
-  return { ...input, protected_resource: { ...input.protected_resource, enabled: false }, enabled: true };
-}
-
 function dcrInput(overrides = {}) {
   return {
     client_name: `${runID} MCP client`,
@@ -1518,7 +1383,7 @@ async function httpRaw(path, { method = "GET", headers = {}, json, form, signal 
   return { status: response.status, headers: response.headers, text, payload };
 }
 
-function providerInput({ name, kind, tenantID = "", identityClaim, audience, algorithm, scopeClaim, teamClaim = "", jwksSource = "discovery", mappings }) {
+function providerInput({ name, kind, tenantID = "", identityClaim }) {
   const profile = kind === "azure_ad" ? "entra" : kind === "pingone" ? "pingone" : "generic";
   return {
     name,
@@ -1532,16 +1397,6 @@ function providerInput({ name, kind, tenantID = "", identityClaim, audience, alg
     group_claims: ["groups"],
     groups_endpoint: profile === "generic" ? `${oauthInternalURL}/generic/users/{subject}/groups` : "",
     groups_scopes: profile === "generic" ? ["groups.read"] : [],
-    protected_resource: {
-      enabled: true,
-      audiences: [audience],
-      jwks_source: jwksSource,
-      jwks_uri: jwksSource === "static" ? `${oauthInternalURL}/${profile}/jwks` : "",
-      algorithms: [algorithm],
-      scope_claim: scopeClaim,
-      scope_mappings: mappings.map(([external_scope, internal_scopes]) => ({ external_scope, internal_scopes })),
-      team_claim: teamClaim,
-    },
     enabled: true,
   };
 }
@@ -1756,11 +1611,6 @@ async function mcpTools(token, path) {
   return { ...response, names };
 }
 
-async function expectMCPStatus(token, path, status) {
-  const response = await mcpRequest(token, path);
-  assert(response.status === status, `${path} returned HTTP ${response.status}; expected ${status}`);
-}
-
 async function expectMCPError(token, path, status, code, label = path) {
   const response = await mcpRequest(token, path);
   assert(response.status === status, `${label} returned HTTP ${response.status}; expected ${status}`);
@@ -1966,10 +1816,6 @@ function assertUUID(value, label) {
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
-}
-
-function delay(milliseconds) {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
 function requiredEnv(name) {

@@ -352,7 +352,7 @@ func TestV3Recovery(t *testing.T) {
 			log.SetFlags(0)
 			log.SetPrefix("")
 			require.NoError(t, m.Status(ctx))
-			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n", output.String())
+			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n20261229031632 pending\n", output.String())
 		}()
 		_, afterStatus := s.dump(t, "zero_state", "--format=plain")
 		require.Empty(t, schemaDiff(t, original, afterStatus))
@@ -372,7 +372,7 @@ func TestV3Recovery(t *testing.T) {
 		v3Startup(t, db, domain.V3Fresh)
 		var ids []int64
 		require.NoError(t, db.Raw("SELECT id FROM goose_db_version ORDER BY id").Scan(&ids).Error)
-		require.Equal(t, []int64{1, 3, 4}, ids)
+		require.Equal(t, []int64{1, 3, 4, 5}, ids)
 		traceImport := s.addImportedMapping(t, "zero_state", db)
 		v3Startup(t, db, domain.V3Fresh)
 		traceImport()
@@ -490,6 +490,20 @@ func TestV3Recovery(t *testing.T) {
 		_, after := s.dump(t, "fenced", "--format=plain")
 		require.Empty(t, schemaDiff(t, before, after))
 		noPublication(t, db)
+
+		oauthDB := s.open(t, "oauth_lock", "")
+		storage.StopAtIntegrityForTest(t, oauthDB)
+		history := v3History(t, oauthDB, storage.V3IntegrityVersion)
+		lock := oauthDB.Begin()
+		require.NoError(t, lock.Error)
+		require.NoError(t, lock.Exec("LOCK TABLE sso_providers IN ACCESS SHARE MODE").Error)
+		logs = newProgressLog(t)
+		err := RunUp(ctx, oauthDB, time.Minute, logs.logger)
+		require.NoError(t, lock.Rollback().Error)
+		require.ErrorContains(t, err, "lock timeout")
+		assertV3Failure(t, logs, "fence", "application_tables", domain.V3Fresh+"/20261228010000", "rolled_back")
+		require.Equal(t, history, v3History(t, oauthDB, storage.V3OAuthRetirementVersion))
+		v3Startup(t, oauthDB, domain.V3Fresh)
 	})
 	t.Run("retirement", func(t *testing.T) {
 		fresh, upgraded := s.open(t, "remove_fresh", ""), s.open(t, "remove_upgrade", "")
@@ -523,7 +537,7 @@ func TestV3Recovery(t *testing.T) {
 			s.setup(t, name, "DROP EVENT TRIGGER fail_retirement; DROP FUNCTION rehearsal.inject_failure(); DROP SCHEMA rehearsal")
 			require.NoError(t, run())
 			assertRetired(t, db, storage.V3RetirementVersion)
-			before = v3History(t, db, storage.V3IntegrityVersion+1)
+			before = v3History(t, db, storage.V3OAuthRetirementVersion+1)
 			require.NoError(t, run())
 			pool, err := db.DB()
 			require.NoError(t, err)
@@ -534,7 +548,7 @@ func TestV3Recovery(t *testing.T) {
 				origin = domain.V3Upgrade
 			}
 			v3Startup(t, db, origin)
-			require.Equal(t, before, v3History(t, db, storage.V3IntegrityVersion+1))
+			require.Equal(t, before, v3History(t, db, storage.V3OAuthRetirementVersion+1))
 			assertRetired(t, db, storage.V3RetirementVersion)
 			assertNextMigration(t, db)
 		}

@@ -15,8 +15,8 @@ func TestSSOServiceAdditionalBoundaryBranches(t *testing.T) {
 	ctx := context.Background()
 	service := NewSSOService(nil, SSOConfig{})
 	validProvider := domain.SSOProvider{ID: uuid.New(), Name: "Provider", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://issuer.example", ClientID: "client", Enabled: true}
-	if err := service.validateProtectedResourceProviderSet(ctx, &validProvider); err == nil {
-		t.Fatal("nil provider repository was accepted")
+	if _, err := service.UpdateProvider(ctx, validProvider); err == nil {
+		t.Fatal("provider update without repository was accepted")
 	}
 	if _, err := service.CreateProvider(ctx, validProvider); err == nil {
 		t.Fatal("provider creation without repository was accepted")

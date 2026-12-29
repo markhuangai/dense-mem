@@ -136,8 +136,8 @@ func TestPortalOAuthRedirectRecognitionUsesOnlyNavigationPath(t *testing.T) {
 func TestPortalOAuthRedirectVariantsRejectBeforeLoginStateOrSession(t *testing.T) {
 	for _, path := range []string{"/lab/ui/oauth/authorize/?request=id", "/other/ui/oauth/authorize?request=id"} {
 		t.Run(path, func(t *testing.T) {
-			repo := &ssoRepositoryStub{t: t, listProvidersErr: context.DeadlineExceeded, consumableState: &domain.SSOOAuthState{StateHash: HashSSOToken("state"), RedirectPath: path, ExpiresAt: time.Now().Add(time.Minute)}}
-			svc := NewSSOService(repo, SSOConfig{UserPortalBasePath: "/lab", RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: "https://memory.example/lab"}}})
+			repo := &ssoRepositoryStub{t: t, consumableState: &domain.SSOOAuthState{StateHash: HashSSOToken("state"), RedirectPath: path, ExpiresAt: time.Now().Add(time.Minute)}}
+			svc := NewSSOService(repo, SSOConfig{UserPortalBasePath: "/lab", RuntimeConfig: ssoRuntimeConfigStub{cfg: SSORuntimeConfig{PublicBaseURL: "https://memory.example/lab", RefreshError: context.DeadlineExceeded}}})
 			_, err := svc.BeginLogin(t.Context(), uuid.New(), "https://memory.example/lab/ui/api/sso/callback", path)
 			require.ErrorIs(t, err, ErrSSOPortalBaseMismatch)
 			_, err = svc.CompleteLogin(t.Context(), "state", "code", "https://memory.example/lab/ui/api/sso/callback")

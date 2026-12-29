@@ -138,9 +138,7 @@ export function connectionExample(client: IntegrationClient, auth: ConnectionAut
   };
 
   const tokenEnv = auth === "key" ? "DENSEMEM_API_KEY" : "DENSEMEM_OAUTH_ACCESS_TOKEN";
-  const oauthGuide = connection.oauth_mode === "external"
-    ? "Use an access token from the configured issuer with the required MCP audience and scopes."
-    : "Use an access token issued for this exact MCP resource.";
+  const oauthGuide = "Use an access token issued for this exact MCP resource.";
   if (client === "node") {
     const oauthComment = auth === "oauth" ? `// ${oauthGuide}\n// Never use a refresh token.\n` : "";
     return `import { Client } from "@modelcontextprotocol/sdk/client/index.js";

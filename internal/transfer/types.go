@@ -385,12 +385,11 @@ type ComparisonCheckpoint struct {
 }
 
 type IdentityComparison struct {
-	IdentityTag        string    `json:"identity_tag"`
-	SubjectTag         string    `json:"subject_tag"`
-	ExternalTag        string    `json:"external_tag"`
-	ProviderID         uuid.UUID `json:"provider_id"`
-	ProviderBinding    string    `json:"provider_binding"`
-	IncomingMembership bool      `json:"incoming_membership"`
+	IdentityTag     string    `json:"identity_tag"`
+	SubjectTag      string    `json:"subject_tag"`
+	ExternalTag     string    `json:"external_tag"`
+	ProviderID      uuid.UUID `json:"provider_id"`
+	ProviderBinding string    `json:"provider_binding"`
 }
 
 type HostCheck struct {

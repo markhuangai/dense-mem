@@ -321,46 +321,14 @@ test("desktop first boot repairs its provider and executes eight actual copies",
             }
           });
 
-          await test.step("oauth_alias_guidance_for_builtin_and_external_authority", async () => {
+          await test.step("oauth_alias_guidance_for_builtin_authority", async () => {
             const exactAlias = /Each alias signs in separately.*issued for that exact resource/;
-            const externalAudience = /configured issuer with the required MCP audience and scopes\. A named path does not create a separate audience/;
             const aliasGuidance = /A path does not grant access/;
             const builtin = await openConnect(keyPage);
             const builtinGuidance = builtin.getByText(aliasGuidance);
             await expect(builtinGuidance).toContainText(exactAlias);
-            await expect(builtinGuidance).not.toContainText(externalAudience);
             await keyPage.keyboard.press("Escape");
             await expect(builtin).toBeHidden();
-
-            // The existing Compose OAuth fixture lends its issuer configuration only. No token is requested.
-            const configuredExternal = await request.post(control + "/sso/providers", {
-              headers: managedHeaders,
-              data: {
-                name: "Onboarding external OAuth", kind: "generic_oidc",
-                issuer_url: "https://oauth-provider-mock:9444/entra", client_id: "onboarding-preview",
-                enabled: true, protected_resource: {
-                  enabled: true, audiences: ["api://dense-mem-entra"], jwks_source: "discovery",
-                  algorithms: ["RS256"], scope_claim: "scp",
-                  scope_mappings: [{ external_scope: "memory.read", internal_scopes: ["read"] }],
-                },
-              },
-            });
-            expect(configuredExternal.status()).toBe(201);
-            const externalID = (await configuredExternal.json()).data.id;
-            try {
-              const external = await readKeySetup();
-              expect(external.connection).toMatchObject({ resource, named_resource: named, oauth_mode: "external", allow_oauth: true });
-              expect(step(external.steps, "oauth")).toMatchObject({ state: "configured", reason: "external_authority_configured" });
-              const dialog = await openConnect(keyPage);
-              await dialog.getByLabel("Integration authorization").selectOption("oauth");
-              await dialog.getByLabel("Integration resource").selectOption("named");
-              const guidance = dialog.getByText(aliasGuidance);
-              await expect(guidance).toContainText(externalAudience);
-              await expect(guidance).not.toContainText(/Each alias signs in separately|issued for that exact resource/);
-            } finally {
-              const removed = await request.delete(control + "/sso/providers/" + externalID, { headers: managedHeaders });
-              expect(removed.status()).toBe(200);
-            }
           });
         } finally {
           await keyContext.close();

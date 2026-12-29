@@ -2,7 +2,6 @@ package access
 
 import (
 	"context"
-	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"testing"
 	"time"
 
@@ -16,36 +15,6 @@ import (
 func TestSSOServiceDeleteMappingRequiresProviderID(t *testing.T) {
 	svc := NewSSOService(&ssoRepositoryStub{}, SSOConfig{})
 	require.ErrorContains(t, svc.DeleteMapping(context.Background(), uuid.Nil, uuid.New()), "sso provider ID is required")
-}
-
-func TestSSOServiceMapsAtomicOAuthIssuerConflict(t *testing.T) {
-	issuer := "https://issuer.example.test"
-	repo := &ssoRepositoryStub{
-		createProviderErr: accesscontract.ErrOAuthIssuerConflict,
-	}
-	svc := NewSSOService(repo, SSOConfig{})
-	_, err := svc.CreateProvider(t.Context(), domain.SSOProvider{
-		Name:          "OAuth provider",
-		Kind:          domain.SSOProviderKindGenericOIDC,
-		IssuerURL:     issuer,
-		IdentityClaim: "sub",
-		ClientID:      "oauth-client",
-		ProtectedResource: domain.SSOProtectedResourceConfig{
-			Enabled: true,
-			OAuthProtectedResourceConfig: domain.OAuthProtectedResourceConfig{
-				Audiences:  []string{"dense-mem"},
-				JWKSSource: "static",
-				JWKSURI:    issuer + "/jwks",
-				Algorithms: []string{"RS256"},
-				ScopeClaim: "scope",
-				ScopeMappings: []domain.OAuthScopeMapping{
-					{ExternalScope: "memory.read", InternalScopes: []string{CredentialScopeRead}},
-				},
-			},
-		},
-		Enabled: true,
-	})
-	require.ErrorContains(t, err, `OAuth profile issuer "https://issuer.example.test" is duplicated`)
 }
 
 func TestSSOValidateCredentialUsesFreshCacheMappings(t *testing.T) {
@@ -371,20 +340,6 @@ func (r *ssoRepositoryStub) ListProviders(ctx context.Context) ([]*domain.SSOPro
 	return items, nil
 }
 
-func (r *ssoRepositoryStub) ListEnabledOAuthIssuer(ctx context.Context, issuer string) ([]*domain.SSOProvider, error) {
-	providers, err := r.ListEnabledProviders(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var result []*domain.SSOProvider
-	for _, provider := range providers {
-		if provider != nil && provider.IssuerURL == issuer && provider.ProtectedResource.Enabled {
-			result = append(result, provider)
-		}
-	}
-	return result, nil
-}
-
 func (r *ssoRepositoryStub) ListEnabledProviders(ctx context.Context) ([]*domain.SSOProvider, error) {
 	providers, err := r.ListProviders(ctx)
 	if err != nil {
@@ -448,13 +403,6 @@ func (r *ssoRepositoryStub) UpdateProvider(ctx context.Context, provider *domain
 		r.providerList = append(r.providerList, &copy)
 	}
 	return nil
-}
-
-func (r *ssoRepositoryStub) UpdateProviderPreservingProtectedResource(ctx context.Context, provider *domain.SSOProvider) error {
-	if stored := r.providers[provider.ID]; stored != nil {
-		provider.ProtectedResource = stored.ProtectedResource
-	}
-	return r.UpdateProvider(ctx, provider)
 }
 
 func (r *ssoRepositoryStub) DeleteProvider(ctx context.Context, id uuid.UUID) error {
@@ -790,9 +738,6 @@ func (r *ssoRepositoryStub) StartEntitlementCheck(_ context.Context, check domai
 	}
 	return check, nil
 }
-func (r *ssoRepositoryStub) UpdateProviderSettings(ctx context.Context, p *domain.SSOProvider, protected, lookup bool) error {
-	if protected {
-		return r.UpdateProviderPreservingProtectedResource(ctx, p)
-	}
+func (r *ssoRepositoryStub) UpdateProviderSettings(ctx context.Context, p *domain.SSOProvider, _ bool) error {
 	return r.UpdateProvider(ctx, p)
 }

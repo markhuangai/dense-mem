@@ -59,8 +59,6 @@ export function OnboardingConnection({ api, ordinaryBase, canShowCredential, onC
         A path does not grant access.
         {resources.allowOAuth && value?.connection.oauth_mode === "builtin"
           && " Each alias signs in separately for one team. Use an access token issued for that exact resource."}
-        {resources.allowOAuth && value?.connection.oauth_mode === "external"
-          && " Use an access token from your configured issuer with the required MCP audience and scopes. A named path does not create a separate audience."}
       </p></>}
     {failed ? <><p role="alert">Setup status unavailable. Existing administration is still available.</p><Button variant="outline" type="button" onClick={retry}>Retry setup status</Button></>
       : !value ? <p role="status">Checking setup…</p> : <>

@@ -72,31 +72,6 @@
       "phase": "precheck"
     },
     {
-      "id": "repository/TestSSOProviderProtectedResourceConfigRoundTripAndStrictRead",
-      "run": "^TestSSOProviderProtectedResourceConfigRoundTripAndStrictRead$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestSSOProviderProtectedResourceDefaultIsDormant",
-      "run": "^TestSSOProviderProtectedResourceDefaultIsDormant$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestSSOProviderProtectedResourceIssuerUniquenessIsAtomic",
-      "run": "^TestSSOProviderProtectedResourceIssuerUniquenessIsAtomic$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestSSOProviderProtectedResourceOmittedUpdatePreservesConcurrentConfig",
-      "run": "^TestSSOProviderProtectedResourceOmittedUpdatePreservesConcurrentConfig$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestSSOProviderProtectedResourceProfileLimitIsAtomic",
-      "run": "^TestSSOProviderProtectedResourceProfileLimitIsAtomic$",
-      "phase": "precheck"
-    },
-    {
       "id": "repository/TestSSORuntimeEntitlementsExcludeArchivedTeams",
       "run": "^TestSSORuntimeEntitlementsExcludeArchivedTeams$",
       "phase": "precheck"

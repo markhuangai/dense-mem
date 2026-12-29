@@ -32,7 +32,6 @@ type store struct {
 
 type transferAccessOwner interface {
 	CheckTeamTransferDirectoryTx(context.Context, *gorm.DB, uuid.UUID, func(string) bool) (string, bool, error)
-	TeamTransferOAuthAmbiguousTx(context.Context, *gorm.DB, uuid.UUID) (bool, error)
 	TeamTransferProviderReadinessTx(context.Context, *gorm.DB, uuid.UUID) (bool, bool, string, error)
 }
 

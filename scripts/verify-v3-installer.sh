@@ -275,7 +275,7 @@ verify_origin() {
   local db=$1 origin=$2 count=$3
   [[ $(sql "$db" -c "SELECT count(*) FROM goose_db_version WHERE is_applied") == "$count" ]]
   [[ $(sql "$db" -c "SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind='$origin' AND status='compatible' AND version='dense-mem.v3.entry.v1'") == 1 ]]
-  [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20261228010000 ]]
+  [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20261229031632 ]]
   [[ $(sql "$db" -c "SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind='v3_integrity' AND version='dense-mem.v3.integrity.v1' AND status='compatible' AND metadata->>'origin'='$origin'") == 1 ]]
   if [[ $origin == v3_upgrade ]]; then
     history "$db" >"$work/history-after"
@@ -295,10 +295,10 @@ for n in 6 7 8; do
     db="rc${n}_${origin}"
     if [[ $origin == v3_fresh ]]; then
       create_db "$db"
-      rows=3
+      rows=4
     else
       restore checkpoint "$db"
-      rows=176
+      rows=177
     fi
     upgrade "$tag" "$db"
     [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20261226010001 ]]
@@ -309,9 +309,9 @@ for n in 6 7 8; do
 done
 create_db fresh
 upgrade candidate fresh
-verify_origin fresh v3_fresh 3
+verify_origin fresh v3_fresh 4
 upgrade candidate fresh
-verify_origin fresh v3_fresh 3
+verify_origin fresh v3_fresh 4
 refuse v2.9.9 fresh 'newer than|missing migration|migration state is invalid'
 restore floor older
 refuse candidate older 'v3 preflight'
@@ -328,15 +328,15 @@ SQL
 refuse candidate legacy 'v3 publish'
 sql legacy -c 'DROP EVENT TRIGGER interrupt_installer; DROP FUNCTION rehearsal.interrupt(); DROP SCHEMA rehearsal'
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 176
+verify_origin legacy v3_upgrade 177
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 176
+verify_origin legacy v3_upgrade 177
 refuse v2.9.9 legacy 'newer than|missing migration|migration state is invalid'
 upgrade candidate rc
-verify_origin rc v3_upgrade 176
+verify_origin rc v3_upgrade 177
 restore checkpoint restored
 upgrade candidate restored
-verify_origin restored v3_upgrade 176
+verify_origin restored v3_upgrade 177
 # The stopped servers can straddle UTC midnight. Verify the default and
 # every dated child against the installation window before replacing dates.
 # If startup maintenance extended the horizon, compare both overlapping

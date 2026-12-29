@@ -208,10 +208,8 @@ describe("onboarding connection examples", () => {
   });
 
   it.each(["node", "python", "adk", "langchain"] as const)("gives accurate issuer guidance for %s OAuth copies", (id) => {
-    const external = { ...fixture, oauth_mode: "external" } as const;
-    const copy = connectionExample(id, "oauth", endpoint, external);
-    expect(copy).toContain("configured issuer with the required MCP audience and scopes");
-    expect(copy).not.toContain("issued for this exact MCP resource");
+    const copy = connectionExample(id, "oauth", endpoint, fixture);
+    expect(copy).toContain("issued for this exact MCP resource");
   });
 
   it("uses a native escaped literal for a Python recall query", () => {

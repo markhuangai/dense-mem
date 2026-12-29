@@ -106,17 +106,6 @@ services:
     labels: *ci-labels
     profiles: [oauth_compatibility]
 
-  oauth-compat-harness:
-    image: alpine:3.24
-    entrypoint: []
-    command: ["sh", "-c", "sleep infinity"]
-    volumes:
-      - oauth-provider-files:/e2e
-    networks:
-      - ci
-    labels: *ci-labels
-    profiles: [oauth_compatibility]
-
   synchronous-write-provider:
     image: node:22-alpine
     command: ["sh", "-c", "sleep infinity"]

@@ -517,7 +517,7 @@ async def main():
         "per_call_recall_ids": True,
         "cross_space_duplicate_preservation": True,
         "private_isolation_actors": 3,
-        "static_and_signed_oauth": True,
+        "static_and_dense_mem_oauth": True,
         "rotation_and_concurrent_calls": True,
         "k_and_options": True,
         "typed_auth_scope_timeout_cancellation": True,
