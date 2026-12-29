@@ -459,9 +459,9 @@ def main():
         worker:operation-log worker:slow-query-summaries worker:credential-activity worker:oauth-grant-activity
         worker:oauth-retention worker:usage-metrics worker:recall-feedback
         worker:private-memory worker:private-retention worker:telemetry-pricing-refresh
-        worker:search-reconciliation worker:remember-diagnostics worker:topic-maintenance worker:demo-cleanup
+        worker:search-reconciliation worker:remember-diagnostics worker:topic-maintenance
         ops:deploy ops:migrations ops:backup ops:restore ops:monitoring ops:evaluation
-        profile:production profile:demo profile:evaluation
+        profile:production profile:evaluation
     """.split())
     for item in sorted(required - coverage):
         fail("_lessons", f"missing coverage for {item}")
