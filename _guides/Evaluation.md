@@ -77,15 +77,17 @@ availability.
 Each selected dataset gets two fresh copies of the same verified seed.
 Both require prepared headings and reject new heading work. One
 stays off. The other organizes the complete corpus and pauses background work
-before scoring with Topic reads enabled. If it cannot settle in time, inspect
-progress and usage. The comparison stays incomplete. The write and repair
-examples run on a separate disposable database.
+before scoring with Topic reads enabled. If organization cannot settle in
+time, the comparison stays incomplete. Open the dataset’s
+`evaluation-topics-<dataset>-enabled` artifact and check `progress.json`
+for the last recorded coverage and usage. The write and repair examples
+run on a separate disposable database.
 
 Use `evaluation-topics-comparison` to compare matched questions. Check
 the number of measured results, retries, token reports and missing values.
-Costs appear only when reported. A filter unavailable with Topics off
-does not count as a missed answer. Repetition is scored on examples with
-known matching meanings. See the [evaluation guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md)
+Costs appear only when reported. With Topics off, the direct-filter probe
+records the search as unavailable and excludes it from scored misses.
+Repetition is scored on examples with known matching meanings. See the [evaluation guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md)
 for the reporting procedure and retention limits.
 
 ## Image Boundary And Tool Surface
@@ -232,6 +234,8 @@ incomplete.
 | --- | --- |
 | `evaluation-<dataset>-off` and `evaluation-comparison` | Full per-reader scores, timing and usage, plus combined results and any missing datasets. |
 | `evaluation-quick-<dataset>-off` and `evaluation-quick-comparison` | Fixed sample scores and selected question counts. |
+| `evaluation-topics-<dataset>-<arm>` | Open `scores.json` for the `off` or `enabled` job. For write and repair probes, open `evaluation-topics-topic_probes-probes`. |
+| `evaluation-topics-comparison` | Compare matched questions across both jobs and check for incomplete results. |
 | `evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison` | Preflight answers and heading verification. |
 | Actions summary | Per-policy counts, metrics, timings, and reasons for incomplete results from the same run. |
 | Dataset job output | The scoring step streams progress, per-question timings, HTTP status, retries and capture failures. |
@@ -357,6 +361,6 @@ Heading-capable scoring jobs keep the historical worker blocked. They check
 all eligible decisions, skips and vector links against the pinned image record
 before scoring and recheck the digest afterward. Missing or stale coverage
 blocks scoring. Check the dated version and the worker and seed digests before
-requesting a rebuild. Topic maintenance stays off.
+requesting a rebuild. Ordinary scoring keeps Topic maintenance off.
 
 Read verification time separately from Recall latency. Public documents usually carry titles. Check untitled notes separately before generalizing. Both readers share the first Recall, so their difference cannot measure the heading effect. A saved score without source membership cannot identify which passages moved into or out of the results.
