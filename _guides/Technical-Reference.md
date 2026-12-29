@@ -282,7 +282,11 @@ A stored outcome returns Evidence IDs. Empty extraction returns `no_memory`; req
 | `topic_ids` | Optional 1–10 unique current topic UUIDs. Selects the union of direct memberships, without descendants. |
 | `known_evidence_ids` | At most 200 previously seen Evidence IDs to exclude. |
 | `metadata_filter` | Optional object of 1–50 literal top-level caller metadata keys and string values; at most 16,384 bytes when JSON-encoded. All equalities must match one authorized occurrence. |
-| `valid_at` / `known_at` | Optional RFC 3339 time view. Topic metadata remains current. |
+| `known_at` | Optional RFC 3339 recording cutoff. Omit for current search. Topic metadata remains current. |
+
+**Upgrade for [#1200](https://github.com/markhuangai/dense-mem/issues/1200).** Before rolling out the first build containing this change, remove top-level `valid_at` from all requests and refresh `tools/list` after rollout. Older installations may still advertise it. The updated server rejects the field even with `null` or alongside `known_at`. MCP returns `-32602` (`invalid_input`, `validation_failed`) with issue `valid_at_retired` at `/valid_at`. Correct the request before retrying. The portal API returns HTTP 422 (`VALIDATION_ERROR`).
+
+Use `{"query":"travel policy","known_at":"2026-01-09T23:59:59Z"}` to exclude later recordings. Never translate an effective date to `known_at`. A cutoff between revisions can miss both versions. For retained history use authorized Trace by Evidence ID.
 
 Follow a returned topic without repeating seen Evidence:
 
@@ -315,7 +319,7 @@ For example, after recording release decisions with caller metadata `{"project":
 | Literal keys and strings | Dots and brackets are key characters, not paths. Case, whitespace, and Unicode are preserved. Empty keys and string values are allowed. |
 | One occurrence, all entries | One visible occurrence must contain both example strings; separate occurrences cannot each supply one equality. An authorized duplicate occurrence can qualify its canonical Evidence. |
 | JSON string equality | `"release": "2026-12"` matches that string. An absent key, JSON null, number, array, or object does not match a string. There is no nested expression, OR, range, coercion, or normalization. |
-| Current and historical observations | Current recall uses eligible completed occurrences and current source revisions. `known_at` excludes observations made later and respects alias/lifecycle history; `valid_at` retains its existing Evidence-time meaning. Current authorization, active space generation, and quarantine restrictions still apply. |
+| Current and historical observations | Current recall uses eligible completed occurrences and current source revisions. `known_at` excludes observations made later and respects alias/lifecycle history. Current authorization, active space generation, and quarantine restrictions still apply. |
 
 The object must contain valid UTF-8 strings without U+0000. Reserved keys `contract_authority`, `contract_source_group`, `supersedes_evidence_ids`, and `conflict_resolution_deletion_only` are rejected. An empty object, non-string value, or exceeded bound is invalid.
 
