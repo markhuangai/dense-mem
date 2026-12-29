@@ -145,6 +145,16 @@ async def main():
         client.recall_memory({"query": "metadatacompass", "metadata_filter": {"region": 1}}),
         DenseMemProtocolError,
     )
+    cutoff = "2000-01-01T00:00:00Z"
+    historical = await client.recall_memory({"query": "metadatacompass", "known_at": cutoff})
+    assert not historical["results"]
+    for fields in ({"valid_at": None}, {"valid_at": cutoff, "known_at": cutoff}):
+        error = await rejected(
+            client.recall_memory({"query": "metadatacompass", **fields}), DenseMemProtocolError,
+        )
+        assert error.rpc_code == -32602 and error.result["code"] == "invalid_input"
+        issue = error.result["issues"][0]
+        assert (issue["path"], issue["code"]) == ("/valid_at", "valid_at_retired")
     missing = {"idempotency_key": str(uuid4()), "evidence": [{"content": "Ari uses Go."}]}
     await rejected(client.remember(missing), DenseMemProtocolError)
     no_canonical_write(missing["idempotency_key"])

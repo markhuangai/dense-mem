@@ -286,6 +286,27 @@ func TestEvidenceOnlyRecallHTTPRejectsRetiredAndInvalidTopics(t *testing.T) {
 	}
 }
 
+func TestRecallHTTPRejectsRetiredDateBeforeBinding(t *testing.T) {
+	e := echo.New()
+	e.HTTPErrorHandler = httperr.ErrorHandler
+	e.Use(injectProfileMiddleware(uuid.New()))
+	e.GET("/ui/api/recall", NewRecallHandler(&stubRecallService{recallFunc: func(context.Context, recall.RecallRequest) (*recall.RecallResult, error) {
+		t.Fatal("invalid request reached search")
+		return nil, nil
+	}}).Handle)
+	for _, q := range []string{"valid_at", "valid_at=", "valid_at=private-marker", "valid%5Fat=2026-01-03T00:00:00Z&known_at=2026-01-04T00:00:00Z", "valid_at=&valid_at=private-marker", "valid_at=%ZZ"} {
+		res := httptest.NewRecorder()
+		e.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/ui/api/recall?query=anything&"+q, nil))
+		body := res.Body.String()
+		if res.Code != http.StatusUnprocessableEntity || strings.Contains(body, "private-marker") || !strings.Contains(body, `"next_action":"correct_and_resubmit"`) {
+			t.Fatalf("query %s: %d %s", q, res.Code, body)
+		}
+		if q != "valid_at=%ZZ" && !strings.Contains(body, `"reason_code":"valid_at_retired"`) {
+			t.Fatalf("missing retirement guidance: %s", body)
+		}
+	}
+}
+
 func TestEvidenceOnlyRecallHTTPTopicUnavailableIsBounded(t *testing.T) {
 	id := uuid.NewString()
 	e := echo.New()

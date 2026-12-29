@@ -9,6 +9,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/correlation"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
 )
 
@@ -82,6 +83,8 @@ func ValidateContractInputIssues(tool Tool, args map[string]any, scopes []string
 	if len(collector.issues) == 0 {
 		if tool.Name == ToolRemember {
 			collectRememberContractIssues(tool, args, &collector)
+		} else if _, retired := args["valid_at"]; tool.Name == ToolRecallMemory && retired {
+			collector.add("/valid_at", recallcontract.RetiredValidAtReason, recallcontract.RetiredValidAtGuidance)
 		} else if err := ValidateInput(tool, args); err != nil {
 			collector.add("", classifyContractIssue(err.Error()), err.Error())
 		} else {

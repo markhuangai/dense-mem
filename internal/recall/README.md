@@ -6,6 +6,20 @@ mechanics. The service resolves one readable space from the authenticated actor.
 [Reading Evidence](../../adr/architecture.md#reading-evidence) explains
 the boundaries between browsing, ranked Recall and single-item Trace.
 
+## Recorded time
+
+Omit the cutoff for current results. A `known_at` RFC 3339 timestamp excludes
+Evidence recorded later, even if the text describes an earlier event. Current
+access, erasure, quarantine and direct Topic membership still apply. A cutoff
+between two source revisions can miss both versions (#1060). Use authorized
+Trace by Evidence ID to inspect retained history.
+
+Before upgrading to the first build containing #1200, remove top-level
+`valid_at` from requests, including null placeholders. Refresh `tools/list`.
+MCP returns -32602 with a `valid_at_retired` issue at `/valid_at`. The browser
+endpoint returns HTTP 422 for the retired parameter. Never substitute a
+recorded-time cutoff for a real-world effective date.
+
 ## Client upgrade
 
 Refresh tool discovery and stop submitting ratings. A cached

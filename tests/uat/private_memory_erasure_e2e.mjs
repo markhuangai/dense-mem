@@ -84,6 +84,14 @@ async function runScenario() {
 
   await assertRichPrivateVisibility(ownerA, ownerB, ownerC, ownerAFixture, sharedFixture);
 
+  const historical = {
+    query: ownerAFixture.sentinel,
+    known_at: postgresScalar(`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`),
+  };
+  const historicalContainsOwner = async key => (await mcpToolSuccess(key, "recall_memory", historical))
+    .results.some(item => item.evidence_id === ownerAFixture.fragmentID);
+  assert(await historicalContainsOwner(ownerA.apiKey), "historical positive control missing");
+  for (const other of [ownerB, ownerC]) assert(!await historicalContainsOwner(other.apiKey), "historical private leak");
   await assertStrictErasureContract(ownerA.apiKey);
   await placeHold(ownerASpace.id, "owner_hold");
   assertDiagnosticRetention(ownerAFixture, true);
@@ -100,6 +108,7 @@ async function runScenario() {
   await assertOwnerOperationVisibility(ownerOperationID, ownerA.apiKey, ownerB.apiKey, ownerC.apiKey);
   assertErasedSpace(ownerASpace.id, ownerCompleted, ownerAFixture, "active");
   await assertPrivateRecallAbsent(ownerA.apiKey, ownerAFixture.sentinel);
+  assert(!await historicalContainsOwner(ownerA.apiKey), "past cutoff restored erased Evidence");
   await assertTraceAbsent(ownerA.apiKey, ownerAFixture.fragmentID);
   assertPreserved(ownerBSpace.id, ownerBFixture);
   assertPreserved(ownerCSpace.id, ownerCFixture);

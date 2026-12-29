@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
@@ -56,6 +57,7 @@ func TestRecallDecisionFinalProvenanceMatchesCrossSpaceAndCommunitySelection(t *
 
 func TestRecallDecisionReranksAuthorizedHydratedShortlistOutsideSnapshot(t *testing.T) {
 	team := uuid.NewString()
+	cutoff := time.Now().UTC()
 	fixture := &snapshotReadFixture{retrievalReadFixture: &retrievalReadFixture{evidence: map[string]recallcontract.RecallEvidenceHit{}, evidenceBatch: &recallcontract.RecallCandidateBatch{SearchState: "current"}}}
 	ids := []string{}
 	for index := 0; index < 60; index++ {
@@ -71,7 +73,10 @@ func TestRecallDecisionReranksAuthorizedHydratedShortlistOutsideSnapshot(t *test
 		calls++
 		require.False(t, fixture.insideSnapshot, "provider work cannot hold a PostgreSQL snapshot transaction")
 		require.Len(t, request.Groups, 50)
-		require.Equal(t, "authorized", request.Shared.(map[string]any)["query"])
+		shared := request.Shared.(map[string]any)
+		require.Equal(t, "authorized", shared["query"])
+		require.Equal(t, &cutoff, shared["known_at"])
+		require.NotContains(t, shared, "valid_at")
 		for _, g := range request.Groups {
 			require.NotContains(t, g.Input, "query")
 		}
@@ -88,7 +93,7 @@ func TestRecallDecisionReranksAuthorizedHydratedShortlistOutsideSnapshot(t *test
 		return modelprovider.DecisionResult{Answers: answers}, nil
 	})
 	retrieval := &Retrieval{repository: fixture, decisions: provider}
-	result, err := retrieval.RecallEvidence(recallDecisionTestContext(), recallcontract.RecallEvidenceInput{TeamID: team, Query: "authorized", Limit: 2, OrganizationEnabled: true})
+	result, err := retrieval.RecallEvidence(recallDecisionTestContext(), recallcontract.RecallEvidenceInput{TeamID: team, Query: "authorized", KnownAt: &cutoff, Limit: 2, OrganizationEnabled: true})
 	require.NoError(t, err)
 	require.Equal(t, 1, calls)
 	require.Len(t, result.Results, 2)

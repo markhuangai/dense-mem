@@ -68,6 +68,12 @@ for (const version of ["2025-11-25", "2026-07-28"]) {
       if (name === "ingest_session") continue;
       throw new Error(`live SDK catalog missing ${name}`);
     }
+    if (name === "recall_memory") {
+      const fields = tool.inputSchema.properties;
+      if (!Object.hasOwn(fields, "known_at") || Object.hasOwn(fields, "valid_at")) {
+        throw new Error("unexpected Recall dates for " + version);
+      }
+    }
     if (name === "trace_memory") {
       if (stableJSON(tool.annotations) !== stableJSON({ readOnlyHint: true, idempotentHint: false })) {
         throw new Error("live SDK Trace read-only discovery metadata differed");

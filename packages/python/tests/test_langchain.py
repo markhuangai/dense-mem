@@ -150,8 +150,7 @@ async def test_evidence_only_native_async_auth_rotation_and_options_snapshot(wir
     options = {
         "topic_limit": 0,
         "topic_ids": ["b7a0c1ad-7792-4d9e-af43-86f3199d1e09"],
-        "known_at": None,
-        "valid_at": "2026-10-22T00:00:00Z",
+        "known_at": "2026-10-22T00:00:00Z",
         "known_evidence_ids": ["known"],
         "metadata_filter": {"project.id": "  Café 🧭  "},
     }
@@ -194,7 +193,7 @@ def test_invalid_k_fails_before_network(wire_server, k):
 @pytest.mark.parametrize(
     "key",
     [
-        "query", "limit", "k", "team_id", "space_id", "target_space", "x",
+        "query", "limit", "k", "team_id", "space_id", "target_space", "x", "valid_at",
         "relationship_limit", "community_limit", "known_relationship_ids", "expand_from_entity_ids",
     ],
 )

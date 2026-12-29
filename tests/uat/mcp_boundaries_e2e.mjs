@@ -305,6 +305,12 @@ async function assertTransportLogOutcomes() {
     await assertCancelledTransportOutcome(markerFrom);
   }
   if (process.env.DENSE_MEM_E2E_SCENARIO === "mcp_boundaries") {
+    const retiredID = randomUUID();
+    const retired = await rpc("tools/call", { name: "recall_memory", arguments: { query: marker, valid_at: marker } }, {
+      "X-Correlation-ID": retiredID,
+    });
+    assert.equal(retired.error?.code, -32602);
+    assert.equal(retired.error.data.issues[0].code, "valid_at_retired");
     const window = captureSemanticAssessmentWindow({
       project: requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"),
       composeFile: requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"),
@@ -324,6 +330,17 @@ async function assertTransportLogOutcomes() {
     assert.equal(rejection.application_outcome, "rpc_error");
     assert(rejection.intervals.some(item => item.stage === "validation" && item.outcome === "error"));
     assert(!rejection.intervals.some(item => item.stage === "invoke"));
+    const warning = structuredLogRecords(window).find(row => row.msg === "mcp_tool_input_rejected" && row.correlation_id === retiredID);
+    assert.equal(warning?.level, "WARN");
+    assert.equal(warning.team_id, teamID);
+    assert.equal(warning.profile_id, record.profile_id);
+    assert.equal(warning.tool, "recall_memory");
+    assert.equal(warning.reason_code, "valid_at_retired");
+    assert.equal(warning.remediation, "Remove valid_at. Use known_at only to limit results by when Evidence was recorded.");
+    const timing = summaries.find(row => row.correlation_id === retiredID);
+    assert.equal(timing.application_outcome, "rpc_error");
+    assert(timing.intervals.some(item => item.stage === "validation" && item.outcome === "error"));
+    assert(!timing.intervals.some(item => item.stage === "invoke"));
     assert(!window.includes(marker), "console retained rejected input");
     assert(!window.includes(apiKey), "console exposed the authenticated credential");
   }

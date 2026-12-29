@@ -302,6 +302,9 @@ async function validateGrafanaDashboardParity(credentialID) {
     }
   };
 
+  // Compose can report Grafana running before its HTTP listener is ready.
+  const readyTimeoutMs = 60_000;
+  await waitForHTTP(`${url}/api/health`, readyTimeoutMs, { signal: AbortSignal.timeout(readyTimeoutMs) });
   const anonymous = await fetch(`${url}/api/search?type=dash-db&limit=1`);
   assert(anonymous.status === 401, `Grafana dashboard API was accessible without credentials: HTTP ${anonymous.status}`);
 

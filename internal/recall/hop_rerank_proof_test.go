@@ -52,7 +52,7 @@ func (f *hopProofStore) HydrateEvidence(ctx context.Context, in rc.RecallEvidenc
 		return nil, f.hydrateErr
 	}
 	hits, err := f.hopPolicyStore.HydrateEvidence(ctx, in, c, ids)
-	if in.ValidAt == nil && in.KnownAt == nil {
+	if in.KnownAt == nil {
 		delete(hits, f.missingCurrent)
 	}
 	return hits, err
@@ -111,7 +111,7 @@ func TestRecallHopRerankReprovesTemporalRowsAndTheirBridges(t *testing.T) {
 			}
 			hit.Bridge = &b
 			past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-			in := rc.RecallEvidenceInput{TeamID: a.TeamID.String(), SpaceID: space.ID.String(), SpaceKind: string(space.Kind), ValidAt: &past}
+			in := rc.RecallEvidenceInput{TeamID: a.TeamID.String(), SpaceID: space.ID.String(), SpaceKind: string(space.Kind), KnownAt: &past}
 			require.ErrorIs(t, admitHopRerank(t, ctx, f, in, hit), tc.want)
 		})
 	}

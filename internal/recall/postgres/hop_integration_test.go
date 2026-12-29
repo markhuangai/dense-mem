@@ -290,7 +290,7 @@ func TestRecallHopRevalidatesSkippedInitialRerank(t *testing.T) {
 
 func TestRecallHopAuthorizationAndFreshness(t *testing.T) {
 	t.Run("direct_topic_membership_removed_during_assessment", testHopDirectTopicRemovalDuringAssessment)
-	for _, mode := range []string{"recover_in_full_ten", "two_completed_lookups", "known_and_filtered", "parent_retracted_during_second_assessment", "grant_revoked_during_assessment", "generation_changed_during_assessment"} {
+	for _, mode := range []string{"recover_in_full_ten", "two_completed_lookups", "known_and_filtered", "known_at_lookup", "known_at_revoked", "parent_retracted_during_second_assessment", "grant_revoked_during_assessment", "generation_changed_during_assessment"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newRecallOntologyFixture(t)
 			ctx := requestctx.WithAuthenticationVerified(f.actor(2, "member"))
@@ -323,13 +323,19 @@ func TestRecallHopAuthorizationAndFreshness(t *testing.T) {
 			}
 			zero := 0
 			req := recall.RecallRequest{Query: "citrine project", Limit: 10, TopicLimit: &zero, MetadataFilter: map[string]string{"cohort": "hop"}}
+			if mode == "known_at_lookup" || mode == "known_at_revoked" {
+				cutoff := serverBoundary(t, f.admin)
+				req.KnownAt = &cutoff
+				hidden = append(hidden, f.evidence(t, 1, "Arin Tan represents the newer agency.", m).ID)
+			}
+			revoked := mode == "grant_revoked_during_assessment" || mode == "known_at_revoked"
 			if mode == "known_and_filtered" {
 				req.KnownEvidenceIDs = []string{target.ID}
 			}
 			provider := &hopPGProvider{name: "Arin Tan", secondClue: mode == "two_completed_lookups", admitted: make(chan struct{}), release: make(chan struct{})}
 			if mode == "parent_retracted_during_second_assessment" {
 				provider.waitRound = 2
-			} else if mode == "grant_revoked_during_assessment" || mode == "generation_changed_during_assessment" {
+			} else if revoked || mode == "generation_changed_during_assessment" {
 				provider.waitRound = 1
 			}
 			deps := recall.RecallDependencies{Search: f.search.recall, DisableQueryEmbedding: true, Decisions: provider, DecisionSettings: hopPGSettings{}}
@@ -408,7 +414,7 @@ func TestRecallHopAuthorizationAndFreshness(t *testing.T) {
 				require.False(t, strings.Contains(log, restricted), "protected assertion failed without rendering the captured material")
 				require.False(t, strings.Contains(packets, restricted), "protected assertion failed without rendering the captured material")
 			}
-			if mode == "grant_revoked_during_assessment" || mode == "generation_changed_during_assessment" {
+			if revoked || mode == "generation_changed_during_assessment" {
 				require.True(t, errors.Is(got.err, requestctx.ErrRecallReadRecheck), "withdrawn grant did not fail closed")
 				require.True(t, got.result == nil, "revoked read returned data")
 				require.True(t, strings.Contains(log, "recall_hop_failed"), "expected protected lifecycle event missing")

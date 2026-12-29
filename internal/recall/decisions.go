@@ -67,7 +67,7 @@ var relevanceLevels = []modelprovider.DecisionLevel{
 
 func (r *Retrieval) rank(ctx context.Context, frontier string, input recallcontract.RecallEvidenceInput, groups []modelprovider.DecisionGroup) (modelprovider.DecisionStage, error) {
 	snapshot, _ := recallDecisions(ctx)
-	shared := map[string]any{"query": input.Query, "topic_ids": input.TopicIDs, "valid_at": input.ValidAt, "known_at": input.KnownAt}
+	shared := map[string]any{"query": input.Query, "topic_ids": input.TopicIDs, "known_at": input.KnownAt}
 	request := modelprovider.DecisionRequest{Shared: shared, Workload: "recall_reranking", OperationID: snapshot.operationID, SettingsVersion: snapshot.settings.Revision, Groups: groups}
 	request.ApplyRuntimeConfig(snapshot.settings)
 	hash, err := modelprovider.DecisionInputHash(map[string]any{"input": input, "shared": shared, "groups": groups})

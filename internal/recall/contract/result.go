@@ -122,7 +122,6 @@ type RecallEvidenceInput struct {
 	Query               string
 	QueryEmbedding      []float32
 	Limit               int
-	ValidAt             *time.Time
 	KnownAt             *time.Time
 	// Final opted-in Recall requires present eligibility of every historical conflict position.
 	RequireCurrentConflictPositions bool `json:"-"`

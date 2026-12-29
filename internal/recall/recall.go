@@ -397,7 +397,6 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 		Query:               req.Query,
 		QueryEmbedding:      queryEmbedding,
 		Limit:               req.Limit,
-		ValidAt:             req.ValidAt,
 		KnownAt:             req.KnownAt,
 		KnownEvidenceIDs:    req.KnownEvidenceIDs,
 		MetadataFilter:      req.MetadataFilter,

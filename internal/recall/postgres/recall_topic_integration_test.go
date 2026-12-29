@@ -213,24 +213,18 @@ func TestRecallOntologyDiscoveryAliasesAndTemporalFallback(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, unchanged.Results, 1, "rejected aliases must not change current discovery")
 	input.Query = "PostgreSQL"
-	for _, knownTime := range []bool{false, true} {
-		t.Run(map[bool]string{false: "valid_at", true: "known_at"}[knownTime], func(t *testing.T) {
-			now := time.Now().UTC()
-			temporal := input
-			if knownTime {
-				temporal.KnownAt = &now
-			} else {
-				temporal.ValidAt = &now
-			}
-			result, err := f.search.RecallEvidence(f.actor(2, "member"), temporal)
-			require.NoError(t, err)
-			require.Len(t, result.Results, 2)
-			require.Contains(t, degradationCodes(result.Degradations), "ontology_temporal_not_supported")
-			for _, hit := range result.Results {
-				require.Empty(t, hit.EquivalentEvidenceIDs)
-			}
-		})
-	}
+	t.Run("known_at", func(t *testing.T) {
+		now := serverBoundary(t, f.admin)
+		temporal := input
+		temporal.KnownAt = &now
+		result, err := f.search.RecallEvidence(f.actor(2, "member"), temporal)
+		require.NoError(t, err)
+		require.Len(t, result.Results, 2)
+		require.Contains(t, degradationCodes(result.Degradations), "ontology_temporal_not_supported")
+		for _, hit := range result.Results {
+			require.Empty(t, hit.EquivalentEvidenceIDs)
+		}
+	})
 	f.rejectHistoricalOverride(t, topic.KeepSeparate, handles)
 	retained, err := f.search.RecallEvidence(f.actor(2, "member"), input)
 	require.NoError(t, err)

@@ -159,7 +159,7 @@ func (h *hopRun) existingSpaces() map[string]string {
 
 func (h *hopRun) readInput(b *hopSpace) rc.RecallEvidenceInput {
 	req := h.request
-	return rc.RecallEvidenceInput{TeamID: h.actor.TeamID.String(), SpaceID: branchID(b.branch), SpaceKind: branchKind(b.branch), Query: req.Query, ValidAt: req.ValidAt, KnownAt: req.KnownAt, MetadataFilter: req.MetadataFilter, TopicIDs: req.TopicIDs, KnownEvidenceIDs: req.KnownEvidenceIDs, Limit: req.Limit, OrganizationEnabled: b.organization}
+	return rc.RecallEvidenceInput{TeamID: h.actor.TeamID.String(), SpaceID: branchID(b.branch), SpaceKind: branchKind(b.branch), Query: req.Query, KnownAt: req.KnownAt, MetadataFilter: req.MetadataFilter, TopicIDs: req.TopicIDs, KnownEvidenceIDs: req.KnownEvidenceIDs, Limit: req.Limit, OrganizationEnabled: b.organization}
 }
 
 func (h *hopRun) seen(space string) []string {
@@ -351,9 +351,9 @@ func (s *recallService) refreshHop(ctx context.Context, h *hopRun, final bool, r
 			// Either clock makes this a historical query. Preserve the original
 			// qualified data, but never forward it or rank it without a present
 			// eligibility check under the same scope and non-temporal filters.
-			if input.ValidAt != nil || input.KnownAt != nil {
+			if input.KnownAt != nil {
 				current := input
-				current.ValidAt, current.KnownAt = nil, nil
+				current.KnownAt = nil
 				currentHits, readErr := repo.HydrateEvidence(ctx, current, contract, ids)
 				if readErr != nil {
 					return readErr
