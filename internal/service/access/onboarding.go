@@ -39,13 +39,11 @@ type UserOnboarding struct {
 }
 
 type OnboardingConnection struct {
-	Contract                string                    `json:"contract"`
 	Resource                string                    `json:"resource,omitempty"`
 	NamedResource           string                    `json:"named_resource,omitempty"`
 	AllowBrowserKeyFallback bool                      `json:"allow_browser_key_fallback"`
 	OAuthMode               domain.OAuthAuthorityMode `json:"oauth_mode"`
 	AllowOAuth              bool                      `json:"allow_oauth"`
-	Requests                map[string]map[string]any `json:"requests"`
 }
 
 // OnboardingSettings contains only checked public routing inputs. A refresh
@@ -75,7 +73,6 @@ type OnboardingService struct {
 	EmployeeSSO              *SSOService
 	ControlSSO               *ControlIdentityService
 	PortalMount              string
-	Examples                 func(context.Context, []string, bool) map[string]map[string]any
 	TypedDecisionsConfigured bool
 	Logger                   *slog.Logger
 }
@@ -190,14 +187,11 @@ func (s *OnboardingService) User(ctx context.Context) (UserOnboarding, error) {
 		key.NextAction = "A valid portal key does not prove an MCP connection. Manage rotation in the existing credentials screen."
 	}
 	settings, connection, steps := s.connection(ctx)
-	if s.Examples != nil {
-		connection.Requests = s.Examples(ctx, actor.Grants, access.Private.Write)
-	}
 	result.Connection = connection
 	result.Steps = append([]OnboardingStep{key}, steps...)
 	result.Steps = append(result.Steps, s.employeeSignup(ctx, settings, result.Viewer == "sso"),
-		onboardingStep("client_installation", false, "unverified", "installation_not_checked", "If you need to install a client, follow the instructions for the selected example. The portal does not verify installation."),
-		onboardingStep("client", true, "unverified", "client_not_run", "Confirm tools/list and a real authorized operation in the client you intend to use."))
+		onboardingStep("client_installation", false, "unverified", "installation_not_checked", "Use a remote MCP client with Streamable HTTP. No Dense-Mem package is required."),
+		onboardingStep("client", true, "unverified", "client_not_run", "Discover tools in your client and check access with a permitted read."))
 	s.logSteps(ctx, start, result.Viewer, actor.TeamID, settings.VerifiedAt, result.Steps, connection.OAuthMode)
 	return result, ctx.Err()
 }
@@ -223,7 +217,7 @@ func (s *OnboardingService) employeeSignup(ctx context.Context, settings Onboard
 }
 
 func (s *OnboardingService) connection(ctx context.Context) (OnboardingSettings, OnboardingConnection, []OnboardingStep) {
-	c := OnboardingConnection{Contract: domain.ContractVersion, OAuthMode: domain.OAuthAuthorityUnavailable, Requests: map[string]map[string]any{}}
+	c := OnboardingConnection{OAuthMode: domain.OAuthAuthorityUnavailable}
 	ingress := onboardingStep("ingress", true, "unavailable", "settings_unavailable", "Cannot verify current public settings. Ask the Control operator to check configuration and retry.")
 	oauth := onboardingStep("oauth", false, "unavailable", "authority_unavailable", "Use a key once a safe resource is available, or ask the Control operator to check OAuth.")
 	if s.Settings == nil {

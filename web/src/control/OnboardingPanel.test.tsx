@@ -40,6 +40,22 @@ describe("Control onboarding panel",()=>{
     expect(api.testOnboardingProvider).not.toHaveBeenCalled();
   });
 
+  it("warns about quota and ignores a provider result after explicit cancellation", async () => {
+    let finish!: (value: ProviderTestResult) => void;
+    const probe = vi.fn((_signal: AbortSignal) => new Promise<ProviderTestResult>((resolve) => { finish = resolve; }));
+    const api = { onboarding: vi.fn().mockResolvedValue(ready), testOnboardingProvider: probe } as unknown as ControlApi;
+    render(<OnboardingPanel api={api} onOpen={vi.fn()} />);
+    await userEvent.click(screen.getByText("Check provider compatibility"));
+    expect(screen.getByText(/It can use provider quota/)).toBeVisible();
+    expect(probe).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Test providers" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel provider test" }));
+    expect(probe.mock.calls[0][0].aborted).toBe(true);
+    await act(async () => finish(result));
+    expect(screen.queryByText(result.run_id)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Test providers" })).toBeEnabled();
+  });
+
   it.each(["dismiss and reopen", "switch teams"])("cancels both requests and ignores late results on %s", async (action) => {
     let finishRead!: (value: typeof ready) => void;
     let finishProbe!: (value: ProviderTestResult) => void;
