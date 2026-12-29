@@ -7,13 +7,21 @@ workflows: ["client","access"]
 
 # MCP Clients
 
-Paste the public MCP URL from the user portal’s **Connect** dialog into your client. Every team can use the same address.
+If your client supports remote MCP, you can connect without installing a Dense-Mem package.
 
-```text
-https://memory.example.com/mcp
-```
+1. Open **Connect** in the signed-in user portal. Check the current setup status and select **Copy MCP URL**. If copying fails, select the displayed address and copy it manually.
+2. Choose **Streamable HTTP** in your client. Paste the entire URL, including the host spelling, port and public prefix. Use HTTPS for remote access. Only a client on the server machine can use a loopback URL such as `http://127.0.0.1:8080/mcp`.
+3. Complete [browser sign-in](#browser-sign-in) when configured, or put your API key in the client's secure bearer settings. The authenticated identity determines your team and access. Changing workspaces in the portal leaves the address unchanged.
 
-For a local client on the server machine, use `http://127.0.0.1:8080/mcp`. Keep any configured public path prefix. Switching the active workspace in the portal leaves the MCP address unchanged.
+## Verify The Connection
+
+Use the intended client and identity. A copied address alone cannot confirm reachability.
+
+1. Connect and run authenticated `tools/list`. Inspect the tools and schemas the server actually offers.
+2. If `list_evidence` is present and you can read private memory, make just the [first private inventory request]({{ '/Using-Dense-Mem/#browse-a-collection' | relative_url }}) with a page size of one. Stop after that page. Keep any preview private.
+3. Check for a successful result with `space` equal to `private` and an `evidence` array. An empty array is a successful read. If the tool is missing, the read remains unverified. On denial or error, check [access and deployment](#troubleshooting) before retrying.
+
+Do not add a test note or switch to shared memory for this check. Even a credential with only the `read` scope can write private memory. For a separate, intentional write test, see [Verify A Private Round Trip]({{ '/Using-Dense-Mem/#verify-a-private-round-trip' | relative_url }}).
 
 ## Credentials And Discovery
 
@@ -32,33 +40,18 @@ sequenceDiagram
 
 Use browser sign-in for OAuth-capable clients. Direct API-key configuration is supported for legacy clients. Both a directly configured key and an OAuth access token travel in the standard `Authorization: Bearer` header. Browser cookies are for the portal and consent page. [Browser sign-in](#browser-sign-in)
 
-When a public base is configured, the MCP server returns a `401` challenge with a link to RFC 9728 resource metadata. With no configured base, **Connect** labels the browser address for direct API-key clients. See [OAuth authentication]({{ '/Request-Lifecycle-And-Security/#oauth-bearer-authentication-for-mcp' | relative_url }}).
+When a public base is configured, the MCP server returns a `401` challenge with a link to RFC 9728 resource metadata. With no configured base, **Connect** can label a safe browser address for direct API-key clients. See [OAuth authentication]({{ '/Request-Lifecycle-And-Security/#oauth-bearer-authentication-for-mcp' | relative_url }}).
 
 ### Copy A Client Example
 
-In builds with guided setup, **Connect → Runnable client examples** generates the complete program for the signed-in workspace. Select a **Client**, **Authorization**, and **Resource**, then **Copy client example**. If clipboard access fails, select and copy the displayed code manually. A copy does not install a client, mint a credential, or verify a connection.
+Use the [Node SDK example](#nodejs-with-the-official-typescript-sdk) or the [Python and framework examples]({{ '/Framework-Integrations/' | relative_url }}) if you are building a client. These examples work independently of the portal controls available in your deployed build.
 
-- **Resource:** keep the entire URL. For a portal mounted at `/memory`, the default might be `https://memory.example.com/memory/mcp` and the named example `https://memory.example.com/memory/mcp/c/dense-mem-setup`. The alias is not a team or an entitlement. **Copy MCP URL** can copy a valid configured `http://localhost` URL. **Copy client example** is stricter: it requires HTTPS or HTTP on a supported literal loopback IP such as `127.0.0.1` or `[::1]`, not an HTTP hostname.
-- **Local direct key:** when a successful setup check permits the browser address because no public base is configured, open the user portal at its literal loopback address, for example `http://127.0.0.1:8080/memory/ui/` or `http://[::1]:8080/memory/ui/`. Use the real port and mount prefix. Then reopen **Connect**; in the first example the MCP URL is `http://127.0.0.1:8080/memory/mcp`. If a local-only installation has an explicit `http://localhost` base, visiting the portal at a different address does not override it. Use the copied URL to configure your client manually, or ask the private Control operator to correct the local base before generating a runnable example. Never use remote plain HTTP or the Control listener as a client endpoint.
-- **Setup check unavailable:** **Copy MCP URL** can fall back only to a safe configured URL from your signed-in session, with a warning that current settings could not be verified. The portal does not infer a URL from the browser address or offer a runnable example in this state. If a fresh check withholds the URL, it removes the fallback.
-- **Static API key** reads `DENSEMEM_API_KEY`. **Caller OAuth access token** reads `DENSEMEM_OAUTH_ACCESS_TOKEN`. For remote OAuth, use the configured public HTTPS MCP URL, including its mount. Obtain a Dense-Mem token for the exact approved resource. A default connection cannot authorize a named URL. The sample does not acquire or refresh credentials. Never use a refresh token or a portal cookie as a bearer, and do not paste a secret into source, URLs, or the portal example.
-- **Writes:** use a disposable or intended private space. Before a fresh write, supply distinct retained `DENSEMEM_REMEMBER_KEY` and `DENSEMEM_SESSION_KEY` values for the operations the copy uses. The API key/token comes from a protected process environment, not from those operation keys. A real run can create private Evidence and use configured provider quota. For read-only retrieval, arrange matching Evidence visible to that same identity first.
+### Choose The Exact Resource
 
-| Client | Static key / caller OAuth | What the copied program does |
-| --- | --- | --- |
-| Node MCP SDK | Bearer from the selected environment variable | Streamable HTTP discovery; permitted private Remember and optional session intake; Recall and Trace. |
-| Python | `DenseMemClient(token=…)` / async zero-argument `token_provider` | The same discovery and permitted private workflow using the typed client. |
-| Google ADK | Static token with `bound_user_id` / async `credential_provider(app_name, user_id)` | If session intake is visible, submit a user event under its bound owner; search and trace a returned Evidence ID. |
-| LangChain | `DenseMemRetriever(token=…)` / async zero-argument `token_provider` | Read-only: retrieve visible documents and use the core client to trace a returned Evidence ID. |
-
-For **Node MCP SDK**, start in an empty directory with Node.js 20 or newer. Install the SDK, save the copied text there unchanged as `connect.mjs`, then run it in the prepared private environment:
-
-```bash
-npm install --save-exact @modelcontextprotocol/sdk@1.32.2
-node connect.mjs
-```
-
-For the other six selections, follow [Run The Copied Python Examples]({{ '/Framework-Integrations/#run-the-copied-python-examples' | relative_url }}). For every client, actual `tools/list` and a successful authorized operation are the evidence of access. See [verify a private round trip]({{ '/Using-Dense-Mem/#verify-a-private-round-trip' | relative_url }}).
+- A default URL such as `https://memory.example.com/memory/mcp` and a named address such as `https://memory.example.com/memory/mcp/c/dense-mem-setup` share the public prefix. A path grants no access. When a host needs a separate connection, use the address under **Named connection** on builds that include [direct setup](https://github.com/markhuangai/dense-mem/issues/1193). Older builds may show only the alias pattern.
+- Dense-Mem OAuth binds each approval to one team and the exact resource. A default token cannot authorize a named URL. Check expiry and rotation. Never use a portal cookie, refresh token or Control token as the bearer.
+- For copy-only addresses, keep the exact default spelling, including escaped hostnames and local loopback forms. Verify prefix stripping with the operator if the proxy removes the public path. These cases do not establish a named address or verified OAuth setup.
+- Without a public base, use a safe browser address only when Connect explicitly offers it for an API key. If setup fails, a warning may accompany a safe address from your signed-in session. Retry setup. If current settings withhold the address, ask the operator to verify the base and portal mount.
 
 ### Check The Server Build
 
@@ -366,18 +359,7 @@ Claude Code documents automatic backgrounding of main-conversation MCP calls aft
 
 Server progress emission requires no extra model inference. A host that only updates its UI needs no model turn for each update. Context injection or host-managed background-result handling can consume tokens; rendering, model resumption, correction, and retries remain client decisions.
 
-## Verify The Connection
-
-| Check | Expected behavior |
-| --- | --- |
-| Initialize and discover | Host negotiates protocol and reads the authenticated catalog. |
-| Server build | Read the protocol-specific version above; retain the image digest or revision when distinguishing deployments. |
-| Remember schema | Exact Evidence, explicit destination, retained key; retired graph fields absent. |
-| Mutation outcome | Complete terminal receipt or typed failure, without required polling. |
-| Recall | Eligible Evidence, current topic hints, conflicts, and explicit degradations. |
-| Trace | Authorized `evidence_id`. |
-
-Refresh tool discovery after upgrading; the MCP protocol revision and Dense-Mem contract version are different concepts. Feature/scopes can hide tools, and invocation rechecks the same gates.
+Refresh discovery after an upgrade. The protocol revision and Dense-Mem contract version are independent. Verify the deployed build, authorized schemas and terminal outcomes before depending on optional operations.
 
 ## Session And Python Integrations
 

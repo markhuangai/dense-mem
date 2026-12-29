@@ -21,12 +21,12 @@ frames:
   - id: connect
     title: "Open Connect"
     behavior: "Connect shows which address Maya should put in her assistant."
-    mechanics: "Connect shows the current workspace beside a shared /mcp URL. During browser sign-in, a verified team key selects its team. With company SSO, Maya chooses an eligible team and approves. If the client requires different URLs for separate connections, she can use /mcp/c/<alias>."
+    mechanics: "Maya copies the full MCP URL from Connect, including any public prefix, and chooses Streamable HTTP in her assistant. During browser sign-in, a verified team key selects its team. With company SSO, Maya chooses an eligible team and approves. If the client requires different URLs for separate connections, she can use /mcp/c/<alias>."
     story:
       - ["team", "User Portal · Connect", "Band workspace", ""]
       - ["client", "Assistant settings", "MCP endpoint", "result"]
     flow:
-      - ["team", "Session response", "Portal team and shared MCP URL", ""]
+      - ["team", "Connect", "Portal team and checked MCP URL", ""]
       - ["client", "Assistant", "Authenticated tools/list", "result"]
     fields: ["workspace", "mcp-base"]
 sources: [["Connect dialog", "web/src/user/App.tsx#L523"], ["Team selection and approval", "web/src/user/OAuthAuthorizePage.tsx#L175"]]

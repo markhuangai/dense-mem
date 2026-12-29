@@ -11,4 +11,4 @@ question: "Inspect this step"
 details: ["The Python package, Google ADK integration, and LangChain tools wrap the current MCP contract. Use the Framework Integrations guide for the exact adapter setup and supported runtime versions."]
 ---
 
-Configure the MCP transport and credential in the host. Read the tools exposed by the connected service before building a request.
+Copy the full URL from Connect, select Streamable HTTP and authenticate in your client. No Dense-Mem package is required. Read the tools exposed by the connected service before building a request.
