@@ -31,9 +31,6 @@ func (r *AuthorityRepository) GetLatestMarker(ctx context.Context) (*domain.Comp
 			       metadata::text, created_at
 			FROM v2_compatibility_markers
 			WHERE marker_kind IN (?,?)
-            AND (SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind LIKE 'v3%')=1
-            AND metadata->>'entry'='20261226010001'
-            AND EXISTS (SELECT FROM goose_db_version WHERE version_id=20261226010001 AND is_applied)
 			ORDER BY created_at DESC, marker_id DESC
 			LIMIT 1
 		`, domain.V3Fresh, domain.V3Upgrade).Row()
@@ -41,7 +38,7 @@ func (r *AuthorityRepository) GetLatestMarker(ctx context.Context) (*domain.Comp
 		if err != nil {
 			return err
 		}
-		if err := postgres.VerifyV3Lineage(ctx, tx.Statement.ConnPool, record.MarkerKind); err != nil {
+		if err := postgres.VerifyV3Authority(ctx, tx.Statement.ConnPool, record.MarkerKind); err != nil {
 			return err
 		}
 		out = record
@@ -58,9 +55,9 @@ func (r *AuthorityRepository) GetLatestMarker(ctx context.Context) (*domain.Comp
 
 func (r *AuthorityRepository) withSystemTx(ctx context.Context, fn func(tx *gorm.DB) error) error {
 	if r.rls == nil {
-		return r.db.WithContext(ctx).Transaction(fn)
+		return r.db.WithContext(ctx).Transaction(fn, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	}
-	return r.rls.WithSystemTx(ctx, r.db, fn)
+	return r.rls.WithSystemReadOnlyRepeatableTx(ctx, r.db, fn)
 }
 
 type authorityRowScanner interface {

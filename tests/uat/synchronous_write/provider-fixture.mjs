@@ -35,6 +35,7 @@ const embeddingTiming = { events: [], dropped: 0, instrumentation_ms: 0 };
 let assessmentCalls = 0;
 let embeddingCalls = 0;
 let upgradeSearchCalls = 0;
+let rerankingQueryCalls = 0;
 const chatRequests = [];
 const gatewayEnabled = process.env.DENSE_MEM_E2E_GATEWAY_HEADERS === "1";
 const transferEmbeddings = process.env.DENSE_MEM_E2E_TRANSFER_EMBEDDINGS === "1";
@@ -82,7 +83,7 @@ const server = createServer(async (request, response) => {
   const isEmbedding = request.url?.endsWith("/embeddings");
   const sequence = isEmbedding ? ++embeddingCalls : 0;
   if (request.method === "GET" && request.url === "/health") {
-    sendJSON(response, 200, { status: "ok", fault, gateway, assessment_calls: assessmentCalls, embedding_calls: embeddingCalls, upgrade_search_calls: upgradeSearchCalls, chat_requests: chatRequests, active_ontology_requests: activeOntologyRequests, max_active_ontology_requests: maxActiveOntologyRequests, held_admission_requests: heldAdmissionRequests.size, admission_timing: admissionTiming, embedding_timing: embeddingTiming });
+    sendJSON(response, 200, { status: "ok", fault, gateway, assessment_calls: assessmentCalls, embedding_calls: embeddingCalls, upgrade_search_calls: upgradeSearchCalls, reranking_query_calls: rerankingQueryCalls, chat_requests: chatRequests, active_ontology_requests: activeOntologyRequests, max_active_ontology_requests: maxActiveOntologyRequests, held_admission_requests: heldAdmissionRequests.size, admission_timing: admissionTiming, embedding_timing: embeddingTiming });
     return;
   }
   let body = "";
@@ -252,7 +253,12 @@ const server = createServer(async (request, response) => {
       });
       sendJSON(response, 200, { model: payload.model, data }); return;
     }
-    if (inputs.every((input) => String(input).includes("[fixture-ranking:ontology]"))) {
+    // Compare reranking on the same query vector. Leave stored Evidence and
+    // other Decision queries on the normal embedding path.
+    const rerankingQuery = process.env.DECISION_TLS === "1" && inputs.length === 1 &&
+      /^Decision \([0-9a-f]{8}\)$/.test(inputs[0]);
+    if (rerankingQuery) rerankingQueryCalls++;
+    if (rerankingQuery || inputs.every((input) => String(input).includes("[fixture-ranking:ontology]"))) {
       const embedding = Array.from({ length: dimensions }, (_, index) => Number(index === 0));
       sendJSON(response, 200, { model: payload.model, data: inputs.map((_, index) => ({ index, embedding })) });
       return;

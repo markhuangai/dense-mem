@@ -34,6 +34,7 @@ trap 'exit 1' INT TERM
 fail() { echo "$*" >&2; exit 1; }
 declare -A image
 while read -r tag revision digest count; do
+  if [[ $count == 2 && $mode == archive ]]; then continue; fi
   ref="ghcr.io/markhuangai/dense-mem@sha256:$digest"
   image[$tag]=$ref
   git cat-file -e "$revision^{commit}" || git fetch --no-tags origin "$revision"
@@ -48,7 +49,13 @@ while read -r tag revision digest count; do
     'cd /app; find migrations/postgres -name "*.sql" -type f -exec sha256sum {} + | LC_ALL=C sort' >"$work/image"
   diff -u "$work/source" "$work/image"
   echo "$tag $revision $ref $count SQL files verified, inventory $(sha256sum <"$work/source" | cut -d' ' -f1)"
-  if [[ $tag == v2.1.2 ]]; then
+  if [[ $count == 2 ]]; then
+    manifest="$work/$tag/migrations/postgres/v3.sha256"
+    [[ $(sha256sum <"$manifest" | cut -d' ' -f1) == ebbea330da9c50908480bde6055ea8b6ed49d538042c0569f5100f73b4518c30 ]]
+    docker run --rm --network none --label "$label" --entrypoint sh "$ref" -ec \
+      'cd /app/migrations/postgres; sha256sum -c v3.sha256 >&2; cat v3.sha256' | cmp "$manifest" -
+    continue
+  elif [[ $tag == v2.1.2 ]]; then
     recovery=docs/v2/migration-2026071909-v2-migration-control-plane.md
     git archive "$revision" internal/service/migrationexecutor "$recovery" | tar -x -C "$work/$tag"
     ( cd "$work/$tag"
@@ -90,6 +97,9 @@ while read -r tag revision digest count; do
   fi
   echo "$tag migration code, tests and recovery guide verified"
 done <<PINS
+v2.9.10-rc.6 78aa0d22313a9e1f1a611c68c77a2409ac062356 9df259ae814918b97186da109be7f3588310608415d5e3eb6ce4df6e1b5360f7 2
+v2.9.10-rc.7 09002fa68fc4a7c648eb67be1379dafdcee9fe57 fda05cb358edb451d7b8d72bfda4c6e6ef9387c330bba05932196460b57bd293 2
+v2.9.10-rc.8 086ea742c4ee7810ab11ae46f06fbc7fe8175942 3bda2c884d3a956544ae4b34c931db33b2f42bba2a8066243258d05156d0b639 2
 v2.1.2 9c155642b31fd6ceaeb6a8c83172b93bfcbdbac4 e209c2d1781501f3141711c01c2bdf1b59f22e43cc3b1f2f67cc1e2a3e41031f 46
 v2.8.0 cf3b1f73cfc1db0d2733f63727d9a1da7284072f 7ece62ca19b44eebe888ad6a2505238ac03df1e2a55871c133e8fba73effeabf 142
 v2.9.9 $V2_REVISION 4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f 174
@@ -265,7 +275,8 @@ verify_origin() {
   local db=$1 origin=$2 count=$3
   [[ $(sql "$db" -c "SELECT count(*) FROM goose_db_version WHERE is_applied") == "$count" ]]
   [[ $(sql "$db" -c "SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind='$origin' AND status='compatible' AND version='dense-mem.v3.entry.v1'") == 1 ]]
-  [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20261226010001 ]]
+  [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20261228010000 ]]
+  [[ $(sql "$db" -c "SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind='v3_integrity' AND version='dense-mem.v3.integrity.v1' AND status='compatible' AND metadata->>'origin'='$origin'") == 1 ]]
   if [[ $origin == v3_upgrade ]]; then
     history "$db" >"$work/history-after"
     diff -u "$work/history" "$work/history-after"
@@ -277,11 +288,30 @@ backup legacy checkpoint
 restore checkpoint rc
 upgrade v2.9.10-rc.2 rc
 history legacy >"$work/history"
+# Already-entered candidates share one prefix on both installation routes.
+for n in 6 7 8; do
+  tag="v2.9.10-rc.$n"
+  for origin in v3_fresh v3_upgrade; do
+    db="rc${n}_${origin}"
+    if [[ $origin == v3_fresh ]]; then
+      create_db "$db"
+      rows=3
+    else
+      restore checkpoint "$db"
+      rows=176
+    fi
+    upgrade "$tag" "$db"
+    [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20261226010001 ]]
+    upgrade candidate "$db"
+    verify_origin "$db" "$origin" "$rows"
+    refuse "$tag" "$db" 'v3 preflight'
+  done
+done
 create_db fresh
 upgrade candidate fresh
-verify_origin fresh v3_fresh 2
+verify_origin fresh v3_fresh 3
 upgrade candidate fresh
-verify_origin fresh v3_fresh 2
+verify_origin fresh v3_fresh 3
 refuse v2.9.9 fresh 'newer than|missing migration|migration state is invalid'
 restore floor older
 refuse candidate older 'v3 preflight'
@@ -298,15 +328,15 @@ SQL
 refuse candidate legacy 'v3 publish'
 sql legacy -c 'DROP EVENT TRIGGER interrupt_installer; DROP FUNCTION rehearsal.interrupt(); DROP SCHEMA rehearsal'
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 175
+verify_origin legacy v3_upgrade 176
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 175
+verify_origin legacy v3_upgrade 176
 refuse v2.9.9 legacy 'newer than|missing migration|migration state is invalid'
 upgrade candidate rc
-verify_origin rc v3_upgrade 175
+verify_origin rc v3_upgrade 176
 restore checkpoint restored
 upgrade candidate restored
-verify_origin restored v3_upgrade 175
+verify_origin restored v3_upgrade 176
 # The stopped servers can straddle UTC midnight. Verify the default and
 # every dated child against the installation window before replacing dates.
 # If startup maintenance extended the horizon, compare both overlapping

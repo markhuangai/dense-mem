@@ -30,5 +30,6 @@ cp v3.sha256 "$dest/"
 cd "$dest"
 test -f v2_9/20261226010000_v3_retirement.sql
 test -f v2_9/20261226010001_v3_entry.sql
+test -f v2_9/20261228010000_v3_integrity.sql
 sha256sum -c v3.sha256
 chmod -R a+rX .

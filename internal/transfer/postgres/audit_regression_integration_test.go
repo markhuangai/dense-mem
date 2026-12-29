@@ -391,8 +391,13 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 		return newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, storage.RunLegacyUp)
 	}
 	a, b := peer(), peer()
-	for _, target := range []string{"prepared", "release", "acknowledge"} {
-		if !t.Run(target, func(t *testing.T) {
+	for _, scenario := range []string{"prepared", "release", "acknowledge", "upgrade_prepared", "upgrade_release"} {
+		if !t.Run(scenario, func(t *testing.T) {
+			target, upgrade := strings.CutPrefix(scenario, "upgrade_")
+			a, b := a, b
+			if upgrade {
+				a, b = peer(), peer()
+			}
 			ctx := t.Context()
 			team, key := a.team(t, "lost-"+target)
 			evidence := a.remember(t, key, domain.MemorySpacePrivate, "One durable copy after a lost "+target+" response.")
@@ -426,6 +431,18 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 			require.NoError(t, err)
 			dest, err := b.Store.GetJob(ctx, job.ID)
 			require.NoError(t, err)
+			if upgrade {
+				// The peer is paused on its lost reply. Both databases cross the
+				// boundary with a durable prepared or released transfer.
+				for _, host := range []*transferDatabaseFixture{a, b} {
+					schema, err := host.Store.Schema(ctx)
+					require.NoError(t, err)
+					require.NoError(t, storage.RunUp(ctx, host.Admin))
+					next, err := host.Store.Schema(ctx)
+					require.NoError(t, err)
+					require.Equal(t, schema, next)
+				}
+			}
 			require.Equal(t, "incomplete_response", dest.LastReason)
 			require.True(t, source.PreparedReceipt == ready.PreparedReceipt && dest.PreparedReceipt == ready.PreparedReceipt)
 			if target == "acknowledge" {
@@ -455,6 +472,11 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 			waitTransferPhase(t, a, job.ID, transfer.Completed)
 			require.True(t, completed.Activated && completed.Decision == released.Decision && completed.PreparedReceipt == ready.PreparedReceipt)
 			assertTransferPublishedOnce(t, b, job.ID, team, evidence)
+			if upgrade {
+				for _, host := range []*transferDatabaseFixture{a, b} {
+					require.NoError(t, storage.RunUp(ctx, host.App))
+				}
+			}
 			if target == "acknowledge" {
 				assertTransferRollbackRefused(t, a, released)
 			}

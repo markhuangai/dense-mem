@@ -27,7 +27,7 @@ WITH keys AS NOT MATERIALIZED (
  FROM (
    SELECT (entry->>'team_id')::uuid AS team_id,(entry->>'source_space_id')::uuid AS space_id,
      (entry->>'owner_membership_id')::uuid AS member
-   FROM private_memory_migration_state, jsonb_array_elements(report->'ownership_mappings') entry
+   FROM jsonb_array_elements($1::jsonb->'ownership_mappings') entry
    UNION ALL
    SELECT team_id,source_space_id,CASE WHEN kind IN ('writer','session') THEN original_membership_ids[1] END FROM records
  ) moves GROUP BY team_id,space_id
@@ -35,13 +35,13 @@ WITH keys AS NOT MATERIALIZED (
  -- Retired graph-only writers may no longer be identifiable. Imported
  -- teams have no local report and do not contribute to its total.
  SELECT o.*, f.team_id IS NULL AND sum(cardinality(members)) FILTER (WHERE f.team_id IS NULL) OVER ()
-    = (SELECT (report->>'ownership_mapping_count')::bigint FROM private_memory_migration_state) AS complete
+    = ($1::jsonb->>'ownership_mapping_count')::bigint AS complete
  FROM owners o LEFT JOIN team_transfer_fences f ON f.team_id=o.team_id AND f.direction='destination' AND f.state='active'
 )
 SELECT m.record_id,m.source_space_id,m.source_table,m.source_key,m.destination_space_id,
    CASE WHEN m.kind IN ('writer','session') AND m.supporting_copy AND NOT m.sealed AND m.source_table<>'session_events' THEN m.original_id END,
    m.id,
-   (s.kind='private' AND s.owner_membership_id=m.destination_membership_id AND s.migration_archive=m.sealed
+   (m.completed AND s.kind='private' AND s.owner_membership_id=m.destination_membership_id AND s.migration_archive=m.sealed
     AND cardinality(m.original_membership_ids)>0
     AND CASE
     WHEN m.kind IN ('context','diagnostic') THEN
