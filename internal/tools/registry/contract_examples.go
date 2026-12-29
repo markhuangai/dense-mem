@@ -8,11 +8,10 @@ import (
 
 // ConnectionExampleRequests is a narrow, read-only view of the canonical
 // examples. The connected client's tools/list is still authoritative.
-func ConnectionExampleRequests(ctx context.Context, reg Registry, policy RuntimeToolPolicy, grants []string, privateWrite bool) map[string]map[string]any {
+func ConnectionExampleRequests(ctx context.Context, reg Registry, grants []string, privateWrite bool) map[string]map[string]any {
 	result := make(map[string]map[string]any, 4)
 	examples := contractToolExamples()
 	tools := reg.List()
-	policy = ResolveRuntimeToolPolicy(ctx, policy, tools...)
 	for _, tool := range tools {
 		switch tool.Name {
 		case ToolRemember, ToolIngestSession:
@@ -23,7 +22,7 @@ func ConnectionExampleRequests(ctx context.Context, reg Registry, policy Runtime
 		default:
 			continue
 		}
-		if IsContractTool(tool) && ToolVisible(ctx, tool, policy) && ToolScopesSatisfied(tool, grants) {
+		if IsContractTool(tool) && ToolVisible(ctx, tool) && ToolScopesSatisfied(tool, grants) {
 			result[tool.Name] = examples[tool.Name].Request
 		}
 	}
@@ -32,7 +31,6 @@ func ConnectionExampleRequests(ctx context.Context, reg Registry, policy Runtime
 
 const (
 	returnedEvidenceID        = "<returned_evidence_id>"
-	returnedRecallID          = "<returned_recall_id>"
 	returnedSubmissionID      = "<returned_submission_id>"
 	returnedConfirmationToken = "<returned_confirmation_token>"
 	newOperationKey           = "<new_retained_operation_key>"
@@ -129,12 +127,6 @@ func contractToolExamples() map[string]contractToolExample {
 			WhenToUse: "Retract caller-owned Evidence while retaining provenance.", Prerequisites: "Use owned Evidence IDs and retain a new operation key.",
 			Request: map[string]any{"evidence_ids": []any{returnedEvidenceID}, "reason": "The source is no longer valid.", "idempotency_key": newOperationKey},
 			Result:  "The completed result returns an append-only decision ID and retracted Evidence IDs.", NextAction: "Retry only the saved unchanged request. Trace the Evidence to inspect its retained lifecycle.",
-		},
-		ToolSubmitRecallSessionFeedback: {
-			WhenToUse: "Record voluntary truthful feedback after using a Recall.", Prerequisites: "Use its returned recall_id as recall_event_id.",
-			Request:    map[string]any{"recalls": []any{map[string]any{"recall_event_id": returnedRecallID, "used": true, "answer_supported": true, "quality": "high"}}},
-			Result:     "The result reports recorded and recorded_count, or a bounded partial failure with the failed index and remediation.",
-			NextAction: "For a partial failure, use failed_index with the returned next_action and remediation. Items before failed_index were recorded; omit them. For correct_and_resubmit, correct the failed item and submit it with all later unprocessed items. For retry_same_request, resend the failed item and all later unprocessed items unchanged; stop only when instructed. Do not invent feedback for a recall you did not use.",
 		},
 	}
 }

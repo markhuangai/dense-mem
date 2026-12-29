@@ -124,6 +124,18 @@ func newMessage(identity *PrivateIdentity, to uuid.UUID, pairingID, jobID uuid.U
 }
 
 func (s *Service) call(ctx context.Context, pairing Pairing, jobID uuid.UUID, purpose string, payload, result any) (*Identity, error) {
+	var schema string
+	if jobID == uuid.Nil && (purpose == "inventory" || purpose == "compare") {
+		var err error
+		schema, err = s.repo.Schema(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s.callWithSchema(ctx, pairing, jobID, purpose, payload, result, schema)
+}
+
+func (s *Service) callWithSchema(ctx context.Context, pairing Pairing, jobID uuid.UUID, purpose string, payload, result any, schema string) (*Identity, error) {
 	started := time.Now()
 	pacing, _ := ctx.Value(peerPacingContextKey{}).(*peerPacing)
 	if pacing != nil && pacing.Next.After(s.now()) {
@@ -141,6 +153,7 @@ func (s *Service) call(ctx context.Context, pairing Pairing, jobID uuid.UUID, pu
 	if err != nil {
 		return nil, err
 	}
+	message.Schema = schema
 	if jobID != uuid.Nil {
 		job, err := s.repo.GetJob(ctx, jobID)
 		if err != nil {
@@ -284,13 +297,28 @@ func (s *Service) Preview(ctx context.Context, actor Actor, id uuid.UUID, select
 	if !pairing.Verified || pairing.Source == nil || selection.Choice == "" || len(selection.Choice) > 128 || len(selection.DestinationName) > 100 {
 		return nil, ErrInvalid
 	}
+	// A choice can outlive an upgrade on either host. Section numbers are
+	// meaningful only within the schema that produced the inventory.
+	schema, err := s.repo.Schema(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Bind all pages and the final recheck to one destination schema.
+	previewCall := func(purpose string, payload, result any) error {
+		_, err := s.callWithSchema(ctx, *pairing, uuid.Nil, purpose, payload, result, schema)
+		return err
+	}
 	var inventory Inventory
-	if _, err := s.call(ctx, *pairing, uuid.Nil, "inventory", selection, &inventory); err != nil {
+	if err := previewCall("inventory", selection, &inventory); err != nil {
 		return nil, err
 	}
 	fingerprint, err := InventoryFingerprint(inventory)
 	if err != nil || fingerprint != inventory.Fingerprint {
 		return nil, ErrIntegrity
+	}
+	if schema != inventory.Schema {
+		s.event(ctx, "transfer_compatibility_rejected", actor, id, uuid.Nil, "preview", "schema_incompatible")
+		return nil, ErrBlocked
 	}
 	name := selection.DestinationName
 	if name == "" {
@@ -317,7 +345,7 @@ func (s *Service) Preview(ctx context.Context, actor Actor, id uuid.UUID, select
 				Selection Selection  `json:"selection"`
 				Page      Comparison `json:"page"`
 			}{selection, page}
-			if _, err := s.call(ctx, *pairing, uuid.Nil, "compare", request, &compared); err != nil {
+			if err := previewCall("compare", request, &compared); err != nil {
 				return nil, err
 			}
 			if compared.Fingerprint != inventory.Fingerprint || compared.Section != section {
@@ -341,7 +369,7 @@ func (s *Service) Preview(ctx context.Context, actor Actor, id uuid.UUID, select
 		}
 	}
 	var current Inventory
-	if _, err := s.call(ctx, *pairing, uuid.Nil, "inventory", selection, &current); err != nil {
+	if err := previewCall("inventory", selection, &current); err != nil {
 		return nil, err
 	}
 	if current.Fingerprint != inventory.Fingerprint {
@@ -833,6 +861,20 @@ func (s *Service) dispatchPeer(ctx context.Context, pairing Pairing, message *Me
 	diagnostic := rejectionDiagnostic{Name: "transfer_peer_operation_rejected", Stage: "peer_operation", Admitted: true, Actor: pairing.Actor, PairingID: pairing.Request.ID, JobID: message.JobID, OperationID: message.OperationID, SourceID: message.To, DestinationID: message.From, Purpose: message.Purpose, ObservedProtocol: message.Protocol, ObservedVersion: message.ReviewVersion, ObservedSchema: message.Schema, ObservedPhase: message.Phase, ObservedSnapshot: message.SnapshotID, NextAction: "review_transfer_state"}
 	defer func() { s.rejection(ctx, started, diagnostic, resultErr) }()
 	if message.JobID == uuid.Nil {
+		// Hosts predating schema-bound previews can still have a valid choice.
+		// Reject their requests before resolving it or using a section number.
+		if message.Purpose == "inventory" || message.Purpose == "compare" {
+			schema, err := s.repo.Schema(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if message.Schema == "" || message.Schema != schema {
+				diagnostic.ExpectedSchema = schema
+				diagnostic.Reason = "schema_incompatible"
+				diagnostic.NextAction = "refresh_review"
+				return nil, ErrBlocked
+			}
+		}
 		switch message.Purpose {
 		case "hello", "choices":
 			var challenge hostChallenge

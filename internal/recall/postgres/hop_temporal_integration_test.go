@@ -121,8 +121,8 @@ func TestRecallHopRequiresPresentTemporalProjection(t *testing.T) {
 					require.Zero(t, len(got.Degradations), "a qualified survivor should require no degradation")
 				}
 				require.True(t, contains(got, current.ID) && !contains(got, old.ID) && !contains(got, other.ID), "final result did not apply present eligibility and the original metadata filter together")
-				refs := recall.FeedbackResultRefs(got)
-				require.True(t, len(refs) == 1 && refs[0].ID == current.ID, "feedback must refer only to the presently eligible survivor")
+				refs := recall.SelectionRefs(got)
+				require.True(t, len(refs) == 1 && refs[0].ID == current.ID, "diagnostic selection must refer only to the presently eligible survivor")
 			}
 			require.True(t, requestctx.RecheckRecallRead(ctx, a.AllowedSpaces[0]) == nil, "final proof must not depend on revoking the reader")
 		})

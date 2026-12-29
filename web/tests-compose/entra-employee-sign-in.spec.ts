@@ -78,15 +78,17 @@ test("Control Portal configures Entra claims-only login and employees see their 
   await create.click();
   await expect(page.getByRole("alert")).toContainText("at least one scope");
   await mappingRow.getByLabel("read", { exact: true }).check();
-  await mappingRow.getByLabel("feedback:read", { exact: true }).check();
+  await expect(mappingRow.getByLabel("feedback:read", { exact: true })).toHaveCount(0);
   await create.click();
   await expect(page.getByText(/Connector created disabled/)).toBeVisible();
   await page.getByRole("button", { name: "Dismiss directory credentials" }).first().click();
   await page.getByRole("tab", { name: "Providers", exact: true }).click();
   await page.getByRole("tab", { name: "Directory provisioning" }).click();
   await expect(page.getByText("disabled", { exact: true }).first()).toBeVisible();
-  await expect(page.locator("fieldset").filter({ has: page.locator('input[value="Reader"]') }).last().getByRole("checkbox", { checked: true })).toHaveCount(2);
-
+  const savedReader = page.locator("fieldset").filter({ has: page.locator('input[value="Reader"]') }).last();
+  await expect(savedReader.getByLabel("read", { exact: true })).toBeChecked();
+  await expect(savedReader.getByLabel("write", { exact: true })).not.toBeChecked();
+  await expect(savedReader.getByLabel("feedback:read", { exact: true })).toHaveCount(0);
 
   await page.getByRole("tab", { name: "Mappings", exact: true }).click();
   const mappings = page.getByRole("tabpanel", { name: "Mappings", exact: true });

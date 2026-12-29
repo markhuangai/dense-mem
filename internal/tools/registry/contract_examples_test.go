@@ -101,26 +101,6 @@ func TestRememberExampleRetainsTheWholePayloadForReplay(t *testing.T) {
 	}
 }
 
-func TestContractToolExamplesDescribeBoundedRecovery(t *testing.T) {
-	feedback := contractToolDescription(ToolSubmitRecallSessionFeedback)
-	for _, want := range []string{
-		"failed_index",
-		"Items before failed_index were recorded; omit them",
-		"correct the failed item and submit it with all later unprocessed items",
-		"resend the failed item and all later unprocessed items unchanged",
-		"next_action",
-		"remediation",
-		"correct_and_resubmit",
-		"retry_same_request",
-		"stop",
-	} {
-		if !strings.Contains(feedback, want) {
-			t.Fatalf("feedback guidance missing %q", want)
-		}
-	}
-
-}
-
 func continuationRequests(continuations []contractToolExampleContinuation) []map[string]any {
 	requests := make([]map[string]any, 0, len(continuations))
 	for _, continuation := range continuations {
@@ -133,7 +113,6 @@ func instantiateContractExampleRequest(t *testing.T, request map[string]any) map
 	t.Helper()
 	bindings := map[string]string{
 		returnedEvidenceID:        uuid.NewString(),
-		returnedRecallID:          "rec_" + uuid.NewString(),
 		returnedSubmissionID:      uuid.NewString(),
 		returnedConfirmationToken: uuid.NewString(),
 		newOperationKey:           "example-operation-" + uuid.NewString(),
@@ -205,7 +184,7 @@ func TestContractToolExamplesRespectConnectionCapabilities(t *testing.T) {
 			if tc.privateWrite {
 				actor.AllowedSpaces = append(actor.AllowedSpaces, domain.MemorySpaceAccess{ID: uuid.New(), Kind: domain.MemorySpacePrivate, Generation: 1})
 			}
-			got := ConnectionExampleRequests(requestctx.WithActor(t.Context(), actor), reg, RuntimeToolPolicy{}, actor.Grants, tc.privateWrite)
+			got := ConnectionExampleRequests(requestctx.WithActor(t.Context(), actor), reg, actor.Grants, tc.privateWrite)
 			if len(got) != len(tc.want) {
 				t.Fatalf("example count = %d, want %d", len(got), len(tc.want))
 			}

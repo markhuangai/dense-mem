@@ -98,7 +98,7 @@ const credentialUsage = await validateCredentialUsage(credentialID, String(crede
 const credentialRollup = await validateCredentialRollup(credentialID, String(credential.name ?? ""));
 
 const telemetryMatrix = await validateTelemetryMatrix(profileID);
-const disabledFeatures = await validateDisabledFeatureReasons();
+const retiredTelemetryAbsent = await validateRetiredTelemetry();
 const isolation = await validateTelemetryIsolation(profileID);
 const unsupportedScope = await validateUnsupportedScope();
 const profileScopeValidation = await validateProfileScopeRequiresTeam(profileID);
@@ -120,7 +120,7 @@ console.log(JSON.stringify({
   credential_usage: credentialUsage,
   credential_rollup: credentialRollup,
   telemetry_matrix: telemetryMatrix,
-  disabled_features: disabledFeatures,
+  retired_telemetry_absent: retiredTelemetryAbsent,
   isolation,
   unsupported_scope: unsupportedScope,
   profile_scope_validation: profileScopeValidation,
@@ -179,32 +179,11 @@ function assertTelemetrySnapshot(snapshot, expectedScope, expectedWindow) {
   assert(!JSON.stringify(snapshot).match(/password|stack trace|select .* from/i), `${expectedScope}/${expectedWindow} exposed an internal error`);
 }
 
-async function validateDisabledFeatureReasons() {
-  const recallBefore = await controlJSON("/config/recall-feedback", { method: "GET" });
-  try {
-    await controlJSON("/config/recall-feedback", {
-      method: "PATCH",
-      body: JSON.stringify({ items: [{ key: "RECALL_FEEDBACK_ENABLED", value: "false" }] }),
-    });
-    const snapshot = await controlJSON("/telemetry?window=15m&scope=system", { method: "GET" });
-    for (const id of ["llm_recall_used_rate", "llm_recall_quality_score"]) {
-      const item = (snapshot.data.windowed_cards ?? []).find((card) => card.id === id);
-      assert(item?.status === "inactive", `disabled feature item ${id} was not inactive`);
-      assert(item.reason_code === "feature_disabled", `disabled feature item ${id} omitted feature_disabled`);
-    }
-    const dream = (snapshot.data.windowed_cards ?? []).find((card) => card.id === "dream_feedbacks");
-    assert(!dream, "retired Dream telemetry must be absent");
-    return true;
-  } finally {
-    await restoreConfig("/config/recall-feedback", recallBefore);
-  }
-}
-
-async function restoreConfig(path, snapshot) {
-  const items = (snapshot.data?.items ?? []).map((item) => ({ key: item.key, value: item.value }));
-  if (items.length > 0) {
-    await controlJSON(path, { method: "PATCH", body: JSON.stringify({ items }) });
-  }
+async function validateRetiredTelemetry() {
+  const snapshot = await controlJSON("/telemetry?window=15m&scope=system", { method: "GET" });
+  const items = [...snapshot.data.windowed_cards, ...(snapshot.data.activity_series ?? [])];
+  assert(!items.some(item => item.id.startsWith("llm_recall_") || item.id === "dream_feedbacks"), "retired telemetry was visible");
+  return true;
 }
 
 async function validateTelemetryIsolation(profileID) {
@@ -636,61 +615,12 @@ async function validateGrafanaDashboardParity(credentialID) {
     .map(({ id, status, value, reason_code }) => ({ id, status, value, reason_code }));
   assert(zeroErrors?.status === "ready" && Number(zeroErrors.value) === 0,
     `the empty embedding-error counter was not a valid zero with parent activity: ${JSON.stringify(embeddingActivity)}`);
-  const feedbackPanel = parityPanels.get("card/llm_recall_used_rate");
-  const feedback = (snapshot.windowed_cards ?? []).find((item) => item.id === "llm_recall_used_rate");
-  assert(feedbackPanel && feedback && feedback.status !== "ready", "the telemetry scenario unexpectedly recorded host feedback");
-  const feedbackQuery = await query(feedbackPanel.targets[0].expr
-    .replaceAll("$job", "dense-mem")
-    .replaceAll("$window", snapshot.window.key));
-  assert(grafanaFrameNumber(feedbackQuery.results?.A?.frames ?? []) === null, "absent host feedback appeared as a numeric Grafana value");
-
-  const feedbackConfig = await controlJSON("/config/recall-feedback", { method: "GET" });
-  let feedbackPercent;
-  try {
-    await controlJSON("/config/recall-feedback", {
-      method: "PATCH",
-      body: JSON.stringify({ items: [{ key: "RECALL_FEEDBACK_ENABLED", value: "true" }] }),
-    });
-    const team = await controlJSON("/teams", {
-      method: "POST",
-      body: JSON.stringify({ name: `${runID} Grafana feedback`, description: "Grafana feedback UAT" }),
-    });
-    const feedbackTeamID = String(team.data?.id ?? "");
-    assert(feedbackTeamID, "Grafana feedback fixture did not create a team");
-    const credential = await controlJSON(`/teams/${feedbackTeamID}/credentials`, {
-      method: "POST",
-      body: JSON.stringify({ name: `${runID} Grafana feedback key`, scopes: ["read", "write"], rate_limit: 300 }),
-    });
-    const feedbackAPIKey = String(credential.data?.api_key ?? "");
-    assert(feedbackAPIKey, "Grafana feedback fixture did not create a credential");
-    const recalls = [];
-    for (const used of [true, false]) {
-      const recall = await mcpTool("recall_memory", { query: `Grafana feedback ${runID} ${used}`, limit: 1 }, feedbackAPIKey);
-      assert(nonEmptyString(recall.recall_id), "feedback test recall omitted its event ID");
-      recalls.push({ recall_event_id: recall.recall_id, used, answer_supported: used, quality: "high" });
-    }
-    const recorded = await mcpTool("submit_recall_session_feedback", { recalls }, feedbackAPIKey);
-    assert(recorded.recorded === true && recorded.recorded_count === 2, "feedback test did not record both recall events");
-    const percentPanel = parityPanels.get("series/llm_recall_used_rate");
-    const requestRatePanel = parityPanels.get("series/recalls");
-    assert(percentPanel && requestRatePanel, "Grafana omitted feedback or request-rate panels");
-    const rangeOptions = { interval: "15s", intervalMs: 15_000, rateInterval: "1m" };
-    const percentExpression = percentPanel.targets[0].expr.replaceAll("$job", "dense-mem");
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      const result = await query(percentExpression, rangeOptions);
-      assert(!result.results?.A?.error, `Grafana feedback percentage query failed: ${result.results?.A?.error}`);
-      feedbackPercent = grafanaFrameNumber(result.results?.A?.frames ?? []);
-      if (feedbackPercent !== null) break;
-      await delay(5_000);
-    }
-    assert(feedbackPercent !== null, "Grafana feedback percentage stayed empty after two recorded events");
-    assertClose(feedbackPercent, 50, "Grafana feedback percentage");
-    const rateResult = await query(requestRatePanel.targets[0].expr.replaceAll("$job", "dense-mem"), rangeOptions);
-    assert(!rateResult.results?.A?.error, `Grafana request-rate query failed: ${rateResult.results?.A?.error}`);
-    assert(grafanaFrameNumber(rateResult.results?.A?.frames ?? []) !== null, "Grafana request rate was empty at a 15-second display step");
-  } finally {
-    await restoreConfig("/config/recall-feedback", feedbackConfig);
-  }
+  const requestRatePanel = parityPanels.get("series/recalls");
+  assert(requestRatePanel, "Grafana omitted the request-rate panel");
+  const rangeOptions = { interval: "15s", intervalMs: 15_000, rateInterval: "1m" };
+  const rateResult = await query(requestRatePanel.targets[0].expr.replaceAll("$job", "dense-mem"), rangeOptions);
+  assert(!rateResult.results?.A?.error, `Grafana request-rate query failed: ${rateResult.results?.A?.error}`);
+  assert(grafanaFrameNumber(rateResult.results?.A?.frames ?? []) !== null, "Grafana request rate was empty at a 15-second display step");
 
   const longLegacy = await controlJSON("/telemetry?window=30d&scope=system", { method: "GET" });
   const longSnapshot = longLegacy.data;
@@ -857,8 +787,6 @@ async function validateGrafanaDashboardParity(credentialID) {
     evaluated_ready_measures: evaluated.length,
     mapped_measures: parityPanels.size,
     valid_zero_embedding_errors: true,
-    absent_feedback_no_data: true,
-    feedback_percent: feedbackPercent,
     long_window: "30d",
     sparse_first_sample_counter_and_histogram: true,
     missing_provider_usage_no_data: true,
@@ -981,12 +909,12 @@ async function validatePartialPrometheusFailure(grafana) {
   assert(stoppedPrometheus.status === 0, `failed to stop Prometheus for query-failure test: ${stoppedPrometheus.stderr}`);
   try {
     assert(await grafana.verifyScrapeFailure(), "Grafana presented a Prometheus outage as a successful query");
-    const degraded = await controlJSON("/telemetry?window=15m&scope=system", { method: "GET" });
-    assert(degraded.data.status === "degraded", `Prometheus failure did not degrade the snapshot: ${degraded.data.status}`);
-    const failed = [...(degraded.data.cards ?? []), ...(degraded.data.series ?? [])].filter((item) => item.reason_code === "query_failed");
+    const outage = await controlJSON("/telemetry?window=15m&scope=system", { method: "GET" });
+    assert(outage.data.status === "unavailable" && outage.data.available === false, `Prometheus outage did not mark the snapshot unavailable: ${outage.data.status}`);
+    const failed = [...(outage.data.cards ?? []), ...(outage.data.series ?? [])].filter((item) => item.reason_code === "query_failed");
     assert(failed.length > 0, "Prometheus failure did not disclose query_failed items");
-    assert((degraded.data.current_cards ?? []).length === 0, "query failure must not revive graph metrics");
-    return { degraded: true, failed_items: failed.length, lifecycle_preserved: true };
+    assert((outage.data.current_cards ?? []).length === 0, "query failure must not revive graph metrics");
+    return { status: outage.data.status, failed_items: failed.length, lifecycle_preserved: true };
   } finally {
     const startedPrometheus = spawnSync("docker", [...composeArgs, "start", "prometheus"], { encoding: "utf8" });
     assert(startedPrometheus.status === 0, `failed to restart Prometheus after partial-failure test: ${startedPrometheus.stderr}`);

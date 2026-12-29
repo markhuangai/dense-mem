@@ -5,13 +5,11 @@ export type MemoryAccess = { private: MemoryPermission; team_shared: MemoryPermi
 
 export const CREDENTIAL_SCOPE_READ = "read";
 export const CREDENTIAL_SCOPE_WRITE = "write";
-export const CREDENTIAL_SCOPE_FEEDBACK_READ = "feedback:read";
 
-export function credentialScopesFromFlags(write: boolean, feedback: boolean): string[] {
+export function credentialScopesForWrite(write: boolean): string[] {
   return [
     CREDENTIAL_SCOPE_READ,
     ...(write ? [CREDENTIAL_SCOPE_WRITE] : []),
-    ...(feedback ? [CREDENTIAL_SCOPE_FEEDBACK_READ] : []),
   ];
 }
 
@@ -20,9 +18,8 @@ export function hasCredentialScope(scopes: readonly string[] | null | undefined,
 }
 
 export function normalizeCredentialScopes(scopes: readonly string[] | null | undefined, options: { forceWrite?: boolean } = {}): string[] {
-  return credentialScopesFromFlags(
+  return credentialScopesForWrite(
     Boolean(options.forceWrite) || hasCredentialScope(scopes, CREDENTIAL_SCOPE_WRITE),
-    hasCredentialScope(scopes, CREDENTIAL_SCOPE_FEEDBACK_READ),
   );
 }
 
@@ -42,7 +39,6 @@ export function CredentialPermissionCheckboxes({
   onChange: (scopes: string[]) => void;
 }) {
   const write = forceWrite || hasCredentialScope(scopes, CREDENTIAL_SCOPE_WRITE);
-  const feedback = hasCredentialScope(scopes, CREDENTIAL_SCOPE_FEEDBACK_READ);
   const rootClassName = `permission-checkbox-group${className ? ` ${className}` : ""}`;
 
   return (
@@ -56,18 +52,9 @@ export function CredentialPermissionCheckboxes({
           checked={write}
           disabled={disabled || forceWrite}
           aria-label="Write"
-          onCheckedChange={(event) => onChange(credentialScopesFromFlags(forceWrite || (event === true), feedback))}
+          onCheckedChange={(event) => onChange(credentialScopesForWrite(forceWrite || event === true))}
         />
         <span>Write</span>
-      </Label>
-      <Label className="permission-checkbox">
-        <Checkbox
-          checked={feedback}
-          disabled={disabled}
-          aria-label="Recall feedback"
-          onCheckedChange={(event) => onChange(credentialScopesFromFlags(write, (event === true)))}
-        />
-        <span>Recall feedback</span>
       </Label>
     </div>
   );

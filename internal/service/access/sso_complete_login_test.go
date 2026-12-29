@@ -133,7 +133,7 @@ func TestSSOCompleteLoginCreatesSession(t *testing.T) {
 				TeamID:     teamID,
 				TeamName:   "Enterprise Team",
 				GroupID:    "group-a",
-				Scopes:     []string{CredentialScopeRead, CredentialScopeWrite},
+				Scopes:     []string{CredentialScopeRead, CredentialScopeWrite, legacyDirectoryScope},
 				Role:       CredentialRoleManager,
 				Enabled:    true,
 			},
@@ -159,6 +159,7 @@ func TestSSOCompleteLoginCreatesSession(t *testing.T) {
 	assert.Equal(t, "Ada Lovelace", result.Session.Identity.DisplayName)
 	assert.Equal(t, teamID, result.Session.Selected.Team.ID)
 	assert.Equal(t, CredentialRoleManager, result.Session.Selected.Membership.Role)
+	assert.Equal(t, StandardCredentialScopes(), result.Session.Selected.Membership.Grants)
 	require.NotNil(t, repo.savedCache)
 	assert.Equal(t, []string{"group-a"}, repo.savedCache.Groups)
 	assert.Equal(t, now.Add(time.Hour), repo.savedCache.ExpiresAt)

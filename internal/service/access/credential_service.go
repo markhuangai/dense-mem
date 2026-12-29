@@ -20,7 +20,7 @@ import (
 
 // CreateCredentialRequest represents a request to create a standard API credential.
 // Every standard credential belongs to one credential. Scopes are normalized into
-// canonical read/read-write sets with optional feedback read access.
+// canonical read/read-write sets.
 type CreateCredentialRequest struct {
 	Name            string     `json:"name"`
 	RateLimit       int        `json:"rate_limit"`
@@ -31,16 +31,15 @@ type CreateCredentialRequest struct {
 }
 
 const (
-	CredentialScopeRead         = "read"
-	CredentialScopeWrite        = "write"
-	CredentialScopeFeedbackRead = "feedback:read"
-	CredentialRoleManager       = "manager"
-	CredentialRoleMember        = "member"
+	CredentialScopeRead   = "read"
+	CredentialScopeWrite  = "write"
+	CredentialRoleManager = "manager"
+	CredentialRoleMember  = "member"
 )
 
 var standardCredentialScopes = []string{CredentialScopeRead, CredentialScopeWrite}
 
-const credentialScopeValidationMessage = "api credential scopes must be one of [read], [read, write], [read, feedback:read], or [read, write, feedback:read]"
+const credentialScopeValidationMessage = "api credential scopes must be [read] or [read, write]"
 
 // StandardCredentialScopes returns the default read/write scope set.
 func StandardCredentialScopes() []string {
@@ -60,15 +59,13 @@ func NormalizeCredentialScopes(scopes []string) ([]string, error) {
 		return StandardCredentialScopes(), nil
 	}
 
-	var hasRead, hasWrite, hasFeedbackRead bool
+	var hasRead, hasWrite bool
 	for _, raw := range scopes {
 		switch strings.ToLower(strings.TrimSpace(raw)) {
 		case CredentialScopeRead:
 			hasRead = true
 		case CredentialScopeWrite:
 			hasWrite = true
-		case CredentialScopeFeedbackRead:
-			hasFeedbackRead = true
 		default:
 			return nil, httperr.New(httperr.VALIDATION_ERROR, credentialScopeValidationMessage)
 		}
@@ -82,18 +79,7 @@ func NormalizeCredentialScopes(scopes []string) ([]string, error) {
 	if hasWrite {
 		normalized = append(normalized, CredentialScopeWrite)
 	}
-	if hasFeedbackRead {
-		normalized = append(normalized, CredentialScopeFeedbackRead)
-	}
 	return normalized, nil
-}
-
-func managerCredentialScopes(scopes []string) []string {
-	normalized := StandardCredentialScopes()
-	if hasCredentialScope(scopes, CredentialScopeFeedbackRead) {
-		normalized = append(normalized, CredentialScopeFeedbackRead)
-	}
-	return normalized
 }
 
 func hasCredentialScope(scopes []string, target string) bool {
@@ -272,7 +258,7 @@ func (s *CredentialServiceImpl) CreateCredential(ctx context.Context, teamID uui
 		}
 	}
 	if role == CredentialRoleManager {
-		scopes = managerCredentialScopes(scopes)
+		scopes = StandardCredentialScopes()
 	}
 
 	name := strings.TrimSpace(req.Name)
@@ -362,7 +348,7 @@ func (s *CredentialServiceImpl) UpdateRoleForTeam(ctx context.Context, teamID, i
 	currentRole := credential.GetRole()
 	nextScopes := append([]string(nil), credential.Scopes...)
 	if normalizedRole == CredentialRoleManager {
-		nextScopes = managerCredentialScopes(nextScopes)
+		nextScopes = StandardCredentialScopes()
 	}
 	if currentRole == normalizedRole && slices.Equal(credential.Scopes, nextScopes) {
 		credential.KeyHash = ""
@@ -415,7 +401,7 @@ func (s *CredentialServiceImpl) UpdateRoleForTeam(ctx context.Context, teamID, i
 }
 
 // UpdateScopesForTeam changes a credential's data scopes without rotating
-// its credential. Manager teams always keep read/write and may only toggle feedback access.
+// its credential. Manager teams always keep read/write.
 func (s *CredentialServiceImpl) UpdateScopesForTeam(ctx context.Context, teamID, id uuid.UUID, scopes []string, actorCredentialID *string, actorRole, clientIP, correlationID string) (*domain.Credential, error) {
 	if len(scopes) == 0 {
 		return nil, httperr.New(httperr.VALIDATION_ERROR, credentialScopeValidationMessage)
@@ -433,7 +419,7 @@ func (s *CredentialServiceImpl) UpdateScopesForTeam(ctx context.Context, teamID,
 		return nil, httperr.New(httperr.NOT_FOUND, fmt.Sprintf("credential with id '%s' not found", id.String()))
 	}
 	if credential.GetRole() == CredentialRoleManager {
-		normalizedScopes = managerCredentialScopes(normalizedScopes)
+		normalizedScopes = StandardCredentialScopes()
 	}
 	if slices.Equal(credential.Scopes, normalizedScopes) {
 		credential.KeyHash = ""

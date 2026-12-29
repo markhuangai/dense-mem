@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -178,6 +180,7 @@ func TestTeamTransferMigrationAndManifestDrift(t *testing.T) {
 	assertTransferPolicies(t, app, f.RLS, team)
 	// The current manifests require all migrations after the transfer upgrade.
 	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, storage.RunUp(ctx, app))
 	repository := NewStore(app, f.RLS)
 	privacy := privacypg.NewPrivateMemoryRepository(app, f.RLS)
 	_, err = repository.Schema(ctx)
@@ -384,23 +387,153 @@ func assertTransferRollbackRefused(t *testing.T, a *transferDatabaseFixture, job
 	require.True(t, preserved.Decision != "" && preserved.Decision == job.Decision)
 }
 
-func TestTeamTransferLostHandoffReplies(t *testing.T) {
-	// The rollback assertions exercise the v2 transfer and heading Down guards.
-	// Both peers must share that schema and its actual Goose history.
-	peer := func() *transferDatabaseFixture {
-		return newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, storage.RunLegacyUp)
+// Staging disposal uses the signed transfer inventory. Preparing the live
+// erasure manifest must wait until both hosts have the current schema.
+func clearHandoffStaging(t *testing.T, source, destination *transferDatabaseFixture, jobID uuid.UUID) {
+	t.Helper()
+	ctx := t.Context()
+	staging := func(f *transferDatabaseFixture) *privacyHost {
+		owner := privacypg.NewPrivateMemoryRepository(f.App, f.RLS)
+		f.Store.WithPrivacyOwner(owner)
+		return &privacyHost{f, owner}
 	}
-	a, b := peer(), peer()
+	a, b := staging(source), staging(destination)
+	job, err := a.Store.GetJob(ctx, jobID)
+	require.NoError(t, err)
+	require.NoError(t, a.Store.EnsureStagingDisposal(ctx, *job))
+	ops, err := a.Service.ListPrivacy(ctx, a.Actor, jobID, 100, 0)
+	require.NoError(t, err)
+	require.Len(t, ops, 1)
+	id := ops[0].ID
+	defer runPrivacyWorker(t, a.Service)()
+	defer runPrivacyWorker(t, b.Service)()
+	waitPrivacyReview(t, a, b, jobID, id, false, false)
+	a.approve(t, id)
+	b.approve(t, id)
+	verifyPrivacyCompletion(t, a, b, jobID, id)
+}
+
+func verifyHandoffPrivacy(t *testing.T, source, destination *transferDatabaseFixture, job, team, space, id uuid.UUID, evidence string) {
+	t.Helper()
+	a, b := privacyHostFor(t, source), privacyHostFor(t, destination)
+	require.NoError(t, a.RLS.WithSystemTx(t.Context(), a.App, func(tx *gorm.DB) error {
+		var state string
+		if err := tx.Raw("SELECT state FROM team_transfer_fences WHERE team_id=? AND job_id=?", team, job).Row().Scan(&state); err != nil {
+			return err
+		}
+		require.Equal(t, "released", state)
+		return nil
+	}))
+	if id == uuid.Nil {
+		id, _ = b.request(t, job, space)
+	}
+	defer runPrivacyWorker(t, a.Service)()
+	defer runPrivacyWorker(t, b.Service)()
+	left, right := approveErasure(t, a, b, job, id)
+	a.execute(t, a.claim(t, left))
+	b.execute(t, b.claim(t, right))
+	verifyPrivacyCompletion(t, a, b, job, id)
+	for _, host := range []*privacyHost{a, b} {
+		host.evidence(t, team, evidence, false)
+	}
+}
+
+// v2 read the space and generation of outcome rows from their parent.
+// Recreate that historical metadata in the stopped fixture after the real
+// staging purge. The current snapshotter has no feedback-specific lookups.
+func restoreLegacyOutcomeSpaces(t *testing.T, host *transferDatabaseFixture, job uuid.UUID) {
+	t.Helper()
+	require.NoError(t, host.RLS.WithSystemTx(t.Context(), host.Admin, func(tx *gorm.DB) error {
+		result := tx.Exec(`UPDATE team_transfer_record_copies c SET space_id=e.space_id,space_generation=e.space_generation
+ FROM team_transfer_jobs j,recall_feedback_events e
+ WHERE j.id=? AND c.job_id=j.id AND c.state='staged'
+ AND j.body#>'{review,inventory,categories}'->c.section->>'name' IN ('recall_outcomes','recall_rerank_outcomes')
+ AND c.copy_id=dense_mem_transfer_copy_key(j.body#>'{review,inventory,categories}'->c.section->>'name',jsonb_build_array(e.recall_id))`, job)
+		require.NoError(t, result.Error)
+		require.EqualValues(t, 4, result.RowsAffected)
+		return nil
+	}))
+}
+
+func assertFrozenGrantProjection(t *testing.T, source *transferDatabaseFixture, key *domain.Credential, id uuid.UUID) {
+	t.Helper()
+	ctx := t.Context()
+	service := accessservice.NewOAuthASService(accessservice.OAuthASDeps{Store: accesspg.NewOAuthASRepository(source.App, source.RLS)})
+	listed, total, err := service.ListGrants(ctx, &key.TeamID, 10, 0)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	owned, err := service.ListOwnedGrants(ctx, domain.OAuthGrantOwnerFilter{TeamID: key.TeamID, AuthSource: domain.OAuthAuthSourceTeamKey, CredentialID: &key.ID})
+	require.NoError(t, err)
+	for _, grants := range [][]*domain.OAuthGrant{listed, owned} {
+		require.Len(t, grants, 1)
+		require.Equal(t, id, grants[0].ID)
+		require.Equal(t, []string{"read"}, grants[0].Scopes)
+	}
+	var stored []string
+	require.NoError(t, source.RLS.WithSystemReadOnlyRepeatableTx(ctx, source.App, func(tx *gorm.DB) error {
+		return tx.Raw("SELECT scopes FROM oauth_grants WHERE id=? AND revoked_at IS NULL AND expires_at>now()", id).Row().Scan(pq.Array(&stored))
+	}))
+	require.Equal(t, []string{"read", "feedback:read"}, stored)
+}
+
+func TestTeamTransferLostHandoffReplies(t *testing.T) {
+	a, b := newTransferDatabase(t), newTransferDatabase(t)
 	for _, scenario := range []string{"prepared", "release", "acknowledge", "upgrade_prepared", "upgrade_release"} {
 		if !t.Run(scenario, func(t *testing.T) {
 			target, upgrade := strings.CutPrefix(scenario, "upgrade_")
 			a, b := a, b
+			current := inventory
 			if upgrade {
+				// These serial subtests need the old sorted ordinals even when all
+				// three legacy sections are empty. Restore after both workers stop.
+				t.Cleanup(func() { inventory = current })
+				inventory = append(slices.Clone(current), teamRelation("recall_feedback_events"))
+				for _, name := range []string{"recall_outcomes", "recall_rerank_outcomes"} {
+					inventory = append(inventory, relation{Name: name, Scope: "t.recall_id IN (SELECT recall_id FROM recall_feedback_events WHERE team_id=$1)", Projection: "to_jsonb(t)"})
+				}
+				sort.Slice(inventory, func(i, j int) bool { return inventory[i].Name < inventory[j].Name })
+				peer := func() *transferDatabaseFixture {
+					return newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, storage.RunLegacyUp)
+				}
 				a, b = peer(), peer()
 			}
 			ctx := t.Context()
 			team, key := a.team(t, "lost-"+target)
+			grantID := uuid.New()
 			evidence := a.remember(t, key, domain.MemorySpacePrivate, "One durable copy after a lost "+target+" response.")
+			if upgrade {
+				require.NoError(t, a.RLS.WithSystemTx(ctx, a.Admin, func(tx *gorm.DB) error {
+					if target == "release" {
+						// These rows travel only in the pre-upgrade handoff.
+						if err := tx.Exec(`INSERT INTO recall_feedback_events(recall_id,team_id,space_id,space_generation,query)
+ SELECT 'old-'||kind,team_id,id,generation,'retired-transfer-query'
+ FROM memory_spaces WHERE id IN (?,?)`, key.MemorySpaceID, key.TeamSharedSpaceID).Error; err != nil {
+							return err
+						}
+						if err := tx.Exec(`INSERT INTO recall_outcomes SELECT recall_id,'[]','legacy' FROM recall_feedback_events;
+ INSERT INTO recall_rerank_outcomes SELECT recall_id,'[]','legacy' FROM recall_feedback_events`).Error; err != nil {
+							return err
+						}
+					}
+					if err := tx.Exec(`INSERT INTO oauth_clients(client_id,registration_kind,redirect_uris)
+ VALUES ('handoff-client','dcr',ARRAY['https://client.example.test/callback'])`).Error; err != nil {
+						return err
+					}
+					if err := tx.Exec(`INSERT INTO oauth_grants(id,client_id,auth_source,team_id,identity_id,membership_id,owner_id,
+ credential_id,credential_key_fingerprint,resource,scopes,expires_at)
+ VALUES (?,'handoff-client','team_key',?,?,?,?,?,repeat('a',64),'https://source.transfer.test/mcp',
+ ARRAY['read','feedback:read'],now()+interval '1 hour')`, grantID, team, key.ActorIdentityID, key.MembershipID, key.OwnerID, key.ID).Error; err != nil {
+						return err
+					}
+					if err := tx.Exec("UPDATE credentials SET scopes=array_append(scopes,'feedback:read') WHERE id=?", key.ID).Error; err != nil {
+						return err
+					}
+					if err := tx.Exec("UPDATE team_memberships SET maximum_grants=array_append(maximum_grants,'feedback:read') WHERE id=?", key.MembershipID).Error; err != nil {
+						return err
+					}
+					return tx.Exec("INSERT INTO membership_grants(membership_id,grant_name) VALUES (?,'feedback:read')", key.MembershipID).Error
+				}))
+			}
 			job := confirmTransfer(t, a, b, team)
 			staged := stageTransferManually(t, a, b, job)
 			require.Equal(t, transfer.Preparing, staged.Phase)
@@ -409,7 +542,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 			peer := &lostHandoffReply{source: a.Service, destination: identity, target: target, retried: make(chan struct{}), resume: make(chan struct{})}
 			logger := observability.NewWithProtector(slog.LevelError, observability.NewCredentialProtector("control-transfer-fixture"))
 			service := transfer.NewService(b.Store, peer, b.Authority, transfer.NewSearchRebuilder(b.Store, semanticwrite.NewProviderExecutor(b.Provider), b.Config, logger), logger)
-			startTransferWorker(t, service)
+			stopWorker := startTransferWorker(t, service)
 			ready := waitTransferPhase(t, a, job.ID, transfer.AwaitingHandoff)
 			require.True(t, ready.PreparedReceipt != "")
 			release := func() *transfer.Job {
@@ -432,15 +565,14 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 			dest, err := b.Store.GetJob(ctx, job.ID)
 			require.NoError(t, err)
 			if upgrade {
-				// The peer is paused on its lost reply. Both databases cross the
-				// boundary with a durable prepared or released transfer.
+				// Admission must refuse before modifying either durable receipt.
 				for _, host := range []*transferDatabaseFixture{a, b} {
-					schema, err := host.Store.Schema(ctx)
+					before, err := host.Store.GetJob(ctx, job.ID)
 					require.NoError(t, err)
-					require.NoError(t, storage.RunUp(ctx, host.Admin))
-					next, err := host.Store.Schema(ctx)
+					require.ErrorContains(t, storage.RunUp(ctx, host.Admin), "finish transfer recovery")
+					after, err := host.Store.GetJob(ctx, job.ID)
 					require.NoError(t, err)
-					require.Equal(t, schema, next)
+					require.Equal(t, before, after)
 				}
 			}
 			require.Equal(t, "incomplete_response", dest.LastReason)
@@ -473,12 +605,70 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 			require.True(t, completed.Activated && completed.Decision == released.Decision && completed.PreparedReceipt == ready.PreparedReceipt)
 			assertTransferPublishedOnce(t, b, job.ID, team, evidence)
 			if upgrade {
-				for _, host := range []*transferDatabaseFixture{a, b} {
-					require.NoError(t, storage.RunUp(ctx, host.App))
-				}
-			}
-			if target == "acknowledge" {
+				stopWorker()
 				assertTransferRollbackRefused(t, a, released)
+				for _, host := range []*transferDatabaseFixture{a, b} {
+					require.ErrorContains(t, storage.RunUp(ctx, host.Admin), "finish transfer recovery and staging disposal")
+				}
+				clearHandoffStaging(t, a, b, job.ID)
+				inventory = current
+				var pending uuid.UUID
+				if target == "prepared" {
+					// Queue an unrelated erasure on the old schema. Resume this
+					// exact intent after both peers upgrade and prepare their manifests.
+					host := &privacyHost{b, privacypg.NewPrivateMemoryRepository(b.App, b.RLS)}
+					pending, _ = host.request(t, job.ID, key.MemorySpaceID)
+					require.NotEqual(t, uuid.Nil, pending)
+				} else {
+					for _, host := range []*transferDatabaseFixture{a, b} {
+						restoreLegacyOutcomeSpaces(t, host, job.ID)
+					}
+					owner := privacypg.NewPrivateMemoryRepository(a.App, a.RLS)
+					_, held, err := owner.PlaceLegalHold(ctx, key.MemorySpaceID, "retained_source")
+					require.NoError(t, err)
+					require.True(t, held)
+					require.ErrorContains(t, storage.RunUp(ctx, a.Admin), "resolve held Recall lineage")
+					_, cleared, err := owner.ReleaseLegalHold(ctx, key.MemorySpaceID)
+					require.NoError(t, err)
+					require.True(t, cleared)
+				}
+				for _, host := range []*transferDatabaseFixture{a, b} {
+					require.NoError(t, storage.RunUp(ctx, host.Admin))
+					require.NoError(t, host.RLS.WithSystemReadOnlyRepeatableTx(ctx, host.App, func(tx *gorm.DB) error {
+						var disposed, live int
+						if err := tx.Raw(`SELECT count(*) FILTER(WHERE c.state='disposed'),count(*) FILTER(WHERE c.state<>'disposed')
+ FROM team_transfer_record_copies c JOIN team_transfer_jobs j ON j.id=c.job_id
+ WHERE j.id=? AND j.body#>'{review,inventory,categories}'->c.section->>'name'
+ IN ('recall_feedback_events','recall_outcomes','recall_rerank_outcomes')`, job.ID).Row().Scan(&disposed, &live); err != nil {
+							return err
+						}
+						require.Zero(t, live)
+						if target == "release" {
+							require.Equal(t, 6, disposed)
+						} else {
+							require.Zero(t, disposed)
+						}
+						var credential, ceiling, grant bool
+						if err := tx.Raw(`SELECT 'feedback:read'=ANY(c.scopes),'feedback:read'=ANY(m.maximum_grants),
+ EXISTS(SELECT FROM membership_grants WHERE membership_id=m.id AND grant_name='feedback:read')
+ FROM credentials c JOIN team_memberships m ON m.actor_identity_id=c.actor_identity_id AND m.team_id=c.team_id WHERE c.id=?`, key.ID).Row().Scan(&credential, &ceiling, &grant); err != nil {
+							return err
+						}
+						require.Equal(t, host == a, credential)
+						require.Equal(t, host == a, ceiling)
+						require.Equal(t, host == a, grant)
+						return nil
+					}))
+					require.ErrorIs(t, storage.RunDown(ctx, host.Admin), storage.ErrInvalidMigrationState)
+					saved, err := host.Store.GetJob(ctx, job.ID)
+					require.NoError(t, err)
+					require.Equal(t, transfer.Completed, saved.Phase)
+					require.Equal(t, ready.PreparedReceipt, saved.PreparedReceipt)
+					require.Equal(t, released.Decision, saved.Decision)
+				}
+				assertTransferPublishedOnce(t, b, job.ID, team, evidence)
+				assertFrozenGrantProjection(t, a, key, grantID)
+				verifyHandoffPrivacy(t, a, b, job.ID, team, key.MemorySpaceID, pending, evidence)
 			}
 		}) {
 			return

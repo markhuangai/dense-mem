@@ -178,7 +178,7 @@ func TestAuthenticateOAuthBearerReconfiguresWithoutDiscardingCompatibleJWKS(t *t
 	require.NoError(t, err)
 	initialRequests := fixture.compatibility.jwksRequests("entra")
 
-	fixture.provider.ProtectedResource.ScopeMappings[0].InternalScopes = []string{CredentialScopeRead, CredentialScopeFeedbackRead}
+	fixture.provider.ProtectedResource.ScopeMappings[0].InternalScopes = StandardCredentialScopes()
 	_, err = fixture.service.AuthenticateOAuthBearer(t.Context(), fixture.token(t, true))
 	require.NoError(t, err)
 	require.Equal(t, initialRequests, fixture.compatibility.jwksRequests("entra"))

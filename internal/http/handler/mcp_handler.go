@@ -25,12 +25,11 @@ import (
 
 // MCPHandler serves the MCP Streamable HTTP endpoint at /mcp.
 type MCPHandler struct {
-	streamKeepAlive      time.Duration
-	operationObserver    *observability.MCPObserver
-	reg                  registry.Registry
-	logger               *slog.Logger
-	lifecycle            sse.StreamLifecycle
-	recallFeedbackConfig registry.RecallFeedbackConfigProvider
+	streamKeepAlive   time.Duration
+	operationObserver *observability.MCPObserver
+	reg               registry.Registry
+	logger            *slog.Logger
+	lifecycle         sse.StreamLifecycle
 }
 
 func (h *MCPHandler) SetStreamKeepAlive(interval time.Duration) {
@@ -48,12 +47,6 @@ func NewMCPHandler(reg registry.Registry, logger *slog.Logger) *MCPHandler {
 
 func NewMCPHandlerWithLifecycle(reg registry.Registry, logger *slog.Logger, lifecycle sse.StreamLifecycle) *MCPHandler {
 	return &MCPHandler{reg: reg, logger: logger, lifecycle: lifecycle}
-}
-
-// NewMCPHandlerWithLifecycleAndRuntimeConfig constructs a Streamable HTTP MCP
-// handler with runtime feature visibility.
-func NewMCPHandlerWithLifecycleAndRuntimeConfig(reg registry.Registry, logger *slog.Logger, lifecycle sse.StreamLifecycle, recallFeedbackConfig registry.RecallFeedbackConfigProvider) *MCPHandler {
-	return &MCPHandler{reg: reg, logger: logger, lifecycle: lifecycle, recallFeedbackConfig: recallFeedbackConfig}
 }
 
 // HandlePost serves POST /mcp. It accepts a single JSON-RPC payload and returns
@@ -127,7 +120,7 @@ func (h *MCPHandler) handleSDKPost(c *echo.Context, teamID uuid.UUID, principal 
 		team.Name = resolvedTeam.Name
 		team.Description = resolvedTeam.Description
 	}
-	server := mcp.NewServerWithScopesTeamContextAndRuntimeConfig(h.reg, teamID.String(), principal.Grants, team, h.logger, h.recallFeedbackConfig)
+	server := mcp.NewServerWithScopesAndTeamContext(h.reg, teamID.String(), principal.Grants, team, h.logger)
 	server.SetOperationObserver(h.operationObserver)
 	serverHandler := server.NewSDKHTTPHandlerWithKeepAlive(!acceptsEventStream(accept), h.streamKeepAlive)
 	work := func(workCtx context.Context) error {

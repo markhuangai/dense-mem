@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/markhuangai/dense-mem/internal/observability"
-	settingscontract "github.com/markhuangai/dense-mem/internal/settings/contract"
 	"log/slog"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/markhuangai/dense-mem/internal/observability"
+	settingscontract "github.com/markhuangai/dense-mem/internal/settings/contract"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -180,40 +181,6 @@ func TestAppConfigServicePrivateMemorySettingsDefaultsAndUpdate(t *testing.T) {
 		domain.AppConfigPrivateMemoryRetentionDays: "91",
 	}, "control", "127.0.0.1", "corr")
 	require.ErrorContains(t, err, "private-memory update failed")
-}
-
-func TestAppConfigServiceRecallFeedbackSettingsDefaultsAndUpdate(t *testing.T) {
-	ctx := context.Background()
-	now := time.Date(2026, 6, 16, 12, 0, 0, 0, time.UTC)
-	repo := newAppConfigRepoStub(now, map[string]string{
-		domain.AppConfigUpdateTimeKey: now.Format(time.RFC3339Nano),
-	})
-	svc := NewAppConfigService(repo, nil)
-	svc.now = func() time.Time { return now }
-
-	settings, err := svc.GetRecallFeedbackSettings(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, "false", recallFeedbackConfigItemForTest(settings, domain.AppConfigRecallFeedbackEnabled).EffectiveValue)
-	assert.Equal(t, "30", recallFeedbackConfigItemForTest(settings, domain.AppConfigRecallFeedbackRetentionDays).EffectiveValue)
-
-	runtime, err := svc.RecallFeedbackRuntimeConfig(ctx)
-	require.NoError(t, err)
-	assert.False(t, runtime.Enabled)
-	assert.Equal(t, DefaultRecallFeedbackRetentionDays, runtime.RetentionDays)
-
-	now = now.Add(time.Minute)
-	updated, err := svc.UpdateRecallFeedbackSettings(ctx, map[string]string{
-		domain.AppConfigRecallFeedbackEnabled:       "true",
-		domain.AppConfigRecallFeedbackRetentionDays: "45",
-	}, "control", "127.0.0.1", "corr")
-	require.NoError(t, err)
-	assert.Equal(t, "true", recallFeedbackConfigItemForTest(updated, domain.AppConfigRecallFeedbackEnabled).EffectiveValue)
-	assert.Equal(t, "45", recallFeedbackConfigItemForTest(updated, domain.AppConfigRecallFeedbackRetentionDays).EffectiveValue)
-
-	runtime, err = svc.RecallFeedbackRuntimeConfig(ctx)
-	require.NoError(t, err)
-	assert.True(t, runtime.Enabled)
-	assert.Equal(t, 45, runtime.RetentionDays)
 }
 
 func TestAppConfigServiceTelemetryPricingSettingsDefaultsAndUpdate(t *testing.T) {
@@ -521,18 +488,6 @@ func TestAppConfigServiceValidation(t *testing.T) {
 	_, err = svc.UpdateOperationLogSettings(ctx, map[string]string{domain.AppConfigOperationLogRetentionDays: "0"}, "control", "", "")
 	require.ErrorIs(t, err, ErrInvalidAppConfig)
 
-	_, err = svc.UpdateRecallFeedbackSettings(ctx, map[string]string{"unknown": "value"}, "control", "", "")
-	require.ErrorIs(t, err, ErrInvalidAppConfig)
-
-	_, err = svc.UpdateRecallFeedbackSettings(ctx, map[string]string{domain.AppConfigRecallFeedbackEnabled: "maybe"}, "control", "", "")
-	require.ErrorIs(t, err, ErrInvalidAppConfig)
-
-	_, err = svc.UpdateRecallFeedbackSettings(ctx, map[string]string{domain.AppConfigRecallFeedbackRetentionDays: "0"}, "control", "", "")
-	require.ErrorIs(t, err, ErrInvalidAppConfig)
-
-	_, err = svc.UpdateRecallFeedbackSettings(ctx, map[string]string{domain.AppConfigRecallFeedbackRetentionDays: "366"}, "control", "", "")
-	require.ErrorIs(t, err, ErrInvalidAppConfig)
-
 	for _, value := range []string{"-1", "NaN", "Inf", "1000000.01"} {
 		_, err = svc.UpdateTelemetryPricingSettings(ctx, map[string]string{domain.AppConfigTelemetryCostVerifierInputUSDPerMillionTokens: value}, "control", "", "")
 		require.ErrorIs(t, err, ErrInvalidAppConfig)
@@ -634,7 +589,6 @@ func TestAppConfigServiceAuditNoopAndUnavailableBranches(t *testing.T) {
 	assert.Nil(t, generalSettingsPayload(nil))
 	assert.Nil(t, ssoSettingsPayload(nil))
 	assert.Nil(t, operationLogSettingsPayload(nil))
-	assert.Nil(t, recallFeedbackSettingsPayload(nil))
 	assert.Nil(t, telemetryPricingSettingsPayload(nil))
 }
 
@@ -649,10 +603,6 @@ func TestAppConfigServiceUnavailableMethods(t *testing.T) {
 	_, err = svc.GetOperationLogSettings(ctx)
 	require.ErrorContains(t, err, "app config service is unavailable")
 	_, err = svc.OperationLogRuntimeConfig(ctx)
-	require.ErrorContains(t, err, "app config service is unavailable")
-	_, err = svc.GetRecallFeedbackSettings(ctx)
-	require.ErrorContains(t, err, "app config service is unavailable")
-	_, err = svc.RecallFeedbackRuntimeConfig(ctx)
 	require.ErrorContains(t, err, "app config service is unavailable")
 	_, err = svc.GetTelemetryPricingSettings(ctx)
 	require.ErrorContains(t, err, "app config service is unavailable")
@@ -732,9 +682,6 @@ func newAppConfigRepoStub(now time.Time, values map[string]string) *appConfigRep
 		entries[key] = domain.AppConfigEntry{Key: key, Value: "", UpdatedAt: now}
 	}
 	for _, key := range editablePrivateMemoryConfigKeys() {
-		entries[key] = domain.AppConfigEntry{Key: key, Value: "", UpdatedAt: now}
-	}
-	for _, key := range editableRecallFeedbackConfigKeys() {
 		entries[key] = domain.AppConfigEntry{Key: key, Value: "", UpdatedAt: now}
 	}
 	for _, key := range editableTelemetryPricingConfigKeys() {
@@ -840,15 +787,6 @@ func operationLogConfigItemForTest(settings *domain.OperationLogConfigSettings, 
 		}
 	}
 	return domain.OperationLogConfigItem{}
-}
-
-func recallFeedbackConfigItemForTest(settings *domain.RecallFeedbackConfigSettings, key string) domain.RecallFeedbackConfigItem {
-	for _, item := range settings.Items {
-		if item.Key == key {
-			return item
-		}
-	}
-	return domain.RecallFeedbackConfigItem{}
 }
 
 func telemetryPricingConfigItemForTest(settings *domain.TelemetryPricingConfigSettings, key string) domain.TelemetryPricingConfigItem {

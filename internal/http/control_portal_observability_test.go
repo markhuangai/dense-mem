@@ -2,8 +2,6 @@ package http
 
 import (
 	"context"
-	"github.com/markhuangai/dense-mem/internal/observability"
-	operations "github.com/markhuangai/dense-mem/internal/operations"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/markhuangai/dense-mem/internal/observability"
+	operations "github.com/markhuangai/dense-mem/internal/operations"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
@@ -38,26 +39,6 @@ func (s *controlOperationLogReaderStub) ListOperationLogs(_ context.Context, fil
 	return &domain.OperationLogPage{}, nil
 }
 
-type controlRecallFeedbackReaderStub struct {
-	page     *domain.RecallFeedbackEventPage
-	event    *domain.RecallFeedbackEvent
-	filter   domain.RecallFeedbackEventFilter
-	recallID string
-}
-
-func (s *controlRecallFeedbackReaderStub) ListRecallFeedbackEvents(_ context.Context, filter domain.RecallFeedbackEventFilter) (*domain.RecallFeedbackEventPage, error) {
-	s.filter = filter
-	if s.page != nil {
-		return s.page, nil
-	}
-	return &domain.RecallFeedbackEventPage{}, nil
-}
-
-func (s *controlRecallFeedbackReaderStub) GetRecallFeedbackEvent(_ context.Context, recallID string) (*domain.RecallFeedbackEvent, error) {
-	s.recallID = recallID
-	return s.event, nil
-}
-
 func TestControlPortalObservabilityRoutes(t *testing.T) {
 	teamID := uuid.New()
 	now := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
@@ -70,23 +51,6 @@ func TestControlPortalObservabilityRoutes(t *testing.T) {
 		}},
 		Total: 1,
 	}}
-	feedback := &controlRecallFeedbackReaderStub{page: &domain.RecallFeedbackEventPage{
-		Items: []domain.RecallFeedbackEvent{{
-			RecallID:      "rec_1",
-			CreatedAt:     now,
-			Query:         "why was recall bad?",
-			ResultCount:   1,
-			SnapshotState: domain.RecallFeedbackSnapshotCaptured,
-			Quality:       "low",
-		}},
-		Total: 1,
-	}, event: &domain.RecallFeedbackEvent{
-		RecallID:      "rec_1",
-		CreatedAt:     now,
-		Query:         "why was recall bad?",
-		ResultRefs:    []domain.RecallFeedbackResultRef{{Type: domain.RecallFeedbackResultTypeEvidence, ID: "evidence-1", Rank: 1}},
-		SnapshotState: domain.RecallFeedbackSnapshotCaptured,
-	}}
 	var console strings.Builder
 	logger := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(), &console)
 	profiles := &controlProfileSvc{profiles: []*domain.Team{{ID: teamID, Name: "Default"}}}
@@ -94,8 +58,7 @@ func TestControlPortalObservabilityRoutes(t *testing.T) {
 		ControlHTTPAddr:    "127.0.0.1:8090",
 		ControlPortalToken: "secret",
 	}, profiles, &controlKeySvc{}, nil, ControlPortalServices{
-		Logs:           logs,
-		RecallFeedback: feedback,
+		Logs: logs,
 	}, HealthConfig{}, logger)
 	require.NoError(t, err)
 
@@ -153,24 +116,9 @@ func TestControlPortalObservabilityRoutes(t *testing.T) {
 		To:             &expectedLogTo,
 	}, logs.filter)
 
-	rec = do("/control/api/recall-feedback-events?limit=5&offset=2&quality=low&include_pending=true&missing_context=true&irrelevant=false&from=2026-06-01T00:00:00Z&to=2026-06-23T00:00:00Z")
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "why was recall bad?")
-	assert.Equal(t, 5, feedback.filter.Limit)
-	assert.Equal(t, 2, feedback.filter.Offset)
-	assert.Equal(t, "low", feedback.filter.Quality)
-	assert.True(t, feedback.filter.IncludePending)
-	require.NotNil(t, feedback.filter.MissingContext)
-	assert.True(t, *feedback.filter.MissingContext)
-	require.NotNil(t, feedback.filter.Irrelevant)
-	assert.False(t, *feedback.filter.Irrelevant)
-	require.NotNil(t, feedback.filter.From)
-	require.NotNil(t, feedback.filter.To)
-
-	rec = do("/control/api/recall-feedback-events/rec_1")
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "evidence-1")
-	assert.Equal(t, "rec_1", feedback.recallID)
+	for _, path := range []string{"/control/api/recall-feedback-events", "/control/api/recall-feedback-events/rec_1", "/control/api/config/recall-feedback"} {
+		require.Equal(t, http.StatusNotFound, do(path).Code)
+	}
 
 }
 
@@ -236,36 +184,6 @@ func TestControlPortalObservabilityValidation(t *testing.T) {
 	_, err = controlOperationLogsFilter(c)
 	require.ErrorContains(t, err, "from must be before or equal to to")
 
-	req = httptest.NewRequest(http.MethodGet, "/control/api/recall-feedback-events?limit=501", nil)
-	c = e.NewContext(req, rec)
-	_, err = controlRecallFeedbackEventsFilter(c)
-	require.ErrorContains(t, err, "limit must be between 1 and 500")
-
-	req = httptest.NewRequest(http.MethodGet, "/control/api/recall-feedback-events?quality=bad", nil)
-	c = e.NewContext(req, rec)
-	_, err = controlRecallFeedbackEventsFilter(c)
-	require.ErrorContains(t, err, "quality must be one of")
-
-	req = httptest.NewRequest(http.MethodGet, "/control/api/recall-feedback-events?include_pending=maybe", nil)
-	c = e.NewContext(req, rec)
-	_, err = controlRecallFeedbackEventsFilter(c)
-	require.ErrorContains(t, err, "include_pending must be true or false")
-
-	req = httptest.NewRequest(http.MethodGet, "/control/api/recall-feedback-events?missing_context=maybe", nil)
-	c = e.NewContext(req, rec)
-	_, err = controlRecallFeedbackEventsFilter(c)
-	require.ErrorContains(t, err, "missing_context must be true or false")
-
-	req = httptest.NewRequest(http.MethodGet, "/control/api/recall-feedback-events?from=bad", nil)
-	c = e.NewContext(req, rec)
-	_, err = controlRecallFeedbackEventsFilter(c)
-	require.ErrorContains(t, err, "from must be RFC3339")
-
-	req = httptest.NewRequest(http.MethodGet, "/control/api/recall-feedback-events?from=2026-06-24T00:00:00Z&to=2026-06-23T00:00:00Z", nil)
-	c = e.NewContext(req, rec)
-	_, err = controlRecallFeedbackEventsFilter(c)
-	require.ErrorContains(t, err, "from must be before or equal to to")
-
 }
 
 func TestControlPortalRequestLogURIOmitsCallbackCredentials(t *testing.T) {
@@ -283,15 +201,6 @@ func TestControlPortalObservabilityUnavailableAndNotFound(t *testing.T) {
 	h := &controlDiagnosticsHandler{}
 
 	require.ErrorContains(t, h.listOperationLogs(c), "operation logs unavailable")
-	require.ErrorContains(t, h.listRecallFeedbackEvents(c), "recall feedback events unavailable")
-	require.ErrorContains(t, h.getRecallFeedbackEvent(c), "recall feedback events unavailable")
-	h.recallFeedback = &controlRecallFeedbackReaderStub{}
-	req = httptest.NewRequest(http.MethodGet, "/control/api/recall-feedback-events/rec_missing", nil)
-	rec = httptest.NewRecorder()
-	c = e.NewContext(req, rec)
-	c.SetPathValues(echo.PathValues{{Name: "recallId", Value: "rec_missing"}})
-	err := h.getRecallFeedbackEvent(c)
-	require.ErrorContains(t, err, "recall feedback event not found")
 }
 
 func TestControlDependencySnapshotErrorAndDegraded(t *testing.T) {

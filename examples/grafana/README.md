@@ -73,7 +73,7 @@ asks, then choose the `job` variable matching the scrape configuration.
 | Dashboard | Measures |
 | --- | --- |
 | Dense-Mem Overview | Scrape and collector health, HTTP and MCP failures, Remember failures, tail latency, read-stage backlog and pricing completeness. |
-| Dense-Mem AI and Recall | Provider, assessor, recall and feedback signals, plus AI usage by feature, model, token source and pricing status. |
+| Dense-Mem AI and Recall | Provider, assessor and recall signals, plus AI usage by feature, model, token source and pricing status. |
 | Dense-Mem Remember and Evidence | Remember calls, attempts, phase outcomes and durations, MCP outcomes, durable Evidence intake results, and Topic maintenance batch outcomes and slow lock waits. |
 | Dense-Mem Team and Credential Usage | Requests, errors, MCP outcomes, provider attempts, tokens and estimated cost by team, credential ID and protected credential name. |
 | Dense-Mem Performance and Dependencies | Read-stage p50/p95/p99, SQL and item volume, Remember phases, provider latency, HTTP transport detail, process health and optional dependency exporters. |
@@ -98,7 +98,7 @@ fallback; range panels use Grafana's scrape-safe rate interval. Durable Remember
 attempt measures use windowed ledger gauges. Gauge queries group away the
 replica dimension with `max`; applying counter `rate` or `increase` to these
 gauges would count the same canonical rows multiple times. Provider usage that
-was not reported, missing pricing, absent host feedback, scrape failure, and
+was not reported, missing pricing, scrape failure, and
 ledger collection failure remain distinct from a real zero. The ledger health
 panel must be healthy before ledger values are treated as current.
 
@@ -174,7 +174,7 @@ editable in Grafana; update `generate_dashboards.mjs` for a durable provisioned
 default. A colored zero on a failure card requires observed calls in the
 window. The overview p95 cards need at least 20 observations; adjacent count
 cards show volume. Missing data, insufficient samples, an absent exporter,
-missing provider usage, and absent feedback display **No data**, never a green
+and missing provider usage display **No data**, never a green
 zero. The dependency health cards show **FAILED** when a configured exporter
 target or its dependency fails, and **No data** when no matching target exists.
 Every dashboard links to the other four.

@@ -273,7 +273,7 @@ func TestRecallHopRevalidatesSkippedInitialRerank(t *testing.T) {
 				require.Equal(t, 1, got.r.Results[0].Rank)
 				require.Zero(t, len(got.r.Conflicts))
 				require.Zero(t, len(got.r.DecisionStages))
-				refs := recall.FeedbackResultRefs(got.r)
+				refs := recall.SelectionRefs(got.r)
 				require.Equal(t, 1, len(refs))
 				require.True(t, survivor == refs[0].ID, "returned evidence identity mismatch")
 				require.Equal(t, 1, provider.calls)
@@ -430,7 +430,7 @@ func TestRecallHopAuthorizationAndFreshness(t *testing.T) {
 				require.False(t, slices.Contains(actualIDs, p.ID), "evidence membership disagrees with the fixture expectation")
 				require.False(t, slices.Contains(actualIDs, target.ID), "evidence membership disagrees with the fixture expectation")
 				require.Zero(t, len(got.result.DecisionStages))
-				for _, ref := range recall.FeedbackResultRefs(got.result) {
+				for _, ref := range recall.SelectionRefs(got.result) {
 					require.True(t, slices.Contains(actualIDs, ref.ID))
 				}
 				return
@@ -527,8 +527,8 @@ func testHopDirectTopicRemovalDuringAssessment(t *testing.T) {
 	require.Zero(t, len(got.r.Conflicts), "a stale position must suppress its whole conflict even when the other side still ranks")
 	require.Zero(t, len(got.r.DecisionStages))
 	require.Zero(t, len(got.r.Degradations))
-	refs := recall.FeedbackResultRefs(got.r)
-	require.True(t, len(refs) == 1 && refs[0].ID == survivor && refs[0].EquivalentTo == "", "feedback included nonfinal evidence")
+	refs := recall.SelectionRefs(got.r)
+	require.True(t, len(refs) == 1 && refs[0].ID == survivor && refs[0].EquivalentTo == "", "diagnostic selection included nonfinal evidence")
 
 	unfiltered := req
 	unfiltered.TopicIDs = nil

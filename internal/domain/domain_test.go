@@ -75,7 +75,7 @@ func TestDTOValidationCredentialCreate(t *testing.T) {
 	})
 
 	t.Run("feedback scope request passes validation", func(t *testing.T) {
-		scopes := []string{"read", "write", "feedback:read"}
+		scopes := []string{"read", "write"}
 		req := dto.CreateCredentialRequest{
 			Scopes:    &scopes,
 			RateLimit: 100,

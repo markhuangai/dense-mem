@@ -25,7 +25,7 @@ func TestWrapRegistryPreservesActiveCatalog(t *testing.T) {
 	require.NoError(t, err)
 	wrapped, err := WrapRegistry(active, demoservice.NewQuotaManager(&fakeCounterStore{}, demoservice.DefaultQuotas()))
 	require.NoError(t, err)
-	want := []string{"ingest_session", "list_evidence", "recall_memory", "remember", "retract_evidence", "submit_recall_session_feedback", "trace_memory"}
+	want := []string{"ingest_session", "list_evidence", "recall_memory", "remember", "retract_evidence", "trace_memory"}
 	for _, reg := range []registry.Registry{active, wrapped} {
 		tools := reg.List()
 		require.Len(t, tools, len(want))

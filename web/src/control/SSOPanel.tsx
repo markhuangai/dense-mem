@@ -625,7 +625,7 @@ function SSOProviderForm({
         <Input id={`${mappingID}-external-scope`} value={mapping.external_scope} onChange={(event) => updateScopeMapping(index, { external_scope: event.target.value })} />
       </FieldRow>
 						<div className="permission-checkbox-group" aria-label={`Internal scopes for ${mapping.external_scope || `mapping ${index + 1}`}`}>
-							{(["read", "write", "feedback:read"] as const).map((scope) => (
+							{(["read", "write"] as const).map((scope) => (
 								<Label className="permission-checkbox" key={scope}>
 									<Checkbox
 										checked={mapping.internal_scopes.includes(scope)}
@@ -672,9 +672,8 @@ function SSOMappingForm({
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
   function updateRole(role: MembershipRole) {
-    onChange({ ...draft, role, scopes: role === "manager" ? ["read", "write", ...(draft.scopes.includes("feedback:read") ? ["feedback:read"] : [])] : draft.scopes });
+    onChange({ ...draft, role, scopes: role === "manager" ? ["read", "write"] : draft.scopes });
   }
-  const feedbackAccess = draft.scopes.includes("feedback:read");
 
   return (
     <form className="inline-form sso-mapping-form" onSubmit={onSubmit}>
@@ -698,7 +697,7 @@ function SSOMappingForm({
             <NativeSelect
               id="sso-map-permission"
               value={draft.scopes.includes("write") ? "read_write" : "read"}
-              onChange={(event) => onChange({ ...draft, scopes: [...(event.target.value === "read_write" ? ["read", "write"] : ["read"]), ...(feedbackAccess ? ["feedback:read"] : [])] })}
+              onChange={(event) => onChange({ ...draft, scopes: event.target.value === "read_write" ? ["read", "write"] : ["read"] })}
             >
               <NativeSelectOption value="read">Read</NativeSelectOption>
               <NativeSelectOption value="read_write">Read/write</NativeSelectOption>
@@ -706,10 +705,6 @@ function SSOMappingForm({
           </FieldRow>
         </>
       )}
-      <Label className="toggle-row span" htmlFor="sso-map-feedback-access">
-        <Switch id="sso-map-feedback-access" checked={feedbackAccess} onCheckedChange={(event) => onChange({ ...draft, scopes: (event === true) ? [...draft.scopes, "feedback:read"] : draft.scopes.filter((scope) => scope !== "feedback:read") })} />
-        <span>Recall feedback access</span>
-      </Label>
       <Label className="toggle-row span" htmlFor="sso-map-enabled">
         <span>Enabled</span>
         <Switch id="sso-map-enabled" checked={draft.enabled} onCheckedChange={(event) => onChange({ ...draft, enabled: (event === true) })} />

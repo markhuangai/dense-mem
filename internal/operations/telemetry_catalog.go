@@ -27,16 +27,15 @@ type telemetryCatalogEntry struct {
 }
 
 const (
-	telemetrySourceCollector          = "collector"
-	telemetrySourceLedger             = "ledger"
-	telemetryAudienceUser             = "user"
-	telemetryAudienceOperator         = "operator"
-	telemetryParentNone               = "none"
-	telemetryZeroValid                = "valid_zero"
-	telemetryZeroParent               = "parent_activity_zero"
-	telemetryZeroUnavailable          = "unavailable_without_source"
-	telemetryZeroNotApplicable        = "not_applicable"
-	telemetryRecallFeedbackActivityID = "llm_recall_feedback_events"
+	telemetrySourceCollector   = "collector"
+	telemetrySourceLedger      = "ledger"
+	telemetryAudienceUser      = "user"
+	telemetryAudienceOperator  = "operator"
+	telemetryParentNone        = "none"
+	telemetryZeroValid         = "valid_zero"
+	telemetryZeroParent        = "parent_activity_zero"
+	telemetryZeroUnavailable   = "unavailable_without_source"
+	telemetryZeroNotApplicable = "not_applicable"
 )
 
 var telemetryAllScopes = []string{"system", "team", "profile"}
@@ -56,11 +55,6 @@ var orderedTelemetryCatalog = []telemetryCatalogEntry{
 	{ID: "p95_recall_latency", Source: "densemem_recall_duration_seconds_bucket", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceUser, SupportedScopes: telemetryAllScopes, RuntimePrerequisite: "recall_instrumentation", ParentActivitySource: "densemem_recall_requests_total", ZeroPolicy: telemetryZeroParent, Presentations: []string{"card"}},
 	{ID: "recall_results", Source: "densemem_recall_results_sum/count", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceUser, SupportedScopes: telemetryAllScopes, RuntimePrerequisite: "recall_instrumentation", ParentActivitySource: "densemem_recall_requests_total", ZeroPolicy: telemetryZeroParent, Presentations: []string{"chart"}},
 	{ID: "recall_p95_latency", Source: "densemem_recall_duration_seconds_bucket", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceUser, SupportedScopes: telemetryAllScopes, RuntimePrerequisite: "recall_instrumentation", ParentActivitySource: "densemem_recall_requests_total", ZeroPolicy: telemetryZeroParent, Presentations: []string{"chart"}},
-	{ID: "llm_recall_used_rate", Source: "densemem_recall_feedback_total", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceUser, SupportedScopes: telemetryAllScopes, RuntimePrerequisite: "recall_feedback_enabled", ParentActivitySource: "densemem_recall_feedback_total", ZeroPolicy: telemetryZeroUnavailable, Presentations: []string{"card", "chart"}},
-	{ID: "llm_recall_answer_supported_rate", Source: "densemem_recall_feedback_total", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceUser, SupportedScopes: telemetryAllScopes, RuntimePrerequisite: "recall_feedback_enabled", ParentActivitySource: "densemem_recall_feedback_total", ZeroPolicy: telemetryZeroUnavailable, Presentations: []string{"card", "chart"}},
-	{ID: "llm_recall_quality_score", Source: "densemem_recall_feedback_quality_score", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceUser, SupportedScopes: telemetryAllScopes, RuntimePrerequisite: "recall_feedback_enabled", ParentActivitySource: "densemem_recall_feedback_total", ZeroPolicy: telemetryZeroUnavailable, Presentations: []string{"card", "chart"}},
-	{ID: "llm_recall_missing_context_rate", Source: "densemem_recall_feedback_total", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceUser, SupportedScopes: telemetryAllScopes, RuntimePrerequisite: "recall_feedback_enabled", ParentActivitySource: "densemem_recall_feedback_total", ZeroPolicy: telemetryZeroUnavailable, Presentations: []string{"card", "chart"}},
-	{ID: "llm_recall_irrelevant_rate", Source: "densemem_recall_feedback_total", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceUser, SupportedScopes: telemetryAllScopes, RuntimePrerequisite: "recall_feedback_enabled", ParentActivitySource: "densemem_recall_feedback_total", ZeroPolicy: telemetryZeroUnavailable, Presentations: []string{"card", "chart"}},
 	{ID: "avg_http_latency", Source: "densemem_http_request_duration_seconds_sum/count", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceUser, SupportedScopes: telemetryAllScopes, RuntimePrerequisite: "http_instrumentation", ParentActivitySource: "densemem_http_requests_total", ZeroPolicy: telemetryZeroParent, Presentations: []string{"card"}},
 	{ID: "avg_embedding_latency", Source: "densemem_embedding_duration_seconds_sum/count", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceUser, SupportedScopes: []string{"system", "team"}, RuntimePrerequisite: "embedding_instrumentation", ParentActivitySource: "densemem_embedding_requests_total", ZeroPolicy: telemetryZeroParent, Presentations: []string{"card"}},
 	{ID: "avg_verifier_latency", Source: "densemem_verifier_duration_seconds_sum/count", SourceKind: telemetrySourceCollector, Audience: telemetryAudienceUser, SupportedScopes: telemetryAllScopes, RuntimePrerequisite: "verifier_instrumentation", ParentActivitySource: "densemem_verifier_requests_total", ZeroPolicy: telemetryZeroParent, Presentations: []string{"card"}},
@@ -84,14 +78,6 @@ func telemetryCatalogEntryFor(id string) (telemetryCatalogEntry, bool) {
 			return entry, true
 		}
 	}
-	if id == telemetryRecallFeedbackActivityID {
-		return telemetryCatalogEntry{
-			ID: id, Source: "densemem_recall_feedback_total", SourceKind: telemetrySourceCollector,
-			Audience: telemetryAudienceUser, SupportedScopes: telemetryAllScopes,
-			RuntimePrerequisite: "recall_feedback_enabled", ParentActivitySource: telemetryParentNone,
-			ZeroPolicy: telemetryZeroValid, Presentations: []string{"internal"},
-		}, true
-	}
 	return telemetryCatalogEntry{}, false
 }
 
@@ -110,11 +96,6 @@ type telemetryDisposition struct {
 	Reason     string
 }
 
-type telemetryFeatureState struct {
-	Disposition telemetryDisposition
-	Set         bool
-}
-
 type telemetryInstantResult struct {
 	Scalar operationscontract.TelemetryScalar
 	Err    error
@@ -125,13 +106,10 @@ type telemetryRangeResult struct {
 	Err    error
 }
 
-func telemetryExecutableSpecs(specs []telemetryQuerySpec, scope TelemetryScope, features map[string]telemetryFeatureState) []telemetryQuerySpec {
+func telemetryExecutableSpecs(specs []telemetryQuerySpec, scope TelemetryScope) []telemetryQuerySpec {
 	result := make([]telemetryQuerySpec, 0, len(specs))
 	for _, spec := range specs {
 		if strings.TrimSpace(spec.Query) == "" || telemetryScopeUnsupported(spec.ID, scope) {
-			continue
-		}
-		if feature, ok := telemetryFeatureForSpec(spec.ID, features); ok && feature.Set {
 			continue
 		}
 		result = append(result, spec)
@@ -217,31 +195,13 @@ func collectTelemetryRangeFailures(specs []telemetryQuerySpec, results map[strin
 	return failures
 }
 
-func (s *PrometheusTelemetryService) telemetryFeatureStates(ctx context.Context, scope TelemetryScope) map[string]telemetryFeatureState {
-	states := map[string]telemetryFeatureState{}
-	if s == nil || s.features.RecallFeedbackEnabled == nil {
-		return states
-	}
-	if s.features.RecallFeedbackEnabled != nil {
-		enabled, err := s.features.RecallFeedbackEnabled(ctx)
-		if err != nil {
-			states["recall"] = telemetryFeatureState{Set: true, Disposition: telemetryUnavailable("source_unconfigured")}
-		} else if !enabled {
-			states["recall"] = telemetryFeatureState{Set: true, Disposition: telemetryInactive("feature_disabled")}
-		}
-	}
-	return states
-}
-
-func buildTelemetryCards(specs []telemetryQuerySpec, results map[string]telemetryInstantResult, features map[string]telemetryFeatureState, scope TelemetryScope) []TelemetryCard {
+func buildTelemetryCards(specs []telemetryQuerySpec, results map[string]telemetryInstantResult, scope TelemetryScope) []TelemetryCard {
 	cards := make([]TelemetryCard, 0, len(specs))
 	for _, spec := range specs {
 		disposition := telemetryDisposition{}
 		value := float64(0)
 		if unsupported := telemetryScopeUnsupported(spec.ID, scope); unsupported {
 			disposition = telemetryUnsupported()
-		} else if feature, ok := telemetryFeatureForSpec(spec.ID, features); ok && feature.Set {
-			disposition = feature.Disposition
 		} else if result, ok := results[spec.ID]; !ok || result.Err != nil {
 			disposition = telemetryUnavailable("query_failed")
 		} else if reason, ok := result.Scalar.Labels["reason"]; ok && strings.TrimSpace(reason) != "" {
@@ -268,26 +228,13 @@ func buildTelemetryCards(specs []telemetryQuerySpec, results map[string]telemetr
 	return cards
 }
 
-func visibleTelemetryCards(cards []TelemetryCard) []TelemetryCard {
-	visible := make([]TelemetryCard, 0, len(cards))
-	for _, card := range cards {
-		if card.ID == telemetryRecallFeedbackActivityID {
-			continue
-		}
-		visible = append(visible, card)
-	}
-	return visible
-}
-
-func buildTelemetrySeries(specs []telemetryQuerySpec, results map[string]telemetryRangeResult, features map[string]telemetryFeatureState, from, to time.Time, cards []TelemetryCard, scope TelemetryScope) []TelemetrySeries {
+func buildTelemetrySeries(specs []telemetryQuerySpec, results map[string]telemetryRangeResult, from, to time.Time, cards []TelemetryCard, scope TelemetryScope) []TelemetrySeries {
 	series := make([]TelemetrySeries, 0, len(specs))
 	for _, spec := range specs {
 		disposition := telemetryDisposition{}
 		points := []operationscontract.TelemetryPoint{}
 		if telemetryScopeUnsupported(spec.ID, scope) {
 			disposition = telemetryUnsupported()
-		} else if feature, ok := telemetryFeatureForSpec(spec.ID, features); ok && feature.Set {
-			disposition = feature.Disposition
 		} else if result, ok := results[spec.ID]; !ok || result.Err != nil {
 			disposition = telemetryUnavailable("query_failed")
 		} else if len(result.Points) == 0 {
@@ -438,13 +385,6 @@ func telemetryParentCard(id string, cards []TelemetryCard) *TelemetryCard {
 	if !ok || entry.ParentActivitySource == telemetryParentNone {
 		return nil
 	}
-	if entry.ParentActivitySource == "densemem_recall_feedback_total" {
-		for index := range cards {
-			if cards[index].ID == telemetryRecallFeedbackActivityID {
-				return &cards[index]
-			}
-		}
-	}
 	for index := range cards {
 		parentEntry, ok := telemetryCatalogEntryFor(cards[index].ID)
 		if ok && parentEntry.Source == entry.ParentActivitySource {
@@ -489,15 +429,6 @@ func telemetryScopeUnsupported(id string, scope TelemetryScope) bool {
 		}
 	}
 	return true
-}
-
-func telemetryFeatureForSpec(id string, states map[string]telemetryFeatureState) (telemetryFeatureState, bool) {
-	if strings.HasPrefix(id, "llm_recall_") {
-		state, ok := states["recall"]
-		return state, ok
-	}
-
-	return telemetryFeatureState{}, false
 }
 
 func telemetryReady() telemetryDisposition {

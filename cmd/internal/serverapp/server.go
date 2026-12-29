@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	sessionpostgres "github.com/markhuangai/dense-mem/internal/session/postgres"
 	"log/slog"
 	"net"
 	nethttp "net/http"
 	"os"
 	"strings"
 	"time"
+
+	sessionpostgres "github.com/markhuangai/dense-mem/internal/session/postgres"
 
 	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/config"
@@ -132,7 +133,6 @@ func RunActiveServer(
 	securityRepo := settingspostgres.NewSecurityRepository(pgDB.GetDB(), rlsHelper)
 	usageMetricsRepo := operationspostgres.NewUsageMetricsRepository(pgDB.GetDB(), rlsHelper)
 	telemetryLifecycleRepo := operationspostgres.NewTelemetryLifecycleRepository(pgDB.GetDB(), rlsHelper)
-	recallFeedbackEventRepo := recallpostgres.NewFeedbackStore(pgDB.GetDB(), rlsHelper)
 	privateMemoryRepo := privacy.NewStore(pgDB.GetDB(), rlsHelper)
 	knowledgeStore := knowledgepostgres.NewStore(pgDB.GetDB(), rlsHelper)
 	conflictStore := conflictpostgres.NewStore(pgDB.GetDB(), rlsHelper)
@@ -268,7 +268,6 @@ func RunActiveServer(
 			logger.Warn("optional OTLP shutdown incomplete", observability.String("reason", "shutdown_deadline"))
 		}
 	}()
-	telemetryPrometheusService := telemetry.Prometheus
 	searchApplication := buildSearchProviders(cfg, searchRepo, searchContract, knowledgeStore, discoverabilityMetrics, logger, diagnosticProtector)
 	openaiProvider := searchApplication.EmbeddingProvider
 	retryEmbedder := searchApplication.RetryEmbedding
@@ -312,17 +311,16 @@ func RunActiveServer(
 	topicMaintenance.WithTopicEmbeddings(topicStore, retryEmbedder, time.Duration(cfg.GetAIEmbeddingTimeoutSeconds())*time.Second)
 	topicMaintenance.WithMetrics(discoverabilityMetrics)
 	applications := buildApplicationBundle(applicationCompositionDependencies{
-		TopicAssignment:      topicAssignment,
-		PublicSeedAdmission:  seedAdmission,
-		Knowledge:            knowledgeStore,
-		SessionRepository:    sessionpostgres.New(pgDB.GetDB(), rlsHelper, knowledgeStore.CommitEvidenceTx, knowledgeStore.WithSubmissionLock),
-		RememberPersistence:  knowledgeStore,
-		TraceStore:           traceStore,
-		Search:               searchRepo,
-		RecallSearch:         recallStore,
-		RecallFeedbackEvents: recallFeedbackEventRepo,
-		Assessor:             assessorProvider,
-		Decisions:            decisions, DecisionSettings: appConfigService,
+		TopicAssignment:     topicAssignment,
+		PublicSeedAdmission: seedAdmission,
+		Knowledge:           knowledgeStore,
+		SessionRepository:   sessionpostgres.New(pgDB.GetDB(), rlsHelper, knowledgeStore.CommitEvidenceTx, knowledgeStore.WithSubmissionLock),
+		RememberPersistence: knowledgeStore,
+		TraceStore:          traceStore,
+		Search:              searchRepo,
+		RecallSearch:        recallStore,
+		Assessor:            assessorProvider,
+		Decisions:           decisions, DecisionSettings: appConfigService,
 		SessionAssessor:             assessorProvider,
 		SessionEnabled:              cfg.SessionIngestEnabled && cfg.GetAIVerifierAPIURL() != "" && cfg.GetAIVerifierAPIKey() != "" && cfg.IsEmbeddingConfigured(),
 		RememberModel:               sessionModels.remember,
@@ -339,20 +337,13 @@ func RunActiveServer(
 		DiagnosticProtector:         diagnosticProtector,
 		Audit:                       auditService,
 		AppConfig:                   appConfigService,
-		TelemetryPrometheus:         telemetryPrometheusService,
 	})
 	rememberSvc := applications.Remember
 	recallSvc := applications.Recall
 	lifecycleSvc := applications.Lifecycle
 	contextSvc := applications.Context
-	recallFeedbackEventService := applications.RecallFeedback
 
 	toolRegistry, err := registry.BuildActive(registry.Dependencies{
-		Core: registry.CoreDependencies{
-			Metrics:              discoverabilityMetrics,
-			RecallFeedbackConfig: appConfigService,
-			RecallFeedbackEvents: recallFeedbackEventService,
-		},
 		RememberBindings:  registry.RememberBindings{Service: rememberSvc},
 		SessionBindings:   registry.SessionBindings{Service: applications.Session},
 		RecallBindings:    registry.RecallBindings{Service: recallSvc, Inventory: recall.NewInventoryService(recallStore, logger)},
@@ -372,7 +363,7 @@ func RunActiveServer(
 		Teams: teamService, Keys: teamRepo, Settings: appConfigService, EmployeeSSO: ssoService, ControlSSO: controlIdentityService,
 		PortalMount: cfg.UserPortalBasePath, TypedDecisionsConfigured: decisions != nil, Logger: rootLogger,
 		Examples: func(ctx context.Context, grants []string, privateWrite bool) map[string]map[string]any {
-			return registry.ConnectionExampleRequests(ctx, toolRegistry, registry.RuntimeToolPolicy{RecallFeedback: appConfigService}, grants, privateWrite)
+			return registry.ConnectionExampleRequests(ctx, toolRegistry, grants, privateWrite)
 		},
 	}
 	var providerTest *onboarding.Probe
@@ -422,7 +413,6 @@ func RunActiveServer(
 		operationLogHealth:       operationLogService.CheckReadiness,
 		usageMetrics:             usageMetricsService,
 		evidenceConflicts:        evidenceConflictService,
-		recallFeedback:           recallFeedbackEventService,
 		topicMaintenance:         topicMaintenance,
 		topicManagement:          topics.NewManagementService(topicStore, auditService).WithPublicationDiagnostics(publicationDiagnostics),
 		recall:                   recallSvc,
@@ -554,8 +544,6 @@ func RunActiveServer(
 	if err := startupCheck(); err != nil {
 		return abortStartup(err)
 	}
-	recallFeedbackEventService.Start(lifecycle.Context())
-	lifecycle.add(managedRuntimeWorker{name: "recall feedback", shutdown: recallFeedbackEventService.Shutdown, shutdownTimeout: writerShutdownTimeout})
 	if err := startupCheck(); err != nil {
 		return abortStartup(err)
 	}

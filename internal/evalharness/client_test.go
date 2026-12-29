@@ -402,7 +402,7 @@ func TestPartitionReceiptValidationIsAtomicAndExact(t *testing.T) {
 func TestProductionCatalogIsUnchangedAndEvaluationCallsAreRetired(t *testing.T) {
 	reg, err := registry.BuildActive(registry.Dependencies{})
 	require.NoError(t, err)
-	wanted := []string{"list_evidence", "remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory", "submit_recall_session_feedback"}
+	wanted := []string{"list_evidence", "remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory"}
 	require.ElementsMatch(t, wanted, registry.ContractToolNames())
 	require.Len(t, reg.List(), len(wanted))
 	for _, name := range []string{"eval_list_knowledge_refs", "eval_run_recall_case"} {
@@ -803,7 +803,7 @@ func TestMCPContractDiscoveryRejectsIncompleteAndMixedCatalogs(t *testing.T) {
 		{"retired first variant", withSchema(map[string]any{"oneOf": []any{schema(retired), schema(domain.ContractVersion)}}), false},
 		{"without optional tools", func(tools []mcpToolDefinition, _ int) []mcpToolDefinition {
 			return slices.DeleteFunc(tools, func(tool mcpToolDefinition) bool {
-				return tool.Name == registry.ToolIngestSession || tool.Name == registry.ToolSubmitRecallSessionFeedback
+				return tool.Name == registry.ToolIngestSession
 			})
 		}, true},
 		{"duplicate", func(tools []mcpToolDefinition, index int) []mcpToolDefinition { return append(tools, tools[index]) }, false},
@@ -822,6 +822,9 @@ func TestMCPContractDiscoveryRejectsIncompleteAndMixedCatalogs(t *testing.T) {
 		{"missing schema", func(tools []mcpToolDefinition, index int) []mcpToolDefinition {
 			tools[index].OutputSchema = nil
 			return tools
+		}, false},
+		{"removed feedback", func(tools []mcpToolDefinition, _ int) []mcpToolDefinition {
+			return append(tools, mcpToolDefinition{Name: "submit_recall_session_feedback"})
 		}, false},
 		{"retired tool", func(tools []mcpToolDefinition, _ int) []mcpToolDefinition {
 			return append(tools, mcpToolDefinition{Name: "eval_run_recall_case"})

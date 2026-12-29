@@ -29,7 +29,7 @@ func TestCredentialServiceUpdateScopesForTeam(t *testing.T) {
 			Scopes:  []string{CredentialScopeRead, CredentialScopeWrite},
 			Role:    CredentialRoleMember,
 		}
-		wantScopes := []string{CredentialScopeRead, CredentialScopeFeedbackRead}
+		wantScopes := []string{CredentialScopeRead}
 		mockRepo.On("GetByIDForTeam", ctx, profileID, keyID).Return(key, nil).Twice()
 		mockRepo.On("UpdateScopesForTeam", ctx, profileID, keyID, wantScopes).Return(int64(1), nil).Once()
 		mockAuditService.On("Append", ctx, mock.MatchedBy(func(entry AuditLogEntry) bool {
@@ -41,7 +41,7 @@ func TestCredentialServiceUpdateScopesForTeam(t *testing.T) {
 				assert.ObjectsAreEqual(wantScopes, scopes)
 		})).Return(nil).Once()
 
-		updated, err := svc.UpdateScopesForTeam(ctx, profileID, keyID, []string{"feedback:read", "READ"}, nil, "system", "127.0.0.1", "corr")
+		updated, err := svc.UpdateScopesForTeam(ctx, profileID, keyID, []string{"READ"}, nil, "system", "127.0.0.1", "corr")
 
 		require.NoError(t, err)
 		require.NotNil(t, updated)
@@ -51,7 +51,7 @@ func TestCredentialServiceUpdateScopesForTeam(t *testing.T) {
 		mockAuditService.AssertExpectations(t)
 	})
 
-	t.Run("manager profile keeps write scope while toggling feedback", func(t *testing.T) {
+	t.Run("manager cannot lose write scope", func(t *testing.T) {
 		mockRepo := new(MockCredentialRepository)
 		mockAuditService := new(MockAuditService)
 		svc := NewCredentialService(mockRepo, new(MockTeamService), mockAuditService, nil)
@@ -63,12 +63,9 @@ func TestCredentialServiceUpdateScopesForTeam(t *testing.T) {
 			Scopes:  []string{CredentialScopeRead, CredentialScopeWrite},
 			Role:    CredentialRoleManager,
 		}
-		wantScopes := []string{CredentialScopeRead, CredentialScopeWrite, CredentialScopeFeedbackRead}
-		mockRepo.On("GetByIDForTeam", ctx, profileID, keyID).Return(key, nil).Twice()
-		mockRepo.On("UpdateScopesForTeam", ctx, profileID, keyID, wantScopes).Return(int64(1), nil).Once()
-		mockAuditService.On("Append", ctx, mock.AnythingOfType("access.AuditLogEntry")).Return(nil).Once()
-
-		updated, err := svc.UpdateScopesForTeam(ctx, profileID, keyID, []string{CredentialScopeRead, CredentialScopeFeedbackRead}, nil, "system", "127.0.0.1", "corr")
+		wantScopes := StandardCredentialScopes()
+		mockRepo.On("GetByIDForTeam", ctx, profileID, keyID).Return(key, nil).Once()
+		updated, err := svc.UpdateScopesForTeam(ctx, profileID, keyID, []string{CredentialScopeRead}, nil, "system", "127.0.0.1", "corr")
 
 		require.NoError(t, err)
 		require.NotNil(t, updated)

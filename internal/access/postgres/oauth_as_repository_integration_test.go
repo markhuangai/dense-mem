@@ -448,6 +448,7 @@ func TestOAuthASRefreshRotationReplayRevokesFamily(t *testing.T) {
 }
 
 func TestOAuthASLifecycleRevocationUnderForcedRLS(t *testing.T) {
+	t.Run("retire legacy grants", testRetireLegacyGrants)
 	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -937,4 +938,72 @@ func TestOAuthASClientRegistrationRevocationAndPrune(t *testing.T) {
 		require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_clients WHERE client_id = $1`, history.ClientID))
 		require.Zero(t, result.ClientsRetainedForHistory)
 	})
+}
+
+func testRetireLegacyGrants(t *testing.T) {
+	// Use an independent disposable server because this case starts on v2.
+	admin, app, rls, cleanup := setupLedgerWithInstaller(t, "", storagepostgres.RunLegacyUp)
+	defer cleanup()
+	ctx := t.Context()
+	repo := NewOAuthASRepository(app, rls)
+	client := createOAuthASTestClient(t, ctx, repo)
+	team := createLedgerTeam(t, admin, rls, "legacy-grants")
+	subject := oauthASTeamKeySubject(t, ctx, admin, rls, team, createLedgerProfile(t, admin, rls, team, "legacy-key"))
+	active, tokens := issueOAuthASTestGrant(t, ctx, repo, client, subject)
+	revoked, _ := issueOAuthASTestGrant(t, ctx, repo, client, subject)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	_, err := repo.RevokeGrant(ctx, revoked.ID, "legacy_revocation", now)
+	require.NoError(t, err)
+	code := createOAuthASTestCode(t, ctx, repo, client, subject, now)
+	request := newOAuthASTestRequest(client, oauthASTestResource, now)
+	require.NoError(t, repo.CreateAuthRequest(ctx, request))
+	execute := func(sql string) {
+		t.Helper()
+		require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error { return tx.Exec(sql).Error }))
+	}
+	execute(`UPDATE credentials SET scopes=ARRAY['read','feedback:read'];
+ UPDATE team_memberships SET maximum_grants=ARRAY['read','feedback:read'];
+ DELETE FROM membership_grants WHERE grant_name='write';
+ INSERT INTO membership_grants(membership_id,grant_name) SELECT id,'feedback:read' FROM team_memberships;
+ UPDATE oauth_clients SET scope='read feedback:read',metadata='{"scope":"read feedback:read","client_name":"legacy"}';
+ UPDATE oauth_auth_requests SET requested_scopes=ARRAY['feedback:read'];
+ UPDATE oauth_authorization_codes SET scopes=ARRAY['read','feedback:read'];
+ UPDATE oauth_grants SET scopes=ARRAY['read','feedback:read']`)
+	require.ErrorContains(t, storagepostgres.RunUp(ctx, admin), "reconcile malformed OAuth scopes")
+	requireOAuthASFamilyRevoked(t, ctx, admin, rls, revoked.ID, "legacy_revocation")
+	execute("UPDATE oauth_auth_requests SET requested_scopes=ARRAY['read','feedback:read']")
+	require.NoError(t, storagepostgres.RunUp(ctx, admin))
+	require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, app, func(tx *gorm.DB) error {
+		var ok bool
+		if err := tx.Raw(`SELECT (SELECT maximum_grants=ARRAY['read'] AND NOT team_admin FROM team_memberships WHERE id=?)
+ AND (SELECT array_agg(grant_name)=ARRAY['read'] FROM membership_grants WHERE membership_id=?)
+ AND (SELECT scope='read' AND metadata='{"scope":"read","client_name":"legacy"}'::jsonb FROM oauth_clients WHERE client_id=?)
+ AND (SELECT scopes=ARRAY['read'] AND revoked_at=? FROM oauth_grants WHERE id=?)`, subject.MembershipID, subject.MembershipID, client, now, revoked.ID).Row().Scan(&ok); err != nil {
+			return err
+		}
+		require.True(t, ok)
+		return nil
+	}))
+	requireOAuthASFamilyRevoked(t, ctx, admin, rls, revoked.ID, "legacy_revocation")
+	key, err := NewCredentialRepository(app, rls, nil).GetActiveByID(ctx, *subject.CredentialID)
+	require.NoError(t, err)
+	require.NotNil(t, key)
+	require.Equal(t, []string{"read"}, key.Scopes)
+	require.False(t, key.MemoryCapabilities().TeamShared.Write)
+	pending, err := repo.GetAuthRequest(ctx, request.RequestHash, request.BrowserBindingHash, now)
+	require.NoError(t, err)
+	require.Equal(t, []string{"read"}, pending.RequestedScopes)
+	require.True(t, pending.ExpiresAt.Equal(request.ExpiresAt))
+	issued, err := repo.RedeemAuthorizationCode(ctx, code.CodeHash, now, acceptOAuthASCode, newOAuthASTestIssue(uuid.New(), now))
+	require.NoError(t, err)
+	require.Equal(t, []string{"read"}, issued.Scopes)
+	_, current, err := repo.GetAccessTokenGrant(ctx, tokens.AccessToken.TokenHash)
+	require.NoError(t, err)
+	require.Equal(t, active.ID, current.ID)
+	require.Equal(t, active.Subject, current.Subject)
+	require.WithinDuration(t, active.ExpiresAt, current.ExpiresAt, time.Microsecond)
+	require.Equal(t, []string{"read"}, current.Scopes)
+	rotated, err := repo.RotateRefreshToken(ctx, tokens.RefreshToken.TokenHash, now, acceptOAuthASRefresh, newOAuthASTestIssue(uuid.Nil, now))
+	require.NoError(t, err)
+	require.Equal(t, []string{"read"}, rotated.Scopes)
 }

@@ -209,15 +209,15 @@ func TestCredentialHandlerCreateListGetRotateDelete(t *testing.T) {
 	t.Run("update changes member profile scopes", func(t *testing.T) {
 		updateSvc := &apiKeyHandlerService{key: key}
 		h := NewCredentialHandler(updateSvc)
-		rec, err := runCredentialHandlerWithUpdateBody(t, http.MethodPatch, "/ui/api/team/credentials/"+keyID.String(), "/ui/api/team/credentials/:credentialId", []string{"teamId", "credentialId"}, []string{profileID.String(), keyID.String()}, `{"scopes":["read","feedback:read"]}`, h.Update)
+		rec, err := runCredentialHandlerWithUpdateBody(t, http.MethodPatch, "/ui/api/team/credentials/"+keyID.String(), "/ui/api/team/credentials/:credentialId", []string{"teamId", "credentialId"}, []string{profileID.String(), keyID.String()}, `{"scopes":["read","write"]}`, h.Update)
 		if err != nil {
 			t.Fatalf("Update error: %v", err)
 		}
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d; want 200", rec.Code)
 		}
-		if len(updateSvc.updatedScopes) != 2 || updateSvc.updatedScopes[0] != "read" || updateSvc.updatedScopes[1] != "feedback:read" {
-			t.Fatalf("updated scopes = %v; want read feedback:read", updateSvc.updatedScopes)
+		if len(updateSvc.updatedScopes) != 2 || updateSvc.updatedScopes[0] != "read" || updateSvc.updatedScopes[1] != "write" {
+			t.Fatalf("updated scopes = %v; want read write", updateSvc.updatedScopes)
 		}
 	})
 

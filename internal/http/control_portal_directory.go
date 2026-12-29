@@ -217,7 +217,7 @@ func toControlDirectoryConnector(connector *domain.DirectoryConnector) controlDi
 	}
 	entitlements := make(map[string]domain.DirectoryRoleEntitlement, len(connector.RoleEntitlements))
 	for capture, entitlement := range connector.RoleEntitlements {
-		entitlements[capture] = domain.DirectoryRoleEntitlement{Role: entitlement.Role, Scopes: append([]string(nil), entitlement.Scopes...)}
+		entitlements[capture] = domain.DirectoryRoleEntitlement{Role: entitlement.Role, Scopes: accessservice.VisibleMappingScopes(entitlement.Scopes)}
 	}
 	return controlDirectoryConnectorResponse{
 		ID:                connector.ID,

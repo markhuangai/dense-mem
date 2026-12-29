@@ -84,7 +84,7 @@ test('the exact v2 archive replaces the entire deployed set and preserves histor
   git('add', '.');
   commit('restore deployed v3 SQL');
   check(v2, true);
-  const next = join(active, '20261228010001_later.sql');
+  const next = join(active, '20261229032117_later.sql');
   cpSync(entry, next);
   git('add', '.');
   commit('add a subsequent migration');

@@ -1,6 +1,6 @@
 export type OAuthScopeMapping = {
   external_scope: string;
-  internal_scopes: Array<"read" | "write" | "feedback:read">;
+  internal_scopes: Array<"read" | "write">;
 };
 
 export type OAuthProtectedResourceConfig = {

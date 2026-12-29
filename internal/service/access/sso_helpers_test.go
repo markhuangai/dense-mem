@@ -97,13 +97,13 @@ func TestSSOProfileAndEntitlementHelpers(t *testing.T) {
 	otherTeamID := uuid.New()
 	mappings := []*domain.SSOGroupMapping{
 		{TeamID: teamID, GroupID: "g1", Scopes: []string{CredentialScopeRead}, Role: CredentialRoleMember, Enabled: true},
-		{TeamID: teamID, GroupID: "g2", Scopes: []string{CredentialScopeRead, CredentialScopeWrite, CredentialScopeFeedbackRead}, Role: CredentialRoleManager, Enabled: true},
+		{TeamID: teamID, GroupID: "g2", Scopes: []string{CredentialScopeRead, CredentialScopeWrite, legacyDirectoryScope}, Role: CredentialRoleManager, Enabled: true},
 		{TeamID: otherTeamID, GroupID: "g3", Scopes: []string{CredentialScopeRead}, Role: CredentialRoleMember, Enabled: true},
 	}
 
 	entitlement, ok := mergedEntitlementForTeam(mappings, teamID)
 	require.True(t, ok)
-	assert.Equal(t, []string{CredentialScopeRead, CredentialScopeWrite, CredentialScopeFeedbackRead}, entitlement.Scopes)
+	assert.Equal(t, []string{CredentialScopeRead, CredentialScopeWrite}, entitlement.Scopes)
 	assert.Equal(t, CredentialRoleManager, entitlement.Role)
 	assert.Equal(t, "g1,g2", entitlement.GroupID)
 	_, ok = mergedEntitlementForTeam(mappings, uuid.New())
@@ -191,7 +191,7 @@ func TestNormalizeSSOProviderAndMapping(t *testing.T) {
 		ExternalScope:  "memory.admin",
 		InternalScopes: []string{"admin"},
 	}}
-	require.ErrorContains(t, normalizeSSOProviderForWrite(&invalidProtected), "read, write, or feedback:read")
+	require.ErrorContains(t, normalizeSSOProviderForWrite(&invalidProtected), "read and write")
 
 	disabledProtected := domain.SSOProvider{
 		ID:        uuid.New(),
@@ -219,11 +219,11 @@ func TestNormalizeSSOProviderAndMapping(t *testing.T) {
 		ProviderID: uuid.New(),
 		TeamID:     uuid.New(),
 		GroupID:    "group-manager",
-		Scopes:     []string{CredentialScopeRead, CredentialScopeFeedbackRead},
+		Scopes:     []string{CredentialScopeRead},
 		Role:       CredentialRoleManager,
 	}
 	require.NoError(t, normalizeSSOGroupMapping(&managerMapping))
-	assert.Equal(t, []string{CredentialScopeRead, CredentialScopeWrite, CredentialScopeFeedbackRead}, managerMapping.Scopes)
+	assert.Equal(t, []string{CredentialScopeRead, CredentialScopeWrite}, managerMapping.Scopes)
 	assert.Equal(t, CredentialRoleManager, managerMapping.Role)
 
 	invalidMapping := domain.SSOGroupMapping{ProviderID: uuid.New(), TeamID: uuid.New()}

@@ -105,11 +105,6 @@ const telemetryCards = [
   { id: "embedding_tokens", label: "Embedding tokens", unit: "tokens", value: 3200, status: "ready", available: true },
   { id: "recalls", label: "Recall requests", unit: "requests", value: 9, status: "ready", available: true },
   { id: "avg_recall_results", label: "Avg recall results", unit: "results", value: 3.2, status: "ready", available: true },
-  { id: "llm_recall_used_rate", label: "LLM recall used", unit: "percent", value: 80, status: "ready", available: true },
-  { id: "llm_recall_answer_supported_rate", label: "LLM answer supported", unit: "percent", value: 70, status: "ready", available: true },
-  { id: "llm_recall_quality_score", label: "LLM recall quality", unit: "percent", value: 75, status: "ready", available: true },
-  { id: "llm_recall_missing_context_rate", label: "LLM missing context", unit: "percent", value: 10, status: "ready", available: true },
-  { id: "llm_recall_irrelevant_rate", label: "LLM irrelevant recall", unit: "percent", value: 5, status: "ready", available: true },
   { id: "avg_http_latency", label: "Avg HTTP latency", unit: "ms", value: 18.5, status: "ready", available: true },
   { id: "avg_embedding_latency", label: "Avg embedding latency", unit: "ms", value: 44.2, status: "ready", available: true },
   { id: "avg_verifier_latency", label: "Avg verifier latency", unit: "ms", value: 112.8, status: "ready", available: true },
@@ -124,11 +119,6 @@ const telemetrySeries = [
   { id: "verifier_tokens", label: "Verifier tokens", unit: "tokens/s" },
   { id: "recalls", label: "Recall requests", unit: "requests/s" },
   { id: "recall_results", label: "Recall results", unit: "results" },
-  { id: "llm_recall_used_rate", label: "LLM recall used", unit: "percent" },
-  { id: "llm_recall_answer_supported_rate", label: "LLM answer supported", unit: "percent" },
-  { id: "llm_recall_quality_score", label: "LLM recall quality", unit: "percent" },
-  { id: "llm_recall_missing_context_rate", label: "LLM missing context", unit: "percent" },
-  { id: "llm_recall_irrelevant_rate", label: "LLM irrelevant recall", unit: "percent" },
 ].map((series, index) => ({
   ...series,
   status: "ready",
@@ -200,70 +190,6 @@ const operationLogs = [
     },
   },
 ];
-
-const recallFeedbackEvents = [
-  {
-    recall_id: "rec_1234567890",
-    created_at: "2026-06-23T10:00:00Z",
-    updated_at: "2026-06-23T10:01:00Z",
-    feedback_at: "2026-06-23T10:01:00Z",
-    team_id: team.id,
-    profile_id: key.id,
-    key_id: key.id,
-    auth_method: "api_key",
-    tool_name: "recall_memory",
-    query: "Why was recall bad?",
-    tool_args: {
-      input: { query: "Why was recall bad?", limit: 5 },
-      effective: { query: "Why was recall bad?", limit: 5 },
-    },
-    result_refs: [
-      { type: "evidence", id: "evidence-1", rank: 1, tier: "evidence", final_score: 0.74, status_at_recall: "active" },
-    ],
-    result_count: 1,
-    snapshot_state: "captured",
-    used: true,
-    answer_supported: false,
-    quality: "low",
-    missing_context: true,
-    irrelevant: false,
-    feedback_comment: "Returned stale UI notes instead of the requested button pattern. SearchPanel disabled-state and listbox accessibility pattern.",
-    irrelevant_result_refs: [{ type: "evidence", id: "evidence-1", rank: 1 }],
-    resolved_results: [
-      {
-        type: "evidence",
-        id: "evidence-1",
-        rank: 1,
-        resolution_status: "found",
-        current_status: "retracted",
-        current: { context: "The obsolete evidence has been retracted.", status: "retracted" },
-        ref: { type: "evidence", id: "evidence-1", rank: 1, tier: "evidence", status_at_recall: "active" },
-      },
-    ],
-  },
-  {
-    recall_id: "rec_pending",
-    created_at: "2026-06-23T10:02:00Z",
-    updated_at: "2026-06-23T10:02:00Z",
-    feedback_at: null,
-    team_id: team.id,
-    profile_id: key.id,
-    key_id: key.id,
-    auth_method: "api_key",
-    tool_name: "recall_memory",
-    query: "Pending recall waiting",
-    tool_args: {},
-    result_refs: [],
-    result_count: 0,
-    snapshot_state: "captured",
-    quality: "",
-  },
-];
-
-
-
-
-
 
 
 type TestProfile = typeof team;
@@ -465,36 +391,6 @@ test("logs tab renders structured details and raw output", async ({ page }) => {
   await expect.poll(() => calls.logUrls.some((url) => url.includes("limit=25"))).toBe(true);
 });
 
-test("recall feedback tab renders query, params, result ids, and resolved state", async ({ page }) => {
-  const calls = await mockApi(page, { teams: [team], keys: [key] });
-  await openPortal(page);
-
-  await navigate(page, "Recall feedback");
-
-  await expect(page.getByText("Why was recall bad?")).toBeVisible();
-  await expect(page.getByText("Pending recall waiting")).toHaveCount(0);
-  await expect(page.getByText("missing context", { exact: true })).toBeVisible();
-  await page.getByLabel("Include pending").check();
-  await expect(page.getByText("Pending recall waiting")).toBeVisible();
-  await expect.poll(() => calls.recallFeedbackUrls.some((url) => url.includes("include_pending=true"))).toBe(true);
-
-  await page.getByRole("button", { name: /View recall feedback rec_1234567890/ }).click();
-  const resultRefs = page.getByRole("table", { name: "Recall feedback result refs" });
-  await expect(resultRefs.getByRole("row", { name: /evidence-1/ })).toBeVisible();
-  const commentDetails = page.getByRole("table", { name: "Recall feedback comment details" });
-  await expect(commentDetails.getByText("Returned stale UI notes instead of the requested button pattern. SearchPanel disabled-state and listbox accessibility pattern.")).toBeVisible();
-  await expect(commentDetails.getByText("#1 evidence:evidence-1")).toBeVisible();
-  await expect(resultRefs.getByText("The obsolete evidence has been retracted.")).toBeVisible();
-  await expect(page.getByLabel(/Raw recall feedback rec_1234567890/)).toContainText('"feedback_comment"');
-  await expectNoShellOverlap(page);
-
-  if (await page.locator(".contextual-sheet").isVisible()) await page.keyboard.press("Escape");
-  await page.getByLabel("Quality").selectOption("low");
-  await expect.poll(() => calls.recallFeedbackUrls.some((url) => url.includes("quality=low"))).toBe(true);
-});
-
-
-
 test("team workspace header stays compact across team tabs", async ({ page }) => {
   await mockApi(page, { teams: [team], keys: [key] });
   await openPortal(page);
@@ -537,23 +433,6 @@ test("config tab opens the filtered settings directory and retention drawer", as
   await page.keyboard.press("Escape");
   await expect(page.getByLabel("Find a setting")).toHaveValue("logs");
   await expectNoShellOverlap(page);
-});
-
-test("recall feedback retention config saves from control portal", async ({ page }) => {
-  const calls = await mockApi(page, { teams: [team], keys: [key] });
-  await openPortal(page);
-
-  await navigate(page, "Service settings");
-  await page.getByRole("button", { name: /^Feedback collection/ }).click();
-
-  await expect(page.getByLabel("Investigation retention days")).toHaveValue("30");
-  await page.getByLabel("Investigation retention days").fill("45");
-  await page.getByRole("button", { name: "Review changes", exact: true }).click();
-  await page.getByRole("button", { name: /Save config/ }).click();
-
-  await expect.poll(() => calls.recallConfigBodies.some((body) => (
-    body.items.some((item) => item.key === "RECALL_FEEDBACK_RETENTION_DAYS" && item.value === "45")
-  ))).toBe(true);
 });
 
 test("team delete flow", async ({ page }) => {
@@ -734,8 +613,6 @@ async function mockApi(page: Page, state: { teams: TestProfile[]; keys: TestKey[
   const calls = {
     metricsUrls: [] as string[],
     logUrls: [] as string[],
-    recallFeedbackUrls: [] as string[],
-    recallConfigBodies: [] as Array<{ items: Array<{ key: string; value: string }> }>,
   };
   let teams = [...state.teams];
   let keys = [...state.keys];
@@ -768,14 +645,6 @@ async function mockApi(page: Page, state: { teams: TestProfile[]; keys: TestKey[
     observed_at: "2026-10-18T12:00:00Z", enabled: true, paused: false, discovery_complete: false, coverage_complete: false,
     counts: { eligible: 1024, organized: 842, pending: 112, failed: 8, ambiguous: 18 }, pending_policy: topicPolicy,
     window: { id: "window-a", starts_at: "2026-10-18T03:00:00Z", ends_at: "2026-10-18T15:00:00Z", policy: topicPolicy, usage: topicUsage },
-  };
-  let recallFeedbackConfig = {
-    update_time: "2026-06-16T12:00:00Z",
-    items: [
-      { key: "RECALL_FEEDBACK_ENABLED", value: "true", effective_value: "true", updated_at: "2026-06-16T12:00:00Z" },
-      { key: "RECALL_FEEDBACK_RETENTION_DAYS", value: "30", effective_value: "30", updated_at: "2026-06-16T12:00:00Z" },
-    ],
-    effective: { enabled: true, retention_days: 30 },
   };
   await page.route("**/control/api/**", async (route) => {
     const url = route.request().url();
@@ -839,52 +708,6 @@ async function mockApi(page: Page, state: { teams: TestProfile[]; keys: TestKey[
             effective: { retention_days: 30 },
           },
         }),
-      });
-    }
-    if (url.includes("/config/recall-feedback") && method === "GET") {
-      return route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ data: recallFeedbackConfig }),
-      });
-    }
-    if (url.includes("/config/recall-feedback") && method === "PATCH") {
-      const body = route.request().postDataJSON() as { items: Array<{ key: string; value: string }> };
-      calls.recallConfigBodies.push(body);
-      recallFeedbackConfig = {
-        ...recallFeedbackConfig,
-        update_time: "2026-06-16T12:01:00Z",
-        items: recallFeedbackConfig.items.map((item) => {
-          const update = body.items.find((candidate) => candidate.key === item.key);
-          return update ? { ...item, value: update.value, effective_value: update.value, updated_at: "2026-06-16T12:01:00Z" } : item;
-        }),
-        effective: {
-          enabled: body.items.find((item) => item.key === "RECALL_FEEDBACK_ENABLED")?.value === "true",
-          retention_days: Number(body.items.find((item) => item.key === "RECALL_FEEDBACK_RETENTION_DAYS")?.value ?? "30"),
-        },
-      };
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: recallFeedbackConfig }) });
-    }
-    if (url.includes("/control/api/recall-feedback-events/rec_1234567890") && method === "GET") {
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: recallFeedbackEvents[0] }) });
-    }
-    if (url.includes("/control/api/recall-feedback-events") && method === "GET") {
-      const parsedUrl = new URL(url);
-      const limit = Number(parsedUrl.searchParams.get("limit") ?? "100");
-      const offset = Number(parsedUrl.searchParams.get("offset") ?? "0");
-      const quality = parsedUrl.searchParams.get("quality") ?? "";
-      const includePending = parsedUrl.searchParams.get("include_pending") === "true";
-      calls.recallFeedbackUrls.push(url);
-      const filtered = recallFeedbackEvents.filter((event) => {
-        if (quality) {
-          return event.quality === quality;
-        }
-        return includePending || event.quality;
-      });
-      return route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ data: filtered.slice(offset, offset + limit), pagination: { limit, offset, total: filtered.length } }),
       });
     }
     if (url.includes("/control/api/logs") && method === "GET") {

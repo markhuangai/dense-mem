@@ -41,7 +41,7 @@ const (
 
 // builtinOAuthScopes is the closed scope vocabulary of the built-in server.
 func builtinOAuthScopes() []string {
-	return []string{accessservice.CredentialScopeFeedbackRead, accessservice.CredentialScopeRead, accessservice.CredentialScopeWrite}
+	return []string{accessservice.CredentialScopeRead, accessservice.CredentialScopeWrite}
 }
 
 func RegisterOAuthProtectedResourceRoutes(e *echo.Echo, provider OAuthProtectedResourceProvider, logger httpcontract.LogProvider) {

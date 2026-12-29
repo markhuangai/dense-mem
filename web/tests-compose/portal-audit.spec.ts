@@ -126,12 +126,7 @@ test("lists every credential and every team beyond the first page", async ({ pag
     await expect(credentials).toContainText("21");
     for (const name of names) await expect(page.getByLabel(`Credential name ${name}`)).toBeVisible();
 
-    await navigate(page, "Recall feedback");
-    await expect(page.getByRole("heading", { name: "Recall Feedback", exact: true })).toBeVisible();
-    const teamFilter = page.locator("select").filter({ has: page.locator(`option[value="${last.id}"]`) });
-    await expect(teamFilter).toHaveCount(1);
-    await teamFilter.selectOption(last.id);
-    await expect(teamFilter).toHaveValue(last.id);
+    await expect(page.getByRole("link", { name: "Recall feedback" })).toHaveCount(0);
   } finally {
     for (const team of teams) await control(request, `/teams/${team.id}`, undefined, "DELETE");
   }

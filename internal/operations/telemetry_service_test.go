@@ -210,16 +210,8 @@ func TestPrometheusTelemetryService_QueriesTypedScope(t *testing.T) {
 	require.NotEmpty(t, httpErrorCardQuery)
 	require.Contains(t, httpErrorCardQuery, `status_class=~"4xx|5xx"`)
 	require.NotContains(t, httpErrorCardQuery, `status_class="4xx|5xx"`)
-	require.Condition(t, func() bool {
-		for _, query := range queries {
-			if strings.Contains(query, `densemem_recall_feedback_total`) &&
-				strings.Contains(query, `used="true"`) {
-				return true
-			}
-		}
-		return false
-	})
 	for _, query := range queries {
+		require.NotContains(t, query, "densemem_recall_feedback")
 		require.NotContains(t, query, "densemem_dream_feedback_total")
 	}
 	require.Condition(t, func() bool {
@@ -291,19 +283,6 @@ func TestPrometheusTelemetryService_ValidationBranches(t *testing.T) {
 	require.Equal(t, `{kind="total"}`, telemetrySelectorWithRaw("", `kind="total"`))
 	require.Equal(t, `{status_class=~"4xx|5xx"}`, telemetrySelector(TelemetryScope{}, map[string]string{"status_class": `~"4xx|5xx"`}))
 	require.Equal(t, `{job="dense-mem-demo",status_class=~"4xx|5xx"}`, telemetrySelector(TelemetryScope{}, mergeTelemetryLabels(map[string]string{"job": "dense-mem-demo"}, map[string]string{"status_class": `~"4xx|5xx"`})))
-	feedbackRateQuery := telemetryRecallFeedbackRate(TelemetryScope{}, nil, map[string]string{"used": "true"}, "1h")
-	require.Contains(t, feedbackRateQuery, `min_over_time(densemem_recall_feedback_total{used="true"}[1h]) unless ignoring(__name__) last_over_time(densemem_recall_feedback_total{used="true"}[1h] offset 1h)`)
-	require.Contains(t, feedbackRateQuery, `0 * increase(densemem_recall_feedback_total{used="true"}[1h])`)
-	require.NotContains(t, feedbackRateQuery, `count_over_time(densemem_recall_feedback_total{used="true"}[1h]) < bool on(job, instance) group_left() count_over_time(up[1h])`)
-	require.Contains(t, feedbackRateQuery, `min_over_time(densemem_recall_feedback_total[1h]) unless ignoring(__name__) last_over_time(densemem_recall_feedback_total[1h] offset 1h)`)
-	require.Contains(t, feedbackRateQuery, `0 * increase(densemem_recall_feedback_total[1h])`)
-	qualityQuery := telemetrySparseHistogramAverage("densemem_recall_feedback_quality_score", TelemetryScope{}, nil, nil, "1h", 100)
-	require.Contains(t, qualityQuery, `min_over_time(densemem_recall_feedback_quality_score_sum[1h]) unless ignoring(__name__) last_over_time(densemem_recall_feedback_quality_score_sum[1h] offset 1h)`)
-	require.Contains(t, qualityQuery, `min_over_time(densemem_recall_feedback_quality_score_count[1h]) unless ignoring(__name__) last_over_time(densemem_recall_feedback_quality_score_count[1h] offset 1h)`)
-	require.Contains(t, feedbackRateQuery, `or vector(0)`)
-	rangeFeedbackQuery := telemetryRangeRecallFeedbackRate(`{job="dense-mem"}`, `used="true"`, "1m")
-	require.Contains(t, rangeFeedbackQuery, `min_over_time(densemem_recall_feedback_total{job="dense-mem",used="true"}[1m]) unless ignoring(__name__) last_over_time(densemem_recall_feedback_total{job="dense-mem",used="true"}[1m] offset 1m)`)
-	require.NotContains(t, rangeFeedbackQuery, `count_over_time(densemem_recall_feedback_total{job="dense-mem",used="true"}[1m]) < bool on(job, instance) group_left() count_over_time(up[1m])`)
 	for _, spec := range telemetryCardSpecs(TelemetryScope{}, nil, "1h") {
 		require.NotContains(t, spec.Query, "dream")
 	}
@@ -472,12 +451,9 @@ func TestPrometheusTelemetryServiceReportsFeatureAndScopeStates(t *testing.T) {
 	teamID := uuid.New()
 	profileID := uuid.New()
 	svc := NewPrometheusTelemetryService(operationsprometheus.NewClient(prom.URL, time.Second), time.Second, "", nil)
-	svc.SetFeatureResolver(TelemetryFeatureResolver{
-		RecallFeedbackEnabled: func(context.Context) (bool, error) { return false, nil },
-	})
 	snapshot, err := svc.Snapshot(context.Background(), TelemetryFilter{Window: "15m", Scope: "profile", TeamID: &teamID, ProfileID: &profileID, Audience: TelemetryAudienceOperator})
 	require.NoError(t, err)
-	require.Equal(t, TelemetryItemInactive, telemetrySpecByID(snapshot.WindowedCards, "llm_recall_used_rate").Status)
+	require.Nil(t, telemetrySpecByID(snapshot.WindowedCards, "llm_recall_used_rate"))
 	require.Nil(t, telemetrySpecByID(snapshot.WindowedCards, "dream_feedbacks"))
 	require.Equal(t, TelemetryItemUnsupported, telemetrySpecByID(snapshot.WindowedCards, "embedding_requests").Status)
 	require.Equal(t, TelemetryItemUnsupported, telemetrySpecByID(snapshot.WindowedCards, "embedding_cost_usd").Status)
@@ -494,7 +470,7 @@ func TestTelemetryCostCardsFailClosedWhenActivityIsUnpriced(t *testing.T) {
 		"verifier_cost_usd":  {Scalar: operationscontract.TelemetryScalar{}},
 		"embedding_cost_usd": {Scalar: operationscontract.TelemetryScalar{}},
 	}
-	cards := buildTelemetryCards(specs, results, nil, scope)
+	cards := buildTelemetryCards(specs, results, scope)
 
 	verifier := telemetrySpecByID(cards, "verifier_cost_usd")
 	require.NotNil(t, verifier)
@@ -515,7 +491,7 @@ func TestTelemetryAggregateCostIncludesUnpricedEmbeddingActivity(t *testing.T) {
 		"ai_cost_usd":        {Scalar: operationscontract.TelemetryScalar{}},
 		"embedding_cost_usd": {Scalar: operationscontract.TelemetryScalar{}},
 	}
-	cards := buildTelemetryCards(specs, results, nil, scope)
+	cards := buildTelemetryCards(specs, results, scope)
 
 	aggregate := telemetrySpecByID(cards, "ai_cost_usd")
 	require.NotNil(t, aggregate)
@@ -547,7 +523,7 @@ func TestTelemetryCostCardsPreserveUnpricedUsageReasons(t *testing.T) {
 			results["verifier_cost_usd"] = telemetryInstantResult{Scalar: operationscontract.TelemetryScalar{
 				Labels: map[string]string{"reason": tc.reason},
 			}}
-			cards := buildTelemetryCards(specs, results, nil, scope)
+			cards := buildTelemetryCards(specs, results, scope)
 			card := telemetrySpecByID(cards, "verifier_cost_usd")
 			require.NotNil(t, card)
 			require.Equal(t, TelemetryItemUnavailable, card.Status)
@@ -556,30 +532,13 @@ func TestTelemetryCostCardsPreserveUnpricedUsageReasons(t *testing.T) {
 	}
 }
 
-func TestTelemetryRecallFeedbackParentUsesEventCount(t *testing.T) {
-	scope := TelemetryScope{Type: "system"}
-	specs := telemetryWindowedCardSpecsForAudience(scope, nil, "1h", false)
-	cards := buildTelemetryCards(specs, map[string]telemetryInstantResult{
-		telemetryRecallFeedbackActivityID: {Scalar: operationscontract.TelemetryScalar{Value: 3, Available: true}},
-		"llm_recall_used_rate":            {Scalar: operationscontract.TelemetryScalar{Value: 0, Available: true}},
-	}, nil, scope)
-	quality := telemetrySpecByID(cards, "llm_recall_quality_score")
-	require.NotNil(t, quality)
-	require.Equal(t, TelemetryItemUnavailable, quality.Status)
-	require.Equal(t, "query_failed", quality.ReasonCode)
-	parent := telemetrySpecByID(cards, telemetryRecallFeedbackActivityID)
-	require.NotNil(t, parent)
-	require.Equal(t, TelemetryItemReady, parent.Status)
-	require.Len(t, visibleTelemetryCards(cards), len(cards)-1)
-}
-
 func TestTelemetryParentActivityMakesMissingDerivedItemsUnavailable(t *testing.T) {
 	scope := TelemetryScope{Type: "system"}
 	cardSpecs := telemetryWindowedCardSpecsForAudience(scope, nil, "1h", false)
 	cards := buildTelemetryCards(cardSpecs, map[string]telemetryInstantResult{
 		"recalls":            {Scalar: operationscontract.TelemetryScalar{Value: 2, Available: true}},
 		"avg_recall_results": {Scalar: operationscontract.TelemetryScalar{}},
-	}, nil, scope)
+	}, scope)
 	card := telemetrySpecByID(cards, "avg_recall_results")
 	require.NotNil(t, card)
 	require.Equal(t, TelemetryItemUnavailable, card.Status)
@@ -589,7 +548,7 @@ func TestTelemetryParentActivityMakesMissingDerivedItemsUnavailable(t *testing.T
 	require.NotNil(t, seriesSpec)
 	series := buildTelemetrySeries([]telemetryQuerySpec{*seriesSpec}, map[string]telemetryRangeResult{
 		"recall_results": {Points: []operationscontract.TelemetryPoint{}},
-	}, nil, time.Unix(1770000000, 0).UTC(), time.Unix(1770000060, 0).UTC(), cards, scope)
+	}, time.Unix(1770000000, 0).UTC(), time.Unix(1770000060, 0).UTC(), cards, scope)
 	require.Len(t, series, 1)
 	require.Equal(t, TelemetryItemUnavailable, series[0].Status)
 	require.Equal(t, "query_failed", series[0].ReasonCode)
@@ -605,7 +564,7 @@ func TestTelemetryParentActivityMakesMissingDerivedItemsUnavailable(t *testing.T
 	zeroUsageCards := buildTelemetryCards(cardSpecs, map[string]telemetryInstantResult{
 		"verifier_requests": {Scalar: operationscontract.TelemetryScalar{Value: 0, Available: true}},
 		"verifier_tokens":   {Scalar: operationscontract.TelemetryScalar{}},
-	}, nil, scope)
+	}, scope)
 	zeroUsage := telemetrySpecByID(zeroUsageCards, "verifier_tokens")
 	require.NotNil(t, zeroUsage)
 	require.Equal(t, TelemetryItemInactive, zeroUsage.Status)
@@ -620,7 +579,7 @@ func TestAssessorFailureTelemetryUsesReadyZeroWhenRequestsAreHealthy(t *testing.
 		"assessor_request_failures":    {Scalar: operationscontract.TelemetryScalar{Value: 0, Available: false}},
 		"assessor_validation_failures": {Scalar: operationscontract.TelemetryScalar{Value: 0, Available: false}},
 	}
-	cards := buildTelemetryCards(windowedSpecs, windowedResults, nil, scope)
+	cards := buildTelemetryCards(windowedSpecs, windowedResults, scope)
 	for _, id := range []string{"assessor_request_failures", "assessor_validation_failures"} {
 		card := telemetrySpecByID(cards, id)
 		require.NotNil(t, card, id)
@@ -638,7 +597,6 @@ func TestAssessorFailureTelemetryUsesReadyZeroWhenRequestsAreHealthy(t *testing.
 			"assessor_request_failures":    {Points: []operationscontract.TelemetryPoint{}},
 			"assessor_validation_failures": {Points: []operationscontract.TelemetryPoint{}},
 		},
-		nil,
 		time.Unix(1770000000, 0).UTC(),
 		time.Unix(1770000060, 0).UTC(),
 		cards,
@@ -652,7 +610,7 @@ func TestAssessorFailureTelemetryUsesReadyZeroWhenRequestsAreHealthy(t *testing.
 		require.Equal(t, 0.0, item.Points[1].Value, item.ID)
 	}
 
-	noParent := buildTelemetryCards(windowedSpecs, map[string]telemetryInstantResult{}, nil, scope)
+	noParent := buildTelemetryCards(windowedSpecs, map[string]telemetryInstantResult{}, scope)
 	missingParentFailure := telemetrySpecByID(noParent, "assessor_request_failures")
 	require.NotNil(t, missingParentFailure)
 	require.Equal(t, TelemetryItemUnavailable, missingParentFailure.Status)

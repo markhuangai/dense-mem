@@ -3,6 +3,13 @@
   "capability": "migration",
   "cases": [
     {
+      "id": "migration/TestV3RecallRetirement",
+      "package": "./cmd/internal/migrationapp",
+      "run": "^TestV3RecallRetirement$",
+      "phase": "precheck",
+      "source": "cmd/internal/migrationapp/v3_recall_retirement_integration_test.go"
+    },
+    {
       "id": "migration/TestPostgresSchemaEquivalence",
       "package": "./cmd/internal/migrationapp",
       "run": "^TestPostgresSchemaEquivalence$",

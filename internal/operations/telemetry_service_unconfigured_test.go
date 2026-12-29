@@ -24,9 +24,6 @@ func TestPrometheusTelemetryService_UnconfiguredPreservesProfileAndTeamSeriesSta
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := NewPrometheusTelemetryService(nil, time.Second, "", nil)
-			svc.SetFeatureResolver(TelemetryFeatureResolver{
-				RecallFeedbackEnabled: func(context.Context) (bool, error) { return false, nil },
-			})
 
 			snapshot, err := svc.Snapshot(context.Background(), TelemetryFilter{
 				Window:    "15m",
@@ -45,10 +42,7 @@ func TestPrometheusTelemetryService_UnconfiguredPreservesProfileAndTeamSeriesSta
 				require.Equal(t, "scope_unsupported", embed.ReasonCode)
 			}
 
-			recall := telemetrySeriesByID(snapshot.ActivitySeries, "llm_recall_used_rate")
-			require.NotNil(t, recall)
-			require.Equal(t, TelemetryItemInactive, recall.Status)
-			require.Equal(t, "feature_disabled", recall.ReasonCode)
+			require.Nil(t, telemetrySeriesByID(snapshot.ActivitySeries, "llm_recall_used_rate"))
 			require.Nil(t, telemetrySeriesByID(snapshot.ActivitySeries, "dream_feedbacks"))
 		})
 	}

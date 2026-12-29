@@ -1,27 +1,20 @@
 package registry
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 
-	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 )
 
 // Dependencies is the wiring bundle used to construct the active tool catalog.
 type Dependencies struct {
-	Core              CoreDependencies
 	RememberBindings  RememberBindings
 	SessionBindings   SessionBindings
 	RecallBindings    RecallBindings
 	LifecycleBindings LifecycleBindings
 	TraceBindings     TraceBindings
-}
-type RecallFeedbackEventRecorder interface {
-	RecordRecallSnapshot(ctx context.Context, event domain.RecallFeedbackEvent) error
-	RecordRecallFeedback(ctx context.Context, feedback domain.RecallFeedbackSubmission) error
 }
 
 // ErrToolUnavailable is the defensive fallback returned when a tool dependency

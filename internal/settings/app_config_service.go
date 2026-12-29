@@ -21,7 +21,6 @@ const DefaultAppConfigCacheCheckInterval = 5 * time.Second
 const DefaultAppTimezone = "Local"
 const DefaultOperationLogRetentionDays = domain.DefaultOperationLogRetentionDays
 const DefaultOperationLogMaxMiB = domain.DefaultOperationLogMaxMiB
-const DefaultRecallFeedbackRetentionDays = 30
 
 const (
 	DefaultSSOEntitlementCacheTTL = accessservice.DefaultSSOEntitlementCacheTTL
@@ -52,9 +51,6 @@ type AppConfigService interface {
 	GetRecallSettings(context.Context) (*domain.RecallConfigSettings, error)
 	UpdateRecallSettings(context.Context, string, string, string, string) (*domain.RecallConfigSettings, error)
 	RecallMultiHopEnabled(context.Context) (bool, error)
-	GetRecallFeedbackSettings(ctx context.Context) (*domain.RecallFeedbackConfigSettings, error)
-	UpdateRecallFeedbackSettings(ctx context.Context, values map[string]string, actorRole, clientIP, correlationID string) (*domain.RecallFeedbackConfigSettings, error)
-	RecallFeedbackRuntimeConfig(ctx context.Context) (domain.RecallFeedbackRuntimeConfig, error)
 	GetTelemetryPricingSettings(ctx context.Context) (*domain.TelemetryPricingConfigSettings, error)
 	UpdateTelemetryPricingSettings(ctx context.Context, values map[string]string, actorRole, clientIP, correlationID string) (*domain.TelemetryPricingConfigSettings, error)
 	TelemetryPricingRuntimeConfig(ctx context.Context) (domain.TelemetryPricingRuntimeConfig, error)
@@ -85,7 +81,6 @@ type appConfigCache struct {
 
 	opLogs      domain.OperationLogConfigSettings
 	private     domain.PrivateMemoryConfigSettings
-	recall      domain.RecallFeedbackConfigSettings
 	telemetry   domain.TelemetryPricingConfigSettings
 	checkedAt   time.Time
 	verifiedAt  time.Time
@@ -329,10 +324,6 @@ func buildAppConfigCache(entries map[string]domain.AppConfigEntry, checkedAt tim
 	if err != nil {
 		return nil, err
 	}
-	recall, err := recallFeedbackRuntimeConfigFromEntries(entries)
-	if err != nil {
-		return nil, err
-	}
 	telemetry, err := telemetryPricingRuntimeConfigFromEntries(entries)
 	if err != nil {
 		return nil, err
@@ -345,7 +336,6 @@ func buildAppConfigCache(entries map[string]domain.AppConfigEntry, checkedAt tim
 		settings:   settings,
 		opLogs:     opLogs,
 		private:    privateMemory,
-		recall:     recall,
 		telemetry:  telemetry,
 		checkedAt:  checkedAt,
 		verifiedAt: checkedAt,
@@ -659,7 +649,6 @@ func cloneAppConfigCache(cache *appConfigCache) *appConfigCache {
 	copy.settings.Items = append([]domain.SSOConfigItem(nil), cache.settings.Items...)
 	copy.opLogs.Items = append([]domain.OperationLogConfigItem(nil), cache.opLogs.Items...)
 	copy.private.Items = append([]domain.PrivateMemoryConfigItem(nil), cache.private.Items...)
-	copy.recall.Items = append([]domain.RecallFeedbackConfigItem(nil), cache.recall.Items...)
 	copy.telemetry.Items = append([]domain.TelemetryPricingConfigItem(nil), cache.telemetry.Items...)
 	copy.telemetry.Effective = cloneTelemetryPricingRuntimeConfig(cache.telemetry.Effective)
 	return &copy

@@ -88,38 +88,6 @@ func traceMemoryInputSchema() map[string]any {
 	})
 }
 
-func recallFeedbackInputSchema() map[string]any {
-	return contractInput([]string{"recalls"}, map[string]any{
-		"recalls": map[string]any{
-			"type":     "array",
-			"minItems": 1,
-			"maxItems": 20,
-			"items": map[string]any{
-				"type":     "object",
-				"required": []string{"recall_event_id", "used", "answer_supported", "quality"},
-				"properties": map[string]any{
-					"recall_event_id":  nonEmptyStringSchema("Recall event ID.", 128),
-					"used":             map[string]any{"type": "boolean"},
-					"answer_supported": map[string]any{"type": "boolean"},
-					"quality":          schemaEnum([]string{"high", "medium", "low"}),
-					"missing_context":  map[string]any{"type": "boolean"},
-					"irrelevant":       map[string]any{"type": "boolean"},
-					"feedback_comment": schemaString("Bounded feedback note.", 1000),
-					"irrelevant_result_refs": array(closedObject(
-						[]string{"type", "id", "rank"},
-						map[string]any{
-							"type": schemaEnum([]string{"evidence", "topic"}),
-							"id":   schemaString("Result ID from the recall event.", 128),
-							"rank": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000},
-						},
-					), 0, 100),
-				},
-				"additionalProperties": false,
-			},
-		},
-	})
-}
-
 func rememberOutputSchema() map[string]any {
 	properties := map[string]any{
 		"space_kind":       schemaEnum([]string{"private", "team_shared"}),
@@ -178,7 +146,7 @@ func retractEvidenceOutputSchema() map[string]any {
 func recallMemoryOutputSchema() map[string]any {
 	return closedObject(
 		[]string{
-			"recall_id", "results", "conflicts", "related_topics", "topics_truncated", "search_states", "degradations", "suggested_actions",
+			"recall_id", "results", "conflicts", "related_topics", "topics_truncated", "search_states", "degradations",
 		},
 		map[string]any{
 			"recall_id": schemaString("Recall event ID.", 128),
@@ -186,20 +154,8 @@ func recallMemoryOutputSchema() map[string]any {
 			"conflicts": array(recallConflictSchema(), 0, 20),
 
 			"related_topics": array(relatedTopicSchema(), 0, 10), "topics_truncated": map[string]any{"type": "boolean"},
-			"search_states":     recallSearchStatesSchema(),
-			"degradations":      array(recallDegradationSchema(), 0, 10),
-			"suggested_actions": array(recallSuggestedActionSchema(), 0, 2),
-		},
-	)
-}
-
-func recallSuggestedActionSchema() map[string]any {
-	return closedObject(
-		[]string{"tool", "guidance"},
-		map[string]any{
-			"tool":            schemaEnum([]string{ToolSubmitRecallSessionFeedback}),
-			"guidance":        schemaString("Bounded next-step guidance.", 512),
-			"recall_event_id": schemaString("Recall event ID accepted by the feedback tool.", 128),
+			"search_states": recallSearchStatesSchema(),
+			"degradations":  array(recallDegradationSchema(), 0, 10),
 		},
 	)
 }
@@ -217,7 +173,7 @@ func recallDegradationSchema() map[string]any {
 	return closedObject(
 		[]string{"frontier", "code", "message"},
 		map[string]any{
-			"frontier":         schemaEnum([]string{"evidence", "topics", "feedback"}),
+			"frontier":         schemaEnum([]string{"evidence", "topics"}),
 			"required_failure": map[string]any{"type": "boolean"},
 			"optional":         map[string]any{"type": "boolean"},
 			"code":             schemaString("Stable bounded degradation code.", 128),

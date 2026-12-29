@@ -435,8 +435,7 @@ Each returned evidence item becomes one Document in server order. Document.id
 is its evidence_id, and page_content is the exact server-bounded context without
 additional truncation. Document.metadata["densemem"] contains evidence_id,
 equivalent_evidence_ids, equivalents_truncated, space_kind, recall_id,
-related_topics, topics_truncated, conflicts, search_states, degradations
-and suggested_actions. Topic hints describe the query and support bounded
+related_topics, topics_truncated, conflicts, search_states and degradations. Upgrade the LangChain adapter before upgrading a server that removes Recall feedback. Earlier adapters require the retired `suggested_actions` field and reject results without it. Topic hints describe the query and support bounded
 follow-up through 1–10 unique topic_ids without descendant expansion. The current public
 response exposes no document scores, ranks or source URLs, so none are invented.
 Identical private and shared text remains separate Documents.

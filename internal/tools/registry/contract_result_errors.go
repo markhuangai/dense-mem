@@ -253,7 +253,7 @@ func actionableTransientRemediation(tool string) string {
 
 func actionableToolRequiresIdempotency(tool string) bool {
 	switch strings.TrimSpace(tool) {
-	case ToolIngestSession, ToolRemember, ToolRetractEvidence, ToolSubmitRecallSessionFeedback:
+	case ToolIngestSession, ToolRemember, ToolRetractEvidence:
 		return true
 	default:
 		return false

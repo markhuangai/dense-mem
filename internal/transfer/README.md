@@ -1,5 +1,7 @@
 # Team transfer backend
 
+Before crossing the Recall retirement boundary, follow [transfer and backup clearance](../../migrations/postgres/README.md#recall-feedback-clearance). Refresh previews on matching versions. Historical copy IDs and privacy receipts keep their original inventory context.
+
 `Service` owns control decisions and the authenticated peer protocol for one
 complete team move. `postgres` owns transactional grants, expiring preview
 metadata, frozen mappings, immutable encrypted fragments, worker leases,
@@ -25,6 +27,10 @@ flowchart LR
 
 Preview writes only pairing, nonce, expiring comparison and review metadata,
 plus scrubbed audit. A retry can resume comparison from a saved section cursor.
+Inventory and comparison requests carry the destination schema in the signed
+message. The source rejects a missing or mismatched schema before reading
+the selection. The destination checks the returned inventory before using
+section numbers. After an upgrade, refresh the preview on compatible hosts.
 It creates no job, reservation, snapshot, staging or provider work. Confirmation
 consumes the exact operator-bound review once, reserves capacity and freezes
 identity, directory and embedding mappings for that job and review. A later

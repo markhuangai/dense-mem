@@ -6,12 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	sessionpostgres "github.com/markhuangai/dense-mem/internal/session/postgres"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	sessionpostgres "github.com/markhuangai/dense-mem/internal/session/postgres"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -783,6 +784,7 @@ func TestPrivateMigrationPreservesSessionIdentityAndRecomputesMixedCheckpoints(t
 	})
 	require.ErrorIs(t, err, storage.ErrInvalidMigrationState)
 
+	require.NoError(t, storage.RunUp(ctx, f.db))
 	// Erasing and reopening a space permits the same external event identity
 	// under a fresh operation key. The earlier mapping stays purged.
 	repo := NewPrivateMemoryRepository(app, f.rls)
@@ -885,6 +887,7 @@ func TestPrivateMigrationArchiveHoldBlocksLineageErasure(t *testing.T) {
 	require.NoError(t, migrator.RunUp(ctx))
 	app := f.applicationDB(t)
 	f.repo = NewPrivateMemoryRepository(app, f.rls)
+	require.NoError(t, storage.RunUp(ctx, f.db))
 	require.NoError(t, f.repo.Prepare(ctx))
 	// Purge expired diagnostics so their row-delete guard cannot mask erasure of the held audit archive.
 	deleted, err := knowledgepostgres.NewStore(app, f.rls).PurgeExpiredRememberAttemptDiagnostics(ctx, 100)

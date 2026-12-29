@@ -157,7 +157,7 @@ func TestActionableErrorHelpersExposeBoundedRecoveryActions(t *testing.T) {
 	require.Equal(t, "tool_unavailable", ActionableToolUnavailableData(ctx, ToolRecallMemory)["reason_code"])
 	require.Equal(t, "tool_result_serialization_failed", ActionableSerializationFailureData(ctx, ToolRecallMemory)["reason_code"])
 
-	for _, tool := range []string{ToolRemember, ToolRetractEvidence, ToolSubmitRecallSessionFeedback} {
+	for _, tool := range []string{ToolRemember, ToolRetractEvidence} {
 		require.True(t, actionableToolRequiresIdempotency(tool), tool)
 		require.Contains(t, actionableTimeoutRemediation(tool), "same idempotency key")
 		require.Contains(t, actionableTransientRemediation(tool), "same idempotency key")

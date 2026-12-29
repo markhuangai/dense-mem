@@ -162,6 +162,13 @@ const cookieOnly = await mcpRequest(undefined, "/mcp", {
 });
 assert(cookieOnly.status === 401, "MCP accepted a browser SSO cookie without a bearer token");
 
+const unmappedToken = await issueToken("entra", { claims: { dense_mem_team_id: seedTeamID, scp: "feedback:read" } });
+const emptyCatalog = await mcpTools(unmappedToken, "/mcp");
+assertMCPTools(emptyCatalog, {});
+assert(emptyCatalog.names.size === 0, "unmapped bearer received tools");
+const blockedRecall = await mcpRPC(unmappedToken, "/mcp", "tools/call", { name: "recall_memory", arguments: { query: runID } });
+assert(blockedRecall.payload.error && !blockedRecall.payload.result, "unmapped bearer invoked Recall");
+
 const entraTeamA = await issueToken("entra", {
   claims: { dense_mem_team_id: seedTeamID, log_sentinel: logSentinel },
 });
@@ -817,7 +824,7 @@ async function assertBuiltinDiscovery() {
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none"],
     revocation_endpoint_auth_methods_supported: ["none"],
-    scopes_supported: ["feedback:read", "read", "write"],
+    scopes_supported: ["read", "write"],
     client_id_metadata_document_supported: true,
     authorization_response_iss_parameter_supported: true,
   });
@@ -830,7 +837,7 @@ async function assertBuiltinDiscovery() {
       resource: `${mcpPublicBaseURL}${path}`,
       resource_name: "Dense-Mem MCP",
       authorization_servers: [mcpPublicBaseURL],
-      scopes_supported: ["feedback:read", "read", "write"],
+      scopes_supported: ["read", "write"],
       bearer_methods_supported: ["header"],
     });
     await assertChallenge(path, `${mcpPublicBaseURL}/.well-known/oauth-protected-resource${path}`);

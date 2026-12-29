@@ -29,10 +29,6 @@ func TestControlPortalFilterAndPaginationBranches(t *testing.T) {
 	if filter, err := controlOperationLogsFilter(c); err != nil || filter.Limit != 12 || filter.Offset != 4 || filter.Severity != "WARN" {
 		t.Fatalf("operation filter = %+v, %v", filter, err)
 	}
-	c = controlCoverageContext("/?quality=high&include_pending=true&missing_context=false&irrelevant=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z")
-	if filter, err := controlRecallFeedbackEventsFilter(c); err != nil || filter.Quality != "high" || !filter.IncludePending {
-		t.Fatalf("feedback filter = %+v, %v", filter, err)
-	}
 	if got, _ := optionalControlBool("true", "flag"); got == nil || !*got {
 		t.Fatal("optional boolean was not parsed")
 	}

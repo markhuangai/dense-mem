@@ -53,7 +53,7 @@ func TestSSOProviderProtectedResourceConfigRoundTripAndStrictRead(t *testing.T) 
 	require.Equal(t, provider.ProtectedResource, loaded.ProtectedResource)
 
 	provider.ProtectedResource.TeamClaim = "tenant_id"
-	provider.ProtectedResource.ScopeMappings[0].InternalScopes = []string{"read", "feedback:read"}
+	provider.ProtectedResource.ScopeMappings[0].InternalScopes = []string{"read"}
 	require.NoError(t, repo.UpdateProvider(ctx, provider))
 	loaded, err = repo.GetProvider(ctx, provider.ID)
 	require.NoError(t, err)

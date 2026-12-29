@@ -322,7 +322,7 @@ func TestOAuthASMetadataDocument(t *testing.T) {
 			"code_challenge_methods_supported":               []any{"S256"},
 			"token_endpoint_auth_methods_supported":          []any{"none"},
 			"revocation_endpoint_auth_methods_supported":     []any{"none"},
-			"scopes_supported":                               []any{"feedback:read", "read", "write"},
+			"scopes_supported":                               []any{"read", "write"},
 			"client_id_metadata_document_supported":          true,
 			"authorization_response_iss_parameter_supported": true,
 		}, body)

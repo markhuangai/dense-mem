@@ -698,8 +698,6 @@ function assertErasedSpace(spaceID, operation, fixture, lifecycle) {
     END
     $private_erasure_zero$
   `);
-  assert(postgresScalar(`SELECT (SELECT count(*) FROM recall_outcomes WHERE recall_id=${sqlLiteral(fixture.recallID)})
-    + (SELECT count(*) FROM recall_rerank_outcomes WHERE recall_id=${sqlLiteral(fixture.recallID)})`) === "0", "captured Recall outcomes survived private erasure");
   const audit = postgresRow(`
     SELECT count(*), count(*) FILTER (
       WHERE before_payload IS NULL AND after_payload IS NULL
@@ -782,7 +780,7 @@ function seedSingleIngest(teamID, ownerID, spaceID, sentinel) {
 function seedSpaceContent({ teamID, ownerID, keyID, spaceID, label, rich = false }) {
   const ids = {
     ingestID: randomUUID(), fragmentID: randomUUID(), securityEventID: randomUUID(),
-    evidenceSearchDocumentID: randomUUID(), diagnosticID: randomUUID(), recallID: `${runID}-${label}-${randomUUID()}`,
+    evidenceSearchDocumentID: randomUUID(), diagnosticID: randomUUID(),
   };
   const sentinel = `${runID}-${label}-private-content`;
   if (label !== "team-shared") privateSentinels.add(sentinel);
@@ -861,16 +859,6 @@ function richSpaceStatements(ids) {
        ${q.fragmentID}::uuid, 1, 1, embedding_contract_id, dimensions, 'current', ${q.sentinel},
        ${sqlLiteral(`sha256:${sha256(ids.sentinel)}`)}, jsonb_build_object('content', ${q.sentinel}), ${q.spaceID}::uuid
        FROM embedding_contracts ORDER BY created_at DESC LIMIT 1`,
-    `INSERT INTO recall_feedback_events (
-       recall_id, team_id, profile_id, key_id, auth_method, query, tool_args,
-       result_count, snapshot_state, space_id
-     ) VALUES (${q.recallID}, ${q.teamID}::uuid, ${q.ownerID}::uuid, ${q.keyID}::uuid,
-       'api_key', ${q.sentinel}, jsonb_build_object('query', ${q.sentinel}),
-       1, 'captured', ${q.spaceID}::uuid)`,
-    `INSERT INTO recall_outcomes(recall_id,method,result_refs) VALUES
-       (${q.recallID}, 'full_text', jsonb_build_array(jsonb_build_object('id', ${q.fragmentID}, 'type', 'evidence')))`,
-    `INSERT INTO recall_rerank_outcomes(recall_id,method,decision_stages) VALUES
-       (${q.recallID}, 'typed_decisions', jsonb_build_array(jsonb_build_object('reason', ${q.sentinel})))`,
   ];
 }
 
@@ -901,7 +889,8 @@ function privateMemoryManifestTables() {
       ) AS catalog
   `);
   manifestTables = value ? value.split(",") : [];
-  assert(manifestTables.length === 31, "live Evidence-only private-memory manifest differs from its closed final catalog");
+  assert(!manifestTables.includes("recall_feedback_events"), "retired Recall feedback remains in the erasure catalog");
+  assert(manifestTables.length === 30, "live Evidence-only private-memory manifest differs from its closed final catalog");
   for (const table of ["remember_submitted_items", "remember_item_partitions", "remember_headings", "recall_heading_vectors"]) {
     assert(manifestTables.includes(table), `Remember table ${table} is absent from private-memory erasure`);
   }

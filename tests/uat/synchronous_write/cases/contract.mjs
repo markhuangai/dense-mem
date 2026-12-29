@@ -6,15 +6,14 @@ export const name = "contract";
 const CURRENT_CONTRACT_VERSION = "dense-mem.v2.8.0";
 
 export async function run({ rpc, expect }) {
-  await enableTargetFeatureGates();
   const tools = (await rpc("tools/list", {})).tools || [];
   const names = tools.map((tool) => tool.name);
   expect(names.length === TERMINAL_TOOLS.length && TERMINAL_TOOLS.every((name) => names.includes(name)), `Evidence-only memory must expose exactly ${TERMINAL_TOOLS.length} Evidence tools`);
-  for (const name of ["correct_relationship", "get_submission_status", "list_dreams", "get_dream", "resolve_dream_feedback", "export_memory_pack"]) {
+  for (const name of ["correct_relationship", "get_submission_status", "list_dreams", "get_dream", "resolve_dream_feedback", "export_memory_pack", "submit_recall_session_feedback"]) {
     expect(!names.includes(name), `${name} must be absent from the catalog`);
     const raw = await rpcRaw(name, {});
     expect(raw.error?.code === -32601 && !raw.result, `${name} must return bounded method-not-found`);
-    if (name === "export_memory_pack") expect(raw.error?.data?.reason_code === "tool_not_available", "the removed export tool must report tool_not_available");
+    if (["export_memory_pack", "submit_recall_session_feedback"].includes(name)) expect(raw.error?.data?.reason_code === "tool_not_available", name + " must report tool_not_available");
   }
   const remember = tools.find((tool) => tool.name === "remember");
   expect(JSON.stringify(remember.outputSchema.properties.contract_version.enum) === JSON.stringify([CURRENT_CONTRACT_VERSION]), "Evidence-only memory must advertise only its current executable contract");
@@ -101,17 +100,6 @@ function rememberArguments(runID) {
 
 function rpcRaw(name, args) { return rawRPCWithKey(requiredEnv("DENSE_MEM_E2E_API_KEY"), "tools/call", { name, arguments: args }); }
 
-async function enableTargetFeatureGates() {
-  const controlURL = validatedControlURL();
-  const controlToken = requiredEnv("DENSE_MEM_CONTROL_TOKEN");
-  await controlJSON(controlURL, controlToken, "/config/recall-feedback", {
-    items: [
-      { key: "RECALL_FEEDBACK_ENABLED", value: "true" },
-      { key: "RECALL_FEEDBACK_RETENTION_DAYS", value: "30" },
-    ],
-  });
-}
-
 function validatedControlURL() {
   return validatedEndpointURL("DENSE_MEM_CONTROL_URL");
 }
@@ -143,16 +131,6 @@ export function validatedEndpointURL(name) {
     throw new Error(`${name} must use HTTPS, loopback HTTP, or its production Compose endpoint`);
   }
   return parsed.toString().replace(/\/$/, "");
-}
-
-async function controlJSON(baseURL, token, path, body, method = "PATCH") {
-  const response = await fetch(`${baseURL}/control/api${path}`, {
-    method,
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) throw new Error(`control API ${path} returned HTTP ${response.status}`);
-  return response.text();
 }
 
 async function controlPayload(path, body, method = "POST") {

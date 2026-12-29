@@ -108,13 +108,12 @@ func TestMCP_RoundTripsContractFixtures(t *testing.T) {
 				t.Fatal(err)
 			}
 			logger, _ := testLogger(t)
-			server := NewServerWithScopesTeamContextAndRuntimeConfig(
+			server := NewServerWithScopesAndTeamContext(
 				reg,
 				"profile-a",
 				fixture.Scopes,
 				TeamContext{},
 				logger,
-				recallFeedbackConfigStub{enabled: true},
 			)
 
 			params, err := json.Marshal(map[string]any{
@@ -210,13 +209,12 @@ func TestMCP_ToolListRequiredFieldsAreArraysOrOmitted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	server := NewServerWithScopesTeamContextAndRuntimeConfig(
+	server := NewServerWithScopesAndTeamContext(
 		reg,
 		"profile-a",
 		[]string{"read", "write"},
 		TeamContext{},
 		logger,
-		recallFeedbackConfigStub{enabled: true},
 	)
 	out := runRPC(t, server, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	var response rpcResp

@@ -187,14 +187,10 @@ func progressMessage(stage rememberapp.ProgressStage) string {
 		return "Ranking authorized Evidence"
 	case "recall_topics":
 		return "Selecting related topics"
-	case "recall_snapshot":
-		return "Recording the Recall snapshot"
 	case "trace_read":
 		return "Reading the authorized Evidence trace"
 	case "retraction_apply":
 		return "Applying Evidence retraction"
-	case "feedback_record":
-		return "Recording Recall feedback"
 	default:
 		return ""
 	}

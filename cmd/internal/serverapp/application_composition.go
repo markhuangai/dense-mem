@@ -7,7 +7,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/lifecycle"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
-	operations "github.com/markhuangai/dense-mem/internal/operations"
 	"github.com/markhuangai/dense-mem/internal/recall"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	remembercontract "github.com/markhuangai/dense-mem/internal/remember/contract"
@@ -29,7 +28,6 @@ type applicationCompositionDependencies struct {
 	TraceStore                  traceapp.SemanticTraceStore
 	Search                      searchcontract.SearchRepository
 	RecallSearch                recallcontract.SearchRepository
-	RecallFeedbackEvents        recallcontract.FeedbackEventRepository
 	Assessor                    assessor.Provider
 	Decisions                   modelprovider.DecisionProvider
 	DecisionSettings            modelprovider.DecisionSettings
@@ -49,16 +47,14 @@ type applicationCompositionDependencies struct {
 	DiagnosticProtector         observability.DiagnosticProtector
 	Audit                       securityRejectionAuditAppender
 	AppConfig                   settings.AppConfigService
-	TelemetryPrometheus         *operations.PrometheusTelemetryService
 }
 
 type applicationBundle struct {
-	Remember       rememberapp.Service
-	Session        session.API
-	Recall         recall.RecallService
-	Lifecycle      lifecycle.LifecycleService
-	Context        traceapp.Service
-	RecallFeedback *recall.RecallFeedbackEventServiceImpl
+	Remember  rememberapp.Service
+	Session   session.API
+	Recall    recall.RecallService
+	Lifecycle lifecycle.LifecycleService
+	Context   traceapp.Service
 }
 
 func buildApplicationBundle(deps applicationCompositionDependencies) applicationBundle {
@@ -99,17 +95,11 @@ func buildApplicationBundle(deps applicationCompositionDependencies) application
 		Port: deps.Knowledge,
 	})
 	contextService := buildContextApplication(deps.TraceStore, deps.Logger)
-	configureTelemetryFeatures(deps.TelemetryPrometheus, deps.AppConfig)
 	return applicationBundle{
-		Remember:       rememberService,
-		Session:        sessionService,
-		Recall:         recallService,
-		Lifecycle:      lifecycleService,
-		Context:        contextService,
-		RecallFeedback: buildRecallFeedbackApplication(recallFeedbackApplicationDependencies{Events: deps.RecallFeedbackEvents, Config: deps.AppConfig}),
+		Remember:  rememberService,
+		Session:   sessionService,
+		Recall:    recallService,
+		Lifecycle: lifecycleService,
+		Context:   contextService,
 	}
-}
-
-func configureTelemetryFeatures(prometheus *operations.PrometheusTelemetryService, appConfig settings.AppConfigService) {
-	operations.ConfigureTelemetryFeatures(prometheus, appConfig)
 }

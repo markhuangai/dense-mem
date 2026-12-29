@@ -118,18 +118,6 @@ type PrometheusTelemetryService struct {
 	timeout       time.Duration
 	now           func() time.Time
 	logger        observability.LogProvider
-
-	features TelemetryFeatureResolver
-}
-
-type TelemetryFeatureResolver struct {
-	RecallFeedbackEnabled func(context.Context) (bool, error)
-}
-
-func (s *PrometheusTelemetryService) SetFeatureResolver(resolver TelemetryFeatureResolver) {
-	if s != nil {
-		s.features = resolver
-	}
 }
 
 func NewPrometheusTelemetryService(queries operationscontract.TelemetryQuerier, timeout time.Duration, prometheusJob string, logger observability.LogProvider) *PrometheusTelemetryService {
@@ -206,16 +194,10 @@ func (s *PrometheusTelemetryService) Snapshot(ctx context.Context, filter Teleme
 		StateSeries:    initialStateSeries,
 	}
 	if s == nil || s.queries == nil {
-		featureStates := map[string]telemetryFeatureState{}
-		if s != nil {
-			featureStates = s.telemetryFeatureStates(ctx, scope)
-		}
-		windowedCardsWithInternal := buildTelemetryCards(initialWindowedSpecs, nil, featureStates, scope)
-		currentCardsWithInternal := buildTelemetryCards(initialCurrentSpecs, nil, featureStates, scope)
-		activitySeries := buildTelemetrySeries(initialActivitySpecs, nil, featureStates, from, to, windowedCardsWithInternal, scope)
-		stateSeries := buildTelemetrySeries(initialStateSpecs, nil, featureStates, from, to, windowedCardsWithInternal, scope)
-		windowedCards := visibleTelemetryCards(windowedCardsWithInternal)
-		currentCards := visibleTelemetryCards(currentCardsWithInternal)
+		windowedCards := buildTelemetryCards(initialWindowedSpecs, nil, scope)
+		currentCards := buildTelemetryCards(initialCurrentSpecs, nil, scope)
+		activitySeries := buildTelemetrySeries(initialActivitySpecs, nil, from, to, windowedCards, scope)
+		stateSeries := buildTelemetrySeries(initialStateSpecs, nil, from, to, windowedCards, scope)
 		markTelemetryUnavailable(windowedCards, "source_unconfigured")
 		markTelemetryUnavailable(currentCards, "source_unconfigured")
 		markTelemetryUnavailableSeries(activitySeries, "source_unconfigured")
@@ -242,11 +224,10 @@ func (s *PrometheusTelemetryService) Snapshot(ctx context.Context, filter Teleme
 	}
 	activitySpecs := initialActivitySpecs
 	stateSpecs := initialStateSpecs
-	featureStates := s.telemetryFeatureStates(queryCtx, scope)
-	windowedExecutableSpecs := telemetryExecutableSpecs(windowedCardSpecs, scope, featureStates)
-	currentExecutableSpecs := telemetryExecutableSpecs(currentCardSpecs, scope, featureStates)
-	activityExecutableSpecs := telemetryExecutableSpecs(activitySpecs, scope, featureStates)
-	stateExecutableSpecs := telemetryExecutableSpecs(stateSpecs, scope, featureStates)
+	windowedExecutableSpecs := telemetryExecutableSpecs(windowedCardSpecs, scope)
+	currentExecutableSpecs := telemetryExecutableSpecs(currentCardSpecs, scope)
+	activityExecutableSpecs := telemetryExecutableSpecs(activitySpecs, scope)
+	stateExecutableSpecs := telemetryExecutableSpecs(stateSpecs, scope)
 	windowedResults := runTelemetryInstantQueries(queryCtx, s, windowedExecutableSpecs, windowKey, scope)
 	currentResults := runTelemetryInstantQueries(queryCtx, s, currentExecutableSpecs, windowKey, scope)
 	activityResults := runTelemetryRangeQueries(queryCtx, s, activityExecutableSpecs, from, to, windowDef.Step, windowKey, scope)
@@ -258,12 +239,10 @@ func (s *PrometheusTelemetryService) Snapshot(ctx context.Context, filter Teleme
 		collectTelemetryRangeFailures(stateExecutableSpecs, stateResults),
 	)
 
-	windowedCardsWithInternal := buildTelemetryCards(windowedCardSpecs, windowedResults, featureStates, scope)
-	currentCardsWithInternal := buildTelemetryCards(currentCardSpecs, currentResults, featureStates, scope)
-	activitySeries := buildTelemetrySeries(activitySpecs, activityResults, featureStates, from, to, windowedCardsWithInternal, scope)
-	stateSeries := buildTelemetrySeries(stateSpecs, stateResults, featureStates, from, to, windowedCardsWithInternal, scope)
-	windowedCards := visibleTelemetryCards(windowedCardsWithInternal)
-	currentCards := visibleTelemetryCards(currentCardsWithInternal)
+	windowedCards := buildTelemetryCards(windowedCardSpecs, windowedResults, scope)
+	currentCards := buildTelemetryCards(currentCardSpecs, currentResults, scope)
+	activitySeries := buildTelemetrySeries(activitySpecs, activityResults, from, to, windowedCards, scope)
+	stateSeries := buildTelemetrySeries(stateSpecs, stateResults, from, to, windowedCards, scope)
 
 	snapshot.WindowedCards = windowedCards
 	snapshot.CurrentCards = currentCards
@@ -276,12 +255,11 @@ func (s *PrometheusTelemetryService) Snapshot(ctx context.Context, filter Teleme
 }
 
 type telemetryQuerySpec struct {
-	ID       string
-	Label    string
-	Unit     string
-	Query    string
-	Internal bool
-	Catalog  telemetryCatalogEntry
+	ID      string
+	Label   string
+	Unit    string
+	Query   string
+	Catalog telemetryCatalogEntry
 }
 
 func (s *PrometheusTelemetryService) telemetryBaseLabels() map[string]string {
@@ -314,18 +292,12 @@ func telemetryWindowedCardSpecsForAudience(scope TelemetryScope, baseLabels map[
 		{ID: "recalls", Label: "Recall requests", Unit: "requests", Query: telemetrySparseCounterIncrease("densemem_recall_requests_total", scope, baseLabels, nil, window)},
 		{ID: "avg_recall_results", Label: "Avg recall results", Unit: "results", Query: telemetryHistogramAverage("densemem_recall_results", scope, baseLabels, nil, window, 1)},
 		{ID: "p95_recall_latency", Label: "P95 recall latency", Unit: "ms", Query: telemetryHistogramQuantile("densemem_recall_duration_seconds", scope, baseLabels, nil, window, 0.95, 1000)},
-		{ID: "llm_recall_used_rate", Label: "LLM recall used", Unit: "percent", Query: telemetryRecallFeedbackRate(scope, baseLabels, map[string]string{"used": "true"}, window)},
-		{ID: "llm_recall_answer_supported_rate", Label: "LLM answer supported", Unit: "percent", Query: telemetryRecallFeedbackRate(scope, baseLabels, map[string]string{"answer_supported": "true"}, window)},
-		{ID: "llm_recall_quality_score", Label: "LLM recall quality", Unit: "percent", Query: telemetrySparseHistogramAverage("densemem_recall_feedback_quality_score", scope, baseLabels, nil, window, 100)},
-		{ID: "llm_recall_missing_context_rate", Label: "LLM missing context", Unit: "percent", Query: telemetryRecallFeedbackRate(scope, baseLabels, map[string]string{"missing_context": "true"}, window)},
-		{ID: "llm_recall_irrelevant_rate", Label: "LLM irrelevant recall", Unit: "percent", Query: telemetryRecallFeedbackRate(scope, baseLabels, map[string]string{"irrelevant": "true"}, window)},
 		{ID: "avg_http_latency", Label: "Avg HTTP latency", Unit: "ms", Query: telemetryAverageLatency("densemem_http_request_duration_seconds", scope, baseLabels, window)},
 		{ID: "avg_embedding_latency", Label: "Avg embedding latency", Unit: "ms", Query: telemetrySparseHistogramAverage("densemem_embedding_duration_seconds", scope, baseLabels, nil, window, 1000)},
 		{ID: "avg_verifier_latency", Label: "Avg verifier latency", Unit: "ms", Query: telemetrySparseHistogramAverage("densemem_verifier_duration_seconds", scope, baseLabels, nil, window, 1000)},
 		{ID: "remember_requests", Label: "Remember calls", Unit: "requests", Query: telemetrySparseCounterIncrease("densemem_remember_acknowledgements_total", scope, baseLabels, nil, window)},
 		{ID: "avg_remember_duration", Label: "Avg Remember duration", Unit: "ms", Query: telemetrySparseHistogramAverage("densemem_remember_acknowledgement_duration_seconds", scope, baseLabels, nil, window, 1000)},
 		{ID: "p95_remember_duration", Label: "P95 Remember duration", Unit: "ms", Query: telemetryHistogramQuantile("densemem_remember_acknowledgement_duration_seconds", scope, baseLabels, nil, window, 0.95, 1000)},
-		{ID: telemetryRecallFeedbackActivityID, Query: telemetrySparseCounterIncrease("densemem_recall_feedback_total", scope, baseLabels, nil, window), Internal: true},
 	}
 	if !includeCost {
 		return bindTelemetryCatalog(specs)
@@ -376,11 +348,6 @@ func telemetryActivitySeriesSpecsForAudience(selector string, rateWindow string,
 		{ID: "recalls", Label: "Recall requests", Unit: "requests/s", Query: telemetryRangeSparseCounterRate("densemem_recall_requests_total", selector, rateWindow)},
 		{ID: "recall_results", Label: "Recall results", Unit: "results", Query: telemetryRangeSparseHistogramAverage("densemem_recall_results", selector, "", rateWindow, 1)},
 		{ID: "recall_p95_latency", Label: "Recall p95 latency", Unit: "ms", Query: telemetryRangeSparseHistogramQuantile("densemem_recall_duration_seconds", selector, "", rateWindow, 0.95, 1000)},
-		{ID: "llm_recall_used_rate", Label: "LLM recall used", Unit: "percent", Query: telemetryRangeRecallFeedbackRate(selector, `used="true"`, rateWindow)},
-		{ID: "llm_recall_answer_supported_rate", Label: "LLM answer supported", Unit: "percent", Query: telemetryRangeRecallFeedbackRate(selector, `answer_supported="true"`, rateWindow)},
-		{ID: "llm_recall_quality_score", Label: "LLM recall quality", Unit: "percent", Query: telemetryRangeSparseHistogramAverage("densemem_recall_feedback_quality_score", selector, "", rateWindow, 100)},
-		{ID: "llm_recall_missing_context_rate", Label: "LLM missing context", Unit: "percent", Query: telemetryRangeRecallFeedbackRate(selector, `missing_context="true"`, rateWindow)},
-		{ID: "llm_recall_irrelevant_rate", Label: "LLM irrelevant recall", Unit: "percent", Query: telemetryRangeRecallFeedbackRate(selector, `irrelevant="true"`, rateWindow)},
 	}
 	if !includeAssessorTelemetry {
 		return bindTelemetryCatalog(specs)
@@ -413,12 +380,6 @@ func telemetryHistogramAverage(metric string, scope TelemetryScope, baseLabels m
 func telemetryHistogramQuantile(metric string, scope TelemetryScope, baseLabels map[string]string, extra map[string]string, window string, quantile float64, multiplier float64) string {
 	selector := telemetrySelector(scope, mergeTelemetryLabels(baseLabels, extra))
 	return telemetrySparseHistogramQuantileForSelector(metric, selector, window, quantile, multiplier)
-}
-
-func telemetryRecallFeedbackRate(scope TelemetryScope, baseLabels map[string]string, extra map[string]string, window string) string {
-	matched := telemetryOrZero(telemetrySparseCounterIncrease("densemem_recall_feedback_total", scope, baseLabels, extra, window))
-	all := telemetrySparseCounterIncrease("densemem_recall_feedback_total", scope, baseLabels, nil, window)
-	return fmt.Sprintf("100 * (%s) / (%s)", matched, all)
 }
 
 func telemetrySparseCounterIncrease(metric string, scope TelemetryScope, baseLabels map[string]string, extra map[string]string, window string) string {
@@ -524,13 +485,6 @@ func telemetryWindowSeconds(window string) int64 {
 	default:
 		return 60
 	}
-}
-
-func telemetryRangeRecallFeedbackRate(selector string, raw string, rateWindow string) string {
-	matchedSelector := telemetrySelectorWithRaw(selector, raw)
-	matched := telemetryOrZero(telemetrySparseCounterIncreaseForSelector("densemem_recall_feedback_total", matchedSelector, rateWindow))
-	all := telemetrySparseCounterIncreaseForSelector("densemem_recall_feedback_total", selector, rateWindow)
-	return fmt.Sprintf("100 * (%s) / (%s)", matched, all)
 }
 
 func telemetryRangeSparseHistogramAverage(metric string, selector string, raw string, rateWindow string, multiplier float64) string {
@@ -690,9 +644,6 @@ func selectTelemetrySpecs(specs []telemetryQuerySpec, selected map[string]bool) 
 func telemetryEmptyCardsFromSpecs(specs []telemetryQuerySpec) []TelemetryCard {
 	cards := make([]TelemetryCard, 0, len(specs))
 	for _, spec := range specs {
-		if spec.Internal {
-			continue
-		}
 		cards = append(cards, TelemetryCard{ID: spec.ID, Label: spec.Label, Unit: spec.Unit})
 	}
 	return cards

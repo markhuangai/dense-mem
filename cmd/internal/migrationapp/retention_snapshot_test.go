@@ -132,6 +132,17 @@ func (l stageHook) Info(message string, args ...any) {
 // StopAtV3Entry leaves exactly the committed prefix shipped by RC.6–8.
 func StopAtV3Entry(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	stopAfterNextCommit(t, db, storage.V3EntryVersion)
+}
+
+// AdvanceToV3Integrity starts at the entry-only prefix and stops before retirement.
+func AdvanceToV3Integrity(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	stopAfterNextCommit(t, db, storage.V3IntegrityVersion)
+}
+
+func stopAfterNextCommit(t *testing.T, db *gorm.DB, want int64) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	err := RunUp(ctx, db, time.Minute, stageHook{slog.New(slog.DiscardHandler), func(stage string) {
@@ -140,7 +151,7 @@ func StopAtV3Entry(t *testing.T, db *gorm.DB) {
 		}
 	}})
 	var version int64
-	if err == nil || db.Raw("SELECT max(version_id) FROM goose_db_version").Row().Scan(&version) != nil || version != storage.V3EntryVersion {
-		t.Fatal("installer did not stop at committed entry")
+	if err == nil || db.Raw("SELECT max(version_id) FROM goose_db_version").Row().Scan(&version) != nil || version != want {
+		t.Fatalf("installer did not stop at committed version %d, got %d", want, version)
 	}
 }

@@ -11,13 +11,12 @@ import (
 )
 
 const (
-	ToolRemember                    = "remember"
-	ToolIngestSession               = "ingest_session"
-	ToolRetractEvidence             = "retract_evidence"
-	ToolRecallMemory                = "recall_memory"
-	ToolListEvidence                = "list_evidence"
-	ToolTraceMemory                 = "trace_memory"
-	ToolSubmitRecallSessionFeedback = "submit_recall_session_feedback"
+	ToolRemember        = "remember"
+	ToolIngestSession   = "ingest_session"
+	ToolRetractEvidence = "retract_evidence"
+	ToolRecallMemory    = "recall_memory"
+	ToolListEvidence    = "list_evidence"
+	ToolTraceMemory     = "trace_memory"
 )
 
 var contractCatalog = [...]struct {
@@ -29,7 +28,6 @@ var contractCatalog = [...]struct {
 	{ToolRetractEvidence, "read", retractEvidenceInputSchema, retractEvidenceOutputSchema},
 	{ToolRecallMemory, "read", recallMemoryInputSchema, recallMemoryOutputSchema},
 	{ToolTraceMemory, "read", traceMemoryInputSchema, traceMemoryOutputSchema},
-	{ToolSubmitRecallSessionFeedback, "write", recallFeedbackInputSchema, recallFeedbackOutputSchema},
 	{ToolListEvidence, "read", inventoryInputSchema, inventoryOutputSchema},
 }
 
@@ -118,8 +116,6 @@ func ValidateContractInput(tool Tool, args map[string]any, scopes []string) erro
 		return validateRecall(args)
 	case ToolRetractEvidence:
 		return validateUniqueStringArray(args, "evidence_ids")
-	case ToolSubmitRecallSessionFeedback:
-		return validateRecallFeedback(args)
 	default:
 		return nil
 	}

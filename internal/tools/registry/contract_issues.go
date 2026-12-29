@@ -99,10 +99,6 @@ func ValidateContractInputIssues(tool Tool, args map[string]any, scopes []string
 				if err := validateUniqueStringArray(args, field); err != nil {
 					collector.add("/"+jsonPointerToken(field), classifyContractIssue(err.Error()), err.Error())
 				}
-			case ToolSubmitRecallSessionFeedback:
-				if err := validateRecallFeedback(args); err != nil {
-					collector.add("", classifyContractIssue(err.Error()), err.Error())
-				}
 
 			}
 		}
