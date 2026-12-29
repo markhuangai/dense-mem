@@ -7,6 +7,15 @@ workflows: ["feedback"]
 
 # Recall Feedback
 
+> **Upgrade notice** [Issue #1191](https://github.com/markhuangai/dense-mem/issues/1191)
+> tracks removal of this feature. The instructions below apply only to older
+> servers that still advertise the tool. Upgrade strict clients first, refresh
+> tool discovery and stop submitting ratings. Recall keeps `recall_id` for
+> correlation and removes `suggested_actions`. The upgrade permanently drops
+> eligible feedback, including unexpired records. Before upgrading, verify a
+> restore, resolve holds and account for transfer copies and backups on both
+> hosts. Follow the migration guide shipped with the target version.
+
 Recall feedback records what happened after a host used memory. It is voluntary and observational: it does not change Evidence, topic membership, conflict decisions, or live ranking.
 
 ## Flow
