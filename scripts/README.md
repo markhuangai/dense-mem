@@ -54,6 +54,24 @@ The [hosted planner](../.github/workflows/README.md#postgresql-scheduling)
 owns coverage selection. Keep the original `go-packages.sh --coverage` input
 stable for older trusted controllers.
 
+### Historical PostgreSQL tests
+
+Use the [complete v2.9.9 checkout](../migrations/postgres/README.md#historical-regressions)
+for tests of old conversions. [#1188](https://github.com/markhuangai/dense-mem/issues/1188)
+lists the cases, their children, the remaining fixtures and the exact replay
+commands. For the database selection, copy the issue's `ids` assignment,
+check `go -C cmd/e2e run . --phase precheck --case "${ids:?}" --list` against
+those IDs, then execute the isolated command from the issue. Check every
+expected child in Go's JSON events. A skipped child leaves the proof incomplete.
+Historical timings stay in scheduling replay even after a case leaves the registry.
+
+The eleven SQL text checks run without a database or registry entry.
+
+```bash
+test "$(git rev-parse HEAD)" = baeca4fab64388f9bd390ac4114de32bc4f68f51 || exit 1
+go test -mod=readonly -json -count=1 -timeout 15m -run '^Test(EmbeddingReconciliationMigrationHasOneRestartGatedBackfill|EvidenceFirstRememberPrimitivesMigrationContainsContract|OperationLogInvocationIndexMigrationContract|RememberAttemptDiagnostics(GlobalIndexes|Indexes|UnavailableCapture)?MigrationContract|RememberInvocationDiagnosticsMigrationDefinesAppendOnlyBoundedRLSStore|RememberReliabilityMigrationContainsFinalV26Contract|RememberRetryActivationMigrationContainsForwardOnlyIndexRecovery|SynchronousWriteFoundationMigrationContract)$' ./internal/storage/postgres
+```
+
 ## Development E2E on GitHub-hosted runners
 
 Repository admins can test a pushed same-repository commit before opening a PR:

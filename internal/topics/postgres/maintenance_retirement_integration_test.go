@@ -352,36 +352,6 @@ func TestOntologyMaintenanceBudgetRetirementHistoryAndRequeue(t *testing.T) {
 
 }
 
-func TestOntologyMaintenanceBudgetRetirementRejectsUnfinishedWork(t *testing.T) {
-	for _, mode := range []string{"enabled", "batch", "preparation", "unreconciled"} {
-		t.Run(mode, func(t *testing.T) {
-			x := legacyMaintenanceFixture(t)
-			f, ctx := x.f, context.Background()
-			require.NoError(t, f.rls.WithSystemTx(ctx, f.app, func(tx *gorm.DB) error {
-				switch mode {
-				case "enabled":
-					return tx.Exec(`INSERT INTO app_config(key,value) VALUES('ONTOLOGY_MAINTENANCE_ENABLED','true') ON CONFLICT(key) DO UPDATE SET value='true'`).Error
-				case "batch":
-					return tx.Exec(`UPDATE ontology_maintenance_batches SET status='running' WHERE batch_id=?::uuid`, x.batch).Error
-				case "preparation":
-					return tx.Exec(`INSERT INTO ontology_maintenance_teams(team_id,shared_space_id,space_generation,lease_token,lease_until) VALUES(?::uuid,?::uuid,?,?::uuid,clock_timestamp()+interval '1 minute')`,
-						f.team, f.space, f.generation, uuid.NewString()).Error
-				default:
-					return tx.Exec(`INSERT INTO ontology_maintenance_attempts(batch_id,assessment_id,attempt,window_id,reserved_input,reserved_output,admitted_at)
-					 VALUES(?::uuid,?::uuid,2,?::uuid,10,10,clock_timestamp())`, x.batch, x.assessment, x.window).Error
-				}
-			}))
-			before := legacyMaintenanceHistory(t, x)
-			_, err := x.provider.ApplyVersion(ctx, budgetRetirementVersion, true)
-			require.Error(t, err)
-			require.Equal(t, before, legacyMaintenanceHistory(t, x))
-			var state string
-			require.NoError(t, f.admin.Raw(`SELECT status FROM ontology_maintenance_sources WHERE source_id=?`, x.deferred.ID).Row().Scan(&state))
-			require.Equal(t, "budget_deferred", state)
-		})
-	}
-}
-
 func TestOntologyMaintenanceBudgetRetirementExpiredWindowActivatesImmediately(t *testing.T) {
 	f := newHistoricalOntologyFixture(t)
 	ctx := context.Background()

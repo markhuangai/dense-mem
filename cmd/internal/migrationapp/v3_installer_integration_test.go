@@ -445,7 +445,7 @@ func assertNextMigration(t *testing.T, db *gorm.DB) {
 	}))
 }
 
-func (s schemaCluster) approveRetirement(t *testing.T, name string) {
+func (s schemaCluster) approveRetirement(t *testing.T, name string) *gorm.DB {
 	t.Helper()
 	dsn, err := url.Parse(s.dsn)
 	require.NoError(t, err)
@@ -454,12 +454,13 @@ func (s schemaCluster) approveRetirement(t *testing.T, name string) {
 	require.NoError(t, err)
 	pool, err := admin.DB()
 	require.NoError(t, err)
-	defer pool.Close()
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 	tx, err := pool.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	defer tx.Rollback()
 	require.NoError(t, testfixture.SeedRetirement(t.Context(), tx))
 	require.NoError(t, tx.Commit())
+	return admin
 }
 func assertRetired(t *testing.T, db *gorm.DB, version int64) {
 	t.Helper()

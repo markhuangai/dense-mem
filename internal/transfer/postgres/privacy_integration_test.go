@@ -803,6 +803,33 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 	}
 	for index, origin := range []*domain.Credential{first, second} {
 		id, _ := b.request(t, job, origin.MemorySpaceID)
+		if index == 0 {
+			// The converted supporting record lives in a third owner's space.
+			// A hold on either installation must protect the copy on both.
+			for i, host := range hosts {
+				if !t.Run([]string{"held_source", "held_destination"}[i], func(t *testing.T) {
+					_, placed, err := host.owner.PlaceLegalHold(t.Context(), holder.MemorySpaceID, "converted_support")
+					require.NoError(t, err)
+					require.True(t, placed)
+					waitPrivacyReview(t, a, b, job, id, host == a, host == b)
+					for _, peer := range hosts {
+						review := peer.review(t, id)
+						require.True(t, review.Held)
+						_, err := peer.Service.ApprovePrivacy(t.Context(), peer.Actor, id, review.Version)
+						require.ErrorIs(t, err, transfer.ErrBlocked)
+						peer.noClaim(t)
+						peer.verifySupport(t, job, firstCopy, holder, holder.MemorySpaceGeneration, false)
+						peer.evidence(t, team, kept, true)
+					}
+					_, released, err := host.owner.ReleaseLegalHold(t.Context(), holder.MemorySpaceID)
+					require.NoError(t, err)
+					require.True(t, released)
+					waitPrivacyReview(t, a, b, job, id, false, false)
+				}) {
+					return
+				}
+			}
+		}
 		left, right := approveErasure(t, a, b, job, id)
 		leftClaim, rightClaim := a.claim(t, left), b.claim(t, right)
 		require.ErrorContains(t, b.RLS.WithSystemTx(t.Context(), b.App, func(tx *gorm.DB) error {

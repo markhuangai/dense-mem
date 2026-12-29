@@ -242,21 +242,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestOverdueConflictResolutionMigrationAvoidsLegacySystemProfileNameCollision",
-      "run": "^TestOverdueConflictResolutionMigrationAvoidsLegacySystemProfileNameCollision$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestSemanticLedgerMigrationGuardedRollbackRejectsCanonicalAuthority",
-      "run": "^TestSemanticLedgerMigrationGuardedRollbackRejectsCanonicalAuthority$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestSemanticLedgerMigrationRejectsLegacyDerivedAuthority",
-      "run": "^TestSemanticLedgerMigrationRejectsLegacyDerivedAuthority$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestSemanticLedgerMigrationUpgradesPopulated1703",
       "run": "^TestSemanticLedgerMigrationUpgradesPopulated1703$",
       "phase": "precheck"
@@ -327,21 +312,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestEmbeddingFailureGroupIndexSupportsRepresentativeProjection",
-      "run": "^TestEmbeddingFailureGroupIndexSupportsRepresentativeProjection$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestEmbeddingReconciliationMigrationBackfillsJobsWithoutIncidentState",
-      "run": "^TestEmbeddingReconciliationMigrationBackfillsJobsWithoutIncidentState$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestEmbeddingRetryRecoveryMigrationRequeuesOnlyTransientExhaustion",
-      "run": "^TestEmbeddingRetryRecoveryMigrationRequeuesOnlyTransientExhaustion$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestEvidenceConflictMigrationEnforcesLedgerAndRollbackBoundary",
       "run": "^TestEvidenceConflictMigrationEnforcesLedgerAndRollbackBoundary$",
       "phase": "precheck"
@@ -349,11 +319,6 @@
     {
       "id": "postgres/TestEvidenceFirstRememberPrimitivesMigrationEnforcesDurableContract",
       "run": "^TestEvidenceFirstRememberPrimitivesMigrationEnforcesDurableContract$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestEvidenceFirstRememberPrimitivesMigrationRecoversInvalidRetryabilityIndex",
-      "run": "^TestEvidenceFirstRememberPrimitivesMigrationRecoversInvalidRetryabilityIndex$",
       "phase": "precheck"
     },
     {
@@ -389,11 +354,6 @@
     {
       "id": "postgres/TestIdentityBridgePreservesGovernanceAliasesAndSSOExternalLinks",
       "run": "^TestIdentityBridgePreservesGovernanceAliasesAndSSOExternalLinks$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestIdentityBridgeReconcilesLegacyWritesAndRLS",
-      "run": "^TestIdentityBridgeReconcilesLegacyWritesAndRLS$",
       "phase": "precheck"
     },
     {
@@ -453,18 +413,8 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestMigratorRunDownRevertsTelemetryPricingIndexAndRatesBeforeRejectingOrganizationIdentity",
-      "run": "^TestMigratorRunDownRevertsTelemetryPricingIndexAndRatesBeforeRejectingOrganizationIdentity$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestMigratorRunUp",
       "run": "^TestMigratorRunUp$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigratorRunUpAppliesPostCutoverCleanupAfterEmbeddingRetry",
-      "run": "^TestMigratorRunUpAppliesPostCutoverCleanupAfterEmbeddingRetry$",
       "phase": "precheck"
     },
     {
@@ -488,11 +438,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestOAuthProtectedResourceMigrationGuardsCustomizedRollback",
-      "run": "^TestOAuthProtectedResourceMigrationGuardsCustomizedRollback$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestOpenSuccess",
       "run": "^TestOpenSuccess$",
       "phase": "precheck"
@@ -513,53 +458,8 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestPostCutoverCleanupMigrationBlocksLegacyAPIKeyWithoutCanonicalTeamProfile",
-      "run": "^TestPostCutoverCleanupMigrationBlocksLegacyAPIKeyWithoutCanonicalTeamProfile$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestPostCutoverCleanupMigrationBlocksLegacyProfileWithoutCanonicalTeam",
-      "run": "^TestPostCutoverCleanupMigrationBlocksLegacyProfileWithoutCanonicalTeam$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestPostCutoverCleanupMigrationBlocksNonemptyDatabaseWithoutMarker",
-      "run": "^TestPostCutoverCleanupMigrationBlocksNonemptyDatabaseWithoutMarker$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestPostCutoverCleanupMigrationFreshUpgradeSucceeds",
-      "run": "^TestPostCutoverCleanupMigrationFreshUpgradeSucceeds$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestPostCutoverCleanupMigrationWithCompatibleMarkerDropsLegacyTables",
-      "run": "^TestPostCutoverCleanupMigrationWithCompatibleMarkerDropsLegacyTables$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestReadOnlyRepeatableReadTransactionOptions",
       "run": "^TestReadOnlyRepeatableReadTransactionOptions$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberReliabilityMigrationDownRejectsQueuedV26RememberIngest",
-      "run": "^TestRememberReliabilityMigrationDownRejectsQueuedV26RememberIngest$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberReliabilityMigrationEnforcesRelationshipResultShape",
-      "run": "^TestRememberReliabilityMigrationEnforcesRelationshipResultShape$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberReliabilityMigrationTerminalizesOnlyUnfinishedLegacyRememberRuns",
-      "run": "^TestRememberReliabilityMigrationTerminalizesOnlyUnfinishedLegacyRememberRuns$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberReliabilityMigrationUsesBoundedLockTimeout",
-      "run": "^TestRememberReliabilityMigrationUsesBoundedLockTimeout$",
       "phase": "precheck"
     },
     {
@@ -570,21 +470,6 @@
     {
       "id": "postgres/TestRememberSynchronousCutoverEnforcesForceRLSForRuntimeRole",
       "run": "^TestRememberSynchronousCutoverEnforcesForceRLSForRuntimeRole$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverMapsOrphanedPredicateRegistrationThroughAssessment",
-      "run": "^TestRememberSynchronousCutoverMapsOrphanedPredicateRegistrationThroughAssessment$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverNormalizesLegacyReconciliationStatuses",
-      "run": "^TestRememberSynchronousCutoverNormalizesLegacyReconciliationStatuses$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverPreservesConflictDerivedPlacementHistory",
-      "run": "^TestRememberSynchronousCutoverPreservesConflictDerivedPlacementHistory$",
       "phase": "precheck"
     },
     {
@@ -603,51 +488,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestRememberSynchronousCutoverRejectsActiveEmbeddingJobs",
-      "run": "^TestRememberSynchronousCutoverRejectsActiveEmbeddingJobs$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverRejectsActivePlacementRuns",
-      "run": "^TestRememberSynchronousCutoverRejectsActivePlacementRuns$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverRejectsBareUnknownOrigin",
-      "run": "^TestRememberSynchronousCutoverRejectsBareUnknownOrigin$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverRejectsConflictingAssessmentMapping",
-      "run": "^TestRememberSynchronousCutoverRejectsConflictingAssessmentMapping$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverRejectsConflictingPredicateRegistrationMapping",
-      "run": "^TestRememberSynchronousCutoverRejectsConflictingPredicateRegistrationMapping$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverRejectsExistingMarkerConflict",
-      "run": "^TestRememberSynchronousCutoverRejectsExistingMarkerConflict$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverRejectsInvalidActiveSearchDocuments",
-      "run": "^TestRememberSynchronousCutoverRejectsInvalidActiveSearchDocuments$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverRollsBackCopiedHistoryOnGateFailure",
-      "run": "^TestRememberSynchronousCutoverRollsBackCopiedHistoryOnGateFailure$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverTerminalizesPendingCorrections",
-      "run": "^TestRememberSynchronousCutoverTerminalizesPendingCorrections$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestRLSPoliciesAuditLogAppendable",
       "run": "^TestRLSPoliciesAuditLogAppendable$",
       "phase": "precheck"
@@ -663,28 +503,13 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestSearchRepairSelectionCursorShapeRejectsNullSourceKind",
-      "run": "^TestSearchRepairSelectionCursorShapeRejectsNullSourceKind$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestSearchStorageMigrationAllowsIndexGenerationLifecycleOnly",
       "run": "^TestSearchStorageMigrationAllowsIndexGenerationLifecycleOnly$",
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestSubmissionDiagnosticsIndexesAreValid",
-      "run": "^TestSubmissionDiagnosticsIndexesAreValid$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestRememberAttemptDiagnosticsMigrationCopiesRetainedLegacyBytesAndHidesHashSummaries",
       "run": "^TestRememberAttemptDiagnosticsMigrationCopiesRetainedLegacyBytesAndHidesHashSummaries$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberAttemptDiagnosticsMigrationRejectsCorruptLegacyRows",
-      "run": "^TestRememberAttemptDiagnosticsMigrationRejectsCorruptLegacyRows$",
       "phase": "precheck"
     },
     {
@@ -698,16 +523,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestSynchronousWriteFoundationMigrationCreatesEmptyAppendOnlySurface",
-      "run": "^TestSynchronousWriteFoundationMigrationCreatesEmptyAppendOnlySurface$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestSynchronousWriteFoundationMigrationPreservesPopulatedUpgrade",
-      "run": "^TestSynchronousWriteFoundationMigrationPreservesPopulatedUpgrade$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestSynchronousWriteFoundationRLSIsolatesProfileWritesWithinTeam",
       "run": "^TestSynchronousWriteFoundationRLSIsolatesProfileWritesWithinTeam$",
       "phase": "precheck"
@@ -718,28 +533,8 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestTeamOwnedDreamingRepairHandlesLegacyTelemetryVersionSkip",
-      "run": "^TestTeamOwnedDreamingRepairHandlesLegacyTelemetryVersionSkip$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestTelemetryFirstDispositionMigrationPreservesValidConcurrentIndex",
-      "run": "^TestTelemetryFirstDispositionMigrationPreservesValidConcurrentIndex$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestTelemetryFirstDispositionMigrationRebuildsInvalidConcurrentIndex",
-      "run": "^TestTelemetryFirstDispositionMigrationRebuildsInvalidConcurrentIndex$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestTelemetryPricingMigrationsCreateRatesAndMarkerUniqueness",
       "run": "^TestTelemetryPricingMigrationsCreateRatesAndMarkerUniqueness$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestTransitionalSchemaCleanupEmbeddingMismatchRollsBackOnlyDestructiveMigration",
-      "run": "^TestTransitionalSchemaCleanupEmbeddingMismatchRollsBackOnlyDestructiveMigration$",
       "phase": "precheck"
     },
     {
@@ -1255,103 +1050,8 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestAuditExportMigrationPreservesHistoricalRowsAndRollback",
-      "run": "^TestAuditExportMigrationPreservesHistoricalRowsAndRollback$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestDemoCleanupRepositorySelectsOnlyExpiredDemoTeamsInBatches",
       "run": "^TestDemoCleanupRepositorySelectsOnlyExpiredDemoTeamsInBatches$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestDeprecatedANNIndexMigrationChecksCatalogDependencies",
-      "run": "^TestDeprecatedANNIndexMigrationChecksCatalogDependencies$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestDeprecatedANNIndexMigrationDownRequiresCatalogRecovery",
-      "run": "^TestDeprecatedANNIndexMigrationDownRequiresCatalogRecovery$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestDeprecatedANNIndexMigrationFailsClosedOnActiveTarget",
-      "run": "^TestDeprecatedANNIndexMigrationFailsClosedOnActiveTarget$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestDeprecatedANNIndexMigrationFailsClosedOnDefinitionMismatch",
-      "run": "^TestDeprecatedANNIndexMigrationFailsClosedOnDefinitionMismatch$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestDeprecatedANNIndexMigrationFailsClosedWhenReplacementIsInvalid",
-      "run": "^TestDeprecatedANNIndexMigrationFailsClosedWhenReplacementIsInvalid$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestDeprecatedANNIndexMigrationFailsClosedWhenReplacementIsMissing",
-      "run": "^TestDeprecatedANNIndexMigrationFailsClosedWhenReplacementIsMissing$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestDeprecatedANNIndexMigrationIgnoresSessionIdentifierQuoting",
-      "run": "^TestDeprecatedANNIndexMigrationIgnoresSessionIdentifierQuoting$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestDeprecatedANNIndexMigrationIsIdempotentWhenTargetAbsent",
-      "run": "^TestDeprecatedANNIndexMigrationIsIdempotentWhenTargetAbsent$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestDeprecatedANNIndexMigrationRejectsDependentTarget",
-      "run": "^TestDeprecatedANNIndexMigrationRejectsDependentTarget$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestDeprecatedANNIndexMigrationReleasesLockAfterBoundedFailure",
-      "run": "^TestDeprecatedANNIndexMigrationReleasesLockAfterBoundedFailure$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestDeprecatedANNIndexMigrationRetiresExactDuplicate",
-      "run": "^TestDeprecatedANNIndexMigrationRetiresExactDuplicate$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlDetachmentAcquiresDDLLocksBeforeValidationLocks",
-      "run": "^TestMigrationControlDetachmentAcquiresDDLLocksBeforeValidationLocks$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlDetachmentLockFailureRollsBackAndCanRetry",
-      "run": "^TestMigrationControlDetachmentLockFailureRollsBackAndCanRetry$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlDetachmentPreservesRetainedTablesAndMarker",
-      "run": "^TestMigrationControlDetachmentPreservesRetainedTablesAndMarker$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlDetachmentRejectsUnexpectedDependenciesAndRollsBack",
-      "run": "^TestMigrationControlDetachmentRejectsUnexpectedDependenciesAndRollsBack$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlDetachmentRejectsUnexpectedFunctionAndRollsBack",
-      "run": "^TestMigrationControlDetachmentRejectsUnexpectedFunctionAndRollsBack$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementAppliesPendingRuntimeMigrationsFirst",
-      "run": "^TestMigrationControlRetirementAppliesPendingRuntimeMigrationsFirst$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementBackupRestoreRecreatesPopulatedPreRetirementState",
-      "run": "^TestMigrationControlRetirementBackupRestoreRecreatesPopulatedPreRetirementState$",
       "phase": "precheck"
     },
     {
@@ -1360,63 +1060,8 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestMigrationControlRetirementFailureAfterFirstDropRollsBack",
-      "run": "^TestMigrationControlRetirementFailureAfterFirstDropRollsBack$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementLockFailureRollsBackAndCanRetry",
-      "run": "^TestMigrationControlRetirementLockFailureRollsBackAndCanRetry$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsAlteredIndex",
-      "run": "^TestMigrationControlRetirementRejectsAlteredIndex$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsAlteredTarget",
-      "run": "^TestMigrationControlRetirementRejectsAlteredTarget$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsChangedApprovedRowCounts",
-      "run": "^TestMigrationControlRetirementRejectsChangedApprovedRowCounts$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestMigrationControlRetirementRejectsHiddenLineageColumnWithNOBYPASSRLS",
       "run": "^TestMigrationControlRetirementRejectsHiddenLineageColumnWithNOBYPASSRLS$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsIncompleteDetachment",
-      "run": "^TestMigrationControlRetirementRejectsIncompleteDetachment$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsInheritance",
-      "run": "^TestMigrationControlRetirementRejectsInheritance$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsMissingApprovedCommit",
-      "run": "^TestMigrationControlRetirementRejectsMissingApprovedCommit$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsMissingDetachmentHistory",
-      "run": "^TestMigrationControlRetirementRejectsMissingDetachmentHistory$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsMissingTarget",
-      "run": "^TestMigrationControlRetirementRejectsMissingTarget$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsOlderNodeAfterUpgrade",
-      "run": "^TestMigrationControlRetirementRejectsOlderNodeAfterUpgrade$",
       "phase": "precheck"
     },
     {
@@ -1425,33 +1070,8 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestMigrationControlRetirementRejectsUnboundOperatorMetadata",
-      "run": "^TestMigrationControlRetirementRejectsUnboundOperatorMetadata$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestMigrationControlRetirementRejectsUnexpectedDependenciesAndRollsBack",
       "run": "^TestMigrationControlRetirementRejectsUnexpectedDependenciesAndRollsBack$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRequiresApprovedOperationalPreflight",
-      "run": "^TestMigrationControlRetirementRequiresApprovedOperationalPreflight$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRequiresCompatibleMarker",
-      "run": "^TestMigrationControlRetirementRequiresCompatibleMarker$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRunsWithNOBYPASSRLS",
-      "run": "^TestMigrationControlRetirementRunsWithNOBYPASSRLS$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigratorRunUpAppliesTopicProjectionAfterUpdatedMain",
-      "run": "^TestMigratorRunUpAppliesTopicProjectionAfterUpdatedMain$",
       "phase": "precheck"
     },
     {
@@ -1460,18 +1080,8 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestOperationLogInvocationIndexMigrationCreatesRecoverablePartialIndex",
-      "run": "^TestOperationLogInvocationIndexMigrationCreatesRecoverablePartialIndex$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestOperationLogPoolMakesProgressWhileApplicationPoolIsHeld",
       "run": "^TestOperationLogPoolMakesProgressWhileApplicationPoolIsHeld$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberAttemptDiagnosticsUnavailableMigrationSerializesRollbackAndResetsLockTimeout",
-      "run": "^TestRememberAttemptDiagnosticsUnavailableMigrationSerializesRollbackAndResetsLockTimeout$",
       "phase": "precheck"
     },
     {
