@@ -7,7 +7,7 @@ workflows: ["demo", "start"]
 
 # Hosted Demo
 
-Try disposable memory at [demo-dense-mem.markhuang.ai](https://demo-dense-mem.markhuang.ai). The demo provisions a temporary isolated team and credential. Its UI/runtime owns current expiry and quotas; it is not a production backup or durability service.
+[Open the hosted demo](https://demo-dense-mem.markhuang.ai) to get a temporary isolated team and key. Check the running demo for your expiry time and quotas. Use disposable test data only. Keep secrets and personal information out of the demo.
 
 ## Shared Demo Workspace
 
@@ -21,10 +21,17 @@ flowchart TB
   A --> MCP["Hosted MCP"]
   B --> MCP
   MCP --> Team[("Same isolated team")]
-  Team --> Expiry["Expiry and cleanup"]
+  Team --> Expiry["Access expires"]
+  Expiry --> Cleanup["Database cleanup can follow later"]
 ```
 
-Use only disposable test data. Keep the generated key private. Public demo access does not grant the deployment control plane or establish access to another team's memory.
+Keep the generated key private. Anyone using it shares your trial. Reloading the same tab reuses a valid key.
+
+## When access ends
+
+The standard trial lasts 24 hours. Access ends at the displayed time. In versions with trial cleanup, the demo worker checks for expired teams at startup and every ten minutes. It revokes access first. It can then remove that trial’s private and shared memory and keys from the application database. A hold or failed check can delay removal. Some audit and accounting records remain.
+
+The [source implementation](https://github.com/markhuangai/dense-mem/tree/main/cmd/internal/demo) does not establish which version the hosted demo runs or when any particular copy will disappear. Database cleanup cannot erase copies held by clients, logs outside the database or model providers.
 
 ## Test The Current Contract
 
@@ -44,6 +51,6 @@ A separately provisioned temporary team should not see the first team's data. Mu
 | Stored result | Required foreground work completed for that operation. |
 | Explicit `no_memory` session outcome | No excerpt was selected; not pending work. |
 | Empty/degraded recall | Inspect limits, visibility, time view, and degradation before concluding the source is absent. |
-| Expired team/key | The temporary workspace can be cleaned without recovery. |
+| Expired team/key | Stop using the key. Expiry alone does not confirm erasure. |
 
 Continue with [Quick Start]({{ '/Quick-Start/' | relative_url }}) for a durable self-hosted installation.
