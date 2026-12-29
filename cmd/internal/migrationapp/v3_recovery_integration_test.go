@@ -656,7 +656,7 @@ func (s schemaCluster) checkRetirementGuards(t *testing.T, name string, admin *g
 	change("UPDATE v2_migration_runs SET preflight_checks=?::jsonb", checks)
 
 	change("UPDATE v2_compatibility_markers SET version='wrong' WHERE marker_kind IN ('v3_fresh','v3_upgrade')")
-	refuse("v3 authority: origin or entry receipt mismatch")
+	refuse("v3 authority: invalid origin or integrity receipt")
 	change("UPDATE v2_compatibility_markers SET version=? WHERE marker_kind IN ('v3_fresh','v3_upgrade')", domain.V3AuthorityVersion)
 	if name == "remove_upgrade" {
 		change("UPDATE goose_db_version SET version_id=1 WHERE version_id=20260913010001")

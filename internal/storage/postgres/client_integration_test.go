@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -224,6 +225,22 @@ func checkIndexGenerationLifecycle(t *testing.T, sqlDB *sql.DB) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "immutable fields cannot be changed")
 	require.NoError(t, tx.Rollback())
+
+	insertCursor := func(kind any) error {
+		return execPostgresTxMode(ctx, sqlDB, "system", func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO search_reconciliation_runs (
+				embedding_contract_id, embedding_dimensions, local_run_date, status,
+				selection_cursor_observed_at, selection_cursor_team_id,
+				selection_cursor_source_kind, selection_cursor_source_id
+			) VALUES ($1, 3, CURRENT_DATE, 'running', now(), gen_random_uuid(), $2, gen_random_uuid())`, contractID, kind)
+			return err
+		})
+	}
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, insertCursor(nil), &pgErr)
+	require.Equal(t, "23514", pgErr.Code)
+	require.Equal(t, "embedding_reconciliation_runs_selection_cursor_shape_check", pgErr.ConstraintName)
+	require.NoError(t, insertCursor("evidence"))
 }
 
 func TestSemanticLedgerMigrationUpgradesPopulated1703(t *testing.T) {

@@ -168,12 +168,25 @@ func TestV3Installer(t *testing.T) {
 			v3Startup(t, db, origin)
 			_, restart := s.dump(t, name, "--data-only")
 			require.Empty(t, schemaDiff(t, data, restart))
+			if name != "fresh" {
+				fixture.verify(t, db)
+				require.Equal(t, before, preservedData(t, db, spans))
+			}
+
+			// An explicit historical XID must not bypass the audit insertion trigger.
+			var assigned, current string
+			require.NoError(t, storage.NewRLS().WithSystemTx(t.Context(), db, func(tx *gorm.DB) error {
+				return tx.Raw(`INSERT INTO audit_log(operation, entity_type, entity_id, insertion_xid)
+					VALUES ('CREATE', 'profile', 'test', '0')
+					RETURNING insertion_xid::text, pg_current_xact_id()::text`).Row().Scan(&assigned, &current)
+			}))
+			require.Equal(t, current, assigned)
+			require.NotEqual(t, "0", assigned)
+
 			if name == "fresh" {
 				s.setup(t, name, scope+inherit)
 				s.refuse(t, name, db, "semantic_assessments")
 			} else {
-				fixture.verify(t, db)
-				require.Equal(t, before, preservedData(t, db, spans))
 				// A release retains the historical hold. A new hold can follow it.
 				p := privacy.NewPrivateMemoryRepository(db, storage.NewRLS())
 				_, released, err := p.ReleaseLegalHold(t.Context(), fixture.a.MemorySpaceID)
