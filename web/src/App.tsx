@@ -516,7 +516,7 @@ function TeamEditor({
   }
 
   async function remove() {
-    if (!await confirm({ title: "Delete team?", confirmLabel: "Delete team", destructive: true, description: `Delete team "${team.name}"? This disables access and hides the team. Knowledge and audit history are preserved.` })) {
+    if (!await confirm({ title: "Delete team?", confirmLabel: "Delete team", destructive: true, description: `Delete team "${team.name}"? This disables access and hides the team. Knowledge is preserved. Audit events remain subject to audit log retention.` })) {
       return;
     }
     setBusy(true);

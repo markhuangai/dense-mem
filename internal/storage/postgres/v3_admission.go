@@ -60,6 +60,7 @@ var (
 	// by later v2 migrations mixes restored tables with newly created ones.
 	checkpointCatalog      = catalogDigests("v3_catalog.sha256")
 	integrityCatalog       = catalogDigests("v3_integrity.sha256")
+	auditRetentionCatalog  = catalogDigests("v3_audit_retention.sha256")
 	oauthRetirementCatalog = catalogDigests("v3_oauth_retirement.sha256")
 	dailyPartition         = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
 )
@@ -299,10 +300,10 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 			name = "operation_logs_pYYYYMMDD"
 		}
 		allowed, known := checkpointCatalog[name]
-		if !known && integrityCatalog[name] == nil {
+		if !known && integrityCatalog[name] == nil && auditRetentionCatalog[name] == nil {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
+		if !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !slices.Contains(auditRetentionCatalog[name], digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
 		observed[name] = digest
@@ -313,6 +314,11 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string, a admission) error {
 	if (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
 		return refused("semantic_assessments", "placement trigger and entry history disagree")
+	}
+	for name, hashes := range auditRetentionCatalog {
+		if slices.Contains(hashes, observed[name]) != (a.applied >= 4) {
+			return refused(name, "audit retention and catalog disagree")
+		}
 	}
 	for name, hashes := range oauthRetirementCatalog {
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 3) {

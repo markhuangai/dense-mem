@@ -365,6 +365,12 @@ export type GeneralRuntimeConfig = {
   timezone: string;
 };
 
+export type AuditLogConfig = {
+  update_time: string;
+  items: SSOConfigItem[];
+  invalid_stored_value: boolean;
+};
+
 export type OperationLogRuntimeConfig = {
   retention_days: number;
   max_mib: number;
@@ -866,6 +872,10 @@ export class ControlApi {
 
   revokeOAuthGrant(grantId: string): Promise<OAuthGrantRevocation> {
     return this.requestEnvelope<OAuthGrantRevocation>(`/oauth/grants/${encodeURIComponent(grantId)}`, { method: "DELETE" });
+  }
+
+  auditLogConfig(input?: { items: { key: string; value: string }[] }): Promise<AuditLogConfig> {
+    return this.requestEnvelope<AuditLogConfig>("/config/audit-logs", input ? { method: "PATCH", body: input } : {});
   }
 
   getOperationLogConfig(): Promise<OperationLogConfig> {

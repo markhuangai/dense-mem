@@ -25,7 +25,7 @@ The directory affects neither runtime ordering nor the MCP contract.
 The [offline upgrade decision](../../adr/architecture.md#offline-upgrades)
 sets v2.9.9 as the final v2 checkpoint. Its last ordinary version is
 `20261223120001`. A v3 server reads only [the manifest](v3.sha256) and its
-listed scripts. All four scripts in `v2_9` belong to v3. That directory remains
+listed scripts. All five scripts in `v2_9` belong to v3. That directory remains
 the destination until stable v3 changes the release policy.
 
 Databases upgraded from v0.1.0 or v0.1.1 can retain all seven
@@ -65,6 +65,13 @@ required through integrity publication.
   and reconcile peers. After reopening, repair forward. Verify discovery,
   reconnect affected clients with fresh least-privilege consent or a team key,
   and confirm old tokens fail. Company scopes never carry over.
+- `20261229180059` installs the [audit retention](../../adr/architecture.md#audit-retention)
+  policy and trigger under a one-second lock timeout. No row rewrite or purge
+  occurs during migration. Settle transfers and preserve needed audit history
+  before upgrading. On **first server startup**, eligible events older than
+  30 days can be deleted before an operator opens Control. The local Down
+  step restores the preceding catalog, never deleted events. Restore only
+  before reopening writes. Repair forward afterwards.
 - `20260917010001` and `20261226010000` are separate control-retirement
   versions. Ordinary startup leaves all eight detached tables in place unless
   the matching retirement is already recorded. The explicit

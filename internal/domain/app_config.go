@@ -23,6 +23,8 @@ const (
 	AppConfigSSOCookieSecure               = "SSO_COOKIE_SECURE"
 	AppConfigMCPPublicBaseURL              = "MCP_PUBLIC_BASE_URL"
 
+	AppConfigAuditLogRetentionDays      = "AUDIT_LOG_RETENTION_DAYS"
+	DefaultAuditLogRetentionDays        = 30
 	AppConfigOperationLogRetentionDays  = "OPERATION_LOG_RETENTION_DAYS"
 	AppConfigOperationLogMaxMiB         = "OPERATION_LOG_MAX_MIB"
 	DefaultOperationLogRetentionDays    = 30
@@ -212,4 +214,21 @@ type TelemetryModelPrice struct {
 	Model                     string   `json:"model"`
 	InputUSDPerMillionTokens  *float64 `json:"input_usd_per_million_tokens"`
 	OutputUSDPerMillionTokens *float64 `json:"output_usd_per_million_tokens,omitempty"`
+}
+
+// AuditLogSettings never projects a corrupt value as an effective deadline.
+type AuditLogSettings struct {
+	UpdateTime         string          `json:"update_time"`
+	Items              []AppConfigItem `json:"items"`
+	InvalidStoredValue bool            `json:"invalid_stored_value"`
+}
+
+// AuditLogRetentionDays validates the canonical stored representation. Only
+// absence means default. A present empty string must not authorize a purge.
+func AuditLogRetentionDays(raw string) (int, bool) {
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 365 || strconv.Itoa(n) != raw {
+		return 0, false
+	}
+	return n, true
 }

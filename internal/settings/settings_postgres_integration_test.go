@@ -170,6 +170,40 @@ func TestSettingsControlPortalPositiveAndDurableAudit(t *testing.T) {
 	var auditCount int64
 	db.Raw("SELECT count(*) FROM audit_log WHERE operation = $1 AND entity_id = $2", "APP_CONFIG_UPDATE", "general").Scan(&auditCount)
 	require.GreaterOrEqual(t, auditCount, int64(1))
+	t.Run("audit_retention", func(t *testing.T) {
+		const path = "/control/api/config/audit-logs"
+		const key = domain.AppConfigAuditLogRetentionDays
+		const change = `{"items":[{"key":"AUDIT_LOG_RETENTION_DAYS","value":"90"}]}`
+		repo := settingspostgres.NewAppConfigRepository(db, storagepostgres.NewRLS())
+		initial, err := repo.SelectEntries(t.Context(), key)
+		require.NoError(t, err)
+		defer func() {
+			require.NoError(t, storagepostgres.NewRLS().WithSystemTx(context.Background(), db, func(tx *gorm.DB) error {
+				if entry, ok := initial[key]; ok {
+					return tx.Exec("UPDATE app_config SET value=?,updated_at=? WHERE key=?", entry.Value, entry.UpdatedAt, key).Error
+				}
+				return tx.Exec("DELETE FROM app_config WHERE key=?", key).Error
+			}))
+		}()
+		r := controlRequest(e, http.MethodPatch, path, "settings-token", change)
+		require.Equal(t, http.StatusOK, r.Code)
+		require.Contains(t, r.Body.String(), `"effective_value":"90"`)
+		var count int
+		require.NoError(t, db.Raw("SELECT count(*) FROM audit_log WHERE operation='APP_CONFIG_UPDATE' AND entity_id='audit-logs' AND correlation_id=?", r.Header().Get("X-Correlation-ID")).Row().Scan(&count))
+		require.Equal(t, 1, count)
+		broken := settings.NewAppConfigService(repo, failRecallAudit{})
+		_, err = broken.UpdateAuditLogSettings(t.Context(), "1", "control", "", "")
+		require.Error(t, err)
+		read, err := broken.GetAuditLogSettings(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, "90", read.Items[0].Value)
+		require.Equal(t, http.StatusUnprocessableEntity, controlRequest(e, http.MethodPatch, path, "settings-token", strings.Replace(change, "90", "366", 1)).Code)
+		require.Equal(t, http.StatusUnauthorized, controlRequest(e, http.MethodPatch, path, "ordinary-team-fixture", change, uniqueSecurityTestIP()).Code)
+		require.Equal(t, http.StatusOK, controlRequest(e, http.MethodPatch, path, "settings-token", strings.Replace(change, "90", "", 1)).Code)
+		read, err = broken.GetAuditLogSettings(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, "30", read.Items[0].Value)
+	})
 	t.Run("recall_fresh_durable_audit", func(t *testing.T) {
 		assertRecallSettingRoundTrip(t, db, e, appService)
 	})

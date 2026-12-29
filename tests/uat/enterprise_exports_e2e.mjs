@@ -144,6 +144,51 @@ for (const endpoint of ["/audit/export", "/diagnostics/bundle"]) assert.equal((a
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "enterprise-exports-"));
 let disabledID = "";
 try {
+  // Use the second production process below as a startup sweep. The first
+  // process remains available to a collector with a saved team checkpoint.
+  const [bookmark, missed, survivor] = [randomUUID(), randomUUID(), randomUUID()];
+  assert.match(second.id, /^[0-9a-f-]{36}$/);
+  const retained = () => sql(`BEGIN; SELECT set_config('app.tx_mode','system',true); SELECT string_agg(id::text, ',' ORDER BY timestamp)
+    FROM audit_log WHERE id IN ('${bookmark}','${missed}','${survivor}'); COMMIT;`).split("\n")[2];
+  sql(`BEGIN; SELECT set_config('app.tx_mode','system',true);
+    INSERT INTO audit_log(id,team_id,timestamp,operation,entity_type,entity_id,actor_role,correlation_id)
+    VALUES ('${bookmark}','${second.id}',now()-interval '46 days','CREATE','team','${second.id}','system','retention'),
+           ('${missed}','${second.id}',now()-interval '45 days','UPDATE','team','${second.id}','system','retention'),
+           ('${survivor}','${second.id}',now()-interval '29 days','UPDATE','team','${second.id}','system','retention');
+    COMMIT;`);
+  assert.equal(retained(), [bookmark, missed, survivor].join(","));
+  async function auditPage(position, limit) {
+    const response = await controlRaw(`/audit/export?team_id=${second.id}&limit=${limit}&cursor=${encodeURIComponent(position)}`);
+    assert.equal(response.status, 200);
+    const raw = await response.text();
+    scan(raw);
+    const page = raw.trim().split("\n").map(JSON.parse);
+    const checkpoint = page.pop();
+    assert.equal(checkpoint.type, "checkpoint");
+    return { page, checkpoint };
+  }
+  async function teamPage() {
+    const response = await fetch(`${userURL}/ui/api/team/audit-log?limit=100`, {
+      headers: { Authorization: `Bearer ${foreign.api_key}` }, signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.data.length, result.pagination.total);
+    assert(result.data.every(event => event.team_id === second.id));
+    return result.data.map(event => event.id);
+  }
+  const beforeIDs = await teamPage();
+  assert([bookmark, missed, survivor].every(id => beforeIDs.includes(id)));
+  let saved = "";
+  let reached = false;
+  for (let attempt = 0; attempt < 100 && !reached; attempt++) {
+    const { page, checkpoint } = await auditPage(saved, 1);
+    saved = checkpoint.cursor;
+    reached = page[0]?.id === bookmark;
+    if (!reached && !checkpoint.more) await delay(100);
+  }
+  assert(reached, "collector did not reach the expiring bookmark");
+
   const disabledName = `${project.slice(0, 46)}-exports-disabled`;
   const environment = inspected.Config.Env.filter((entry) => !/^(OTLP_ENABLED|AUDIT_EXPORT_ENABLED|DIAGNOSTIC_BUNDLE_ENABLED)=/.test(entry));
   environment.push("OTLP_ENABLED=false", "AUDIT_EXPORT_ENABLED=false", "DIAGNOSTIC_BUNDLE_ENABLED=false");
@@ -155,6 +200,12 @@ try {
   for (let attempt = 0; attempt < 45; attempt++) { try { ready = (await fetch(`http://${disabledName}:8080/ready`, { signal: AbortSignal.timeout(2000) })).ok; } catch {} if (ready) break; await delay(1000); }
   assert.ok(ready, "disabled export instance did not become ready");
   for (const endpoint of ["audit/export", "diagnostics/bundle"]) assert.equal((await fetch(`http://${disabledName}:8090/control/api/${endpoint}`, { headers: { Authorization: `Bearer ${controlToken}` } })).status, 404);
+  for (let attempt = 0; attempt < 60 && retained() !== survivor; attempt++) await delay(250);
+  assert.equal(retained(), survivor, "startup must purge only the two expired rows with export disabled");
+  const afterIDs = await teamPage();
+  assert(afterIDs.includes(survivor) && !afterIDs.includes(bookmark) && !afterIDs.includes(missed));
+  const resumed = await auditPage(saved, 1000);
+  assert.deepEqual(resumed.page.map(event => event.id).filter(id => [bookmark, missed, survivor].includes(id)), [survivor]);
   const before = await controlRaw("/diagnostics/bundle"); const beforeRaw = await before.text(); scan(beforeRaw); const bundle = JSON.parse(beforeRaw);
   assert.equal(bundle.version, 1); assert.ok(bundle.config_presence.audit_export); assert.ok(bundle.exporters.traces.enabled); assert.ok(Buffer.byteLength(beforeRaw) <= (1 << 20));
   async function* collectorSnapshots() {

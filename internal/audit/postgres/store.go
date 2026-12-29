@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
@@ -69,19 +70,9 @@ func (s *Store) Append(ctx context.Context, entry contract.Entry) error {
 	return insert(s.db.WithContext(ctx))
 }
 
-// List returns active-space-visible audit entries and the matching total count.
-func (s *Store) List(ctx context.Context, teamID string, limit, offset int) ([]contract.Entry, error) {
-	if s == nil || s.db == nil {
-		return nil, errors.New("audit: database is required")
-	}
-
-	entries := make([]contract.Entry, 0)
-	query := func(tx *gorm.DB) error {
-		rows, err := tx.WithContext(ctx).Raw(`
-			SELECT id, team_id, timestamp, operation, entity_type, entity_id,
-			       before_payload, after_payload, actor_profile_id, actor_role,
-			       client_ip, correlation_id, metadata, memory_space_id::text
-			FROM audit_log AS audit
+// Use one visibility predicate and a single repeatable-read snapshot, including
+// for an offset beyond the last entry. A concurrent sweep cannot change the total.
+const visibleAudit = `FROM audit_log AS audit
 			WHERE audit.team_id = $1
 			  AND (
 				  audit.memory_space_id IS NULL
@@ -92,8 +83,26 @@ func (s *Store) List(ctx context.Context, teamID string, limit, offset int) ([]c
 					    AND space.team_id = audit.team_id
 					    AND space.lifecycle_state = 'active'
 				  )
-			  )
-			ORDER BY audit.timestamp DESC, audit.id DESC
+			  )`
+
+// List returns active-space-visible audit entries and the matching total count.
+func (s *Store) List(ctx context.Context, teamID string, limit, offset int) ([]contract.Entry, int, error) {
+	if s == nil || s.db == nil {
+		return nil, 0, errors.New("audit: database is required")
+	}
+
+	entries := make([]contract.Entry, 0)
+	var total int
+	query := func(tx *gorm.DB) error {
+		if err := tx.WithContext(ctx).Raw("SELECT COUNT(*) "+visibleAudit, teamID).Row().Scan(&total); err != nil {
+			return fmt.Errorf("failed to count audit log entries: %w", err)
+		}
+		rows, err := tx.WithContext(ctx).Raw(`
+			SELECT id, team_id, timestamp, operation, entity_type, entity_id,
+			       before_payload, after_payload, actor_profile_id, actor_role,
+			       client_ip, correlation_id, metadata, memory_space_id::text
+			`+visibleAudit+`
+            ORDER BY audit.timestamp DESC, audit.id DESC
 			LIMIT $2 OFFSET $3
 		`, teamID, limit, offset).Rows()
 		if err != nil {
@@ -129,47 +138,14 @@ func (s *Store) List(ctx context.Context, teamID string, limit, offset int) ([]c
 		return rows.Err()
 	}
 
+	var err error
 	if s.rls != nil {
-		if err := s.rls.WithTeamTx(ctx, s.db, teamID, query); err != nil {
-			return nil, err
-		}
+		err = s.rls.WithTeamReadOnlyRepeatableTx(ctx, s.db, teamID, query)
 	} else {
-		if err := query(s.db.WithContext(ctx)); err != nil {
-			return nil, err
-		}
+		err = query(s.db.WithContext(ctx))
 	}
-	return entries, nil
-}
-
-// Count returns the active-space-visible total for one team.
-func (s *Store) Count(ctx context.Context, teamID string) (int, error) {
-	if s == nil || s.db == nil {
-		return 0, errors.New("audit: database is required")
+	if err != nil {
+		return nil, 0, err
 	}
-	count := 0
-	countQuery := func(tx *gorm.DB) error {
-		return tx.WithContext(ctx).Raw(`
-			SELECT COUNT(*)
-			FROM audit_log AS audit
-			WHERE audit.team_id = $1
-			  AND (
-				  audit.memory_space_id IS NULL
-				  OR EXISTS (
-					  SELECT 1
-					  FROM memory_spaces AS space
-					  WHERE space.id = audit.memory_space_id
-					    AND space.team_id = audit.team_id
-					    AND space.lifecycle_state = 'active'
-				  )
-			  )
-		`, teamID).Scan(&count).Error
-	}
-	if s.rls != nil {
-		if err := s.rls.WithTeamTx(ctx, s.db, teamID, countQuery); err != nil {
-			return 0, err
-		}
-	} else if err := countQuery(s.db.WithContext(ctx)); err != nil {
-		return 0, err
-	}
-	return count, nil
+	return entries, total, nil
 }

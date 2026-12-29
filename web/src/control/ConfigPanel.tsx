@@ -7,7 +7,7 @@ import { ResponsiveInspector } from "../ui/inspector";
 import { ModelPrices, priceError, priceSummary } from "./ModelPrices";
 import { Input } from "../ui/primitives/input";
 import { Fragment, ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, Search, Clock, ListFilter, MessageSquare, Network, RefreshCw, Settings, X } from "lucide-react";
+import { Check, ChevronRight, Search, Clock, History, ListFilter, MessageSquare, Network, RefreshCw, Settings, X } from "lucide-react";
 import { ControlApi, DecisionConfig, GeneralConfigItem, OAuthAuthorityMode, OAuthStatus, OperationLogConfigItem, RecallFeedbackConfigItem, SSOConfigItem, TelemetryPricingConfig, TelemetryPricingConfigItem } from "../api";
 import { LoadingState, SectionHeading } from "../ui/components";
 import { formatCount, formatDate, readError } from "./utils";
@@ -19,7 +19,7 @@ import type { TopicMaintenanceStatus } from "../api";
 
 import { useUnsavedChanges, useViewTransition } from "../ui/navigation";
 
-export type ConfigTab = "general" | "sso" | "operation-logs" | "recall" | "prompt-cache" | "recall-feedback" | "telemetry-pricing" | "decisions";
+export type ConfigTab = "general" | "sso" | "operation-logs" | "audit-logs" | "recall" | "prompt-cache" | "recall-feedback" | "telemetry-pricing" | "decisions";
 
 const CONFIG_LABELS: Record<string, string> = {
   APP_TIMEZONE: "Timezone",
@@ -38,6 +38,7 @@ const CONFIG_LABELS: Record<string, string> = {
   SSO_STATE_TTL_SECONDS: "OAuth state TTL",
   SSO_HTTP_TIMEOUT_SECONDS: "OIDC HTTP timeout",
   SSO_COOKIE_SECURE: "Secure browser cookies",
+  AUDIT_LOG_RETENTION_DAYS: "Audit retention days",
   OPERATION_LOG_RETENTION_DAYS: "Retention days",
   OPERATION_LOG_MAX_MIB: "Storage threshold (MiB)",
   RECALL_FEEDBACK_ENABLED: "Enable recall feedback",
@@ -66,6 +67,7 @@ const CONFIG_DESCRIPTIONS: Record<string, string> = {
   TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY: "Work slots per team (1–8), bounded by global capacity. Applies at the next window.",
   APP_TIMEZONE: "Timezone used to display service activity.",
   PUBLIC_BASE_URL: "Public address used for MCP discovery and the employee sign-in callback.",
+  AUDIT_LOG_RETENTION_DAYS: "Keep team and system audit events for 1–365 days. Clear to reset to 30 days.",
   OPERATION_LOG_RETENTION_DAYS: "Keep operational records for 1–365 days.",
   OPERATION_LOG_MAX_MIB: "16–1,048,576 MiB. Pause database logging if pruning completed days cannot bring storage below this threshold.",
   RECALL_FEEDBACK_RETENTION_DAYS: "Days to retain recall investigations.",
@@ -86,6 +88,7 @@ const CONFIG_PLACEHOLDERS: Record<string, string> = {
   SSO_SESSION_TTL_SECONDS: "28800",
   SSO_STATE_TTL_SECONDS: "600",
   SSO_HTTP_TIMEOUT_SECONDS: "10",
+  AUDIT_LOG_RETENTION_DAYS: "30",
   OPERATION_LOG_RETENTION_DAYS: "30",
   OPERATION_LOG_MAX_MIB: "1024",
   RECALL_FEEDBACK_RETENTION_DAYS: "30",
@@ -118,7 +121,8 @@ const FALLBACK_TIMEZONES = [
 const SUPPORTED_TIMEZONES = getSupportedTimezones();
 
 const sections = [
-  { id: "operation-logs", label: "Log retention", info: "Set how long to keep logs and when to pause database logging.", icon: ListFilter, Panel: OperationLogConfigPanel },
+  { id: "operation-logs", label: "Log retention", info: "Set how long to keep operation logs and when to pause database logging.", icon: ListFilter, Panel: OperationLogConfigPanel },
+  { id: "audit-logs", label: "Audit log retention", info: "Set how long to keep audit events across all teams.", icon: History, Panel: AuditLogConfigPanel },
   { id: "decisions", label: "Model decisions", info: "Choose model-assisted tasks and token limits.", icon: Network, Panel: DecisionConfigPanel },
   { id: "telemetry-pricing", label: "Model pricing", info: "Estimate verifier and embedding costs per million tokens.", icon: Settings, Panel: TelemetryPricingConfigPanel },
   { id: "prompt-cache", get label() { return promptCacheCopy().section; }, get info() { return promptCacheCopy().summary; }, icon: Search, Panel: PromptCachePanel },
@@ -157,6 +161,7 @@ type ConfigItem = GeneralConfigItem | SSOConfigItem | OperationLogConfigItem | R
 type RuntimeConfig = {
   update_time: string;
   items: ConfigItem[];
+  invalid_stored_value?: boolean;
 };
 type RuntimeConfigInput = {
   items: Array<{
@@ -256,6 +261,19 @@ function OAuthStatusSummary({ status, error, callbackURL }: { status: OAuthStatu
   );
 }
 
+function AuditLogConfigPanel({ api }: { api: ControlApi }) {
+  const load = useCallback(() => api.auditLogConfig(), [api]);
+  return <RuntimeConfigPanel
+    title="Audit events"
+    refreshLabel="Refresh audit retention"
+    load={load}
+    save={(input) => api.auditLogConfig(input)}
+    detail={(config) => config.invalid_stored_value
+      ? <p className="banner warning" role="alert">Cleanup is paused because the saved value is invalid. Save a new value or leave it blank to restore 30 days.</p>
+      : <p className="form-meta">Cleanup runs at startup and hourly. Holds and active privacy work can delay removal.</p>}
+  />;
+}
+
 function OperationLogConfigPanel({ api }: { api: ControlApi }) {
   const load = useCallback(() => api.getOperationLogConfig(), [api]);
   return (
@@ -346,6 +364,7 @@ export function DecisionConfigPanel({ api }: { api: ControlApi }) {
 
 function fieldProblem(key: string, value: string) {
   if (!value) return "";
+  if (key === "AUDIT_LOG_RETENTION_DAYS" && !/^[1-9]\d{0,2}$/.test(value)) return "Use a whole number from 1 to 365.";
   if (key === "TELEMETRY_COST_MODEL_PRICES_JSON") return priceError(value);
   if (key.startsWith("TELEMETRY_COST_")) return value.trim() && Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 1000000 ? "" : "Use a rate from 0 to 1,000,000.";
   if (key.endsWith("BASE_URL")) {
@@ -366,7 +385,7 @@ function fieldProblem(key: string, value: string) {
 }
 
 function displaySetting(key: string, value: string) {
-  if (!value) return "Inherited";
+  if (!value) return key === "AUDIT_LOG_RETENTION_DAYS" ? "Default · 30 days" : "Inherited";
   if (key === "TELEMETRY_COST_MODEL_PRICES_JSON") return priceSummary(value);
   const units = key.endsWith("_DAYS") ? " days" : key.endsWith("_MIB") ? " MiB" : key.endsWith("_SECONDS") ? " seconds" : key.endsWith("_TOKENS") ? " tokens" : "";
   return value + units;
@@ -394,9 +413,12 @@ function RuntimeConfigPanel<T extends RuntimeConfig>({
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
   const [review, setReview] = useState(false);
-  const changes = config?.items.filter((item) => draft[item.key] !== item.value) ?? [];
+  const repair = config?.invalid_stored_value && config.items[0]?.key === "AUDIT_LOG_RETENTION_DAYS";
+  const changes = config?.items.filter((item) => repair || draft[item.key] !== item.value) ?? [];
+  const auditWarning = changes.some((item) => item.key === "AUDIT_LOG_RETENTION_DAYS") &&
+    <p className="banner warning">Cleanup permanently deletes older audit events. Increasing retention later cannot recover them.</p>;
   const invalid = changes.some((item) => fieldProblem(item.key, draft[item.key]));
-  const clearDirty = useUnsavedChanges(changes.length > 0);
+  const clearDirty = useUnsavedChanges(changes.some((item) => draft[item.key] !== item.value));
   const canSave = !loading && !invalid && changes.length > 0;
   const retention = changes.some((item) => item.key.startsWith("OPERATION_LOG_"));
 
@@ -472,12 +494,13 @@ function RuntimeConfigPanel<T extends RuntimeConfig>({
               const problem = fieldProblem(item.key, draft[item.key] ?? "");
               return <Fragment key={item.key}>{renderItem?.(item, draft[item.key] ?? "", onChange, loading) ?? <ConfigField item={item} value={draft[item.key] ?? ""} onChange={onChange} />}
                 {item.key === "OPERATION_LOG_RETENTION_DAYS" && <div className="button-row">{[7,14,30,90].map((n) => <Button key={n} type="button" variant="outline" onClick={() => onChange(String(n))}>{n} days</Button>)}</div>}
-                <div className="setting-value"><span>{item.value ? "Saved" : "Inherited"}{item.value && " · " + displaySetting(item.key, item.value)}</span>
+                <div className="setting-value"><span>{repair ? "Invalid saved value" : item.value ? "Saved" : displaySetting(item.key, "")}{item.value && " · " + displaySetting(item.key, item.value)}</span>
                   <span>Effective · {item.effective_value ? displaySetting(item.key, item.effective_value) : "Not set"}</span></div>
                 {problem && <p role="alert" className="field-error">{problem}</p>}
               </Fragment>;
             })}
           </fieldset>)}
+          {auditWarning}
           {retention && <p className="banner warning">Shortening retention can permanently remove old logs. Database logging pauses if the storage threshold is still exceeded after pruning.</p>}
           <div className="drawer-footer span">
             <Button type="button" variant="ghost" disabled={!changes.length || loading} onClick={() => void transition(() => setDraft(Object.fromEntries(config.items.map((item) => [item.key, item.value]))))}>Discard</Button>
@@ -488,7 +511,8 @@ function RuntimeConfigPanel<T extends RuntimeConfig>({
       <Dialog open={review} onOpenChange={setReview}><DialogContent className="change-review">
         <DialogHeader><DialogTitle>Review changes</DialogTitle><DialogDescription>{title} · Applies to all teams</DialogDescription></DialogHeader>
         <dl>{changes.map(({ key, value }) => <div key={key}><dt>{CONFIG_LABELS[key] ?? key}</dt>
-          <dd>Current · {displaySetting(key, value)}</dd><dd>Proposed · {displaySetting(key, draft[key])}</dd></div>)}</dl>
+          <dd>Current · {repair ? "Invalid saved value" : displaySetting(key, value)}</dd><dd>Proposed · {displaySetting(key, draft[key])}</dd></div>)}</dl>
+        {auditWarning}
         {retention && <p className="banner warning">Old logs may be permanently pruned. Logging can pause if storage remains over the threshold.</p>}
         <DialogFooter><Button variant="outline" onClick={() => setReview(false)}>Keep editing</Button>
           <Button disabled={!canSave} onClick={() => void saveConfig()}><Check />Save config</Button></DialogFooter>
@@ -606,7 +630,7 @@ function ConfigField({
         id={item.key} aria-describedby={description ? `${item.key}-help` : undefined}
         type={numeric && !pricing ? "number" : "text"}
         className={topicNumber ? "motion-reduce:transition-none" : undefined}
-        inputMode={pricing ? "decimal" : topicNumber ? "numeric" : undefined}
+        inputMode={pricing ? "decimal" : topicNumber || item.key === "AUDIT_LOG_RETENTION_DAYS" ? "numeric" : undefined}
         {...(time ? { "data-field-size": "time" } : {})}
         min={min}
         max={max}
