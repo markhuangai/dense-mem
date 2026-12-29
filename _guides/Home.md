@@ -30,7 +30,7 @@ The repository [README](https://github.com/markhuangai/dense-mem) is the short e
 
 | Goal | Read |
 | --- | --- |
-| Set up a server or try disposable memory | [Quick Start]({{ '/Quick-Start/' | relative_url }}), [Hosted Demo]({{ '/Hosted-Demo/' | relative_url }}) |
+| Set up a server | [Quick Start]({{ '/Quick-Start/' | relative_url }}) |
 | Use memory from an AI client | [Using Dense-Mem]({{ '/Using-Dense-Mem/' | relative_url }}), [MCP Clients]({{ '/MCP-Clients/' | relative_url }}) |
 | Integrate Python, Google ADK, or LangChain | [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}) |
 | Understand the current model | [Evidence Model And Lifecycle]({{ '/Evidence-Model-And-Lifecycle/' | relative_url }}), [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}) |

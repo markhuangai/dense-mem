@@ -490,13 +490,6 @@ pricing:
   to: "Telemetry pricing snapshot"
   use: "This example rate is loaded into the pricing snapshot when enabled. The estimator uses a matching configured rate and reported input tokens."
   value: 0.4
-demo-expiry:
-  path: "expires_at"
-  type: "timestamp"
-  from: "Demo provisioner · session response"
-  to: "Demo landing page"
-  use: "The displayed time tells you when access ends. Versions with trial cleanup record the deadline separately when creating the team. A worker can remove the data later."
-  value: "2026-11-24T15:00:00Z"
 control-address:
   path: "control.http_addr"
   type: "listener address"

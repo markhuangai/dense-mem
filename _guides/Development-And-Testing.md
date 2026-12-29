@@ -184,7 +184,7 @@ determine when the expensive checks start.
 | A fork opens or updates a PR | Reviews and CodeQL, subject to GitHub approval | An admin must authorize repository CI and image tests. Fork execution stays isolated. |
 | An admin applies `deploy-test-image` to the current revision | Missing repository checks, real service cases, a trusted preview and the full production-image suite | Server startup, permissions, browser actions, MCP writes, failure recovery and cleanup work together. A new commit needs a new request. |
 | A PR merges into `main` | Fresh repository CI and CodeQL | The combined changes pass together. A newer admitted push cancels the older automatic CI job. |
-| A successful current main revision qualifies for a prerelease | Stamped image tests, migration rehearsal, disposable demo startup and package verification | The selected release files and image work with the validated source. The live demo stays unchanged. |
+| A successful current main revision qualifies for a prerelease | Stamped image tests, migration rehearsal and package verification | The selected release files and image work with the validated source. |
 | Stable promotion | Verify existing image digests and the stable Python package when applicable | The release uses the approved artifacts and checks exact publication bytes. |
 
 For example, a team creation test exercises service decisions and maps a
@@ -217,8 +217,8 @@ standalone portal suites also run on desktop and mobile Chromium.
 
 Administrators retain their merge bypass. Automatic prereleases validate the
 combined main revision after its CI passes, including full production-image E2E,
-CodeQL, migration rehearsal, demo startup and five parallel stamped Python cases.
-The tested images are published by digest before the public GitHub prerelease.
+CodeQL, migration rehearsal and five parallel stamped Python cases.
+The tested production image is published by digest before the public GitHub prerelease.
 Future notes include every merged PR since the last fully successful automatic
 prerelease, oldest first. Failed attempts carry forward, and historical notes stay
 unchanged.
@@ -309,8 +309,8 @@ after scheduling, request fresh validation.
 
 Each of five statement coverage gates must exceed **90% before rounding**.
 CI checks historical Go, shipped Go, web, the MCP proxy and installed Python
-separately. Shipped Go includes startup and adapters in both Linux server
-builds. Each Python environment includes all shipped modules, even those
+separately. Shipped Go includes startup and adapters in the production server
+on Linux amd64 and arm64. Each Python environment includes all shipped modules, even those
 that its tests never import. A high score elsewhere cannot offset a failure.
 
 The image gate also requires the preview scenarios and cleanup. After merge,
