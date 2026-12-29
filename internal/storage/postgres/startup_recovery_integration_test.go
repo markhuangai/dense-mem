@@ -92,7 +92,7 @@ func TestMigrationStartupRejectsIncompleteHistory(t *testing.T) {
 	require.NoError(t, m.Status(ctx))
 	require.NoError(t, ValidateStartupMigrationState(ctx, db, MigrationsDir()))
 	exec("DELETE FROM goose_db_version WHERE version_id=$1", V3EntryVersion)
-	require.ErrorContains(t, m.Status(ctx), "placement trigger and entry history disagree")
+	require.ErrorContains(t, m.Status(ctx), "unknown, unordered or newer v3 version")
 	require.ErrorIs(t, m.RunUp(ctx), ErrInvalidMigrationState)
 	require.ErrorIs(t, ValidateStartupMigrationState(ctx, db, MigrationsDir()), ErrInvalidMigrationState)
 }

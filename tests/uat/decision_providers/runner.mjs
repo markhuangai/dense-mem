@@ -449,7 +449,10 @@ async function verifyReranking(base, vendor, adminBase) {
   for (const frontier of ["evidence"]) {
     await fixture("normal");
     const args = { query: prefix, limit: 3 };
+    const queryCalls = async () => (await getJSON(`${fixtureURL}/health`)).reranking_query_calls;
+    const initialCalls = await queryCalls();
     const original = await rpc(base, "recall_memory", args);
+    assert.equal(await queryCalls(), initialCalls + 1, "reranked Recall must use the fixed query vector");
     const field = "results";
     const id = "evidence_id";
     assert(original[field].length >= 2, `${vendor} ${frontier} needs distinguishable authorized candidates`);
@@ -459,6 +462,7 @@ async function verifyReranking(base, vendor, adminBase) {
     await control(adminBase, [{ key, value: "false" }]);
     try {
       const local = await rpc(base, "recall_memory", args);
+      assert.equal(await queryCalls(), initialCalls + 2, "local Recall must use the same fixed query vector");
       assert.deepEqual(ids(local), ids(original), "equal scores must preserve local ties");
       assert(!(await fixture()).exchanges.slice(before).some(item => item.types.includes("score")));
       assert(!local.degradations?.some(item => item.code === "decision_reranking_unavailable"));
