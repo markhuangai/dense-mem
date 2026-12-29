@@ -233,19 +233,6 @@
   .laser-indicator[data-ready="true"] { transition: transform 180ms var(--ease-out); }
   .laser-horizontal { inset: auto auto 0 0; width: 1px; height: 1px; }
   .laser-vertical { inset: 0 auto auto 0; width: 1px; height: 1px; }
-  .laser-range-group { position: relative; display: inline-flex; align-items: center; gap: 2px; border-bottom: 1px solid var(--border); }
-  .laser-range-group button { padding: 5px 8px; border-radius: var(--radius-tag); color: var(--muted); font: 500 12px/1.5 var(--font-mono); }
-  .laser-range-group button:hover, .laser-range-group button[aria-pressed="true"] { background: var(--panel-hover); color: var(--text); }
-  .telemetry-chart { min-width: 0; margin: 0; }
-  .telemetry-chart figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-bottom: 6px; color: var(--text); font-size: 13px; font-weight: 600; }
-  .telemetry-readout { color: var(--muted); font: 500 12px/1.5 var(--font-mono); }
-  .telemetry-plot { border: 1px solid var(--border); border-radius: var(--radius-panel); }
-  .telemetry-plot svg { display: block; width: 100%; height: clamp(114px, 16vw, 164px); color: var(--laser); touch-action: pan-y; }
-  .telemetry-gridline { stroke: var(--border); }
-  .telemetry-reveal { animation: telemetry-reveal 260ms var(--ease-out); }
-  .telemetry-crosshair { stroke: var(--border-strong); }
-  .telemetry-axes { display: flex; justify-content: space-between; gap: 8px; margin-top: 7px; color: var(--muted); font: 500 11px/1.45 var(--font-mono); }
-  .telemetry-chart .banner { margin: 0 0 8px; }
   .dependency-radar { position: relative; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--success); vertical-align: 1px; }
   .dependency-radar::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--success); border-radius: inherit; animation: radar-pulse 1700ms ease-out infinite; }
 }

@@ -170,10 +170,15 @@ read-only at `/run/secrets/verifier_headers`.
 
 ## Telemetry and Grafana
 
-Set `telemetry.enabled` to `true` in `config.yaml`, with `prometheus_url` set to
-`http://prometheus:9090`, `prometheus_job` to `dense-mem` and a private
-`scrape_token`. Follow the [Grafana guide](grafana/README.md#start-grafana)
-to supply the same token to Prometheus and start the overlays.
+Set `telemetry.enabled` to `true` in `config.yaml` and supply a private
+`telemetry.scrape_token`. Follow the [Grafana guide](grafana/README.md#start-grafana)
+to give Prometheus the same token and start the overlays. Grafana reads
+Prometheus directly. Dense-Mem publishes protected metrics independently.
+
+Before upgrading to a build containing [#1190](https://github.com/markhuangai/dense-mem/issues/1190),
+remove `prometheus_url`, `prometheus_job` and `query_timeout_seconds` under
+`telemetry` from server YAML, even if blank or disabled. The old environment
+variables are ignored. Check your image version separately from the examples.
 
 Prometheus and Grafana bind to loopback at ports 9090 and 3000. The
 [Grafana guide](grafana/README.md) owns dashboard provisioning, exporters,

@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { RecallPayload } from "../src/user/api";
-import type { TelemetrySnapshot } from "../src/telemetry/types";
-import { expectPageContained, expectPortalAccessible, navigate } from "../tests-support/portal";
+import type { ControlMetrics } from "../src/api";
+import { expectPageContained, expectPortalAccessible, navigate, trackRetiredTelemetry } from "../tests-support/portal";
 
 const controlURL = process.env.DENSE_MEM_CONTROL_URL!.replace(/\/$/, "");
 const userURL = process.env.DENSE_MEM_USER_URL!.replace(/\/$/, "");
@@ -15,6 +15,9 @@ for (const theme of ["Light", "Dark"] as const) {
   test(`Obsidian portals are accessible and keyboard operable in ${theme}`, async ({ page, request }, testInfo) => {
     test.setTimeout(180_000);
     const mobile = testInfo.project.name === "mobile";
+    const expectNoTelemetry = trackRetiredTelemetry(page);
+    const exerciseRecovery = theme === "Light" && !mobile;
+    if (exerciseRecovery) await page.clock.install();
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
 
     await page.goto(`${controlURL}/`);
@@ -49,26 +52,33 @@ for (const theme of ["Light", "Dark"] as const) {
       }
     }
 
-    await waitForTeamSamples(request);
+    const session = await request.get(`${userURL}/ui/api/session`, { headers: { Authorization: `Bearer ${apiKey}` } });
+    expect(session.status()).toBe(200);
+    const summary = waitForSummary(page, seedTeamID);
     await teamCard.click();
-    const telemetry = page.getByRole("region", { name: "Team telemetry", exact: true });
-    const plot = telemetry.getByRole("group", { name: "HTTP requests samples" });
-    await expect(plot).toBeVisible();
+    expect((await summary).system.requests).toBeGreaterThan(0);
+    const activity = page.getByLabel("Team activity", { exact: true });
+    await expect(activity).toContainText("+ active");
     await expect(page.getByLabel("Top signals", { exact: true }).locator(".metric-row")).toHaveCount(4);
-    await plot.focus();
-    await plot.press("Home");
-    await expect(telemetry.locator("[aria-live=polite]")).toContainText("rps");
-    await plot.press("End");
-    const rangeResponse = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return url.pathname === "/control/api/telemetry" && url.searchParams.get("window") === "15m"
-        && url.searchParams.get("scope") === "team" && url.searchParams.get("team_id") === seedTeamID;
-    });
-    await telemetry.getByRole("button", { name: "15m", exact: true }).click();
-    expect((await rangeResponse).status()).toBe(200);
-    await expect(telemetry.getByRole("button", { name: "15m", exact: true })).toHaveAttribute("aria-pressed", "true");
-    await expect(plot).toBeVisible();
-    await checkAccess(page, "Team Overview with telemetry");
+    await expect(page.getByRole("region", { name: "Team telemetry" })).toHaveCount(0);
+    await checkAccess(page, "Team Overview");
+    if (exerciseRecovery) {
+      const credentials = page.getByLabel("Recent credential changes").locator(".mini-table-row:not(.heading)");
+      await expect(credentials.first()).toBeVisible();
+      const count = await credentials.count();
+      await page.route("**/control/api/metrics?*", (route) => route.abort(), { times: 1 });
+      await page.clock.fastForward(60_000);
+      const alerts = page.getByLabel("Recent alerts");
+      await expect(alerts).toContainText("Metrics unavailable");
+      await expect(activity).toContainText("n/a");
+      await expect(activity).not.toContainText("idle");
+      await expect(credentials).toHaveCount(count);
+      const recovery = waitForSummary(page, seedTeamID);
+      await page.clock.fastForward(60_000);
+      expect((await recovery).system.requests).toBeGreaterThan(0);
+      await expect(activity).toContainText("+ active");
+      await expect(alerts).not.toContainText("Metrics unavailable");
+    }
 
     const heights = [await headerHeight(page)];
     for (const tab of ["Credentials", "Team settings"]) {
@@ -76,6 +86,7 @@ for (const theme of ["Light", "Dark"] as const) {
       await expect(page.locator(".mobile-navigation")).toBeHidden();
       heights.push(await headerHeight(page));
     }
+    expectNoTelemetry();
     expect(Math.max(...heights), "team header height").toBeLessThanOrEqual(125);
     expect(Math.max(...heights) - Math.min(...heights), "team header height variation").toBeLessThanOrEqual(8);
 
@@ -176,7 +187,8 @@ for (const theme of ["Light", "Dark"] as const) {
   });
 }
 
-test("Control palette opens an idle team and explains its empty telemetry window", async ({ page, request }) => {
+test("Control palette opens an idle team with a zero request summary", async ({ page, request }) => {
+  const expectNoTelemetry = trackRetiredTelemetry(page);
   const name = `Obsidian idle team ${randomUUID()}`;
   const created = await request.post(`${controlURL}/control/api/teams`, {
     headers: { Authorization: `Bearer ${controlToken}` }, data: { name },
@@ -192,14 +204,17 @@ test("Control palette opens an idle team and explains its empty telemetry window
   const input = palette.getByRole("combobox");
   await input.fill(name);
   await expect(palette.getByRole("option", { name: `${name}, Team`, exact: true })).toBeVisible();
+  const summary = waitForSummary(page, team.id);
   await input.press("Enter");
+  expect((await summary).system.requests).toBe(0);
 
   await expect(page).toHaveURL(new RegExp(`[?&]team_id=${team.id}(?:&|$)`));
   await expect(page.locator(".team-workspace-header").getByRole("heading", { name, exact: true })).toBeVisible();
-  const telemetry = page.getByRole("region", { name: "Team telemetry", exact: true });
-  await expect(telemetry.getByText("No samples recorded in this window.", { exact: true })).toBeVisible();
-  await expect(telemetry.getByText(/Telemetry series inactive/)).toBeVisible();
-  await expect(telemetry.getByRole("group", { name: "HTTP requests samples" })).toHaveCount(0);
+  const row = page.getByLabel("Team activity", { exact: true }).locator(".metric-row").filter({ hasText: "HTTP requests" });
+  await expect(row).toContainText("idle");
+  await expect(row.locator("strong")).toHaveText("0");
+  await expect(page.getByRole("region", { name: "Team telemetry" })).toHaveCount(0);
+  expectNoTelemetry();
 });
 
 test("Control reveals a clipped active team name at 320px", async ({ page, request }, testInfo) => {
@@ -297,17 +312,16 @@ async function headerHeight(page: Page) {
   return header.evaluate((element) => element.getBoundingClientRect().height);
 }
 
-async function waitForTeamSamples(request: APIRequestContext) {
-  const headers = { Authorization: `Bearer ${controlToken}` };
-  const session = await request.get(`${userURL}/ui/api/session`, { headers: { Authorization: `Bearer ${apiKey}` } });
-  expect(session.status()).toBe(200);
-  await expect.poll(async () => {
-    const response = await request.get(`${controlURL}/control/api/telemetry?scope=team&team_id=${seedTeamID}&window=15m`, { headers });
-    if (!response.ok()) return 0;
-    const { data } = await response.json() as { data: TelemetrySnapshot };
-    const series = data.series.find(({ id }) => id === "http_rps");
-    return (series?.points ?? []).filter(({ value }) => Number.isFinite(value)).length;
-  }, { timeout: 90_000, intervals: [1_000, 3_000, 5_000], message: "team Prometheus samples" }).toBeGreaterThan(0);
+async function waitForSummary(page: Page, teamID: string) {
+  const response = await page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === "/control/api/metrics" && url.searchParams.get("team_id") === teamID
+      && url.searchParams.get("window_minutes") === "60";
+  });
+  expect(response.status()).toBe(200);
+  const { data } = await response.json() as { data: ControlMetrics };
+  for (const team of data.teams ?? []) expect(team.team_id).toBe(teamID);
+  return data;
 }
 
 async function rememberEvidence(request: APIRequestContext, existingTerm?: string) {

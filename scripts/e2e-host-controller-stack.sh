@@ -377,6 +377,7 @@ if (fixtureEmbeddingProvider) {
     providerService.push(`      DENSE_MEM_E2E_PROVIDER_TIMEOUT_DELAY_MS: "${(Math.max(timeoutSeconds, 30) + 5) * 1000}"`);
   }
   if (scenario === "synchronous_write") providerService.push('      DENSE_MEM_E2E_GATEWAY_HEADERS: "1"');
+  if (scenario === "full") providerService.push('      DENSE_MEM_E2E_GRAFANA_USAGE: "1"');
   if (scenario === "onboarding") providerService.push('      DENSE_MEM_E2E_ONBOARDING_FIXTURE: "1"');
   helperServices.push(["synchronous-write-provider", providerService]);
 }
