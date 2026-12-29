@@ -95,12 +95,6 @@
     "url": "/walkthroughs/manage-topics/",
     "lesson": "/learn/portal-topics/"
   },
-  "demo": {
-    "title": "Try the hosted demo",
-    "description": "Connect a disposable demo client and trace a small shared-memory result.",
-    "url": "/walkthroughs/demo/",
-    "lesson": "/learn/clean-up-the-demo/"
-  },
   "credentials": {
     "title": "Create and rotate a credential",
     "description": "Follow a team credential through creation, verification, and rotation.",
