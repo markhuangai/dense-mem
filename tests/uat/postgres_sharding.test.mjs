@@ -681,8 +681,8 @@ test("one exact package/root join preserves the full registry and all five Postg
   const registered=profiles.filter(r=>cases.has(key(r))).length;
   assert.equal(registered,226);
   assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,122);
-  assert.equal(inventory.length,714);
-  assert.equal(inventory.flatMap(r=>r.subs).length,110);
+  assert.equal(inventory.length,715);
+  assert.equal(inventory.flatMap(r=>r.subs).length,119);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
   assert.deepEqual(joined.filter(r=>r.profile).map(signature).sort(),profiles.map(signature).sort());

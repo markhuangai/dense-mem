@@ -244,7 +244,8 @@
       "package": "./internal/transfer/postgres",
       "run": "^TestTeamTransferLostHandoffReplies$",
       "phase": "precheck",
-      "source": "internal/transfer/postgres/audit_regression_integration_test.go"
+      "source": "internal/transfer/postgres/audit_regression_integration_test.go",
+      "required_subtests": ["prepared", "release", "acknowledge", "upgrade_prepared", "upgrade_release"]
     },
     {
       "id": "transfer/TestTeamTransferActivatedEvidenceAndTopicVectors",

@@ -293,21 +293,45 @@ func TestV3Recovery(t *testing.T) {
 					`UPDATE data_migration_checkpoints SET batch_count=1 WHERE migration_version=20261125010001`},
 			} {
 				s.setup(t, "damaged", change[0])
-				s.refuseLineage(t, "damaged", db, installed, cmp.Or(change[2], "v2.9.9"))
+				if installed && change[2] == "" {
+					if strings.Contains(change[0], "private_memory_migration_records") {
+						s.refuseLineage(t, "damaged", db, true, "private_memory_migration_records")
+					} else {
+						assertHistoricalOnly(t, db)
+					}
+				} else {
+					s.refuseLineage(t, "damaged", db, installed, cmp.Or(change[2], "v2.9.9"))
+				}
 				s.setup(t, "damaged", change[1])
 			}
 			v3Startup(t, db, domain.V3Upgrade)
 			traceCopy()
 			traceImport()
 		}
+		// A changed display owner leaves the source fingerprint and membership
+		// intact. Normal startup trusts the v3 proof, strict commands must refuse.
+		var fingerprint string
+		require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
+			return tx.Raw("SELECT source_fingerprint FROM private_memory_migration_state WHERE singleton").Row().Scan(&fingerprint)
+		}))
+		require.NotEmpty(t, fingerprint)
+		require.NoError(t, RunPrivateMemoryMigration(ctx, db, fingerprint, newProgressLog(t).logger))
+		s.setup(t, "damaged", `UPDATE private_memory_migration_state SET report=jsonb_set(report,
+          '{ownership_mappings,0,original_owner_id}',to_jsonb(gen_random_uuid())) WHERE singleton`)
+		assertHistoricalOnly(t, db)
+		require.ErrorContains(t, RunPrivateMemoryMigration(ctx, db, fingerprint, newProgressLog(t).logger), "historical writer inventory changed")
+		require.ErrorContains(t, RunMigrationControlRetirement(ctx, db, time.Minute, newProgressLog(t).logger), "historical writer inventory changed")
+		s.setup(t, "damaged", restorePrivate)
+
 		// Retention can remove the event and its outcomes without deleting the move.
 		s.setup(t, "damaged", `DELETE FROM recall_feedback_events WHERE recall_id='rec_mixed_history'`)
 		v3Startup(t, db, domain.V3Upgrade)
 		s.setup(t, "damaged", "DELETE FROM v2_compatibility_markers WHERE marker_kind='topic_storage'")
-		s.refuse(t, "damaged", db, "v2.9.9")
+		assertHistoricalOnly(t, db)
 		s.setup(t, "damaged", "DELETE FROM v2_compatibility_markers WHERE marker_kind='v3_upgrade'")
 		s.refuse(t, "damaged", db, "v3 authority")
 	})
+	t.Run("hold_pages", func(t *testing.T) { s.verifyHoldPages(t) })
 	t.Run("zero", func(t *testing.T) {
 		db := s.open(t, "zero_state", "")
 		s.setup(t, "zero_state", "CREATE EXTENSION pg_stat_statements")
@@ -328,7 +352,7 @@ func TestV3Recovery(t *testing.T) {
 			log.SetFlags(0)
 			log.SetPrefix("")
 			require.NoError(t, m.Status(ctx))
-			require.Equal(t, "20261226010001 pending\n", output.String())
+			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n", output.String())
 		}()
 		_, afterStatus := s.dump(t, "zero_state", "--format=plain")
 		require.Empty(t, schemaDiff(t, original, afterStatus))
@@ -348,7 +372,7 @@ func TestV3Recovery(t *testing.T) {
 		v3Startup(t, db, domain.V3Fresh)
 		var ids []int64
 		require.NoError(t, db.Raw("SELECT id FROM goose_db_version ORDER BY id").Scan(&ids).Error)
-		require.Equal(t, []int64{1, 3}, ids)
+		require.Equal(t, []int64{1, 3, 4}, ids)
 		traceImport := s.addImportedMapping(t, "zero_state", db)
 		v3Startup(t, db, domain.V3Fresh)
 		traceImport()
@@ -363,7 +387,7 @@ func TestV3Recovery(t *testing.T) {
 			WHERE id IN (SELECT destination_space_id FROM private_memory_migration_records)`)
 		v3Startup(t, db, domain.V3Fresh)
 		s.setup(t, "zero_state", "UPDATE private_memory_migration_state SET source_fingerprint=NULL")
-		s.refuse(t, "zero_state", db, "initialization")
+		assertHistoricalOnly(t, db)
 	})
 	t.Run("interrupted", func(t *testing.T) {
 		for _, loss := range []bool{false, true} {
@@ -508,7 +532,7 @@ func TestV3Recovery(t *testing.T) {
 			require.NoError(t, run())
 			assertRetired(t, db, storage.V3RetirementVersion)
 			require.Equal(t, markers, retirementMarkers(t, db))
-			before = v3History(t, db, storage.V3EntryVersion+1)
+			before = v3History(t, db, storage.V3IntegrityVersion+1)
 			require.NoError(t, run())
 			pool, err := db.DB()
 			require.NoError(t, err)
@@ -519,7 +543,7 @@ func TestV3Recovery(t *testing.T) {
 				origin = domain.V3Upgrade
 			}
 			v3Startup(t, db, origin)
-			require.Equal(t, before, v3History(t, db, storage.V3EntryVersion+1))
+			require.Equal(t, before, v3History(t, db, storage.V3IntegrityVersion+1))
 			assertRetired(t, db, storage.V3RetirementVersion)
 			assertNextMigration(t, db)
 			require.Equal(t, markers, retirementMarkers(t, db))
@@ -667,7 +691,7 @@ func (s schemaCluster) checkRetirementGuards(t *testing.T, name string, admin *g
 	refuse("unexpected retained definition references")
 	s.setup(t, name, "DROP FUNCTION rehearsal.jobs(); DROP SCHEMA rehearsal")
 
-	// ACCESS SHARE permits the application fence but blocks the final DDL.
+	// ACCESS SHARE blocks the exclusive retirement fence on the control tables.
 	blocker := admin.Begin()
 	require.NoError(t, blocker.Error)
 	defer blocker.Rollback()

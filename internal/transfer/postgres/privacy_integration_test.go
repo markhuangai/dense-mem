@@ -763,6 +763,12 @@ func (h *privacyHost) verifySupport(t *testing.T, job, ingest uuid.UUID, destina
 func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 	a, keys, copies := migratedPrivacyHost(t)
 	b := newPrivacyHost(t)
+	// Both origins must support current writes, transfer, erasure and
+	// generation rebase even if conversion progress is unavailable.
+	for _, host := range []*privacyHost{a, b} {
+		require.NoError(t, host.Admin.Exec("DELETE FROM private_memory_migration_state").Error)
+		require.NoError(t, storage.RunUp(t.Context(), host.App))
+	}
 	first, second, holder := keys[0], keys[1], keys[2]
 	team := first.TeamID
 	a.remember(t, first, domain.MemorySpacePrivate, "Origin one")

@@ -178,7 +178,7 @@ Never place credentials in inputs, PR comments, or committed files.
   to rehearse guided v1 conversion, released v2.8.0, offline restore and
   v2.9.9. Run `bash scripts/verify-v3-installer.sh candidate origin/main`
   from a clean task checkout to check amd64 production and demo layers,
-  compare production bytes, exercise both entry paths, test rejection and
+  compare production bytes, exercise both entry paths and RC.6–8 upgrades, test rejection and
   verify recovery. The candidate run includes the archive rehearsal.
   See [the migration guide](../migrations/postgres/README.md#v3-installer)
   for authority, maintenance and future schema changes.

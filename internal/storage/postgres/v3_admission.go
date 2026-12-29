@@ -58,16 +58,19 @@ var (
 	// NOT NULL names differently during a strict pg_dump/psql round trip.
 	// Each object can have either exact rendering. A logical restore followed
 	// by later v2 migrations mixes restored tables with newly created ones.
-	checkpointCatalog = func() map[string][]string {
-		out := map[string][]string{}
-		for _, line := range strings.Split(strings.TrimSpace(referenceText("v3_catalog.sha256")), "\n") {
-			hash, name, _ := strings.Cut(line, "  ")
-			out[name] = append(out[name], hash)
-		}
-		return out
-	}()
-	dailyPartition = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
+	checkpointCatalog = catalogDigests("v3_catalog.sha256")
+	integrityCatalog  = catalogDigests("v3_integrity.sha256")
+	dailyPartition    = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
 )
+
+func catalogDigests(file string) map[string][]string {
+	out := map[string][]string{}
+	for _, line := range strings.Split(strings.TrimSpace(referenceText(file)), "\n") {
+		hash, name, _ := strings.Cut(line, "  ")
+		out[name] = append(out[name], hash)
+	}
+	return out
+}
 
 // Admission never invokes Goose. It must also work before the version table
 // exists and must not initialize an apparently empty database.
@@ -86,6 +89,12 @@ func (b *v3Bundle) inspect(ctx context.Context, db txBeginner) (admission, error
 
 func (b *v3Bundle) classify(ctx context.Context, tx *sql.Tx) (admission, error) {
 	a, err := b.readState(ctx, tx)
+	if err == nil && b.historical && a.applied >= 2 {
+		err = VerifyV3Lineage(ctx, tx, a.origin)
+		if err == nil && a.origin == domain.V3Upgrade {
+			err = verifyHistoricalProof(ctx, tx)
+		}
+	}
 	if err != nil || b.privateFingerprint == "" {
 		return a, err
 	}
@@ -99,6 +108,35 @@ func (b *v3Bundle) classify(ctx context.Context, tx *sql.Tx) (admission, error) 
 		return a, &MigrationFailure{Cause: privacy.ErrPrivateMemoryMigrationBlocked, Reason: "v3 private_memory_migration_state: source fingerprint changed"}
 	}
 	return a, nil
+}
+
+// A restored report and checkpoint can each be valid against live data
+// while disagreeing with the original conversion. Only strict maintenance
+// reconciles both historical inputs with the published integrity proof.
+func verifyHistoricalProof(ctx context.Context, tx *sql.Tx) error {
+	keys, err := retainedKeys(ctx, tx)
+	if err != nil {
+		return err
+	}
+	var report, receipt []byte
+	var matches bool
+	if err := tx.QueryRowContext(ctx, `SELECT s.report, m.metadata,
+ COALESCE(m.metadata->'retained' = $2::jsonb, false)
+ FROM private_memory_migration_state s CROSS JOIN v2_compatibility_markers m
+ WHERE s.singleton AND m.marker_kind='v3_integrity' AND m.version=$1`, integrityVersion, string(keys)).Scan(&report, &receipt, &matches); err != nil {
+		return err
+	}
+	if !matches {
+		return refused("data_migration_checkpoints", "historical retention checkpoints changed")
+	}
+	var historical privacy.PrivateMemoryMigrationReport
+	var proof integrityProof
+	if json.Unmarshal(report, &historical) != nil || json.Unmarshal(receipt, &proof) != nil ||
+		historical.MappingCount != proof.Total || historical.MappingsTruncated != proof.Truncated ||
+		!slices.Equal(historical.Mappings, proof.Writers) {
+		return refused("private_memory_migration_state", "historical writer inventory changed")
+	}
+	return nil
 }
 
 func (b *v3Bundle) readState(ctx context.Context, tx *sql.Tx) (admission, error) {
@@ -149,16 +187,30 @@ func (b *v3Bundle) readState(ctx context.Context, tx *sql.Tx) (admission, error)
 	if len(history) == 0 {
 		return a, refused("goose_db_version", "schema without migration history")
 	}
+	a, ordinary, err := classifyHistory(history)
+	if err != nil {
+		return a, err
+	}
+	if len(ordinary) > len(b.versions) || !slices.Equal(ordinary, b.versions[:len(ordinary)]) {
+		return a, refused("goose_db_version", "unknown, unordered or newer v3 version")
+	}
+	return a, verifyInstalled(ctx, tx, observed, a)
+}
+
+// Both admission and the authority reader must interpret a retirement
+// between ordinary steps in the same way. Only the installer owns the manifest.
+func classifyHistory(history []int64) (admission, []int64, error) {
+	var a admission
 	a.origin = domain.V3Fresh
 	var ordinary []int64
 	for _, v := range history {
 		if v == migrationControlRetirementMaintenanceVersion || v == V3RetirementVersion {
 			if a.retired || len(ordinary) == 0 {
-				return a, refused("retirement", "misordered or duplicate receipt")
+				return a, nil, refused("retirement", "misordered or duplicate receipt")
 			}
 			last := ordinary[len(ordinary)-1]
 			if v == V3RetirementVersion && last < V3EntryVersion || v == migrationControlRetirementMaintenanceVersion && (last < 20260913020001 || last >= V3EntryVersion) {
-				return a, refused("retirement", "unexpected origin")
+				return a, nil, refused("retirement", "unexpected origin")
 			}
 			a.retired = true
 			continue
@@ -166,7 +218,7 @@ func (b *v3Bundle) readState(ctx context.Context, tx *sql.Tx) (admission, error)
 		ordinary = append(ordinary, v)
 	}
 	if len(ordinary) == 0 {
-		return a, refused("goose_db_version", "missing ordinary history")
+		return a, nil, refused("goose_db_version", "missing ordinary history")
 	}
 	if ordinary[0] != V3EntryVersion {
 		a.origin = domain.V3Upgrade
@@ -177,23 +229,17 @@ func (b *v3Bundle) readState(ctx context.Context, tx *sql.Tx) (admission, error)
 			ordinary = ordinary[len(v01):]
 		}
 		if len(ordinary) < len(checkpointVersions) || !slices.Equal(ordinary[:len(checkpointVersions)], checkpointVersions) {
-			return a, refused("goose_db_version", "complete the pinned v2.9.9 route and verify every prior step")
+			return a, nil, refused("goose_db_version", "complete the pinned v2.9.9 route and verify every prior step")
 		}
 		ordinary = ordinary[len(checkpointVersions):]
 	} else if slices.Contains(history, migrationControlRetirementMaintenanceVersion) {
-		return a, refused("retirement", "historical receipt on fresh origin")
-	}
-	if len(ordinary) > len(b.versions) || !slices.Equal(ordinary, b.versions[:len(ordinary)]) {
-		return a, refused("goose_db_version", "unknown, unordered or newer v3 version")
+		return a, nil, refused("retirement", "historical receipt on fresh origin")
 	}
 	a.applied = len(ordinary)
-	if err := verifyInstalled(ctx, tx, observed, a); err != nil {
-		return a, err
-	}
-	return a, nil
+	return a, ordinary, nil
 }
 
-func readHistory(ctx context.Context, tx *sql.Tx) ([]int64, error) {
+func readHistory(ctx context.Context, tx gorm.ConnPool) ([]int64, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id,version_id,is_applied FROM public.goose_db_version ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -252,10 +298,10 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 			name = "operation_logs_pYYYYMMDD"
 		}
 		allowed, known := checkpointCatalog[name]
-		if !known {
+		if !known && integrityCatalog[name] == nil {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(allowed, digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
+		if !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
 		observed[name] = digest
@@ -266,6 +312,11 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string, a admission) error {
 	if (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
 		return refused("semantic_assessments", "placement trigger and entry history disagree")
+	}
+	for name, hashes := range integrityCatalog {
+		if slices.Contains(hashes, observed[name]) != (a.applied >= 2) {
+			return refused(name, "integrity migration and catalog disagree")
+		}
 	}
 	for name := range checkpointCatalog {
 		if name == "operation_logs_pYYYYMMDD" {
@@ -333,22 +384,24 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 	if !extensions {
 		return refused("extensions", "pgcrypto and vector are required")
 	}
-	var complete, marker bool
-	err := tx.QueryRowContext(ctx, `SELECT
- ($2::text<>'v3_fresh' OR EXISTS(SELECT FROM private_memory_migration_state
-    WHERE singleton AND phase='complete' AND planner_version='v3-fresh' AND source_fingerprint=$4 AND report='{}'::jsonb))
- AND EXISTS(SELECT FROM heading_maintenance WHERE singleton)
+	var complete bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM heading_maintenance WHERE singleton)
  AND EXISTS(SELECT FROM topic_maintenance_state WHERE singleton)
  AND EXISTS(SELECT FROM security_settings WHERE id)
- AND EXISTS(SELECT FROM app_config WHERE key='update_time'),
- (SELECT count(*)=$1 AND count(*) FILTER(WHERE marker_kind=$2 AND version=$3 AND status='compatible'
-   AND metadata->>'entry'='20261226010001')=$1 FROM v2_compatibility_markers WHERE marker_kind LIKE 'v3%')`,
-		min(1, a.applied), a.origin, domain.V3AuthorityVersion, freshPrivateFingerprint).Scan(&complete, &marker)
-	if err != nil {
+ AND EXISTS(SELECT FROM app_config WHERE key='update_time')`).Scan(&complete); err != nil {
 		return err
 	}
 	if !complete {
 		return refused("initialization", "incomplete defaults or private history")
+	}
+	if a.applied >= 2 {
+		return verifyIntegrity(ctx, tx, a.origin)
+	}
+	var marker bool
+	if err := tx.QueryRowContext(ctx, `SELECT count(*)=$1 AND count(*) FILTER(WHERE marker_kind=$2 AND version=$3 AND status='compatible'
+   AND metadata->>'entry'='20261226010001')=$1 FROM v2_compatibility_markers WHERE marker_kind LIKE 'v3%'`,
+		a.applied, a.origin, domain.V3AuthorityVersion).Scan(&marker); err != nil {
+		return err
 	}
 	if !marker {
 		return refused("v3 authority", "origin or entry receipt mismatch")
@@ -356,8 +409,8 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 	return VerifyV3Lineage(ctx, tx, a.origin)
 }
 
-// VerifyV3Lineage checks the same retained history at admission and when
-// reading authority. Team transfers can bring private mappings to either origin.
+// VerifyV3Lineage validates historical input at entry, upgrade and explicit
+// operator inspections. Normal operation after integrity uses verifyIntegrity.
 func VerifyV3Lineage(ctx context.Context, tx gorm.ConnPool, origin string) error {
 	switch origin {
 	case domain.V3Upgrade:
@@ -365,6 +418,14 @@ func VerifyV3Lineage(ctx context.Context, tx gorm.ConnPool, origin string) error
 			return err
 		}
 	case domain.V3Fresh:
+		var initialized bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM private_memory_migration_state
+ WHERE singleton AND phase='complete' AND planner_version='v3-fresh' AND source_fingerprint=$1 AND report='{}'::jsonb)`, freshPrivateFingerprint).Scan(&initialized); err != nil {
+			return err
+		}
+		if !initialized {
+			return refused("initialization", "incomplete defaults or private history")
+		}
 		var invented bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM v2_compatibility_markers WHERE marker_kind IN ('v2_cutover','feature_storage','topic_storage','evidence_only'))
    OR EXISTS(SELECT FROM data_migration_runs) OR EXISTS(SELECT FROM data_migration_checkpoints)
@@ -377,12 +438,16 @@ func VerifyV3Lineage(ctx context.Context, tx gorm.ConnPool, origin string) error
 	default:
 		return refused("v3 authority", "unknown origin")
 	}
-	return verifyPrivateMappings(ctx, tx, origin)
+	var report []byte
+	if err := tx.QueryRowContext(ctx, "SELECT report FROM private_memory_migration_state WHERE singleton").Scan(&report); err != nil {
+		return err
+	}
+	return verifyPrivateMappings(ctx, tx, origin, report)
 }
 
 // Activation publishes an imported team's mappings, inventory and fence in
 // one transaction. Purging changes the mappings in place, never their count.
-func verifyPrivateMappings(ctx context.Context, tx gorm.ConnPool, origin string) error {
+func verifyPrivateMappings(ctx context.Context, tx gorm.ConnPool, origin string, report []byte) error {
 	var invalid bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
    SELECT FROM team_transfer_jobs j
@@ -409,7 +474,7 @@ func verifyPrivateMappings(ctx context.Context, tx gorm.ConnPool, origin string)
 	// source. Verify attribution against the same owner aliases as the converter.
 	// Sealing advances the space generation before purge. Erasure deletes the
 	// targeted records and rebases surviving mappings and records together.
-	rows, err := tx.QueryContext(ctx, privateMappingQuery)
+	rows, err := tx.QueryContext(ctx, privateMappingQuery, string(report))
 	if err != nil {
 		return err
 	}
@@ -465,7 +530,11 @@ func verifyV2CheckpointReceipts(ctx context.Context, tx gorm.ConnPool) error {
 	if !valid || !validPrivateReport(report) {
 		return refused("v2.9.9", "missing or incompatible cutover or data migration receipts")
 	}
-	return nil
+	keys, err := retainedKeys(ctx, tx)
+	if err != nil {
+		return err
+	}
+	return verifyRetained(ctx, tx, keys)
 }
 
 // The private command decodes the original preflight report on every read.

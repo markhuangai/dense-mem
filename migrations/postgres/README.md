@@ -25,14 +25,14 @@ The directory affects neither runtime ordering nor the MCP contract.
 The [offline upgrade decision](../../adr/architecture.md#offline-upgrades)
 sets v2.9.9 as the final v2 checkpoint. Its last ordinary version is
 `20261223120001`. A v3 server reads only [the manifest](v3.sha256) and its
-listed scripts. Both scripts in `v2_9` belong to v3. That directory remains
+listed scripts. All three scripts in `v2_9` belong to v3. That directory remains
 the destination until stable v3 changes the release policy.
 
 Databases upgraded from v0.1.0 or v0.1.1 can retain all seven
 [original Goose versions](https://github.com/markhuangai/dense-mem/tree/c54fd34173b8be2e4db340133fa23e0bdbfe28a7/migrations/postgres)
 before the versions [renumbered for v1](https://github.com/markhuangai/dense-mem/commit/e4affcd8a086304a925e0a94e0078b521c0d2306).
 Keep those rows in order. The complete v2.9.9 history and receipts are
-still required.
+required through integrity publication.
 
 - `20261226010001` is the transactional entry. On an empty database it creates
   the verified schema and initializes settings, security, private state, Topic
@@ -40,6 +40,13 @@ still required.
   `v3_fresh`. A completed checkpoint retains all history and receives
   `v3_upgrade`. Both paths publish the compatible marker under forced RLS in the
   Goose transaction. Neither repeats the Evidence reset.
+- `20261228010000` is the irreversible integrity step. Both paths require
+  it before serving. An entry-only RC resumes here after full validation.
+  One transaction saves a host-local `v3_integrity` record, changes the
+  private write and rebase checks, and drops five duplicate indexes and the
+  index for unfinished conversions. The migration rechecks state under lock.
+  It locks the marker and index targets exclusively with writers stopped.
+  A failed transaction leaves the entry and original indexes available for retry.
 - `20260917010001` and `20261226010000` are separate control-retirement
   versions. Ordinary startup leaves all eight detached tables in place unless
   the matching retirement is already recorded. The explicit
@@ -50,7 +57,7 @@ still required.
 - Add future Goose SQL to the manifest in numeric order with SHA-256 hashes
   relative to this directory. Update the catalog checks for each affected
   prefix, including supported restore and index shapes. Exercise both origins,
-  interrupted startup, status and restart. Down cannot cross the entry.
+  interrupted startup, status and restart. Down cannot cross the integrity step or entry.
 
 The shared Go entry replaces `semantic_assessments_inherited_scope` on both
 paths before publishing authority. The existing write fence covers this
@@ -60,6 +67,24 @@ space and generation, including a sealed archive. All other inserts inherit
 the parent ingest's placement. The catalog check expects the original trigger
 before entry and the corrected trigger thereafter. A rollback restores the
 original definition on upgrade.
+
+### Integrity and recovery
+
+Ordinary startup validates the entire journal and catalog, including the
+position of any separately approved retirement. Authority reads check the
+origin, integrity record, retirement and current data in one repeatable
+snapshot. Preserve historical reports and checkpoints for preflight, guarded
+private migration, rehearsal, control retirement and recovery. Keep the
+date-dependent partition checks and all existing migration files intact.
+
+The integrity record binds stable local mapping and writer identities and
+the original privacy and Topic counts and terminal keys. Generation changes,
+purges and transfers still require valid current placement and ownership.
+An upgraded host stores up to 1,000 local hold identities per protected
+`v3_hold_page` record. This detects an omitted hold after growth without
+freezing its release state. A fresh installation has no such historical
+inventory. Imports still require the activated transfer and destination
+fence. This proof cannot recover records lost before it was created.
 
 ### Historical regressions
 

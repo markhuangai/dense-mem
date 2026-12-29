@@ -16,7 +16,15 @@
       "run": "^TestV3Installer$",
       "phase": "precheck",
       "source": "cmd/internal/migrationapp/v3_installer_integration_test.go",
-      "required_subtests": ["fresh", "checkpoint", "rc", "retired", "subsequent", "readers", "sources"]
+      "required_subtests": ["fresh", "checkpoint", "rc", "retired", "subsequent", "readers", "sources", "integrity"]
+    },
+    {
+      "id": "migration/TestV3RetentionMeasurement",
+      "package": "./cmd/internal/migrationapp",
+      "run": "^TestV3RetentionMeasurement$",
+      "phase": "precheck",
+      "source": "cmd/internal/migrationapp/v3_retention_integration_test.go",
+      "required_subtests": ["fresh", "upgrade"]
     },
     {
       "id": "migration/TestV3Recovery",
@@ -24,7 +32,7 @@
       "run": "^TestV3Recovery$",
       "phase": "precheck",
       "source": "cmd/internal/migrationapp/v3_recovery_integration_test.go",
-      "required_subtests": ["refusal", "zero", "interrupted", "concurrent", "fence", "retirement", "retirement/remove_fresh", "retirement/remove_upgrade", "restore"]
+      "required_subtests": ["refusal", "zero", "interrupted", "concurrent", "fence", "retirement", "retirement/remove_fresh", "retirement/remove_upgrade", "restore", "hold_pages"]
     },
     {
       "id": "migration/TestRunDownTimeoutRollsBackBlockedMigration",

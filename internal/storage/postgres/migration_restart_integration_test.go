@@ -129,6 +129,8 @@ func TestMigrationRestartPreservesHistory(t *testing.T) {
 	require.Equal(t, before, after)
 	require.NoError(t, initial.QueryRowContext(ctx, "SELECT count(*) FROM goose_db_version WHERE version_id=$1 AND is_applied", V3EntryVersion).Scan(&count))
 	require.Equal(t, 1, count)
+	require.NoError(t, initial.QueryRowContext(ctx, "SELECT count(*) FROM goose_db_version WHERE version_id=$1 AND is_applied", V3IntegrityVersion).Scan(&count))
+	require.Equal(t, 1, count)
 
 	// A failed maintenance command must leave ordinary startup usable.
 	// Only the separately approved retry can retire the control tables.
