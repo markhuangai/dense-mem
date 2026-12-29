@@ -209,7 +209,7 @@ mcp-base:
   type: "URL"
   from: "Saved public base URL"
   to: "User Portal · Connect"
-  use: "The saved base supplies the /mcp address and employee sign-in callback. With no configured base, Connect shows the local browser address for direct API-key clients."
+  use: "The saved base supplies the /mcp address and employee sign-in callback. With no configured base, Connect can offer a safe browser address for a direct API key when the current setup check permits it."
   value: "https://memory.example.org"
 role:
   path: "membership.role"

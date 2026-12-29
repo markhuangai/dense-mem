@@ -35,7 +35,7 @@ A user credential does not grant control access. Keep the control listener priva
 1. Open `/ui` and sign in with an API key or an available SSO provider.
 2. Select an entitled team when using SSO.
 3. Open **Connect** and copy the MCP URL. The dialog also lists your current portal team and its UUID.
-4. Paste the URL into the host and complete browser sign-in. Hosts that accept a directly configured API key can use it at the same URL. [MCP sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }})
+4. Choose Streamable HTTP in your client, paste the entire URL and use the configured browser sign-in or API key. [Check the connection without writing memory]({{ '/MCP-Clients/#verify-the-connection' | relative_url }}).
 
 The API-key login can opt into **Keep me signed in for 7 days**. The portal exchanges the validated key for an opaque session. Logout clears that session. Cookie/CSRF behavior is defined in [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/#browser-session-and-csrf' | relative_url }}).
 
@@ -45,7 +45,7 @@ The API-key login can opt into **Keep me signed in for 7 days**. The portal exch
 | `GET /ui/api/session` | Current team, membership, optional credential, entitled teams, personal credentials, `memory_access`, and `public_base_url`. |
 | `POST /ui/api/session/logout` | End the API-key portal session. |
 
-The `<base>/mcp` address comes from the shared public base. With no configured base, the dialog labels the browser address for direct API-key clients. Switching workspaces updates the portal team and leaves the copied MCP URL unchanged. [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }})
+The `<base>/mcp` address comes from the shared public base. With no configured base, use a safe browser address for direct API-key clients only when the current checklist permits it. Switching workspaces updates the portal team and leaves the copied MCP URL unchanged. [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }})
 
 ### Guided Setup By Role
 
