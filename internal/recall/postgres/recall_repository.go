@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -200,7 +199,7 @@ func recallEvidenceSearchStateQuery(input RecallEvidenceInput, contract *ActiveS
 
 func searchRecallFullText(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract, limit int) ([]SearchHit, error) {
 	filter, args := recallEvidenceEligibility(input, "source_fragment", true)
-	parameters := []any{input.Query, input.TeamID, contract.EmbeddingContractID, recallEventAt(input.ValidAt, input.KnownAt), input.Query}
+	parameters := []any{input.Query, input.TeamID, contract.EmbeddingContractID, input.KnownAt, input.Query}
 	parameters = append(parameters, args...)
 	parameters = append(parameters, limit)
 	rows, err := tx.WithContext(ctx).Raw(`SELECT search_documents.team_id::text,search_documents.search_document_id::text,
@@ -456,13 +455,6 @@ func setRecallANNQueryEFSearch(
 	).Error
 }
 
-func recallEventAt(validAt, knownAt *time.Time) *time.Time {
-	if knownAt != nil {
-		return knownAt
-	}
-	return validAt
-}
-
 func hydrateRecallEvidence(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract, evidenceIDs []string) (map[string]RecallEvidenceHit, error) {
 	rows, err := readEligibleEvidenceRows(ctx, tx, input, contract, evidenceIDs, true)
 	if err != nil {
@@ -509,7 +501,7 @@ func readEligibleEvidenceRows(ctx context.Context, tx *gorm.DB, input RecallEvid
 		sourceJoin = `LEFT JOIN evidence_sources AS source ON source.team_id=fragment.team_id AND source.source_id=fragment.source_id`
 	}
 	filter, args := recallEvidenceEligibility(input, "fragment", false)
-	parameters := []any{pq.Array(evidenceIDs), input.TeamID, contract.EmbeddingContractID, recallEventAt(input.ValidAt, input.KnownAt)}
+	parameters := []any{pq.Array(evidenceIDs), input.TeamID, contract.EmbeddingContractID, input.KnownAt}
 	parameters = append(parameters, args...)
 	return tx.WithContext(ctx).Raw(`SELECT `+columns+`
         FROM evidence_fragments AS fragment

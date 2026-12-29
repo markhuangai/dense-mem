@@ -57,7 +57,7 @@ func (r *Store) ReadEvidenceBridges(ctx context.Context, input RecallEvidenceInp
 		if err != nil {
 			return err
 		}
-		if !input.OrganizationEnabled || r.topics == nil || r.organizationFailure != "" || (input.SpaceKind != "" && input.SpaceKind != string(domain.MemorySpaceTeamShared)) || input.KnownAt != nil || input.ValidAt != nil {
+		if !input.OrganizationEnabled || r.topics == nil || r.organizationFailure != "" || (input.SpaceKind != "" && input.SpaceKind != string(domain.MemorySpaceTeamShared)) || input.KnownAt != nil {
 			return nil
 		}
 		selection, err := r.topics(ctx, tx, input.TeamID, topiccontract.TopicReadInput{SpaceID: input.SpaceID, EvidenceIDs: eligibleSeeds, MaxMembers: peersPerBridge + 1})
@@ -92,7 +92,7 @@ func readTermBridges(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput
 	if input.LengthFirst {
 		probes = termsPerSeed
 	}
-	args := []any{input.Query, pq.Array(topiccontract.VocabularyStopWords()), probes, pq.Array(seeds), input.TeamID, input.TeamID, contract.EmbeddingContractID, recallEventAt(input.ValidAt, input.KnownAt), pq.Array(seeds)}
+	args := []any{input.Query, pq.Array(topiccontract.VocabularyStopWords()), probes, pq.Array(seeds), input.TeamID, input.TeamID, contract.EmbeddingContractID, input.KnownAt, pq.Array(seeds)}
 	args = append(args, filterArgs...)
 	args = append(args, peersPerBridge+1, peersPerBridge, termsPerSeed)
 	rows, err := tx.WithContext(ctx).Raw(`

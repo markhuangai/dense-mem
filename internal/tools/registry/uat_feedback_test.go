@@ -234,9 +234,9 @@ func TestBuildActiveSubmitRecallSessionFeedbackClassifiesFailureOwnership(t *tes
 }
 
 func TestRecallFeedbackSnapshotHelpersCoverOptionalBranches(t *testing.T) {
-	validAt := time.Date(2026, 7, 17, 14, 0, 0, 0, time.UTC)
-	knownAt := validAt.Add(time.Hour)
+	knownAt := time.Date(2026, 7, 17, 15, 0, 0, 0, time.FixedZone("offset", 3600))
 	args := recallFeedbackToolArgs(map[string]any{
+		"known_at": knownAt.Format(time.RFC3339), "valid_at": "retired",
 		"query":              "PostgreSQL memory",
 		"metadata_filter":    map[string]any{"project.id": "  Café 🧭  "},
 		"known_evidence_ids": []any{"evidence-canonical"},
@@ -249,7 +249,6 @@ func TestRecallFeedbackSnapshotHelpersCoverOptionalBranches(t *testing.T) {
 		Query:            "PostgreSQL memory",
 		MetadataFilter:   map[string]string{"project.id": "  Café 🧭  "},
 		Limit:            7,
-		ValidAt:          &validAt,
 		KnownAt:          &knownAt,
 		KnownEvidenceIDs: []string{"evidence-canonical"},
 		TopicIDs:         []string{"topic-canonical"},
@@ -266,10 +265,10 @@ func TestRecallFeedbackSnapshotHelpersCoverOptionalBranches(t *testing.T) {
 	effective := args["effective"].(map[string]any)
 	require.Equal(t, map[string]any{"project.id": "  Café 🧭  "}, input["metadata_filter"])
 	require.Equal(t, map[string]string{"project.id": "  Café 🧭  "}, effective["metadata_filter"])
-	if effective["valid_at"] != validAt.Format(feedbackTimeFormat) ||
-		effective["known_at"] != knownAt.Format(feedbackTimeFormat) {
-		t.Fatalf("effective args = %#v", effective)
-	}
+	require.Equal(t, knownAt.Format(time.RFC3339), input["known_at"])
+	require.Equal(t, knownAt.UTC().Format(feedbackTimeFormat), effective["known_at"])
+	require.NotContains(t, input, "valid_at")
+	require.NotContains(t, effective, "valid_at")
 	for _, key := range []string{"contract_version", "include_evidence", "use_communities"} {
 		if _, ok := effective[key]; ok {
 			t.Fatalf("effective args persisted legacy key %q: %#v", key, effective)

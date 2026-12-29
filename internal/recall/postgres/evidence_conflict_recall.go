@@ -175,9 +175,9 @@ func evidenceConflictCasePositionsAuthorized(
 func requireEvidenceConflictPositions(alias string, input RecallEvidenceInput) (string, []any) {
 	clause := evidenceConflictPositionEligibilitySQL(alias)
 	args := evidenceConflictPositionEligibilityArgs(input)
-	if input.RequireCurrentConflictPositions && recallEventAt(input.ValidAt, input.KnownAt) != nil {
+	if input.RequireCurrentConflictPositions && input.KnownAt != nil {
 		current := input
-		current.ValidAt, current.KnownAt = nil, nil
+		current.KnownAt = nil
 		clause += " AND " + evidenceConflictPositionEligibilitySQL(alias)
 		args = append(args, evidenceConflictPositionEligibilityArgs(current)...)
 	}
@@ -238,8 +238,8 @@ func evidenceConflictPositionEligibilitySQL(positionAlias string) string {
 }
 
 func evidenceConflictPositionEligibilityArgs(input RecallEvidenceInput) []any {
-	eventAt := recallEventAt(input.ValidAt, input.KnownAt)
-	return []any{eventAt, eventAt, eventAt, eventAt, input.KnownAt, eventAt, input.KnownAt, input.KnownAt}
+	at := input.KnownAt
+	return []any{at, at, at, at, at, at, at, at}
 }
 
 // LoadRecallEvidenceConflictCase preserves the bounded fixture read while the

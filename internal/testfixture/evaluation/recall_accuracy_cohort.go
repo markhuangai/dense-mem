@@ -6,7 +6,10 @@ import (
 	"unicode/utf8"
 )
 
-const RecallAccuracySeedID = "recall_accuracy_v1"
+const RecallAccuracySeedID = "recall_accuracy_v2"
+
+// Preserve case IDs, source IDs and generated distractor text across pack revisions.
+const RecallAccuracyCasePrefix = "recall_accuracy_v1:"
 
 type RecallAccuracySource struct {
 	ID          string `json:"id"`
@@ -17,8 +20,7 @@ type RecallAccuracySource struct {
 	Object      string `json:"object"`
 	ObjectKind  string `json:"object_kind"`
 	Polarity    string `json:"polarity"`
-	ValidFrom   string `json:"valid_from,omitempty"`
-	ValidTo     string `json:"valid_to,omitempty"`
+	RecordedAt  string `json:"recorded_at,omitempty"`
 }
 
 type RecallAccuracyJudgment struct {
@@ -60,7 +62,7 @@ func accuracySource(subject, predicate, object, text string) RecallAccuracySourc
 }
 
 func accuracyCase(id, family, query, reason string, relevant, irrelevant []RecallAccuracySource) RecallAccuracyCase {
-	id = RecallAccuracySeedID + ":" + id
+	id = RecallAccuracyCasePrefix + id
 	c := RecallAccuracyCase{Case: Case{CaseID: id, Query: query, Limit: 10, TaskType: "retrieval",
 		Slices: []string{family, "adversarial"}}, QRel: QRel{CaseID: id}}
 	c.Sources = append(c.Sources, relevant...)
@@ -210,18 +212,17 @@ func accuracyTemporalCases() []RecallAccuracyCase {
 		result = append(result, accuracyCase("polarity_"+row.id, "polarity_time", query,
 			"The opposite polarity does not support the queried assertion.", []RecallAccuracySource{good}, []RecallAccuracySource{bad}))
 	}
-	for _, row := range []struct{ id, name, date string }{{"current", "Olive", "2026-06-01T00:00:00Z"}, {"past", "Poplar", "2025-06-01T00:00:00Z"}} {
-		old := accuracySource(row.name, "uses", "MySQL", row.name+" uses MySQL from 2025-01-01 until 2026-01-01.")
-		old.ValidFrom, old.ValidTo = "2025-01-01T00:00:00Z", "2026-01-01T00:00:00Z"
-		current := accuracySource(row.name, "uses", "PostgreSQL", row.name+" uses PostgreSQL from 2026-01-01.")
-		current.ValidFrom = "2026-01-01T00:00:00Z"
-		good, bad := current, old
-		if row.id == "past" {
-			good, bad = old, current
-		}
-		c := accuracyCase("time_"+row.id, "polarity_time", "What database does "+row.name+" use on "+row.date[:10]+"?",
-			"This source describes a different validity interval.", []RecallAccuracySource{good}, []RecallAccuracySource{bad})
-		c.Case.ValidAt = row.date
+	// Use the actual recording boundary, independent of the date in a claim.
+	for _, row := range []struct{ id, name, recorded, cutoff, later string }{
+		{"current", "Olive", "2026-01-05T12:00:00Z", "2026-01-05T12:00:00Z", "2026-01-06T12:00:00Z"},
+		{"past", "Poplar", "2026-01-01T12:00:00Z", "2026-01-02T12:00:00Z", "2026-01-05T12:00:00Z"},
+	} {
+		known := accuracySource(row.name, "uses", "MySQL", row.name+" database uses MySQL.")
+		later := accuracySource(row.name, "uses", "PostgreSQL", row.name+" database uses PostgreSQL.")
+		known.RecordedAt, later.RecordedAt = row.recorded, row.later
+		c := accuracyCase("time_"+row.id, "polarity_time", row.name+" database",
+			"This note was recorded after the cutoff.", []RecallAccuracySource{known}, []RecallAccuracySource{later})
+		c.Case.KnownAt = row.cutoff
 		result = append(result, c)
 	}
 	return result

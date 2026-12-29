@@ -58,8 +58,8 @@ func (p *temporalHopAdmissionProbe) Decide(ctx context.Context, req modelprovide
 }
 
 func TestRecallHopRequiresPresentTemporalProjection(t *testing.T) {
-	for _, mode := range []string{"valid_at_only", "valid_and_known_at"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, rerank := range []bool{false, true} {
+		t.Run(map[bool]string{false: "known_at_assessment", true: "known_at_rerank"}[rerank], func(t *testing.T) {
 			f := newRecallOntologyFixture(t)
 			metadata := map[string]any{"cohort": "temporal"}
 			old := f.evidence(t, 0, "Citrine project uses Tern Harbor.", metadata)
@@ -89,10 +89,7 @@ func TestRecallHopRequiresPresentTemporalProjection(t *testing.T) {
 			require.True(t, ok && len(a.AllowedSpaces) == 1, "fixture reader scope unavailable")
 			require.True(t, requestctx.RecheckRecallRead(ctx, a.AllowedSpaces[0]) == nil, "fixture grant was not retained")
 			zero := 0
-			historical := recall.RecallRequest{Query: "citrine project", Limit: 10, TopicLimit: &zero, ValidAt: &at, MetadataFilter: map[string]string{"cohort": "temporal"}}
-			if mode == "valid_and_known_at" {
-				historical.KnownAt = &at
-			}
+			historical := recall.RecallRequest{Query: "citrine project", Limit: 10, TopicLimit: &zero, KnownAt: &at, MetadataFilter: map[string]string{"cohort": "temporal"}}
 			contains := func(result *recall.RecallResult, id string) bool {
 				return result != nil && slices.ContainsFunc(result.Results, func(e recall.RecallResultItem) bool { return e.EvidenceID == id })
 			}
@@ -101,29 +98,27 @@ func TestRecallHopRequiresPresentTemporalProjection(t *testing.T) {
 			previous, e := off.Recall(ctx, historical)
 			require.True(t, e == nil && contains(previous, old.ID) && contains(previous, current.ID) && !contains(previous, other.ID), "historical positive control must admit only originally qualified projections")
 			now := historical
-			now.ValidAt, now.KnownAt = nil, nil
+			now.KnownAt = nil
 			present, e := off.Recall(ctx, now)
 			require.True(t, e == nil && !contains(present, old.ID) && contains(present, current.ID) && !contains(present, other.ID), "current positive control must exclude the retired projection")
-			for _, rerank := range []bool{false, true} {
-				probe := &temporalHopAdmissionProbe{historicalOnly: old.ID}
-				deps.Hop = recall.HopConfig{ReadEnabled: enabledHopFixture}
-				deps.Decisions = probe
-				deps.DecisionSettings = hopPGSettings{rerank: rerank}
-				got, e := recall.NewRecallService(deps).Recall(ctx, historical)
-				require.True(t, e == nil && got != nil, "opted-in temporal Recall failed with a retained read grant")
-				require.Equal(t, 1, probe.calls, "the selected application admission path must be exercised")
-				require.False(t, probe.forwardedHistorical, "historically qualified but presently ineligible data reached outbound admission")
-				if rerank {
-					require.Zero(t, probe.dispatched, "the stale rerank slate must not dispatch")
-					require.True(t, got.Degradation != nil && got.Degradation.Code == "decision_reranking_stale", "the original slate did not reselect after stale admission")
-				} else {
-					require.Equal(t, 1, probe.dispatched, "a live survivor should still allow assessment")
-					require.Zero(t, len(got.Degradations), "a qualified survivor should require no degradation")
-				}
-				require.True(t, contains(got, current.ID) && !contains(got, old.ID) && !contains(got, other.ID), "final result did not apply present eligibility and the original metadata filter together")
-				refs := recall.FeedbackResultRefs(got)
-				require.True(t, len(refs) == 1 && refs[0].ID == current.ID, "feedback must refer only to the presently eligible survivor")
+			probe := &temporalHopAdmissionProbe{historicalOnly: old.ID}
+			deps.Hop = recall.HopConfig{ReadEnabled: enabledHopFixture}
+			deps.Decisions = probe
+			deps.DecisionSettings = hopPGSettings{rerank: rerank}
+			got, e := recall.NewRecallService(deps).Recall(ctx, historical)
+			require.True(t, e == nil && got != nil, "opted-in temporal Recall failed with a retained read grant")
+			require.Equal(t, 1, probe.calls, "the selected application admission path must be exercised")
+			require.False(t, probe.forwardedHistorical, "historically qualified but presently ineligible data reached outbound admission")
+			if rerank {
+				require.Zero(t, probe.dispatched, "the stale rerank slate must not dispatch")
+				require.True(t, got.Degradation != nil && got.Degradation.Code == "decision_reranking_stale", "the original slate did not reselect after stale admission")
+			} else {
+				require.Equal(t, 1, probe.dispatched, "a live survivor should still allow assessment")
+				require.Zero(t, len(got.Degradations), "a qualified survivor should require no degradation")
 			}
+			require.True(t, contains(got, current.ID) && !contains(got, old.ID) && !contains(got, other.ID), "final result did not apply present eligibility and the original metadata filter together")
+			refs := recall.FeedbackResultRefs(got)
+			require.True(t, len(refs) == 1 && refs[0].ID == current.ID, "feedback must refer only to the presently eligible survivor")
 			require.True(t, requestctx.RecheckRecallRead(ctx, a.AllowedSpaces[0]) == nil, "final proof must not depend on revoking the reader")
 		})
 	}

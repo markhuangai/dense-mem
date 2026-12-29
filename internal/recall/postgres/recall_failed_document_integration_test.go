@@ -128,7 +128,7 @@ func TestRecallExcludesConflictResolutionDeletionOnlyEvidence(t *testing.T) {
 // oracle for the EXISTS rewrite.
 func legacyRecallEvidenceSearchState(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract) (string, error) {
 	filter, args := recallEvidenceEligibility(input, "fragment", true)
-	parameters := []any{input.TeamID, contract.EmbeddingContractID, recallEventAt(input.ValidAt, input.KnownAt)}
+	parameters := []any{input.TeamID, contract.EmbeddingContractID, input.KnownAt}
 	parameters = append(parameters, args...)
 	var state string
 	err := tx.WithContext(ctx).Raw(`SELECT CASE WHEN bool_or(document.search_state='failed') THEN 'failed'
@@ -186,7 +186,6 @@ func TestRecallEvidenceSearchStateMatchesLegacyAggregate(t *testing.T) {
 	inputs := []RecallEvidenceInput{
 		{TeamID: teamID},
 		{TeamID: teamID, KnownAt: &past},
-		{TeamID: teamID, ValidAt: &past},
 	}
 	assertState := func(step, want string) {
 		t.Helper()
@@ -196,8 +195,8 @@ func TestRecallEvidenceSearchStateMatchesLegacyAggregate(t *testing.T) {
 				require.NoError(t, err)
 				current, err := recallEvidenceSearchState(ctx, tx, input, contract)
 				require.NoError(t, err)
-				require.Equal(t, legacy, current, "%s known=%v valid=%v", step, input.KnownAt != nil, input.ValidAt != nil)
-				if input.KnownAt == nil && input.ValidAt == nil {
+				require.Equal(t, legacy, current, "%s known=%v", step, input.KnownAt != nil)
+				if input.KnownAt == nil {
 					require.Equal(t, want, current, step)
 				}
 				return nil

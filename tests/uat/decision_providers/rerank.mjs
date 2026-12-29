@@ -22,6 +22,7 @@ async function json(url, {method="GET", token, value}={}) {
 function scoringBatches(capture) {
   assert(Array.isArray(capture?.scored_batches) && capture.scored_batches.length>0,"no admitted scoring request was observed");
   return capture.scored_batches.map(batch => {
+    assert(batch.recordedOnly, "scoring must use only the recorded-time field and instructions");
     assert(batch.vendor==="openai" && Array.isArray(batch.groups) && batch.groups.length>0 &&
       batch.groups.every(g=>g.type==="score" && /^evidence_(0|[1-9]\d*)$/.test(g.name) &&
         /^[a-f0-9]{64}$/.test(g.id_hash) && g.query_hash===batch.groups[0].query_hash && /^[a-f0-9]{64}$/.test(g.query_hash)),
