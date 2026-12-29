@@ -10,11 +10,11 @@ import (
 )
 
 func TestRootRecoverLogsPanicAndSupportsNilLogger(t *testing.T) {
-	require.NotNil(t, RootRecover(nil))
+	require.NotNil(t, rootRecover(nil))
 
 	logger := &captureLogProvider{}
 	e := echo.New()
-	e.Use(RootRecover(logger))
+	e.Use(rootRecover(logger))
 	e.GET("/panic", func(*echo.Context) error {
 		panic("panic-secret")
 	})

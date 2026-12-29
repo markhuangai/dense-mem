@@ -85,15 +85,6 @@ func TestOAuthClaimsOnlySSOGrantIsCappedToEntitlementExpiry(t *testing.T) {
 	f.requireNoSecretsLogged()
 }
 
-func TestDemoOAuthGrantCannotOutliveItsCredential(t *testing.T) {
-	f := newOAuthTestFixture(t)
-	f.service.boundCredentialExpiry = true
-	deadline := f.clock.Now().Add(10 * time.Minute)
-	f.credentials.byID[f.credA].ExpiresAt = &deadline
-	tokens := f.connect("", f.keyA)
-	require.Equal(t, oauthIssuedExpiries{access: deadline, refresh: deadline, grant: deadline}, f.issuedExpiries(tokens))
-}
-
 func TestOAuthTeamKeyAndRefreshableSSOGrantsKeepStandardTTLs(t *testing.T) {
 	standard := func(t *testing.T, f *oauthTestFixture, tokens *OAuthTokenResponse) {
 		t.Helper()

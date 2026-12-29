@@ -1,7 +1,7 @@
 "use strict";
 
-// The historical gate includes tools. The shipped gate is defined by the two
-// real link targets and the compiler's coverage metadata, including zero hits.
+// The historical gate includes tools. The shipped gate is defined by the production
+// server link target and the compiler's coverage metadata, including zero hits.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -9,7 +9,7 @@ const { execFileSync, spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
 const { profileBlocks, compareProfiles } = require("./postgres-proof.cjs");
 
-const commands = ["server", "demo-server"];
+const commands = ["server"];
 const options = { encoding:"utf8", maxBuffer:16<<20 };
 const linux = arch => ({...process.env, GOOS:"linux", GOARCH:arch, CGO_ENABLED:"0"});
 const go = (...args) => execFileSync("go",args,options).trim();

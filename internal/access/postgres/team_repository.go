@@ -101,14 +101,6 @@ func scanTeamRow(rows *sql.Rows) (*domain.Team, error) {
 // Create creates a new team with server-side UUID generation.
 // Enforces unique lower(name) among non-deleted rows and sets status='active'.
 func (r *teamRepository) Create(ctx context.Context, team *domain.Team) error {
-	return r.create(ctx, team, nil)
-}
-
-func (r *teamRepository) CreateTrial(ctx context.Context, team *domain.Team, expires time.Time) error {
-	return r.create(ctx, team, &expires)
-}
-
-func (r *teamRepository) create(ctx context.Context, team *domain.Team, expires *time.Time) error {
 	// Generate UUID server-side if not provided
 	if team.ID == uuid.Nil {
 		team.ID = uuid.New()
@@ -131,18 +123,10 @@ func (r *teamRepository) create(ctx context.Context, team *domain.Team, expires 
 	// INSERT must satisfy profiles_self_access (id = app.current_profile_id);
 	// seed the session with the new team's id so the RLS policy passes.
 	err = r.rls.WithTeamTx(ctx, r.db, team.ID.String(), func(tx *gorm.DB) error {
-		if err := tx.Exec(`
+		return tx.Exec(`
 			INSERT INTO teams (id, name, description, metadata, config, status, created_at, updated_at, deleted_at)
 			VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, 'active', $6, $7, NULL)
-		`, team.ID, team.Name, team.Description, metadata, config, team.CreatedAt, team.UpdatedAt).Error; err != nil || expires == nil {
-			return err
-		}
-		// The registration commits with the team. Never derive it from metadata.
-		if err := tx.Exec("SET LOCAL app.tx_mode='system'").Error; err != nil {
-			return err
-		}
-		return tx.Exec(`INSERT INTO demo_trials(team_id,expires_at,next_check_at)
-        VALUES ($1,$2,$2)`, team.ID, expires.UTC()).Error
+		`, team.ID, team.Name, team.Description, metadata, config, team.CreatedAt, team.UpdatedAt).Error
 	})
 
 	if err != nil {

@@ -1260,11 +1260,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestDemoCleanupRepositorySelectsOnlyExpiredDemoTeamsInBatches",
-      "run": "^TestDemoCleanupRepositorySelectsOnlyExpiredDemoTeamsInBatches$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestDeprecatedANNIndexMigrationChecksCatalogDependencies",
       "run": "^TestDeprecatedANNIndexMigrationChecksCatalogDependencies$",
       "phase": "precheck"

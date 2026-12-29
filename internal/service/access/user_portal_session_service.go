@@ -42,10 +42,9 @@ type UserPortalSessionManager interface {
 }
 
 type UserPortalSessionService struct {
-	boundCredentialExpiry bool
-	repo                  PortalSessionStore
-	credentials           ActiveCredentialRepository
-	now                   func() time.Time
+	repo        PortalSessionStore
+	credentials ActiveCredentialRepository
+	now         func() time.Time
 }
 
 var _ UserPortalSessionManager = (*UserPortalSessionService)(nil)
@@ -56,9 +55,6 @@ func NewUserPortalSessionService(repo PortalSessionStore, credentials ActiveCred
 	}
 	return &UserPortalSessionService{repo: repo, credentials: credentials, now: now}
 }
-
-// BoundCredentialExpiry ties newly issued demo sessions to their backing key.
-func (s *UserPortalSessionService) BoundCredentialExpiry() { s.boundCredentialExpiry = true }
 
 func (s *UserPortalSessionService) CreateSession(ctx context.Context, credentialID uuid.UUID) (*UserPortalSessionResult, error) {
 	if s == nil || s.repo == nil || s.credentials == nil || credentialID == uuid.Nil {
@@ -85,12 +81,6 @@ func (s *UserPortalSessionService) CreateSession(ctx context.Context, credential
 		return nil, err
 	}
 	expiresAt := now.Add(UserPortalSessionTTL)
-	if s.boundCredentialExpiry && credential.ExpiresAt != nil && credential.ExpiresAt.Before(expiresAt) {
-		expiresAt = *credential.ExpiresAt
-		if !expiresAt.After(now) {
-			return nil, ErrUserPortalSessionInvalid
-		}
-	}
 	if err := s.repo.CreateSession(ctx, &domain.UserPortalSession{
 		SessionHash:  HashSSOToken(sessionToken),
 		CredentialID: credential.ID,

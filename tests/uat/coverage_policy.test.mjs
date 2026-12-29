@@ -87,8 +87,9 @@ test("ordinary PR tests subtract only packages exercised by the trusted coverage
   }
   chmodSync(join(trusted, "go-packages.sh"), 0o755);
   writeFixture(cwd, "go.mod", "module example.test/selection\n\ngo 1.26\n");
-  for (const cmd of ["server", "demo-server"])
-    writeFixture(cwd, "cmd/" + cmd + "/main.go", "package main\nfunc main() {}\n");
+  writeFixture(cwd, "cmd/server/main.go", "package main\nfunc main() {}\n");
+  // The historical driver excludes the server command from instrumentation.
+  writeFixture(cwd, "internal/example/example.go", "package example\n");
   writeFixture(cwd, "tests/integration/doc_test.go",
     'package integration\nimport "testing"\nfunc TestGuide(t *testing.T) {}\n');
   // The branch claims to cover the documentation checks. Its base does not.
@@ -164,7 +165,6 @@ test("Go coverage discovery keeps external tests, testless packages, and working
   writeFixture(fixture, "cmd/eval-runner/main.go", "package main\nfunc main() {}\n");
   writeFixture(fixture, "internal/evalharness/eval.go", "package evalharness\n");
   writeFixture(fixture, "internal/testfixture/evaluation/fixture.go", "package evaluation\n");
-  writeFixture(fixture, "cmd/internal/demo/postgres/cleanup.go", "package postgres\nfunc Cleanup() {}\n");
   writeFixture(fixture, "cmd/e2e/go.mod", "module example.com/discovery/cmd/e2e\n\ngo 1.26\n");
   writeFixture(fixture, "cmd/e2e/main.go", "package main\nfunc main() {}\n");
   writeFixture(fixture, "internal/storage/postgres/graphread/traversal.go", "package graphread\nfunc Traverse() {}\n");
@@ -200,7 +200,6 @@ test("Go coverage discovery keeps external tests, testless packages, and working
       assert.ok(packages.has("example.com/discovery/" + path), path);
     }
   }
-  assert.doesNotMatch(complete.stdout, /example\.com\/discovery\/cmd\/internal\/demo\/postgres/);
   assert.doesNotMatch(complete.stdout, /example\.com\/discovery\/internal\/storage\/postgres\/(graphread|lockadmission)/);
   assert.doesNotMatch(complete.stdout, /example\.com\/discovery\/internal\/example\/postgres/);
   assert.doesNotMatch(complete.stdout, /example\.com\/discovery\/cmd\/e2e/);
@@ -438,20 +437,16 @@ function fakeGoScript() {
   ].join("\n") + "\n";
 }
 
-function writeStartupCommands(fixture) {
-  for (const name of ["server", "demo-server"]) {
-    writeFixture(fixture, "cmd/"+name+"/main.go",
-      'package main\nimport "os"\nvar quit=os.Exit\nfunc main() { quit(1) }\n');
-  }
-  writeFixture(fixture, "cmd/demo-server/main_test.go",
-    'package main\nimport "testing"\nfunc TestDemo(t *testing.T) { quit=func(int) {}; main() }\n');
+function writeStartupCommand(fixture) {
+  writeFixture(fixture, "cmd/server/main.go",
+    'package main\nimport "os"\nvar quit=os.Exit\nfunc main() { quit(1) }\n');
 }
 
 test("planned core compacts repeated root spans before sealing and still rejects unsafe profiles", (t) => {
   const fixture = mkdtempSync(join(tmpdir(), "dense-mem-core-coverage-"));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   writeFixture(fixture, "go.mod", "module example.com/fixture\n\ngo 1.26\n");
-  writeStartupCommands(fixture);
+  writeStartupCommand(fixture);
   writeFixture(fixture, "fixture.go", "package fixture\n");
   writeFixture(fixture, "go", fakeGoScript());
   chmodSync(join(fixture, "go"), 0o755);
@@ -483,6 +478,7 @@ test("planned core compacts repeated root spans before sealing and still rejects
   const core = join(dir, "core");
   const root = join(core, "go-root-complete.raw");
   assert.equal(readFixture(root), mode + hit + "17\n" + miss);
+  assert.deepEqual(proof.plannedFiles(plan, "core"), ["go-root-complete.raw", "go-e2e-complete.raw", "go-server.raw", "go-server-zero.raw"]);
   const verify = () => proof.sealedProfiles(plan, "core", core, source + "\n123\n1\n");
   assert.equal(verify(), JSON.parse(readFixture(join(core, "receipt.json"))).profiles);
   writeFileSync(root, mode + hit + "0\n" + miss);
@@ -573,7 +569,7 @@ test("real Go coverage parts retain cross-package and testless execution and rej
   writeFixture(fixture, "cmd/e2e/go.mod", "module example.com/fixture/cmd/e2e\n\ngo 1.26\n");
   writeFixture(fixture, "cmd/e2e/value.go", "package e2e\nfunc Value() int { return 3 }\n");
   writeFixture(fixture, "cmd/e2e/value_test.go", 'package e2e\nimport "testing"\nfunc TestNested(t *testing.T) { if Value() != 3 { t.Fatal("nested") } }\n');
-  writeStartupCommands(fixture);
+  writeStartupCommand(fixture);
   const outputDir = join(fixture, "coverage");
   const selectionLog = join(fixture, "selection.log");
   const env = { ...fixtureGitEnvironment(fixture), COVERAGE_OUTPUT_DIR: outputDir, COVERAGE_SELECTION_LOG: selectionLog, GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1" };
@@ -696,11 +692,11 @@ node "$1/scripts/postgres-proof.cjs" seal "$2"`;
     proof.compareProfiles(readFixture(join(outputDir,old+".raw")),historical(readFixture(join(artifact(part),file+".raw"))));
   }
   proof.compareProfiles(readFixture(join(outputDir,"go-complete.out")),readFixture(join(modern,"go-complete.out")));
-  // Only the shipped inventory includes cmd/server. With eight statements
-  // in main, one in demo and one uncalled, the older gate still passes.
+  // Only the shipped inventory includes cmd/server. With nine statements
+  // in main and one uncalled, the older gate still passes.
   const entry=join(fixture,"cmd/server/main.go");
   const originalMain=readFixture(entry);
-  writeFileSync(entry, originalMain.replace("quit(1)", "_ = 0; ".repeat(7)+"quit(1)")+"func uncalled() int { return 1 }\n");
+  writeFileSync(entry, originalMain.replace("quit(1)", "_ = 0; ".repeat(8)+"quit(1)")+"func uncalled() int { return 1 }\n");
   produceCombined("core");
   const exactShipped=mergeCombined();
   assert.notEqual(exactShipped.status,0);

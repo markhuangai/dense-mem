@@ -7,6 +7,6 @@ import (
 	settingscontract "github.com/markhuangai/dense-mem/internal/settings/contract"
 )
 
-func buildSecurityApplication(repo settingscontract.SecurityRepository, audit accessservice.AuditService, protector observability.DiagnosticProtector, logger observability.LogProvider, omitRequest bool) *settings.SecurityServiceImpl {
-	return settings.NewSecurityServiceWithDiagnostics(repo, audit, settings.SecurityDiagnosticsOptions{Protector: protector, Logger: logger, OmitAuthFailureRequest: omitRequest})
+func buildSecurityApplication(repo settingscontract.SecurityRepository, audit accessservice.AuditService, protector observability.DiagnosticProtector, logger observability.LogProvider) *settings.SecurityServiceImpl {
+	return settings.NewSecurityServiceWithDiagnostics(repo, audit, settings.SecurityDiagnosticsOptions{Protector: protector, Logger: logger})
 }

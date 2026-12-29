@@ -19,21 +19,14 @@ type privateErasureDestination struct {
 	State      domain.MemorySpaceLifecycleState
 }
 
-func lockErasureTeamTx(ctx context.Context, tx *gorm.DB, team uuid.UUID, lockTimeout time.Duration) error {
+func lockPrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, team, space uuid.UUID, legacy *uuid.UUID, lockTimeout time.Duration) ([]privateErasureDestination, error) {
 	if err := tx.WithContext(ctx).Exec(`SELECT pg_advisory_xact_lock(hashtextextended(?::text,573))`, team.String()).Error; err != nil {
-		return err
+		return nil, err
 	}
 	// Bound every later lock wait, including deferred constraint checks at
 	// COMMIT. It is set after the team lock so a same-team erasure on another
 	// worker still waits its turn without a limit.
 	if err := tx.WithContext(ctx).Exec(`SELECT set_config('lock_timeout', ?, true)`, fmt.Sprintf("%dms", lockTimeout.Milliseconds())).Error; err != nil {
-		return err
-	}
-	return nil
-}
-
-func lockPrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, team, space uuid.UUID, legacy *uuid.UUID, lockTimeout time.Duration) ([]privateErasureDestination, error) {
-	if err := lockErasureTeamTx(ctx, tx, team, lockTimeout); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Raw(`SELECT id,generation,lifecycle_state FROM memory_spaces
@@ -288,26 +281,14 @@ func scrubPrivateMemoryLineageAuditTx(ctx context.Context, tx *gorm.DB, space *d
 }
 
 func privateMemoryRetryTombstonesTx(tx *gorm.DB) error {
-	return recordRetryTombstonesTx(tx, nil)
-}
-
-// A trial owns every key for that team, including unsuccessful attempts
-// without a space. Ordinary erasure still follows the exact selected keys.
-func recordRetryTombstonesTx(tx *gorm.DB, trial *uuid.UUID) error {
 	for _, entry := range []struct{ Table, Kind, ID string }{{"knowledge_ingests", "remember", "ingest_id"}, {"remember_attempts", "remember", "attempt_id"}, {"session_submissions", "session", "submission_id"}} {
 		key := `jsonb_build_array(row.team_id,row.` + entry.ID + `)`
 		if entry.Kind == "session" {
 			key = `jsonb_build_array(row.team_id,row.space_id,row.submission_id)`
 		}
-		selection := ` JOIN private_memory_purge_rows target ON target.table_name=? AND target.row_key=` + key + ` WHERE `
-		var target any = entry.Table
-		if trial != nil {
-			selection = ` WHERE row.team_id=? AND `
-			target = *trial
-		}
 		if err := tx.Exec(`INSERT INTO private_memory_erased_operations(team_id,owner_profile_id,operation_kind,key_hash)
-   SELECT row.team_id,row.owner_profile_id,?,encode(sha256(convert_to(row.idempotency_key,'UTF8')),'hex') FROM `+pq.QuoteIdentifier(entry.Table)+` row`+
-			selection+`row.idempotency_key<>'' ON CONFLICT DO NOTHING`, entry.Kind, target).Error; err != nil {
+   SELECT row.team_id,row.owner_profile_id,?,encode(sha256(convert_to(row.idempotency_key,'UTF8')),'hex') FROM `+pq.QuoteIdentifier(entry.Table)+` row
+   JOIN private_memory_purge_rows target ON target.table_name=? AND target.row_key=`+key+` WHERE row.idempotency_key<>'' ON CONFLICT DO NOTHING`, entry.Kind, entry.Table).Error; err != nil {
 			return err
 		}
 	}

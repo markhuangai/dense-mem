@@ -19,11 +19,11 @@ func TestV3Manifest(t *testing.T) {
 	manifest, err := fs.ReadFile(root, v3Manifest)
 	require.NoError(t, err)
 	lines := strings.SplitAfter(string(manifest), "\n")
-	require.GreaterOrEqual(t, len(lines), 5)
+	require.GreaterOrEqual(t, len(lines), 4)
 	source := func(t *testing.T, contents string) fstest.MapFS {
 		t.Helper()
 		files := fstest.MapFS{v3Manifest: {Data: []byte(contents)}}
-		for _, line := range lines[:4] {
+		for _, line := range lines[:3] {
 			_, name, ok := strings.Cut(strings.TrimSpace(line), "  ")
 			require.True(t, ok)
 			body, err := fs.ReadFile(root, name)
@@ -32,17 +32,16 @@ func TestV3Manifest(t *testing.T) {
 		}
 		return files
 	}
-	entries := lines[0] + lines[1] + lines[2] + lines[3]
+	entries := lines[0] + lines[1] + lines[2]
 	installed := source(t, entries)
 	bundle, err := readV3(installed)
 	require.NoError(t, err)
-	require.Equal(t, []int64{V3EntryVersion, V3IntegrityVersion, V3DemoVersion}, bundle.versions)
-	require.Len(t, bundle.files, 1)
+	require.Equal(t, []int64{V3EntryVersion, V3IntegrityVersion}, bundle.versions)
+	require.Empty(t, bundle.files)
 	require.Contains(t, bundle.entry, "CREATE TABLE public.teams")
 	require.NotContains(t, bundle.entry, "-- v3schema SHA256")
 	for name, contents := range map[string]string{
 		"truncated":         strings.TrimSuffix(entries, "\n"),
-		"missing_demo":      lines[0] + lines[1] + lines[2],
 		"missing_integrity": lines[0] + lines[1],
 		"only_entry":        lines[1],
 		"only_maintenance":  lines[0],
@@ -51,7 +50,7 @@ func TestV3Manifest(t *testing.T) {
 		"traversal":         strings.Replace(entries, "v2_9/", "../", 1),
 		"archived":          strings.Replace(entries, "20261226010000", "20261223120001", 1),
 		"checksum":          "x" + entries[1:],
-		"absent":            entries + "bad  v3_0/20261229035323_next.sql\n",
+		"absent":            entries + "bad  v3_0/20261228010001_next.sql\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := readV3(source(t, contents))

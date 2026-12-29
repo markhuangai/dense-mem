@@ -3,14 +3,6 @@
   "capability": "server",
   "cases": [
     {
-      "id": "server/TestDemoTrialLifecycle",
-      "package": "./cmd/internal/demo/postgres",
-      "run": "^TestDemoTrialLifecycle$",
-      "phase": "precheck",
-      "source": "cmd/internal/demo/postgres/trial_integration_test.go",
-      "required_subtests": ["issuance", "restart", "retries", "workers"]
-    },
-    {
       "id": "server/TestServerLifecycleControlPortalRecovery",
       "package": "./cmd/internal/serverapp",
       "run": "^TestServerLifecycleControlPortalRecovery$",
@@ -43,13 +35,6 @@
       "run": "^TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads$",
       "phase": "precheck",
       "source": "cmd/internal/serverapp/topic_diagnostic_integration_test.go"
-    },
-    {
-      "id": "postgres/TestDemoCleanupRepositorySelectsOnlyExpiredDemoTeamsInBatches",
-      "package": "./cmd/internal/demo/postgres",
-      "run": "^TestDemoCleanupRepositorySelectsOnlyExpiredDemoTeamsInBatches$",
-      "phase": "precheck",
-      "source": "cmd/internal/demo/postgres/cleanup_integration_test.go"
     },
     {
       "id": "server/TestServerLifecycleDrainsRequestsBeforeAdapters",

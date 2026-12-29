@@ -229,9 +229,6 @@ func (m *Migrator) runV3(ctx context.Context, maintenance, down bool) (err error
 			return err
 		}
 	}
-	if down && a.applied == 3 {
-		return refused("demo_trials", "cannot roll back across demo registration")
-	}
 	if down && a.applied <= 2 {
 		return refused("entry", "cannot roll back across v3 integrity")
 	}
@@ -356,7 +353,7 @@ func (l *admissionLock) SessionLock(ctx context.Context, conn *sql.Conn) (err er
 		return l.b.validate(a)
 	}
 	if l.down {
-		if a.applied <= 3 || l.b.versions[a.applied-1] != e.version {
+		if a.applied <= 2 || l.b.versions[a.applied-1] != e.version {
 			return refused("goose_db_version", "rollback target changed")
 		}
 	} else if a.applied < len(l.b.versions) && l.b.versions[a.applied] < e.version {

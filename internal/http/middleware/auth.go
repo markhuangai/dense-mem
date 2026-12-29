@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 
-	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	httpcontract "github.com/markhuangai/dense-mem/internal/http/contract"
 	"github.com/markhuangai/dense-mem/internal/httperr"
@@ -20,21 +19,20 @@ import (
 
 // Principal represents the authenticated principal stored in context.
 type Principal struct {
-	TeamID           uuid.UUID
-	IdentityID       uuid.UUID
-	MembershipID     uuid.UUID
-	OwnerID          uuid.UUID
-	OwnerName        string
-	CredentialID     *uuid.UUID
-	CredentialExpiry *time.Time
-	Role             string
-	Grants           []string
-	KeyPrefix        string
-	RateLimit        int
-	AuthMethod       string
-	SSOProviderID    *uuid.UUID
-	SSOSubject       string
-	AllowedSpaces    []domain.MemorySpaceAccess
+	TeamID        uuid.UUID
+	IdentityID    uuid.UUID
+	MembershipID  uuid.UUID
+	OwnerID       uuid.UUID
+	OwnerName     string
+	CredentialID  *uuid.UUID
+	Role          string
+	Grants        []string
+	KeyPrefix     string
+	RateLimit     int
+	AuthMethod    string
+	SSOProviderID *uuid.UUID
+	SSOSubject    string
+	AllowedSpaces []domain.MemorySpaceAccess
 	// OAuthGrantID identifies the built-in OAuth grant that admitted a dmoa_
 	// bearer. It is nil for every other authentication method.
 	OAuthGrantID *uuid.UUID
@@ -111,18 +109,11 @@ type AuthOptions struct {
 }
 
 func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc accessservice.AuditService, securitySvc SecurityBanService, opts AuthOptions) echo.MiddlewareFunc {
-	policy, _ := securitySvc.(interface{ OmitAuthFailureRequest() bool })
-	omitRequest := policy != nil && policy.OmitAuthFailureRequest()
 	verifier := opts.CredentialVerifier
 	cookies := accessservice.NewUserPortalCookiePolicy(opts.UserPortalBasePath)
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			c.Set(userPortalCookiePolicyKey, cookies)
-			// OAuth can deliberately skip IP failure counting. The demo audit
-			// policy still applies even when that call passes no ban service.
-			if omitRequest && correlation.IsClientProvided(c.Request().Context()) {
-				c.Set(auditCorrelationKey, uuid.NewString())
-			}
 			// Extract Authorization header
 			authHeader := c.Request().Header.Get("Authorization")
 
@@ -566,7 +557,6 @@ func principalAndActorContext(actor *domain.AuthenticatedActor, authMethod, keyP
 	}
 
 	var credentialID *uuid.UUID
-	var credentialExpiry *time.Time
 	credentialName := ""
 	rateLimit := 0
 	var ssoProviderID *uuid.UUID
@@ -585,7 +575,6 @@ func principalAndActorContext(actor *domain.AuthenticatedActor, authMethod, keyP
 		}
 		id := actor.Credential.ID
 		credentialID = &id
-		credentialExpiry = actor.Credential.ExpiresAt
 		credentialName = actor.Credential.Name
 		rateLimit = actor.Credential.RateLimit
 		if actor.Credential.SSOProviderID != nil {
@@ -598,21 +587,20 @@ func principalAndActorContext(actor *domain.AuthenticatedActor, authMethod, keyP
 	}
 
 	principal := &Principal{
-		TeamID:           actor.Team.ID,
-		IdentityID:       actor.Identity.ID,
-		MembershipID:     actor.Membership.ID,
-		OwnerID:          actor.OwnerID,
-		OwnerName:        actor.Membership.Name,
-		CredentialID:     credentialID,
-		CredentialExpiry: credentialExpiry,
-		Role:             actor.Membership.Role,
-		Grants:           append([]string(nil), actor.Membership.Grants...),
-		KeyPrefix:        keyPrefix,
-		RateLimit:        rateLimit,
-		AuthMethod:       authMethod,
-		SSOProviderID:    ssoProviderID,
-		SSOSubject:       ssoSubject,
-		AllowedSpaces:    append([]domain.MemorySpaceAccess(nil), actorAllowedSpaces(actor)...),
+		TeamID:        actor.Team.ID,
+		IdentityID:    actor.Identity.ID,
+		MembershipID:  actor.Membership.ID,
+		OwnerID:       actor.OwnerID,
+		OwnerName:     actor.Membership.Name,
+		CredentialID:  credentialID,
+		Role:          actor.Membership.Role,
+		Grants:        append([]string(nil), actor.Membership.Grants...),
+		KeyPrefix:     keyPrefix,
+		RateLimit:     rateLimit,
+		AuthMethod:    authMethod,
+		SSOProviderID: ssoProviderID,
+		SSOSubject:    ssoSubject,
+		AllowedSpaces: append([]domain.MemorySpaceAccess(nil), actorAllowedSpaces(actor)...),
 	}
 	actorContext := requestctx.Actor{
 		TeamID:         actor.Team.ID,
@@ -714,15 +702,6 @@ func LastUsedMiddlewareWithGrantActivity(recorder LastUsedRecorder, grants OAuth
 	}
 }
 
-const auditCorrelationKey = "dense_mem.audit_correlation"
-
-func auditCorrelationID(c *echo.Context) string {
-	if id, ok := c.Get(auditCorrelationKey).(string); ok {
-		return id
-	}
-	return GetCorrelationID(c.Request().Context())
-}
-
 // logAuthFailure logs an authentication failure event to the audit accessservice.
 func logAuthFailure(c *echo.Context, auditSvc accessservice.AuditService, securitySvc SecurityBanService, profileID *string, reason, message string) {
 	logAuthFailureForEntity(c, auditSvc, securitySvc, profileID, "api_key", reason, message)
@@ -747,7 +726,7 @@ func logAuthFailureForEntity(c *echo.Context, auditSvc accessservice.AuditServic
 	}
 
 	clientIP := c.RealIP()
-	correlationID := auditCorrelationID(c)
+	correlationID := GetCorrelationID(c.Request().Context())
 
 	metadata := map[string]interface{}{
 		"reason":  reason,

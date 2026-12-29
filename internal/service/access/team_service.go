@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -100,24 +99,6 @@ func teamNameConflict(name, correlationID string) error {
 // Create creates a new team with server-side UUID generation.
 // Enforces unique lower(name) among non-deleted rows and sets status=active.
 func (s *TeamServiceImpl) Create(ctx context.Context, req CreateTeamRequest, actorKeyID *string, actorRole, clientIP, correlationID string) (*domain.Team, error) {
-	return s.create(ctx, req, actorKeyID, actorRole, clientIP, correlationID, s.repo.Create)
-}
-
-// CreateTrial is only exposed by demo composition. Neither the ordinary Create
-// request nor its editable metadata can opt a team into irreversible erasure.
-func (s *TeamServiceImpl) CreateTrial(ctx context.Context, req CreateTeamRequest, expires time.Time, clientIP string) (*domain.Team, error) {
-	store, ok := s.repo.(interface {
-		CreateTrial(context.Context, *domain.Team, time.Time) error
-	})
-	if !ok || expires.IsZero() {
-		return nil, fmt.Errorf("trial registration unavailable")
-	}
-	return s.create(ctx, req, nil, "demo", clientIP, "demo-provision", func(ctx context.Context, team *domain.Team) error {
-		return store.CreateTrial(ctx, team, expires)
-	})
-}
-
-func (s *TeamServiceImpl) create(ctx context.Context, req CreateTeamRequest, actorKeyID *string, actorRole, clientIP, correlationID string, insert func(context.Context, *domain.Team) error) (*domain.Team, error) {
 	if err := validateMemoryWriteConfig(req.Config); err != nil {
 		return nil, err
 	}
@@ -130,7 +111,7 @@ func (s *TeamServiceImpl) create(ctx context.Context, req CreateTeamRequest, act
 		Config:      req.Config,
 	}
 
-	if err := insert(ctx, team); err != nil {
+	if err := s.repo.Create(ctx, team); err != nil {
 		if errors.Is(err, accesscontract.ErrTeamNameConflict) {
 			return nil, teamNameConflict(req.Name, correlationID)
 		}

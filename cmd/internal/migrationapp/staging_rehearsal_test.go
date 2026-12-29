@@ -664,7 +664,6 @@ func TestStagingMigrationRehearsalFreshDatabase(t *testing.T) {
 		lines := strings.SplitAfter(string(data), "\n")
 		require.NoError(t, os.WriteFile(filepath.Join(old, "v3.sha256"), []byte(lines[0]+lines[1]), 0600))
 		require.NoError(t, os.Remove(filepath.Join(old, "v2_9", "20261228010000_v3_integrity.sql")))
-		require.NoError(t, os.Remove(filepath.Join(old, "v2_9", "20261229035322_demo_trial_expiry.sql")))
 		_, err = validateStagingImageMigrations(t, ctx, entry, old)
 		require.NoError(t, err)
 		_, err = validateStagingImageMigrations(t, ctx, entry, current)

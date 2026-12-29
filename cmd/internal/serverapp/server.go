@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/labstack/echo/v5"
 	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/config"
 	conflictpostgres "github.com/markhuangai/dense-mem/internal/conflict/postgres"
@@ -37,7 +38,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 	topics "github.com/markhuangai/dense-mem/internal/topics"
 	topicspostgres "github.com/markhuangai/dense-mem/internal/topics/postgres"
-	"github.com/markhuangai/dense-mem/internal/transfer"
 )
 
 // runtimeWorkerFailure keeps the underlying cause for control flow while exposing a bounded message to logs.
@@ -62,7 +62,11 @@ func aiSessionModelsForConfig(cfg *config.Config) aiSessionModels {
 	}
 }
 
-func RunActiveServer(
+// startupProbe lets lifecycle tests observe bound listeners and join a
+// controlled worker to the real startup and shutdown sequence.
+type startupProbe func(*runtimeLifecycle, *echo.Echo, string) error
+
+func runActiveServer(
 	processCtx context.Context,
 	startupCtx context.Context,
 	cfg config.Config,
@@ -70,7 +74,7 @@ func RunActiveServer(
 	logger observability.LogProvider,
 	level slog.Level,
 	authority authorityBootstrap,
-	options RuntimeOptions,
+	probe startupProbe,
 ) error {
 	if processCtx == nil {
 		processCtx = context.Background()
@@ -106,9 +110,6 @@ func RunActiveServer(
 			_ = backend.closeFn()
 		}
 	}()
-	if options.RequireRedis && backend.counterStore == nil {
-		return errors.New("runtime requires REDIS_ADDR")
-	}
 	logInMemoryModeWarning(logger, backend.degraded, backend.reason)
 
 	rlsHelper := postgres.NewRLS()
@@ -161,9 +162,6 @@ func RunActiveServer(
 		}
 	}()
 	operationLogRepo := operationspostgres.NewOperationLogRepository(operationLogDB.GetDB(), rlsHelper)
-	if options.DisposableTrials {
-		operationLogRepo.FilterErasedTrials()
-	}
 	logger.Info(
 		"postgres authority enabled",
 		observability.String("mode", string(authority.Mode)),
@@ -179,15 +177,11 @@ func RunActiveServer(
 	appConfigService := buildDecisionConfigurationApplication(appConfigRepo, auditService, cfg, logger)
 	operationLogService := buildOperationLogApplication(operationLogRepo, appConfigService)
 	operationLogService.SetMinimumLevel(level)
-	var logSink observability.LogSink = operationLogService
-	if options.DisposableTrials {
-		logSink = trialLogSink{operationLogService}
-	}
 	if contextual, ok := logger.(interface{ ContextSlog() *slog.Logger }); ok {
 		operationLogService.SetPruneLogger(contextual.ContextSlog())
 	}
 	if root, ok := logger.(observability.SinkAttacher); ok {
-		if err := root.AttachSink(logSink); err != nil {
+		if err := root.AttachSink(operationLogService); err != nil {
 			return fmt.Errorf("attach operation log sink: %w", err)
 		}
 	}
@@ -209,10 +203,9 @@ func RunActiveServer(
 	if err != nil {
 		return fmt.Errorf("configure diagnostic protection: %w", err)
 	}
-	securityService := buildSecurityApplication(securityRepo, auditService, diagnosticProtector, logger, options.DisposableTrials)
+	securityService := buildSecurityApplication(securityRepo, auditService, diagnosticProtector, logger)
 	usageMetricsService := buildUsageMetricsApplication(usageMetricsRepo, logger)
 	accessApplication := buildAccessApplication(accessApplicationDependencies{
-		BoundCredentialExpiry: options.DisposableTrials,
 		ControlToken:          cfg.GetControlPortalToken(),
 		UserPortalBasePath:    cfg.UserPortalBasePath,
 		TeamRepo:              teamRepo,
@@ -253,16 +246,6 @@ func RunActiveServer(
 	if err != nil {
 		return fmt.Errorf("private-memory erasure boot blocked: %w", err)
 	}
-	runtimeCtx := RuntimeContext{
-		TrialEraser:       privateMemoryRepo,
-		Config:            &cfg,
-		TeamService:       teamService,
-		CredentialService: credentialService,
-		CounterStore:      backend.counterStore,
-		PostgresDB:        pgDB.GetDB(),
-		RLS:               rlsHelper,
-		Logger:            logger,
-	}
 	recallStore.WithTopicDiagnostics(logger, diagnosticProtector)
 	publicationDiagnostics := topics.PublicationDiagnostics(rootDiagnosticLogger(logger), diagnosticProtector)
 	topicStore.WithPublicationDiagnostics(publicationDiagnostics)
@@ -281,12 +264,9 @@ func RunActiveServer(
 	searchApplication := buildSearchProviders(cfg, searchRepo, searchContract, knowledgeStore, discoverabilityMetrics, logger, diagnosticProtector)
 	openaiProvider := searchApplication.EmbeddingProvider
 	retryEmbedder := searchApplication.RetryEmbedding
-	var teamTransfer *transfer.Service
-	if !options.DisableControlPortal {
-		teamTransfer, err = buildTeamTransferApplication(startupCtx, cfg, pgDB.GetDB(), rlsHelper, controlIdentityService, searchRepo, knowledgeStore, topicStore, openaiProvider, appConfigService, privateMemoryRepo, logger)
-		if err != nil {
-			return fmt.Errorf("team transfer boot blocked: %w", err)
-		}
+	teamTransfer, err := buildTeamTransferApplication(startupCtx, cfg, pgDB.GetDB(), rlsHelper, controlIdentityService, searchRepo, knowledgeStore, topicStore, openaiProvider, appConfigService, privateMemoryRepo, logger)
+	if err != nil {
+		return fmt.Errorf("team transfer boot blocked: %w", err)
 	}
 	sessionModels := aiSessionModelsForConfig(&cfg)
 	assessmentLimits := config.SemanticAssessmentLimitsForConfig(&cfg)
@@ -311,7 +291,7 @@ func RunActiveServer(
 	sessionAssessmentLimits.MaxEvidenceItems = 100
 	topicMaintenance := buildTopicMaintenance(topicStore, appConfigService, assessorProvider, assessmentLimits, sessionModels.remember,
 		time.Duration(cfg.GetAIVerifierTimeoutSeconds())*time.Second, time.Duration(cfg.Decision.TimeoutSeconds)*time.Second,
-		auditService, rootDiagnosticLogger(logger), topics.MaintenanceDiagnostics(logSink, diagnosticProtector, rootDiagnosticLogger(logger)))
+		auditService, rootDiagnosticLogger(logger), topics.MaintenanceDiagnostics(operationLogService, diagnosticProtector, rootDiagnosticLogger(logger)))
 	rootLogger := rootDiagnosticLogger(logger)
 	topicAssignment := topics.NewAssignmentService(topicStore, appConfigService, assessorProvider, decisions, assessmentLimits, sessionModels.remember, rootLogger)
 	knowledgeStore.WithTopicAssignments(topicStore)
@@ -371,32 +351,20 @@ func RunActiveServer(
 	if err != nil {
 		return fmt.Errorf("failed to build active tool registry: %w", err)
 	}
-	if options.ConfigureRegistry != nil {
-		toolRegistry, err = options.ConfigureRegistry(startupCtx, runtimeCtx, toolRegistry)
-		if err != nil {
-			return fmt.Errorf("failed to configure runtime tool registry: %w", err)
-		}
-	}
 	onboardingStatus := &accessservice.OnboardingService{
 		Teams: teamService, Keys: teamRepo, Settings: appConfigService, EmployeeSSO: ssoService, ControlSSO: controlIdentityService,
 		PortalMount: cfg.UserPortalBasePath, TypedDecisionsConfigured: decisions != nil, Logger: rootLogger,
 	}
-	var providerTest *onboarding.Probe
-	if !options.DisableControlPortal {
-		providerTest = &onboarding.Probe{CacheSettings: appConfigService,
-			Structured: assessorProvider, Embedding: semanticwrite.NewProviderExecutor(openaiProvider), ActiveSearch: searchRepo.GetActiveSearchContract,
-			Limits: assessmentLimits, StructuredTimeout: time.Duration(cfg.GetAIVerifierTimeoutSeconds()) * time.Second,
-			EmbeddingTimeout: time.Duration(cfg.GetAIEmbeddingTimeoutSeconds()) * time.Second, Logger: rootLogger,
-		}
+	providerTest := &onboarding.Probe{CacheSettings: appConfigService,
+		Structured: assessorProvider, Embedding: semanticwrite.NewProviderExecutor(openaiProvider), ActiveSearch: searchRepo.GetActiveSearchContract,
+		Limits: assessmentLimits, StructuredTimeout: time.Duration(cfg.GetAIVerifierTimeoutSeconds()) * time.Second,
+		EmbeddingTimeout: time.Duration(cfg.GetAIEmbeddingTimeoutSeconds()) * time.Second, Logger: rootLogger,
 	}
 	transport, err := buildTransportComposition(transportCompositionInputs{
-		startupCtx:               startupCtx,
 		cfg:                      cfg,
 		pgDB:                     pgDB,
 		authority:                authority,
 		backend:                  backend,
-		rls:                      rlsHelper,
-		options:                  options,
 		logger:                   logger,
 		credentialLookupPrefixes: crypto.GetLookupPrefixes,
 		searchRepo:               searchRepo,
@@ -437,10 +405,8 @@ func RunActiveServer(
 		return fmt.Errorf("failed to build transport composition: %w", err)
 	}
 	e := transport.e
-	runtimeCtx.Echo = e
 	publicServer := densehttp.NewHTTPServer(e, logger)
 	controlServer := transport.controlServer
-	telemetryServer := transport.telemetryServer
 	if err := processCtx.Err(); err != nil {
 		return err
 	}
@@ -455,37 +421,21 @@ func RunActiveServer(
 	if err != nil {
 		return fmt.Errorf("bind server listener: %w", err)
 	}
-	runtimeCtx.HTTPAddress = publicServer.Addr
-	var controlListener, telemetryListener net.Listener
+	controlListener, err := bindHTTPServer(controlServer, cfg.GetControlHTTPAddr())
+	if err != nil {
+		_ = publicListener.Close()
+		return fmt.Errorf("bind control portal listener: %w", err)
+	}
 	closeBoundListeners := func() {
 		_ = publicListener.Close()
-		_ = closeOptionalListener(controlListener)
-		_ = closeOptionalListener(telemetryListener)
-	}
-	if controlServer != nil {
-		controlListener, err = bindHTTPServer(controlServer, cfg.GetControlHTTPAddr())
-		if err != nil {
-			closeBoundListeners()
-			return fmt.Errorf("bind control portal listener: %w", err)
-		}
-	} else if telemetryServer != nil {
-		addr := strings.TrimSpace(transport.telemetryServerAddr)
-		if addr == "" {
-			addr = ":8091"
-		}
-		telemetryListener, err = bindHTTPServer(telemetryServer, addr)
-		if err != nil {
-			closeBoundListeners()
-			return fmt.Errorf("bind telemetry listener: %w", err)
-		}
+		_ = controlListener.Close()
 	}
 	if err := processCtx.Err(); err != nil {
 		closeBoundListeners()
 		return err
 	}
 
-	var runtimeWorker RuntimeWorker
-	runtimeFailures := make(chan error, 3)
+	runtimeFailures := make(chan error, 2)
 	lifecycle := newRuntimeLifecycle(context.Background())
 	stopStartupCancel := context.AfterFunc(processCtx, lifecycle.cancel)
 	startupBridgeArmed := true
@@ -520,9 +470,8 @@ func RunActiveServer(
 		}
 		return startupErr
 	}
-	if options.BuildWorker != nil {
-		runtimeWorker, err = options.BuildWorker(lifecycle.Context(), runtimeCtx)
-		if err != nil {
+	if probe != nil {
+		if err := probe(lifecycle, e, publicServer.Addr); err != nil {
 			return abortStartup(fmt.Errorf("failed to start runtime background jobs: %w", err))
 		}
 	}
@@ -609,20 +558,6 @@ func RunActiveServer(
 	if err := startupCheck(); err != nil {
 		return abortStartup(err)
 	}
-	if runtimeWorker != nil {
-		workerName := strings.TrimSpace(runtimeWorker.Name())
-		if workerName == "" {
-			workerName = "runtime worker"
-		}
-		lifecycle.start(workerName, func(ctx context.Context) {
-			if err := runtimeWorker.Run(ctx); err != nil && ctx.Err() == nil {
-				runtimeFailures <- runtimeWorkerFailure{cause: err}
-			}
-		})
-	}
-	if err := startupCheck(); err != nil {
-		return abortStartup(err)
-	}
 	if !stopStartupCancel() {
 		if err := processCtx.Err(); err != nil {
 			return abortStartup(err)
@@ -634,7 +569,7 @@ func RunActiveServer(
 		return abortStartup(err)
 	}
 
-	listenerFailures := make(chan error, 3)
+	listenerFailures := make(chan error, 2)
 	startListener := func(name string, server *nethttp.Server, listener net.Listener) {
 		if server == nil || listener == nil {
 			return
@@ -653,7 +588,6 @@ func RunActiveServer(
 	}
 	startListener("server", publicServer, publicListener)
 	startListener("control portal", controlServer, controlListener)
-	startListener("telemetry scrape server", telemetryServer, telemetryListener)
 
 	var runErr error
 	select {
@@ -667,27 +601,9 @@ func RunActiveServer(
 		logger.Error("runtime worker stopped unexpectedly", err, observability.String("error_code", "runtime_worker_failed"))
 	}
 	listenerCtx, listenerCancel := context.WithTimeout(context.Background(), listenerShutdownTimeout)
-	listenerShutdowns := []listenerShutdown{{
-		name: "server",
-		shutdown: func(ctx context.Context) error {
-			return shutdownHTTPServer(ctx, publicServer)
-		},
-	}}
-	if controlServer != nil {
-		listenerShutdowns = append(listenerShutdowns, listenerShutdown{
-			name: "control portal",
-			shutdown: func(ctx context.Context) error {
-				return shutdownHTTPServer(ctx, controlServer)
-			},
-		})
-	}
-	if telemetryServer != nil {
-		listenerShutdowns = append(listenerShutdowns, listenerShutdown{
-			name: "telemetry",
-			shutdown: func(ctx context.Context) error {
-				return shutdownHTTPServer(ctx, telemetryServer)
-			},
-		})
+	listenerShutdowns := []listenerShutdown{
+		{name: "server", shutdown: func(ctx context.Context) error { return shutdownHTTPServer(ctx, publicServer) }},
+		{name: "control portal", shutdown: func(ctx context.Context) error { return shutdownHTTPServer(ctx, controlServer) }},
 	}
 	if err := shutdownListeners(listenerCtx, listenerShutdowns...); err != nil {
 		runErr = errors.Join(runErr, err)
@@ -710,11 +626,4 @@ func PublicHTTPAddress() string {
 		return addr
 	}
 	return config.DefaultHTTPAddr
-}
-
-func closeOptionalListener(listener net.Listener) error {
-	if listener == nil {
-		return nil
-	}
-	return listener.Close()
 }

@@ -670,16 +670,13 @@ func (s *OAuthASService) liveGrantActor(ctx context.Context, grant *domain.OAuth
 // issuanceActor revalidates a grant before tokens are issued and returns the
 // expiry cap for them. An SSO grant whose entitlement only an interactive login
 // can renew (a claims-only provider) is capped to that entitlement's expiry;
-// the demo also caps credentials to their trial expiry.
+// other grants have no cap and keep the standard TTLs.
 func (s *OAuthASService) issuanceActor(ctx context.Context, grant *domain.OAuthGrant) (*domain.AuthenticatedActor, time.Time, error) {
 	actor, err := s.liveGrantActor(ctx, grant)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
 	if grant.Subject.AuthSource != domain.OAuthAuthSourceSSO {
-		if s.boundCredentialExpiry && actor.Credential != nil && actor.Credential.ExpiresAt != nil {
-			return actor, *actor.Credential.ExpiresAt, nil
-		}
 		return actor, time.Time{}, nil
 	}
 	if actor.SSOCheck == nil {

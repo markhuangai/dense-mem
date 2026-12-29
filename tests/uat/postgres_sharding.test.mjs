@@ -674,12 +674,12 @@ test("one exact package/root join preserves the full registry and all five Postg
   const joined=scheduler.joinInventory(inventory,profiles);
   const policyGroups=Object.groupBy(profiles,r=>r.profile);
   const selected=Object.fromEntries(Object.entries(policyGroups).map(([name,list])=>[name,list.length]));
-  assert.deepEqual(selected,{ordinary:154,evidence_only:41,audit:17,session:38,parallel:20});
+  assert.deepEqual(selected,{ordinary:153,evidence_only:41,audit:17,session:38,parallel:20});
   const cases=new Set(inventory.map(key));
   assert.equal(profiles.filter(r=>cases.has(key(r))).length,233);
   assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,123);
-  assert.equal(inventory.length,805);
-  assert.equal(inventory.flatMap(r=>r.subs).length,119);
+  assert.equal(inventory.length,802);
+  assert.equal(inventory.flatMap(r=>r.subs).length,111);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
   assert.deepEqual(joined.filter(r=>r.profile).map(signature).sort(),profiles.map(signature).sort());
@@ -750,13 +750,13 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
   // Preserve the exact historical key digest. New cases run in the current
   // plan at their forecast cost without borrowing an older case's timing.
   const unobserved=new Set(replay.unobserved);
-  // The v2.9.9 conversion tests remain in the historic runs only. The seed
+  // The retired cleanup and v2.9.9 conversion tests remain in the historic runs only. The seed
   // preserves their package names. Later observed cases come from the registry.
   const seed=require("./scripts/postgres-timing-seed.json").milliseconds;
   const live=new Set(rows.map(r=>r.id));
   const archived=Object.entries(seed).filter(([id])=>!live.has(id))
     .map(([id,[pkg]])=>({id,name:id.split("/")[1],package:pkg,subs:[]}));
-  assert.equal(archived.length,21);
+  assert.equal(archived.length,22);
   const original=[...rows.filter(r=>!unobserved.has(r.id)),...archived];
   assert.equal(original.length,788);
   const keys=original.map(key).sort();

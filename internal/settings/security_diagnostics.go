@@ -65,9 +65,7 @@ func (s *SecurityServiceImpl) securityDiagnosticLog(ctx context.Context, level, 
 		{Key: "settings", Value: map[string]any{"failure_threshold": ban.Metadata["failure_threshold"], "failure_window_seconds": ban.Metadata["failure_window_seconds"], "ban_duration_seconds": ban.Metadata["ban_duration_seconds"], "expires_at": ban.ExpiresAt}},
 		observability.Int("duration_ms", int(time.Since(started).Milliseconds())),
 	}
-	if s.OmitAuthFailureRequest() {
-		attrs = append(attrs, observability.String("request_capture", "omitted_by_policy"))
-	} else if request := securityRequestSnapshot(ban); request != nil {
+	if request := securityRequestSnapshot(ban); request != nil {
 		attrs = append(attrs, observability.String("snapshot_id", request.ID),
 			observability.String("message", request.Message), observability.String("auth_scheme", request.AuthScheme),
 			observability.String("credential_fingerprint", request.CredentialFingerprint),
@@ -101,9 +99,6 @@ func (s *SecurityServiceImpl) securityDiagnosticLog(ctx context.Context, level, 
 
 func (s *SecurityServiceImpl) logSecurityRequest(ctx context.Context, ban *domain.SecurityIPBan, started time.Time) {
 	s.securityDiagnosticLog(ctx, "INFO", "security.auto_ban", nil, ban, started)
-	if s.OmitAuthFailureRequest() {
-		return
-	}
 	request := securityRequestSnapshot(ban)
 	if request == nil {
 		return

@@ -147,7 +147,7 @@ test("every Python caller binds the same package without executing a downloaded 
       if(job.uses!=="./.github/workflows/publish-python.yml") continue;
       callers.push(name);
       assert.deepEqual(readers(caller),name==="release.yml"?["verify-python"]:
-        ["classify-release","prepare-prerelease","publish-candidates","verify-demo","verify-production","verify-python"]);
+        ["classify-release","prepare-prerelease","publish-candidates","verify-production","verify-python"]);
       assert.deepEqual(job.permissions,{actions:"read",contents:"read","id-token":"write",attestations:"write"});
       for(const [key,input] of Object.entries(on.workflow_call.inputs)) {
         if(input.required) assert.ok(Object.hasOwn(job.with,key));
