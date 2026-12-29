@@ -30,6 +30,8 @@ func TestV3RecallRetirement(t *testing.T) {
 	v3Startup(t, fresh, domain.V3Fresh)
 	absent(fresh)
 
+	s.verifyPendingSourceTransfer(t)
+
 	// A hold on a transferred archive protects the related destination event.
 	const mappedName = "retire_mapped"
 	mapped := s.open(t, mappedName, "")
@@ -192,4 +194,41 @@ func TestV3RecallRetirement(t *testing.T) {
 	v3Startup(t, restored, domain.V3Upgrade)
 	absent(restored)
 	require.Equal(t, before, preservedData(t, restored, false))
+}
+
+func (s schemaCluster) verifyPendingSourceTransfer(t *testing.T) {
+	ctx := t.Context()
+	// ReceiveConfirmation records a source job before ApprovePause creates a fence.
+	// That job alone still depends on the old inventory, even with no feedback.
+	const sourceName = "retire_source"
+	source := s.open(t, sourceName, "")
+	StopAtV3Entry(t, source)
+	s.setup(t, sourceName, `SET LOCAL app.tx_mode='system';
+ WITH team AS (INSERT INTO teams(id,name) VALUES(gen_random_uuid(),'source') RETURNING id),
+ pairing AS (INSERT INTO team_transfer_pairings(id,direction,body,expires_at)
+   VALUES(gen_random_uuid(),'source','{}',now()+interval '1 hour') RETURNING id,expires_at)
+ INSERT INTO team_transfer_jobs(id,pairing_id,team_id,direction,phase,body,expires_at)
+ SELECT gen_random_uuid(),pairing.id,team.id,'source','awaiting_source_approval',
+        '{"review":{"destination_name":"private transfer canary"}}',pairing.expires_at FROM team,pairing`)
+	var isolated bool
+	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(ctx, source, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT (SELECT count(*) FROM team_transfer_jobs)=1
+ AND NOT EXISTS (SELECT FROM recall_feedback_events)
+ AND NOT EXISTS (SELECT FROM team_transfer_fences)
+ AND NOT EXISTS (SELECT FROM team_transfer_fragments)
+ AND NOT EXISTS (SELECT FROM team_transfer_validated_rows)`).Row().Scan(&isolated)
+	}))
+	require.True(t, isolated)
+	_, before := s.dump(t, sourceName, "--format=plain")
+	failure := newProgressLog(t)
+	const recovery = "finish transfer recovery and staging disposal on compatible peers"
+	require.ErrorContains(t, RunUp(ctx, source, time.Minute, failure.logger), recovery)
+	assertV3Failure(t, failure, "preflight", "v3_recall_retirement", "v3_fresh/20261226010001", "not_started")
+	records := fmt.Sprint(failure.records(t))
+	require.Contains(t, records, recovery)
+	require.NotContains(t, records, "private transfer canary")
+	_, after := s.dump(t, sourceName, "--format=plain")
+	require.Empty(t, schemaDiff(t, before, after))
+	s.setup(t, sourceName, `UPDATE team_transfer_jobs SET phase='aborted' WHERE phase='awaiting_source_approval'`)
+	v3Startup(t, source, domain.V3Fresh)
 }

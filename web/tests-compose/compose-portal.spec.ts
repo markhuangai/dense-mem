@@ -33,31 +33,7 @@ type CreatedCredential = {
   };
 };
 
-type PrometheusQueryResponse = {
-  status?: string;
-  data?: {
-    result?: Array<{
-      value?: [number, string];
-    }>;
-  };
-};
-
-type TelemetryResponse = {
-  data?: {
-    available?: boolean;
-    scope?: {
-      type?: string;
-      team_id?: string;
-      profile_id?: string;
-    };
-    cards?: unknown;
-    windowed_cards?: unknown;
-    current_cards?: unknown;
-    series?: unknown;
-    activity_series?: unknown;
-    state_series?: unknown;
-  };
-};
+type PrometheusSample = { metric: Record<string, string>; value: [number, string] };
 
 type UserSessionResponse = {
   data?: {
@@ -77,13 +53,6 @@ type UserSessionResponse = {
       id?: string;
     };
   };
-};
-
-type TelemetryCard = {
-  id?: string;
-  label?: string;
-  value?: number;
-  unit?: string;
 };
 
 test("control panel logs in against compose and creates a team", async ({ page }, testInfo) => {
@@ -239,17 +208,13 @@ test("Prometheus telemetry remains available without portal dashboards", async (
   const sessionResponse = await request.get(`${userUrl}/ui/api/session`, { headers: bearer(seedApiKey) });
   expect(sessionResponse.status()).toBe(200);
 
-  await expect.poll(
-    () => prometheusResultCount(request, `densemem_http_requests_total{route="/ui/api/session"}`),
-    { intervals: [1_000, 5_000, 10_000], timeout: 120_000 },
-  ).toBeGreaterThan(0);
+  await expectSamples(request, `densemem_http_requests_total{route="/ui/api/session"}`);
 
-  const telemetry = await controlTelemetry(request);
-  expect(telemetry.data?.available).toBe(true);
-  expect(telemetry.data?.scope?.type).toBe("system");
-  expect(telemetryLabels(telemetry.data?.windowed_cards)).toContain("HTTP requests");
-  expect(telemetry.data?.current_cards).toEqual([]);
-  assertTelemetrySeries(telemetry);
+  const response = await request.get(`${controlUrl}/control/api/telemetry?window=15m&scope=team&team_id=${seedTeamId}&series=http_rps`, {
+    headers: bearer(controlToken),
+  });
+  expect(response.status()).toBe(404);
+  expect(response.headers()["content-type"]).not.toContain("text/html");
 
   await openControlPanel(page);
   await expect(page.getByRole("button", { name: /^Metrics$/ })).toHaveCount(0);
@@ -349,9 +314,6 @@ test("Recall remains available without feedback or operator routes", async ({ re
     headers: bearer(controlToken), data: { items: [{key: "RECALL_FEEDBACK_ENABLED", value: "true"}] },
   });
   expect(patch.status()).toBe(404);
-  const telemetry = await controlTelemetry(request, seedTeamId);
-  expect(telemetryLabels(telemetry.data?.windowed_cards)).toContain("HTTP requests");
-  expect(JSON.stringify(telemetry.data)).not.toContain("llm_recall_");
 });
 
 test("user portal logs in with a real API key and shows only that credential", async ({ page, request }, testInfo) => {
@@ -633,8 +595,8 @@ async function openUserPortal(page: Page, apiKey: string) {
   await expect(page.getByLabel("Current workspace")).toBeVisible();
 }
 
-async function createTeamCredential(request: APIRequestContext, name: string, scopes: string[]): Promise<CreatedCredential> {
-  const response = await request.post(`${controlUrl}/control/api/teams/${seedTeamId}/credentials`, {
+async function createTeamCredential(request: APIRequestContext, name: string, scopes: string[], teamID = seedTeamId): Promise<CreatedCredential> {
+  const response = await request.post(`${controlUrl}/control/api/teams/${teamID}/credentials`, {
     headers: bearer(controlToken),
     data: { name, scopes, rate_limit: 300 },
   });
@@ -653,25 +615,32 @@ async function setSSOCookieSecure(request: APIRequestContext, enabled: boolean) 
   expect(response.status()).toBe(200);
 }
 
-async function prometheusResultCount(request: APIRequestContext, query: string) {
+async function prometheusSamples(request: APIRequestContext, query: string) {
   const response = await request.get(`${prometheusUrl}/api/v1/query`, { params: { query } });
-  if (response.status() !== 200) {
-    return 0;
-  }
-  const body = await response.json() as PrometheusQueryResponse;
-  if (body.status !== "success" || !Array.isArray(body.data?.result)) {
-    return 0;
-  }
-  return body.data.result.length;
+  expect(response.status()).toBe(200);
+  const body = await response.json() as { status: string; data: { resultType: string; result: PrometheusSample[] } };
+  expect(body.status).toBe("success");
+  expect(body.data.resultType).toBe("vector");
+  expect(Array.isArray(body.data.result)).toBe(true);
+  return body.data.result;
+}
+
+async function expectSamples(request: APIRequestContext, query: string) {
+  let samples: PrometheusSample[] = [];
+  await expect.poll(async () => {
+    samples = await prometheusSamples(request, query);
+    return samples.length;
+  }, { intervals: [1_000, 5_000, 10_000], timeout: 120_000 }).toBeGreaterThan(0);
+  return samples;
 }
 
 let mcpRequestID = 0;
 
-async function mcpCall(request: APIRequestContext, method: string, params: unknown) {
+async function mcpCall(request: APIRequestContext, method: string, params: unknown, key = seedApiKey) {
   mcpRequestID += 1;
   const response = await request.post(`${userUrl}/mcp`, {
     headers: {
-      ...bearer(seedApiKey),
+      ...bearer(key),
       Accept: "application/json",
       "MCP-Protocol-Version": "2025-11-25",
     },
@@ -734,42 +703,6 @@ function requiredString(value: Record<string, unknown>, field: string) {
 }
 
 
-
-function assertTelemetrySeries(body: TelemetryResponse) {
-	const series = body.data?.series;
-	expect(Array.isArray(series)).toBe(true);
-	expect(Array.isArray(body.data?.activity_series)).toBe(true);
-	expect(Array.isArray(body.data?.state_series)).toBe(true);
-	if (!Array.isArray(series)) {
-		throw new Error("telemetry series must be an array");
-	}
-  expect(series.length).toBeGreaterThan(0);
-  for (const item of series) {
-    expect(isRecord(item)).toBe(true);
-    if (!isRecord(item)) {
-      throw new Error("telemetry series item must be an object");
-    }
-    expect(Array.isArray(item.points)).toBe(true);
-  }
-}
-
-function telemetryLabels(value: unknown) {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value
-    .map((item) => (isRecord(item) && typeof item.label === "string" ? item.label : ""))
-    .filter(Boolean);
-}
-
-async function controlTelemetry(request: APIRequestContext, teamID?: string) {
-  const scope = teamID ? `scope=team&team_id=${encodeURIComponent(teamID)}` : "scope=system";
-  const response = await request.get(`${controlUrl}/control/api/telemetry?window=15m&${scope}`, { headers: bearer(controlToken) });
-  if (response.status() !== 200) {
-    throw new Error(`control telemetry failed: ${response.status()} ${await response.text()}`);
-  }
-  return await response.json() as TelemetryResponse;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;

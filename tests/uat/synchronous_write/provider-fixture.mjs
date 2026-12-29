@@ -324,7 +324,9 @@ const server = createServer(async (request, response) => {
       return;
     }
     const result = upstream.body;
+    // Keep upstream vectors and errors. Grafana needs known usage even when the provider omits it.
     if (routeFault === "embedding-no-usage") delete result.usage;
+    else if (process.env.DENSE_MEM_E2E_GRAFANA_USAGE === "1") result.usage = { prompt_tokens: 7, total_tokens: 7 };
     sendJSON(response, 200, result);
     return;
   }

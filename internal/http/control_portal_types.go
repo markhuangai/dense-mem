@@ -25,7 +25,6 @@ type PostgresPoolMetrics struct {
 type ControlPortalServices struct {
 	AuditExport         AuditExportReader
 	Diagnostics         DiagnosticBundleReader
-	Reader              operations.TelemetryReader
 	HTTPMetrics         httpcontract.HTTPMetrics
 	ScrapeHandler       nethttp.Handler
 	ScrapeToken         string
@@ -63,7 +62,6 @@ type controlDiagnosticsHandler struct {
 	diagnostics         DiagnosticBundleReader
 	metrics             operations.UsageMetricsReader
 	postgresPool        func() PostgresPoolMetrics
-	telemetry           operations.TelemetryReader
 	operationLogs       operations.OperationLogReader
 	convergence         searchapp.SearchConvergenceReader
 	rememberAttempts    rememberapp.RememberAttemptDiagnosticsReader

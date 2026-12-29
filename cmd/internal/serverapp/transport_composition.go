@@ -156,7 +156,6 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 		OAuth:               controlOAuth,
 		AuditExport:         auditExport,
 		Diagnostics:         diagnostics,
-		Reader:              deps.telemetry.Reader,
 		HTTPMetrics:         deps.telemetry.HTTPMetrics,
 		ScrapeHandler:       deps.telemetry.ScrapeHandler,
 		ScrapeToken:         deps.cfg.GetTelemetryScrapeToken(),

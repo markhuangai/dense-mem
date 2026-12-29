@@ -116,32 +116,6 @@ func TestTelemetryHelperNoopAndCanceledPaths(t *testing.T) {
 	RefreshTelemetryPricingCacheUntilCanceled(ctx, nil, nil)
 }
 
-func TestTelemetryEmptyBuildersAndWindowBounds(t *testing.T) {
-	require.NotEmpty(t, telemetryEmptyCards())
-	require.NotEmpty(t, telemetryEmptyWindowedCards())
-	require.Empty(t, telemetryEmptyCurrentCards())
-	require.NotEmpty(t, telemetryEmptySeries())
-	require.NotEmpty(t, telemetryEmptySeriesForAudience(true))
-	require.NotEmpty(t, telemetryEmptyActivitySeriesForAudience(true))
-	require.NotNil(t, telemetryEmptyStateSeries())
-	require.EqualValues(t, 60, telemetryWindowSeconds(""))
-	require.EqualValues(t, 60, telemetryWindowSeconds("bad"))
-	require.EqualValues(t, 60, telemetryWindowSeconds("0m"))
-	require.EqualValues(t, 60, telemetryWindowSeconds("1x"))
-	require.EqualValues(t, 1, telemetryWindowSeconds("1s"))
-	require.EqualValues(t, 120, telemetryWindowSeconds("2m"))
-	require.EqualValues(t, 3600, telemetryWindowSeconds("1h"))
-	require.EqualValues(t, 86400, telemetryWindowSeconds("1d"))
-}
-
-func TestTelemetryRangeBuilders(t *testing.T) {
-	require.NotEmpty(t, telemetryRangeHistogramAverage("latency", "{team_id=\"x\"}", "", "1m", 1000))
-	require.NotEmpty(t, telemetryRangeHistogramQuantile("latency", "{team_id=\"x\"}", "le=\"1\"", "1m", 0.95, 1))
-	require.NotEmpty(t, telemetryRangeSparseCounterRate("requests", "{team_id=\"x\"}", "1m"))
-	require.NotEmpty(t, telemetryRangeSparseHistogramQuantile("latency", "", "", "1m", 0.5, 1))
-	require.NotEmpty(t, telemetryRangeSparseHistogramAverage("latency", "{team_id=\"x\"}", "reason=\"useful\"", "1m", 1000))
-}
-
 type telemetryPricingStub struct {
 	refreshErr error
 	cached     domain.TelemetryPricingRuntimeConfig

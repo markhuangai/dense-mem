@@ -78,13 +78,20 @@ asks, then choose the `job` variable matching the scrape configuration.
 | Dense-Mem Team and Credential Usage | Requests, errors, MCP outcomes, provider attempts, tokens and estimated cost by team, credential ID and protected credential name. |
 | Dense-Mem Performance and Dependencies | Read-stage p50/p95/p99, SQL and item volume, Remember phases, provider latency, HTTP transport detail, process health and optional dependency exporters. |
 
-The `Rolling totals` variable uses the same seven windows supported by the
-existing telemetry API. The dashboard time picker controls range charts. The
-time picker and rolling-total window have different meanings: counts and ledger
-gauges use the selected rolling window; event charts use their plotted range.
+Select a window for `Rolling totals` to set the period for counts and ledger
+gauges. Use the time picker for the plotted range. For a team's HTTP rate,
+open **Team and Credential Usage**, choose the team and read **Team request
+rate** by attribution. The credential selector filters **Requests by
+credential**. It does not narrow the team rate.
 
-Rows group related operator questions on every dashboard. Panel descriptions
-name each first-party card or series for parity checks.
+In builds containing [#1190](https://github.com/markhuangai/dense-mem/issues/1190),
+move scripts off `GET /control/api/telemetry`. Query your private Prometheus
+endpoint using monitoring credentials and the panel expression for the
+required window. Resolve Grafana variables first. Restrict datasource access
+to authorized operators. Dashboard filters cannot enforce team isolation.
+Control retains last-hour summaries, searchable logs and private diagnostics.
+The `Parity` labels identify existing measures in the dashboard definitions.
+
 Dashboard definitions live in `generate_dashboards.mjs`; regenerate the checked
 in Grafana JSON from the source checkout after editing those definitions:
 
@@ -92,9 +99,9 @@ in Grafana JSON from the source checkout after editing those definitions:
 node examples/grafana/generate_dashboards.mjs
 ```
 
-Existing counter families retain their current names and labels. Windowed
-counts and histogram measures use the telemetry service's sparse first-sample
-fallback; range panels use Grafana's scrape-safe rate interval. Durable Remember
+Several counter and histogram queries include a new series' first observed
+sample when the preceding window has none. Range panels use Grafana's
+scrape-safe rate interval. Durable Remember
 attempt measures use windowed ledger gauges. Gauge queries group away the
 replica dimension with `max`; applying counter `rate` or `increase` to these
 gauges would count the same canonical rows multiple times. Provider usage that
@@ -210,10 +217,6 @@ production copy. Its Actions summary now records the UTC start, restore and
 rehearsal times and warns that staging-only Remember history and test records
 are replaced. Keep staging-only diagnostics outside that database if they must
 survive a rehearsal.
-
-The control telemetry reader remains for provider, Recall, and operator
-diagnostics; team-overview request summaries and private diagnostics
-remain in the browser portals.
 
 ## Find a slow MCP call
 

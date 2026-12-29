@@ -133,11 +133,6 @@ func TestControlPortalObservabilityValidation(t *testing.T) {
 	_, err := controlOperationLogsFilter(c)
 	require.ErrorContains(t, err, "limit must be between 1 and 500")
 
-	req = httptest.NewRequest(http.MethodGet, "/control/api/telemetry?scope=unsupported", nil)
-	c = e.NewContext(req, rec)
-	_, err = controlTelemetryFilter(c)
-	require.ErrorContains(t, err, "scope must be one of system, team, profile")
-
 	req = httptest.NewRequest(http.MethodGet, "/control/api/logs?severity=verbose", nil)
 	c = e.NewContext(req, rec)
 	_, err = controlOperationLogsFilter(c)

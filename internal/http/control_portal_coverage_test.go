@@ -21,10 +21,6 @@ func TestControlPortalFilterAndPaginationBranches(t *testing.T) {
 	if filter, err := controlMetricsFilter(c); err != nil || filter.TeamID == nil || *filter.TeamID != teamID {
 		t.Fatalf("metrics filter = %+v, %v", filter, err)
 	}
-	c = controlCoverageContext("/?scope=profile&team_id=" + teamID.String() + "&profile_id=" + uuid.NewString() + "&window=1h")
-	if filter, err := controlTelemetryFilter(c); err != nil || filter.Scope != "profile" || filter.Audience != "operator" {
-		t.Fatalf("telemetry filter = %+v, %v", filter, err)
-	}
 	c = controlCoverageContext("/?limit=12&offset=4&severity=warn&sort=severity&direction=desc&team_id=" + teamID.String() + "&event=event")
 	if filter, err := controlOperationLogsFilter(c); err != nil || filter.Limit != 12 || filter.Offset != 4 || filter.Severity != "WARN" {
 		t.Fatalf("operation filter = %+v, %v", filter, err)
@@ -66,7 +62,6 @@ func TestControlPortalConstructorAndHandlerDependencyFailures(t *testing.T) {
 	settings := &controlConfigHandler{}
 	for name, call := range map[string]func(*echo.Context) error{
 		"metrics":           diagnostics.getMetrics,
-		"telemetry":         diagnostics.getTelemetry,
 		"security settings": settings.getSecuritySettings,
 		"update security":   settings.updateSecuritySettings,
 		"security bans":     settings.listSecurityBans,

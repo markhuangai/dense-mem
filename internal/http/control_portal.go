@@ -130,7 +130,7 @@ func NewControlPortalServerWithServices(
 
 	identity := &controlIdentityHandler{sso: telemetry.SSO, directory: telemetry.Directory, controlIdentity: telemetry.ControlIdentity, logger: logger, controlToken: cfg.GetControlPortalToken(), security: securitySvc}
 	diagnostics := &controlDiagnosticsHandler{auditExport: telemetry.AuditExport, diagnostics: telemetry.Diagnostics,
-		metrics: metricsSvc, postgresPool: telemetry.PostgresPool, telemetry: telemetry.Reader, operationLogs: telemetry.Logs,
+		metrics: metricsSvc, postgresPool: telemetry.PostgresPool, operationLogs: telemetry.Logs,
 		convergence: telemetry.Convergence, rememberAttempts: telemetry.RememberAttempts,
 		rememberInvocations: telemetry.RememberInvocations, health: health, logger: logger}
 	settings := &controlConfigHandler{verifierModel: cfg.GetAIVerifierModel(), embeddingModel: cfg.GetAIEmbeddingModel(), appConfig: telemetry.Config, decisions: telemetry.Decisions, topicMaintenance: telemetry.TopicMaintenance, security: securitySvc}
@@ -152,7 +152,6 @@ func NewControlPortalServerWithServices(
 	api.GET("/session", identity.session)
 	registerControlOnboarding(api, telemetry.Onboarding, telemetry.ProviderTest)
 	api.GET("/metrics", diagnostics.getMetrics)
-	api.GET("/telemetry", diagnostics.getTelemetry)
 	if telemetry.Convergence != nil {
 		api.GET("/search/convergence", diagnostics.getSearchConvergence)
 	}
@@ -280,21 +279,6 @@ func (h *controlDiagnosticsHandler) getMetrics(c *echo.Context) error {
 		Routes:                  snapshot.Routes,
 		ApplicationPostgresPool: pool,
 	}})
-}
-
-func (h *controlDiagnosticsHandler) getTelemetry(c *echo.Context) error {
-	if h.telemetry == nil {
-		return httperr.New(httperr.SERVICE_UNAVAILABLE, "telemetry unavailable")
-	}
-	filter, err := controlTelemetryFilter(c)
-	if err != nil {
-		return err
-	}
-	snapshot, err := h.telemetry.Snapshot(c.Request().Context(), filter)
-	if err != nil {
-		return err
-	}
-	return c.JSON(nethttp.StatusOK, map[string]any{"data": snapshot})
 }
 
 func (h *controlAccessHandler) listTeams(c *echo.Context) error {
@@ -708,50 +692,6 @@ type controlDependencyResponse struct {
 	LatencyMS  *int64  `json:"latency_ms"`
 	Message    *string `json:"message,omitempty"`
 	ReasonCode *string `json:"reason_code,omitempty"`
-}
-
-func controlTelemetryFilter(c *echo.Context) (operations.TelemetryFilter, error) {
-	scope := strings.TrimSpace(c.QueryParam("scope"))
-	if scope == "" {
-		scope = "system"
-	}
-	switch scope {
-	case "system", "team", "profile":
-	default:
-		return operations.TelemetryFilter{}, httperr.New(httperr.VALIDATION_ERROR, "scope must be one of system, team, profile")
-	}
-
-	var teamID *uuid.UUID
-	if raw := strings.TrimSpace(c.QueryParam("team_id")); raw != "" {
-		parsed, err := uuid.Parse(raw)
-		if err != nil {
-			return operations.TelemetryFilter{}, httperr.New(httperr.INVALID_UUID, "invalid team ID format")
-		}
-		teamID = &parsed
-	}
-
-	var profileID *uuid.UUID
-	if raw := strings.TrimSpace(c.QueryParam("profile_id")); raw != "" {
-		parsed, err := uuid.Parse(raw)
-		if err != nil {
-			return operations.TelemetryFilter{}, httperr.New(httperr.INVALID_UUID, "invalid profile ID format")
-		}
-		profileID = &parsed
-	}
-
-	var series []string
-	if c.QueryParams().Has("series") {
-		series = strings.Split(c.QueryParam("series"), ",")
-	}
-
-	return operations.TelemetryFilter{
-		Window:    strings.TrimSpace(c.QueryParam("window")),
-		Scope:     scope,
-		TeamID:    teamID,
-		ProfileID: profileID,
-		Audience:  operations.TelemetryAudienceOperator,
-		Series:    series,
-	}, nil
 }
 
 type controlBodyLimitConfig interface {
