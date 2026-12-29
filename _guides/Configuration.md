@@ -650,7 +650,7 @@ During an authenticated MCP POST event stream, a quiet tool call sends an SSE co
 
 Set each proxy's idle timeout above the heartbeat interval and disable response buffering where necessary. Verify that comments pass through your proxy path. `sse.max_duration_seconds` and proxy overall request limits still apply.
 
-Check your deployment revision for POST keepalive support. See [startup defaults](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L517-L519), [production composition](https://github.com/markhuangai/dense-mem/blob/main/cmd/internal/serverapp/transport_composition.go#L96-L108), [POST transport](https://github.com/markhuangai/dense-mem/blob/main/internal/mcp/sdk_server.go#L221-L255), and [stream duration enforcement](https://github.com/markhuangai/dense-mem/blob/main/internal/sse/lifecycle.go#L156-L179).
+Check your deployment revision for POST keepalive support. See [startup defaults](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L517-L519), [production composition](https://github.com/markhuangai/dense-mem/blob/main/cmd/internal/serverapp/transport_composition.go), [POST transport](https://github.com/markhuangai/dense-mem/blob/main/internal/mcp/sdk_server.go#L221-L255), and [stream duration enforcement](https://github.com/markhuangai/dense-mem/blob/main/internal/sse/lifecycle.go#L156-L179).
 
 Multiple instances require shared coordination. Redis failure cannot silently switch a distributed deployment to independent process counters. Deployment procedures are in [Public HTTPS And Redis]({{ '/Public-HTTPS-And-Redis/' | relative_url }}).
 

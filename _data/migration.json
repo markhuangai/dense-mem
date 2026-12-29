@@ -174,16 +174,6 @@
       ],
       "diagrams": 1
     },
-    "Hosted-Demo.md": {
-      "path": "/Hosted-Demo/",
-      "anchors": [
-        "hosted-demo",
-        "shared-demo-workspace",
-        "test-the-current-contract",
-        "interpret-the-result"
-      ],
-      "diagrams": 1
-    },
     "MCP-Clients.md": {
       "path": "/MCP-Clients/",
       "anchors": [

@@ -69,9 +69,7 @@ separate transaction after entry `20261226010001`. An installation that
 stopped after entry must resume and commit the `v3_integrity` record at
 `dense-mem.v3.integrity.v1` before serving requests.
 
-Images containing `20261229031632` then retire direct company tokens in a separate irreversible transaction. The installer rechecks the catalog under ordered locks with a five-second lock timeout and system RLS. Exclusive locks allow metadata-only drops of `sso_providers.protected_resource_config`, its check and index, and `team_transfer_identity_mappings.incoming_membership`. Follow the [offline reconnect procedure]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
-
-The installer verifies historical conversion receipts through that step
+The installer verifies historical conversion receipts through the integrity step
 and continues checking the complete Goose journal and installed schema on
 every restart. Once the step commits, ordinary startup, authority checks,
 writes and erasure will use v3 integrity records and current data without
@@ -79,13 +77,15 @@ reading historical conversion progress. Historical records and checks remain
 available for audit, recovery and explicit maintenance. Missing or inconsistent
 v3 proof blocks service.
 
-On upgraded installations the step records the identities of existing local
+On upgraded installations the integrity migration records the identities of existing local
 legal holds, including released holds. A legal hold prevents permanent
 deletion while it is active. A normal release keeps the record. A restore
 that loses an original hold fails validation even if newer holds have replaced
 its count. The check covers records present at the step and cannot recover
 older omissions. Follow the [offline procedure]({{ '/Operations-Runbook/#v3-database-entry' | relative_url }})
 before using an image that contains this migration.
+
+Images containing `20261229031632` then retire direct company tokens in a separate irreversible transaction. The installer rechecks the catalog under ordered locks with a five-second lock timeout and system RLS. Exclusive locks allow metadata-only drops of `sso_providers.protected_resource_config`, its check and index, and `team_transfer_identity_mappings.incoming_membership`. Follow the [offline reconnect procedure]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
 
 Entry changes one trigger on both paths. In v2, inserting a semantic assessment always assigned it to the parent ingest’s space. A converted assessment can belong to a sealed archive while its ingest is active. During v3 team transfer, only the matching job staging that team on the destination can preserve the source space and generation. Ordinary inserts still inherit the parent’s placement. Startup verifies the original trigger at the v2 checkpoint and the corrected definition on v3.
 

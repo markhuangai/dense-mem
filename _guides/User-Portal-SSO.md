@@ -100,8 +100,7 @@ The user portal shows SSO login only when public SSO is ready:
   and is not empty.
 
 When these conditions are not met, `/ui` should only show API-key login and
-`GET /ui/api/sso/providers` should return no public providers. This is
-intentional for deployments such as the hosted demo.
+`GET /ui/api/sso/providers` should return no public providers.
 
 ## Provider Fields
 

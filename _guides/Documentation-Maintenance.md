@@ -74,7 +74,7 @@ If the sync fails, inspect the run and source commit. Make the fix through a doc
 | Physical vector execution, dimensions, HNSW/halfvec and index lifecycle | [ANN, HNSW, And Halfvec]({{ '/ANN-HNSW-And-Halfvec/' | relative_url }}). |
 | Public tools, complete protocol/progress examples, field bounds, result/error shapes | [Technical Reference]({{ '/Technical-Reference/' | relative_url }}). |
 | Recommended host workflow | [Using Dense-Mem]({{ '/Using-Dense-Mem/' | relative_url }}). |
-| Installation, disposable demo and host connection | [Quick Start]({{ '/Quick-Start/' | relative_url }}), [Hosted Demo]({{ '/Hosted-Demo/' | relative_url }}), [MCP Clients]({{ '/MCP-Clients/' | relative_url }}), each for its own procedure. |
+| Installation and host connection | [Quick Start]({{ '/Quick-Start/' | relative_url }}), [MCP Clients]({{ '/MCP-Clients/' | relative_url }}), each for its own procedure. |
 | Python, ADK and LangChain adapter use | [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}). |
 | Authentication, principal, authorization, spaces and exposure policy | [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}). |
 | Credential administration and owner erasure requests | [Portals And API Keys]({{ '/Portals-And-API-Keys/' | relative_url }}). |
