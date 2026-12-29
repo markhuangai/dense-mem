@@ -470,7 +470,7 @@
           "path": "known_at",
           "type": "date-time",
           "required": false,
-          "purpose": "System-knowledge Evidence time.",
+          "purpose": "Include only Evidence recorded by this timestamp. Current access rules apply.",
           "constraints": {}
         },
         {
@@ -533,13 +533,6 @@
             "minimum": 0,
             "maximum": 10
           }
-        },
-        {
-          "path": "valid_at",
-          "type": "date-time",
-          "required": false,
-          "purpose": "Real-world Evidence time.",
-          "constraints": {}
         }
       ],
       "result": [
