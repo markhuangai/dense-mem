@@ -4,23 +4,19 @@ import (
 	"context"
 	"errors"
 	nethttp "net/http"
-	"time"
 
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	operations "github.com/markhuangai/dense-mem/internal/operations"
 	operationscontract "github.com/markhuangai/dense-mem/internal/operations/contract"
-	operationsprometheus "github.com/markhuangai/dense-mem/internal/operations/prometheus"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 )
 
 type telemetryComposition struct {
 	Exports               *observability.OTLP
 	Metrics               observability.DiscoverabilityMetrics
-	Prometheus            *operations.PrometheusTelemetryService
 	HTTPMetrics           observability.HTTPMetrics
 	ScrapeHandler         nethttp.Handler
-	Reader                operations.TelemetryReader
 	PricingRefreshEnabled bool
 }
 
@@ -54,14 +50,6 @@ func buildTelemetryApplication(
 	composition.Metrics = prometheusMetrics
 	composition.HTTPMetrics = prometheusMetrics
 	composition.ScrapeHandler = prometheusMetrics.Handler()
-	timeout := time.Duration(cfg.GetTelemetryQueryTimeoutSeconds()) * time.Second
-	composition.Prometheus = operations.NewPrometheusTelemetryService(
-		operationsprometheus.NewClient(cfg.GetTelemetryPrometheusURL(), timeout),
-		timeout,
-		cfg.GetTelemetryPrometheusJob(),
-		logger,
-	)
-	composition.Reader = composition.Prometheus
 	if cfg.OTLPEnabled {
 		exports, err := observability.NewOTLP(startupCtx, prometheusMetrics, observability.OTLPOptions{
 			Tools: registry.ContractToolNames(), TraceEndpoint: cfg.OTLPTraceEndpoint, MetricEndpoint: cfg.OTLPMetricEndpoint,

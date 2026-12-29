@@ -189,9 +189,6 @@ type Config struct {
 	ControlHTTPAddr                     string
 	ControlPortalToken                  string `json:"-"`
 	TelemetryEnabled                    bool
-	TelemetryPrometheusURL              string
-	TelemetryPrometheusJob              string
-	TelemetryQueryTimeoutSeconds        int
 	TelemetryScrapeToken                string `json:"-"`
 	OTLPEnabled                         bool
 	OTLPTraceEndpoint                   string
@@ -290,19 +287,11 @@ func (c *Config) GetAIVerifierTimeoutSeconds() int {
 	}
 	return 60
 }
-func (c *Config) GetAIVerifierMaxConcurrency() int  { return c.AIVerifierMaxConcurrency }
-func (c *Config) GetControlHTTPAddr() string        { return c.ControlHTTPAddr }
-func (c *Config) GetControlPortalToken() string     { return c.ControlPortalToken }
-func (c *Config) GetTelemetryEnabled() bool         { return c.TelemetryEnabled }
-func (c *Config) GetTelemetryPrometheusURL() string { return c.TelemetryPrometheusURL }
-func (c *Config) GetTelemetryPrometheusJob() string { return c.TelemetryPrometheusJob }
-func (c *Config) GetTelemetryQueryTimeoutSeconds() int {
-	if c.TelemetryQueryTimeoutSeconds > 0 {
-		return c.TelemetryQueryTimeoutSeconds
-	}
-	return 5
-}
-func (c *Config) GetTelemetryScrapeToken() string { return c.TelemetryScrapeToken }
+func (c *Config) GetAIVerifierMaxConcurrency() int { return c.AIVerifierMaxConcurrency }
+func (c *Config) GetControlHTTPAddr() string       { return c.ControlHTTPAddr }
+func (c *Config) GetControlPortalToken() string    { return c.ControlPortalToken }
+func (c *Config) GetTelemetryEnabled() bool        { return c.TelemetryEnabled }
+func (c *Config) GetTelemetryScrapeToken() string  { return c.TelemetryScrapeToken }
 func (c *Config) GetAppTimezone() string {
 	if strings.TrimSpace(c.AppTimezone) == "" {
 		return "Local"
@@ -630,13 +619,6 @@ func (in inputs) load(postgresDSN string) (Config, error) {
 	if err != nil {
 		return cfg, err
 	}
-	cfg.TelemetryPrometheusURL = in.get("TELEMETRY_PROMETHEUS_URL")
-	cfg.TelemetryPrometheusJob = strings.TrimSpace(in.get("TELEMETRY_PROMETHEUS_JOB"))
-	if err := in.applyIntSpecs(&cfg, []intSpec{
-		{"TELEMETRY_QUERY_TIMEOUT_SECONDS", 5, func(c *Config, value int) { c.TelemetryQueryTimeoutSeconds = value }},
-	}); err != nil {
-		return cfg, err
-	}
 	cfg.TelemetryScrapeToken = in.get("TELEMETRY_SCRAPE_TOKEN")
 	if err := in.loadExports(&cfg); err != nil {
 		return cfg, err
@@ -685,7 +667,6 @@ func (in inputs) load(postgresDSN string) (Config, error) {
 		{"AI_VERIFIER_MAX_INPUT_TOKENS", cfg.AIVerifierMaxInputTokens},
 		{"AI_VERIFIER_MAX_OUTPUT_TOKENS", cfg.AIVerifierMaxOutputTokens},
 		{"AI_VERIFIER_MAX_CANDIDATE_CONTEXT_TOKENS", cfg.AIVerifierMaxCandidateContextTokens},
-		{"TELEMETRY_QUERY_TIMEOUT_SECONDS", cfg.TelemetryQueryTimeoutSeconds},
 	}
 
 	for _, field := range numericFields {

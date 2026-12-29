@@ -1,6 +1,14 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 
+export function trackRetiredTelemetry(page: Page) {
+  let reads = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/control/api/telemetry") reads++;
+  });
+  return () => expect(reads, "retired Control telemetry requests").toBe(0);
+}
+
 export async function openNavigation(page: Page) {
   await expect(page.locator(".app-shell")).toBeVisible();
   const trigger = page.getByLabel("Open navigation", { exact: true });

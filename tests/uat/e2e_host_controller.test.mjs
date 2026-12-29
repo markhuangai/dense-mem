@@ -281,7 +281,7 @@ test("ADK scenario dispatches its installed-wheel harness", () => {
   assert.match(scenario, /google_adk_memory\) bash "\$\{ROOT_DIR\}\/packages\/python\/scripts\/e2e.sh" google_adk_memory ;;/);
 });
 
-test("Client overlays retain ordinary settings and reserve a bounded request budget", async () => {
+test("Client overlays isolate Grafana usage, retain ordinary settings and reserve a bounded request budget", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "dense-mem-adk-overlay-"));
   try {
     const commandStart = stack.indexOf('    node - "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE"');
@@ -292,14 +292,16 @@ test("Client overlays retain ordinary settings and reserve a bounded request bud
     const generator = join(fixture, "overlay.cjs");
     await writeFile(generator, stack.slice(start, end));
     const traceWithoutTelemetry = ["synchronous_write_telemetry_disabled", "oauth_provider_compatibility", "ontology_management", "ontology_upgrade"];
-    for (const hosted of ["0", "1"]) for (const name of ["onboarding", "google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "ontology_organization", "memory_space_isolation", "mcp_transport_cancellation", ...traceWithoutTelemetry]) {
+    for (const hosted of ["0", "1"]) for (const name of ["full", "onboarding", "google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "ontology_organization", "memory_space_isolation", "mcp_transport_cancellation", ...traceWithoutTelemetry]) {
       const destination = join(fixture, `${name}.yml`);
       await run(process.execPath, [
-        generator, destination, "synchronous_write", "", "fixture-model", "1536",
+        generator, destination, name === "full" ? "verifier,playwright" : "synchronous_write", "", "fixture-model", "1536",
         name, "adk-overlay-test", "30",
       ], { env: { DENSE_MEM_CI_HOSTED: hosted, AI_API_EMBEDDING_OMIT_DIMENSIONS: "true", DENSE_MEM_E2E_EXPORT_PERFORMANCE: "1", DENSE_MEM_E2E_EXPORT_PERF_STATE: "disabled" } });
       const overlay = await readFile(destination, "utf8");
-      if (["onboarding", "google_adk_memory", "python_client", "session_ingest", "synchronous_write", "synchronous_write_telemetry_disabled"].includes(name)) {
+      if (name === "full") assert.match(overlay, /DENSE_MEM_E2E_GRAFANA_USAGE: "1"/);
+      else assert.doesNotMatch(overlay, /DENSE_MEM_E2E_GRAFANA_USAGE:/);
+      if (["full", "onboarding", "google_adk_memory", "python_client", "session_ingest", "synchronous_write", "synchronous_write_telemetry_disabled"].includes(name)) {
         assert.match(overlay, /SESSION_INGEST_ENABLED: "true"/);
       } else {
         assert.doesNotMatch(overlay, /SESSION_INGEST_ENABLED/);

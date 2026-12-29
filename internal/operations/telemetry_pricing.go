@@ -83,15 +83,3 @@ func clonePrice(value *float64) *float64 {
 	copy := *value
 	return &copy
 }
-
-func ConfigureTelemetryFeatures(prometheus *PrometheusTelemetryService, appConfig settings.AppConfigService) {
-	if prometheus == nil {
-		return
-	}
-	prometheus.SetFeatureResolver(TelemetryFeatureResolver{
-		RecallFeedbackEnabled: func(ctx context.Context) (bool, error) {
-			config, err := appConfig.RecallFeedbackRuntimeConfig(ctx)
-			return config.Enabled, err
-		},
-	})
-}

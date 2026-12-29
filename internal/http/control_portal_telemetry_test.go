@@ -2,7 +2,6 @@ package http
 
 import (
 	"context"
-	operations "github.com/markhuangai/dense-mem/internal/operations"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/markhuangai/dense-mem/internal/config"
+	"github.com/markhuangai/dense-mem/internal/domain"
 )
 
 type controlHTTPMetricsRecorder struct {
@@ -31,11 +31,8 @@ func (r *controlHTTPMetricsRecorder) ObserveHTTPRequest(_ context.Context, route
 
 func TestControlPortalServices(t *testing.T) {
 	teamID := uuid.New()
-	telemetry := &controlTelemetrySvc{snapshot: &operations.TelemetrySnapshot{
-		Available: true,
-		Window:    operations.TelemetryWindow{Key: "1h"},
-		Scope:     operations.TelemetryScope{Type: "team", TeamID: &teamID},
-		Cards:     []operations.TelemetryCard{{ID: "http_requests", Label: "HTTP requests", Unit: "requests", Value: 3}},
+	metrics := &controlMetricsSvc{snapshot: &domain.UsageMetricsSnapshot{
+		System: domain.UsageMetricTotal{Requests: 3},
 	}}
 	scrapeHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("# HELP densemem_test metric\n"))
@@ -44,35 +41,53 @@ func TestControlPortalServices(t *testing.T) {
 	e, err := NewControlPortalServerWithServices(&config.Config{
 		ControlHTTPAddr:    "127.0.0.1:8090",
 		ControlPortalToken: "secret",
-	}, &controlProfileSvc{}, &controlKeySvc{}, nil, ControlPortalServices{
-		Reader:        telemetry,
+	}, &controlProfileSvc{}, &controlKeySvc{}, metrics, ControlPortalServices{
+		Logs:          &controlOperationLogReaderStub{},
 		HTTPMetrics:   httpMetrics,
 		ScrapeHandler: scrapeHandler,
 		ScrapeToken:   "scrape-secret",
 	}, HealthConfig{}, nil)
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodGet, "/control/api/telemetry?window=1h&scope=team&team_id="+teamID.String(), nil)
+	req := httptest.NewRequest(http.MethodGet, "/control/api/metrics?window_minutes=60&team_id="+teamID.String(), nil)
 	req.Header.Set("Authorization", "Bearer secret")
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), `"available":true`)
-	require.Equal(t, "1h", telemetry.filter.Window)
-	require.Equal(t, "team", telemetry.filter.Scope)
-	require.Equal(t, operations.TelemetryAudienceOperator, telemetry.filter.Audience)
-	require.Equal(t, teamID, *telemetry.filter.TeamID)
+	require.Contains(t, rec.Body.String(), `"requests":3`)
+	require.Equal(t, time.Hour, metrics.filter.To.Sub(metrics.filter.From))
+	require.Equal(t, &teamID, metrics.filter.TeamID)
 	require.Len(t, httpMetrics.events, 1)
-	require.Equal(t, "/control/api/telemetry", httpMetrics.events[0].route)
+	require.Equal(t, "/control/api/metrics", httpMetrics.events[0].route)
 	require.Equal(t, http.MethodGet, httpMetrics.events[0].method)
 	require.Equal(t, http.StatusOK, httpMetrics.events[0].status)
 	require.GreaterOrEqual(t, httpMetrics.events[0].duration, time.Duration(0))
 
-	req = httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	req = httptest.NewRequest(http.MethodGet, "/control/api/logs", nil)
+	req.Header.Set("Authorization", "Bearer secret")
 	rec = httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	for _, test := range []struct {
+		path   string
+		tokens []string
+	}{
+		{"/control/api/metrics", []string{"", "team-key", "scrape-secret"}},
+		{"/control/api/logs", []string{"", "team-key", "scrape-secret"}},
+		{"/metrics", []string{"", "secret"}},
+	} {
+		for _, token := range test.tokens {
+			r := httptest.NewRequest(http.MethodGet, test.path, nil)
+			if token != "" {
+				r.Header.Set("Authorization", "Bearer "+token)
+			}
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, r)
+			require.Equal(t, http.StatusUnauthorized, w.Code, test.path)
+		}
+	}
 
 	req = httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	req.Header.Set("X-Telemetry-Scrape-Token", "scrape-secret")

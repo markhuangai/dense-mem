@@ -10,6 +10,10 @@ export async function checkControlLayout(page: Page, testInfo: TestInfo, width: 
   await expect(page.getByRole("heading", { name: "Teams" })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await checkWorkspaceNavigation(page,true);
+  await navigate(page, "Overview");
+  await expect(page.getByLabel("Team activity")).toContainText("42");
+  await expectPageContained(page);
+  await page.screenshot({ path: testInfo.outputPath("control-overview.png"), fullPage: true });
   await navigate(page, "Credentials");
   await expect(page.getByLabel("Credential name", { exact: true })).toBeVisible();
   await expectPageContained(page);

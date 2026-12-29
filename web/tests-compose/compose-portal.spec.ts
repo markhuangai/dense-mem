@@ -33,31 +33,7 @@ type CreatedCredential = {
   };
 };
 
-type PrometheusQueryResponse = {
-  status?: string;
-  data?: {
-    result?: Array<{
-      value?: [number, string];
-    }>;
-  };
-};
-
-type TelemetryResponse = {
-  data?: {
-    available?: boolean;
-    scope?: {
-      type?: string;
-      team_id?: string;
-      profile_id?: string;
-    };
-    cards?: unknown;
-    windowed_cards?: unknown;
-    current_cards?: unknown;
-    series?: unknown;
-    activity_series?: unknown;
-    state_series?: unknown;
-  };
-};
+type PrometheusSample = { metric: Record<string, string>; value: [number, string] };
 
 type UserSessionResponse = {
   data?: {
@@ -77,13 +53,6 @@ type UserSessionResponse = {
       id?: string;
     };
   };
-};
-
-type TelemetryCard = {
-  id?: string;
-  label?: string;
-  value?: number;
-  unit?: string;
 };
 
 test("control panel logs in against compose and creates a team", async ({ page }, testInfo) => {
@@ -239,17 +208,13 @@ test("Prometheus telemetry remains available without portal dashboards", async (
   const sessionResponse = await request.get(`${userUrl}/ui/api/session`, { headers: bearer(seedApiKey) });
   expect(sessionResponse.status()).toBe(200);
 
-  await expect.poll(
-    () => prometheusResultCount(request, `densemem_http_requests_total{route="/ui/api/session"}`),
-    { intervals: [1_000, 5_000, 10_000], timeout: 120_000 },
-  ).toBeGreaterThan(0);
+  await expectSamples(request, `densemem_http_requests_total{route="/ui/api/session"}`);
 
-  const telemetry = await controlTelemetry(request);
-  expect(telemetry.data?.available).toBe(true);
-  expect(telemetry.data?.scope?.type).toBe("system");
-  expect(telemetryLabels(telemetry.data?.windowed_cards)).toContain("HTTP requests");
-  expect(telemetry.data?.current_cards).toEqual([]);
-  assertTelemetrySeries(telemetry);
+  const response = await request.get(`${controlUrl}/control/api/telemetry?window=15m&scope=team&team_id=${seedTeamId}&series=http_rps`, {
+    headers: bearer(controlToken),
+  });
+  expect(response.status()).toBe(404);
+  expect(response.headers()["content-type"]).not.toContain("text/html");
 
   await openControlPanel(page);
   await expect(page.getByRole("button", { name: /^Metrics$/ })).toHaveCount(0);
@@ -332,20 +297,26 @@ test("MCP supersedes and retracts caller-owned evidence against compose", async 
 
 test("MCP recall feedback is submitted and retained in operator telemetry", async ({ request }) => {
   test.setTimeout(180_000);
+  const created = await request.post(`${controlUrl}/control/api/teams`, {
+    headers: bearer(controlToken), data: { name: `Feedback ${randomUUID()}` },
+  });
+  expect(created.status()).toBe(201);
+  const { data: { id: teamID } } = await created.json() as { data: { id: string } };
+  const key = await createTeamCredential(request, "Feedback", ["read", "write"], teamID);
+  const call = (method: string, params: unknown) => mcpCall(request, method, params, key.api_key);
   const recallFeedbackWasEnabled = await recallFeedbackEnabled(request);
-  await setRecallFeedback(request, true);
-
   try {
-    await mcpCall(request, "initialize", {
+    await setRecallFeedback(request, true);
+    await call("initialize", {
       protocolVersion: "2025-11-25",
       capabilities: {},
       clientInfo: { name: "compose-recall-feedback", version: "1.0.0" },
     });
 
-    const toolsResponse = await mcpCall(request, "tools/list", {});
+    const toolsResponse = await call("tools/list", {});
     expect(mcpToolNames(toolsResponse)).toEqual(expect.arrayContaining(["recall_memory", "submit_recall_session_feedback"]));
 
-    const recallPayload = mcpToolPayload(await mcpCall(request, "tools/call", {
+    const recallPayload = mcpToolPayload(await call("tools/call", {
       name: "recall_memory",
       arguments: {
         query: "compose e2e recall feedback",
@@ -357,7 +328,7 @@ test("MCP recall feedback is submitted and retained in operator telemetry", asyn
     expect(typeof recallPayload.recall_id).toBe("string");
     expect(String(recallPayload.recall_id)).toMatch(/^rec_/);
 
-    const submitPayload = mcpToolPayload(await mcpCall(request, "tools/call", {
+    const submitPayload = mcpToolPayload(await call("tools/call", {
       name: "submit_recall_session_feedback",
       arguments: {
         recalls: [{
@@ -373,56 +344,26 @@ test("MCP recall feedback is submitted and retained in operator telemetry", asyn
     expect(submitPayload.recorded).toBe(true);
     expect(submitPayload.recorded_count).toBe(1);
 
-    await expect.poll(
-      () => prometheusQueryValue(request, `sum(densemem_recall_feedback_total{team_id="${seedTeamId}",used="true",answer_supported="true",quality="high",missing_context="false",irrelevant="false"})`),
-      {
-        intervals: [1_000, 5_000, 10_000],
-        timeout: 120_000,
-      },
-    ).toBeGreaterThan(0);
-
-    await expect.poll(
-      () => prometheusQueryValue(request, `sum(densemem_recall_feedback_quality_score_count{team_id="${seedTeamId}"})`),
-      {
-        intervals: [1_000, 5_000, 10_000],
-        timeout: 120_000,
-      },
-    ).toBeGreaterThan(0);
-
-    const telemetryBody = await controlTelemetry(request, seedTeamId);
-    expect(telemetryLabels(telemetryBody.data?.cards)).toEqual(expect.arrayContaining([
-      "LLM recall used",
-      "LLM answer supported",
-      "LLM recall quality",
-      "LLM missing context",
-      "LLM irrelevant recall",
-    ]));
-
-    await expect.poll(
-      async () => {
-        try {
-          const telemetry = await controlTelemetry(request, seedTeamId);
-          return [
-            cardValue(telemetry, "llm_recall_used_rate"),
-            cardValue(telemetry, "llm_recall_answer_supported_rate"),
-            cardValue(telemetry, "llm_recall_quality_score"),
-          ];
-        } catch {
-          return [];
-        }
-      },
-      {
-        intervals: [1_000, 5_000, 10_000],
-        timeout: 120_000,
-      },
-    ).toEqual([100, 100, 100]);
-
-    const finalTelemetry = await controlTelemetry(request, seedTeamId);
-    expect(cardValue(finalTelemetry, "llm_recall_missing_context_rate")).toBe(0);
-    expect(cardValue(finalTelemetry, "llm_recall_irrelevant_rate")).toBe(0);
-
+    const query = `{team_id="${teamID}",__name__=~"densemem_recall_feedback_(total|quality_score_(sum|count))"}`;
+    const samples = await expectSamples(request, query);
+    const one = (suffix: string) => {
+      const matches = samples.filter(({ metric }) => metric.__name__ === `densemem_recall_feedback_${suffix}`);
+      expect(matches).toHaveLength(1);
+      return matches[0];
+    };
+    const event = one("total");
+    const total = Number(event.value[1]);
+    expect(total).toBe(1);
+    expect(event.metric).toMatchObject({
+      team_id: teamID, quality: "high", used: "true", answer_supported: "true",
+      missing_context: "false", irrelevant: "false",
+    });
+    const count = Number(one("quality_score_count").value[1]);
+    expect(count).toBe(total);
+    expect(100 * Number(one("quality_score_sum").value[1]) / count).toBe(100);
   } finally {
     await setRecallFeedback(request, recallFeedbackWasEnabled);
+    expect(await recallFeedbackEnabled(request)).toBe(recallFeedbackWasEnabled);
   }
 });
 
@@ -705,8 +646,8 @@ async function openUserPortal(page: Page, apiKey: string) {
   await expect(page.getByLabel("Current workspace")).toBeVisible();
 }
 
-async function createTeamCredential(request: APIRequestContext, name: string, scopes: string[]): Promise<CreatedCredential> {
-  const response = await request.post(`${controlUrl}/control/api/teams/${seedTeamId}/credentials`, {
+async function createTeamCredential(request: APIRequestContext, name: string, scopes: string[], teamID = seedTeamId): Promise<CreatedCredential> {
+  const response = await request.post(`${controlUrl}/control/api/teams/${teamID}/credentials`, {
     headers: bearer(controlToken),
     data: { name, scopes, rate_limit: 300 },
   });
@@ -746,39 +687,32 @@ async function setRecallFeedback(request: APIRequestContext, enabled: boolean) {
   }
 }
 
-async function prometheusResultCount(request: APIRequestContext, query: string) {
+async function prometheusSamples(request: APIRequestContext, query: string) {
   const response = await request.get(`${prometheusUrl}/api/v1/query`, { params: { query } });
-  if (response.status() !== 200) {
-    return 0;
-  }
-  const body = await response.json() as PrometheusQueryResponse;
-  if (body.status !== "success" || !Array.isArray(body.data?.result)) {
-    return 0;
-  }
-  return body.data.result.length;
+  expect(response.status()).toBe(200);
+  const body = await response.json() as { status: string; data: { resultType: string; result: PrometheusSample[] } };
+  expect(body.status).toBe("success");
+  expect(body.data.resultType).toBe("vector");
+  expect(Array.isArray(body.data.result)).toBe(true);
+  return body.data.result;
 }
 
-async function prometheusQueryValue(request: APIRequestContext, query: string) {
-  const response = await request.get(`${prometheusUrl}/api/v1/query`, { params: { query } });
-  if (response.status() !== 200) {
-    return 0;
-  }
-  const body = await response.json() as PrometheusQueryResponse;
-  const rawValue = body.data?.result?.[0]?.value?.[1];
-  if (body.status !== "success" || typeof rawValue !== "string") {
-    return 0;
-  }
-  const value = Number.parseFloat(rawValue);
-  return Number.isFinite(value) ? value : 0;
+async function expectSamples(request: APIRequestContext, query: string) {
+  let samples: PrometheusSample[] = [];
+  await expect.poll(async () => {
+    samples = await prometheusSamples(request, query);
+    return samples.length;
+  }, { intervals: [1_000, 5_000, 10_000], timeout: 120_000 }).toBeGreaterThan(0);
+  return samples;
 }
 
 let mcpRequestID = 0;
 
-async function mcpCall(request: APIRequestContext, method: string, params: unknown) {
+async function mcpCall(request: APIRequestContext, method: string, params: unknown, key = seedApiKey) {
   mcpRequestID += 1;
   const response = await request.post(`${userUrl}/mcp`, {
     headers: {
-      ...bearer(seedApiKey),
+      ...bearer(key),
       Accept: "application/json",
       "MCP-Protocol-Version": "2025-11-25",
     },
@@ -841,54 +775,6 @@ function requiredString(value: Record<string, unknown>, field: string) {
 }
 
 
-
-function assertTelemetrySeries(body: TelemetryResponse) {
-	const series = body.data?.series;
-	expect(Array.isArray(series)).toBe(true);
-	expect(Array.isArray(body.data?.activity_series)).toBe(true);
-	expect(Array.isArray(body.data?.state_series)).toBe(true);
-	if (!Array.isArray(series)) {
-		throw new Error("telemetry series must be an array");
-	}
-  expect(series.length).toBeGreaterThan(0);
-  for (const item of series) {
-    expect(isRecord(item)).toBe(true);
-    if (!isRecord(item)) {
-      throw new Error("telemetry series item must be an object");
-    }
-    expect(Array.isArray(item.points)).toBe(true);
-  }
-}
-
-function telemetryLabels(value: unknown) {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value
-    .map((item) => (isRecord(item) && typeof item.label === "string" ? item.label : ""))
-    .filter(Boolean);
-}
-
-async function controlTelemetry(request: APIRequestContext, teamID?: string) {
-  const scope = teamID ? `scope=team&team_id=${encodeURIComponent(teamID)}` : "scope=system";
-  const response = await request.get(`${controlUrl}/control/api/telemetry?window=15m&${scope}`, { headers: bearer(controlToken) });
-  if (response.status() !== 200) {
-    throw new Error(`control telemetry failed: ${response.status()} ${await response.text()}`);
-  }
-  return await response.json() as TelemetryResponse;
-}
-
-function cardValue(body: TelemetryResponse, id: string) {
-  const cards = body.data?.cards;
-  if (!Array.isArray(cards)) {
-    throw new Error("telemetry cards must be an array");
-  }
-  const card = cards.find((item): item is TelemetryCard => isRecord(item) && item.id === id);
-  if (!card || typeof card.value !== "number") {
-    throw new Error(`telemetry card ${id} missing numeric value`);
-  }
-  return card.value;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
