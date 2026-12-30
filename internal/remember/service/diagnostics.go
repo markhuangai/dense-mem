@@ -87,7 +87,6 @@ type RememberDiagnosticExchange struct {
 	CaptureState        string    `json:"capture_state"`
 	CapturedAt          time.Time `json:"captured_at"`
 	ExpiresAt           time.Time `json:"expires_at"`
-	RetainedByLegalHold bool      `json:"retained_by_legal_hold"`
 }
 
 // RememberAttemptPublicResult is the existing terminal result schema. The
@@ -204,7 +203,6 @@ func projectRememberAttemptDiagnostics(items []knowledgecontract.RememberAttempt
 			StatusCode: item.StatusCode, Outcome: item.Outcome,
 			CaptureState: item.CaptureState,
 			CapturedAt:   item.CapturedAt.UTC(), ExpiresAt: item.ExpiresAt.UTC(),
-			RetainedByLegalHold: item.RetainedByLegalHold,
 		}
 		switch item.Kind {
 		case "original_request":

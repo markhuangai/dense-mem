@@ -279,7 +279,7 @@ export function TeamTransferPanel({ api, teams }: { api: ControlApi; teams: Team
         </div>
         {selectedJob.direction === "destination" && selectedJob.prepared && !["completed", "aborted"].includes(selectedJob.phase) && <p>This import is prepared for handoff. Cancel on A before handoff, or continue recovery on B after release.</p>}
         {selectedJob.phase === "review_required" && <p>The team stays paused. Refresh compatibility for this same move and confirm the new scope, or cancel on A. Resume cannot approve changed terms.</p>}
-        {selectedJob.phase === "completed" && <p>Point clients at B's server URL. Eligible keys keep their permissions. Sign in and grant OAuth consent again. Complete disabled SSO setup on B. A retains an inactive copy; later holds and erasure must account for both hosts.</p>}
+        {selectedJob.phase === "completed" && <p>Point clients at B's server URL. Eligible keys keep their permissions. Sign in and grant OAuth consent again. Complete disabled SSO setup on B. A retains an inactive copy; copy holds and coordinated erasure still apply.</p>}
         <TransferPrivacy key={`privacy-${selectedJob.id}`} api={api} job={selectedJob} busy={busy} run={run} />
         {selectedJob.direction === "destination" && selectedJob.activated &&
           <ImportedHistory key={selectedJob.id} api={api} job={selectedJob} busy={busy} run={run} />}
@@ -388,7 +388,7 @@ function TransferPrivacy({ api, job, busy, run }: TransferDetailsProps) {
       ? (disposal ? "Permanently remove the reviewed temporary transfer copies. The original team records remain intact." :
         `Permanently erase the reviewed private records and associated copies. ${retirement} Both hosts must approve this operation.`)
       : (place ? "Keep the reviewed transfer copies on this host. This blocks deletion on both hosts." :
-        "Release only this host's transfer-copy hold. All legal holds and the other host's holds stay in effect. This does not approve deletion.");
+        "Release only this host's transfer-copy hold. The other host’s copy holds stay in effect. This does not approve deletion.");
     const scope = disposal ? "Temporary staging" : `Private space ${operation.space_id}, generation ${operation.generation}`;
     if (!await confirm({
       title: `${label}?`,
@@ -443,7 +443,7 @@ function TransferPrivacy({ api, job, busy, run }: TransferDetailsProps) {
       {operation.last_reason && <p>Last update — {operation.last_reason.replaceAll("_", " ")}</p>}
       {operation.next_attempt_at && operation.phase !== "completed" && <p>Next privacy retry at {formatDate(operation.next_attempt_at)}</p>}
       {operation.held && <p>A hold blocks deletion on both hosts. Resolve each hold on the host that placed it.</p>}
-      {operation.local_copy_held && <p>This host has a separate hold on its transfer copies. Releasing it leaves all legal holds in place.</p>}
+      {operation.local_copy_held && <p>This host has a separate hold on its transfer copies. Releasing it does not approve deletion.</p>}
       {renew && <p>This host needs fresh approval. Review the same operation before renewing local permission.</p>}
       {operation.phase === "completed" && operation.local_purged && operation.peer_purged ?
         <p>Both hosts verified removal for this operation.</p> :
@@ -481,7 +481,7 @@ function TransferScope({ review }: { review: TransferReview }) {
       <p>Expected downtime and throughput are unknown. The team pauses on A until cancellation or handoff.</p>
       {Boolean(review.inventory.summary?.length) && <dl className="grid gap-2 sm:grid-cols-2">{review.inventory.summary?.map((counter) => <div key={counter.name}><dt>{counter.name.replaceAll("_", " ")}</dt><dd>{counter.count.toLocaleString()}</dd></div>)}</dl>}
       <Table><TableHeader><TableRow><TableHead>Category</TableHead><TableHead>Rows</TableHead><TableHead>Estimated bytes</TableHead></TableRow></TableHeader><TableBody>{review.inventory.categories.map((category) => <TableRow key={category.name}><TableCell>{category.name}</TableCell><TableCell>{category.rows}</TableCell><TableCell>{bytes(category.bytes)}</TableCell></TableRow>)}</TableBody></Table>
-      <p>Private retention: {review.inventory.retention_days === 0 ? "No age-based expiry" : `${review.inventory.retention_days} days`}. Original ages and holds stay effective.</p>
+      <p>Private retention: {review.inventory.retention_days === 0 ? "No age-based expiry" : `${review.inventory.retention_days} days`}. Original ages are preserved. Transfer copy holds stay on their local host.</p>
       <p>Team maintenance concurrency: {review.inventory.maintenance_concurrency ?? "Use B's host capacity"}.</p>
     </section>
     <section aria-label="Will stay on each host"><h4>Will stay on each host</h4>

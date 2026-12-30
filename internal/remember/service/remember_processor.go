@@ -456,11 +456,6 @@ func (p *rememberSynchronousProcessor) recordRememberFailure(
 	})
 	failureTiming.Finish(recordErr)
 	if recordErr != nil {
-		if errors.Is(recordErr, repository.ErrRememberFailureRetentionDegraded) {
-			p.logRememberFailure(ctx, input, attemptID, started, phase, publicError.Code, correlationID, assessorTurns, failure)
-			p.logRememberFailureRetentionDegraded(input, attemptID, phase, recordErr)
-			return nil, attemptID, &RememberProcessError{Status: status, Result: terminalResult, Err: failure}
-		}
 		if errors.Is(recordErr, repository.ErrRememberReplay) {
 			replayTiming := observability.StartMCPStage(recoveryCtx, "replay_lookup")
 			winner, loadErr := p.ledger.LoadRememberAttempt(recoveryCtx, repository.RememberAttemptLookupInput{

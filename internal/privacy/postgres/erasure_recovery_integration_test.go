@@ -59,36 +59,20 @@ func TestPrivateErasureRecovery(t *testing.T) {
 	}
 	retry(func(r *PrivateMemoryRepositoryImpl) error { return r.Prepare(ctx) })
 	require.NoError(t, repo.Prepare(ctx))
-	var hold *domain.PrivateMemoryLegalHold
 	var changed bool
-	retry(func(r *PrivateMemoryRepositoryImpl) error {
-		hold, changed, err = r.PlaceLegalHold(ctx, target.MemorySpaceID, "investigation")
-		return err
-	})
-	require.True(t, changed)
-	_, _, err = repo.PlaceLegalHold(ctx, target.MemorySpaceID, "different")
-	require.ErrorIs(t, err, ErrPrivateMemoryHoldConflict)
 	var spaces []domain.PrivateMemorySpaceMetadata
 	retry(func(r *PrivateMemoryRepositoryImpl) error {
 		spaces, err = r.ListSpaces(ctx, maximumPrivateMemoryListLimit+1, -1)
 		return err
 	})
-	var held []uuid.UUID
-	for _, space := range spaces {
-		if space.ActiveHold != nil {
-			require.Equal(t, hold.ID, space.ActiveHold.ID)
-			held = append(held, space.Space.ID)
+	var listed bool
+	for _, s := range spaces {
+		if s.Space.ID == target.MemorySpaceID {
+			listed = true
 		}
 	}
-	require.Equal(t, []uuid.UUID{target.MemorySpaceID}, held)
+	require.True(t, listed)
 	request := PrivateMemoryErasureRequest{TeamID: team, OwnerID: target.ID, CredentialID: target.ID, IdempotencyScopeHash: privacy.Hash("credential", target.ID.String()), RequestHash: privacy.Hash("erase", target.ID.String()), ReasonCode: "owner_request"}
-	_, _, err = repo.RequestCredentialErasure(ctx, request)
-	require.ErrorIs(t, err, ErrPrivateMemoryLegalHold)
-	retry(func(r *PrivateMemoryRepositoryImpl) error {
-		_, changed, err = r.ReleaseLegalHold(ctx, target.MemorySpaceID)
-		return err
-	})
-	require.True(t, changed)
 	var operation, claim, finished *domain.PrivateMemoryErasureOperation
 	retry(func(r *PrivateMemoryRepositoryImpl) error {
 		operation, changed, err = r.RequestCredentialErasure(ctx, request)

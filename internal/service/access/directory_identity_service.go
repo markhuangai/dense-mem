@@ -714,6 +714,15 @@ func buildDirectoryReconcilePlan(snapshot domain.DirectoryConnectorSnapshot) (do
 				continue
 			}
 			action.TeamID = uuid.NewSHA1(connector.ID, []byte("team:"+teamKey))
+			// A new binding must never inherit a deleted team's audit history.
+			// Follow immutable receipts for deterministic preview and apply.
+			for {
+				retirement, used := snapshot.RetiredIDs[action.TeamID]
+				if !used {
+					break
+				}
+				action.TeamID = uuid.NewSHA1(retirement, []byte("team:"+teamKey))
+			}
 			action.CreateTeam = true
 			action.Origin = domain.DirectoryBindingCreated
 			plannedCreatedTeams[teamKey] = domain.DirectoryTeam{ID: action.TeamID, Name: teamName, Status: "active", DirectoryManaged: true}

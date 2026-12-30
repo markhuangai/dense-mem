@@ -175,15 +175,16 @@ func TestV3RecallRetirement(t *testing.T) {
 		return tx.Exec(`INSERT INTO recall_feedback_events(recall_id,team_id,profile_id,space_id,space_generation,query,feedback_comment)
  VALUES('held',?,?,?,?, 'private canary','retired-comment-canary')`, f.a.TeamID, f.a.OwnerID, f.a.MemorySpaceID, 1).Error
 	}))
-	refuse("resolve held Recall lineage")
-	_, released, err := owner.ReleaseLegalHold(ctx, f.a.MemorySpaceID)
-	require.NoError(t, err)
-	require.True(t, released)
 	s.setup(t, name, "UPDATE credentials SET scopes=array_remove(scopes,'feedback:read')")
 	before := preservedData(t, db, false)
 	s.setup(t, name, "UPDATE credentials SET scopes=array_append(scopes,'feedback:read')")
 	v3Startup(t, db, domain.V3Upgrade)
 	absent(db)
+	var retired bool
+	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
+		return tx.Raw("SELECT retired_at IS NOT NULL AND released_at IS NULL FROM private_memory_legal_holds WHERE space_id=?", f.a.MemorySpaceID).Row().Scan(&retired)
+	}))
+	require.True(t, retired)
 	require.Equal(t, before, preservedData(t, db, false))
 	backup, contents := s.dump(t, name, "--format=plain")
 	// A new table or archive containing the payload would also appear in the full dump.

@@ -28,6 +28,7 @@ func TestListEvidenceConflictsHydratesOnlyRetainedPage(t *testing.T) {
 	probeConflictID := "00000000-0000-0000-0000-000000000003"
 	updatedAt := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
 
+	expectActiveTeamLock(mock, teamID)
 	mock.ExpectQuery("SELECT team_id::text, conflict_id::text").
 		WithArgs(teamID, "open", 2).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -88,4 +89,10 @@ type conflictListSQLMockRLS struct{ conflictSQLMockRLS }
 
 func (conflictListSQLMockRLS) WithSystemTx(_ context.Context, db *gorm.DB, fn func(*gorm.DB) error) error {
 	return fn(db)
+}
+
+func expectActiveTeamLock(mock sqlmock.Sqlmock, team string) {
+	mock.ExpectExec("SELECT set_config").WithArgs(team).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT deleted_at IS NULL FROM teams WHERE id=.+ FOR SHARE").WithArgs(team).WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(true))
+	mock.ExpectExec("SELECT set_config").WithoutArgs().WillReturnResult(sqlmock.NewResult(0, 1))
 }

@@ -565,23 +565,23 @@ func headingAccessLoss(t *testing.T, erase bool) {
 	repo := privacy.NewPrivateMemoryRepository(f.app, f.rls)
 	require.NoError(t, repo.Prepare(t.Context()))
 	called := false
-	var finishErasure func()
+	requested := make(chan error, 1)
+	requestCtx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
+	defer cancel()
 	_, _, err = f.worker.Repository.WithHeadingPass(t.Context(), f.provider.ModelName(), func(ctx context.Context, w knowledge.HeadingWork, item knowledge.HeadingItem) error {
 		called = true
 		require.NoError(t, w.Check(ctx, item))
 		if erase {
-			_, _, err := repo.RequestCredentialErasure(f.ctx, privacy.PrivateMemoryErasureRequest{TeamID: f.actor.TeamID, OwnerID: f.actor.OwnerID, CredentialID: *f.actor.CredentialID, IdempotencyScopeHash: strings.Repeat("c", 64), RequestHash: strings.Repeat("b", 64), ReasonCode: "owner_requested"})
-			require.NoError(t, err)
-			require.Error(t, w.Check(ctx, item))
-			claim, err := repo.ClaimNext(ctx, "heading", time.Minute)
-			require.NoError(t, err)
-			require.NotNil(t, claim)
-			// The purge needs the exclusive team lock held shared during this pass.
-			finishErasure = func() {
-				result, err := repo.ExecuteClaim(t.Context(), claim.ID, "heading", claim.Fence, nil)
-				require.NoError(t, err)
-				require.Equal(t, domain.PrivateMemoryErasureCompleted, result.Status)
-			}
+			go func() {
+				_, _, err := repo.RequestCredentialErasure(requestCtx, privacy.PrivateMemoryErasureRequest{TeamID: f.actor.TeamID, OwnerID: f.actor.OwnerID, CredentialID: *f.actor.CredentialID, IdempotencyScopeHash: strings.Repeat("c", 64), RequestHash: strings.Repeat("b", 64), ReasonCode: "owner_requested"})
+				requested <- err
+			}()
+			require.Eventually(t, func() bool {
+				var blocked bool
+				return f.admin.Raw(`SELECT EXISTS(SELECT FROM pg_locks waiting JOIN pg_locks holder USING(locktype,classid,objid,objsubid)
+ WHERE waiting.locktype='advisory' AND NOT waiting.granted AND holder.granted AND holder.mode='ShareLock' AND waiting.mode='ExclusiveLock')`).Row().Scan(&blocked) == nil && blocked
+			}, 5*time.Second, 10*time.Millisecond)
+			return errors.New("release heading admission for erasure")
 		} else {
 			n, err := access.NewCredentialRepository(f.admin, f.rls, nil).RevokeForTeam(ctx, f.actor.TeamID, *f.actor.CredentialID)
 			require.NoError(t, err)
@@ -596,7 +596,22 @@ func headingAccessLoss(t *testing.T, erase bool) {
 	require.True(t, called)
 	require.Zero(t, f.count(t, "recall_heading_vectors"))
 	if erase {
-		finishErasure()
+		require.NoError(t, <-requested)
+		// Force immediate reconsideration, so backoff cannot explain a
+		// skipped item. The sealed space must prevent provider dispatch.
+		f.exec(t, "UPDATE remember_headings SET retry_at=now() WHERE team_id=?")
+		_, _, err = f.worker.Repository.WithHeadingPass(t.Context(), f.provider.ModelName(), func(context.Context, knowledge.HeadingWork, knowledge.HeadingItem) error {
+			t.Error("sealed heading was admitted")
+			return nil
+		})
+		require.NoError(t, err)
+		require.Zero(t, f.count(t, "recall_heading_vectors"))
+		claim, err := repo.ClaimNext(t.Context(), "heading", time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, claim)
+		result, err := repo.ExecuteClaim(t.Context(), claim.ID, "heading", claim.Fence, nil)
+		require.NoError(t, err)
+		require.Equal(t, domain.PrivateMemoryErasureCompleted, result.Status)
 		_, err = f.worker.Run(t.Context())
 		require.NoError(t, err)
 		require.Zero(t, f.count(t, "recall_heading_vectors"))
@@ -624,25 +639,16 @@ func TestHeadingLifecycleAndErasure(t *testing.T) {
 	erase := privacy.PrivateMemoryErasureRequest{TeamID: f.actor.TeamID, OwnerID: f.actor.OwnerID, CredentialID: *f.actor.CredentialID, IdempotencyScopeHash: strings.Repeat("e", 64), RequestHash: strings.Repeat("f", 64), ReasonCode: "owner_requested"}
 	t.Run("hold_and_erase", func(t *testing.T) {
 		f.exec(t, `UPDATE heading_maintenance SET (cursor_team,cursor_item,retry_team,retry_item,retry_time)=(SELECT team_id,source_item_id,team_id,source_item_id,now() FROM remember_submitted_items WHERE team_id=?)`)
-		_, _, err := repo.PlaceLegalHold(t.Context(), space, "heading")
-		require.NoError(t, err)
-		_, _, err = repo.RequestCredentialErasure(f.ctx, erase)
-		require.ErrorIs(t, err, privacy.ErrPrivateMemoryLegalHold)
+		require.NotEqual(t, uuid.Nil, space)
 		require.EqualValues(t, 2, f.count(t, "recall_heading_vectors"))
-		_, _, err = repo.ReleaseLegalHold(t.Context(), space)
-		require.NoError(t, err)
-		_, _, err = repo.RequestCredentialErasure(f.ctx, erase)
+		_, _, err := repo.RequestCredentialErasure(f.ctx, erase)
 		require.NoError(t, err)
 		claim, err := repo.ClaimNext(t.Context(), "heading", time.Minute)
 		require.NoError(t, err)
 		require.NotNil(t, claim)
-		_, _, err = repo.PlaceLegalHold(t.Context(), space, "late")
-		require.NoError(t, err)
-		_, err = repo.ExecuteClaim(t.Context(), claim.ID, "heading", claim.Fence, nil)
-		require.ErrorIs(t, err, privacy.ErrPrivateMemoryLegalHold)
+		_, err = repo.ExecuteClaim(t.Context(), claim.ID, "heading", claim.Fence+1, nil)
+		require.ErrorIs(t, err, privacy.ErrPrivateMemoryClaimLost)
 		require.EqualValues(t, 2, f.count(t, "recall_heading_vectors"))
-		_, _, err = repo.ReleaseLegalHold(t.Context(), space)
-		require.NoError(t, err)
 		erased, err := repo.ExecuteClaim(t.Context(), claim.ID, "heading", claim.Fence, nil)
 		require.NoError(t, err)
 		require.Equal(t, domain.PrivateMemoryErasureCompleted, erased.Status)

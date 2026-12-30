@@ -635,8 +635,8 @@ func TestUserPortalMountedRoutesUseAuthenticatedTeam(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+rawKey)
 	rec = httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, teamID, profiles.deleted)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Equal(t, uuid.Nil, profiles.deleted)
 }
 
 func TestUserPortalMissingRouteServicesReturnUnavailable(t *testing.T) {

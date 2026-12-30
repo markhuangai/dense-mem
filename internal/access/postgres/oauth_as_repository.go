@@ -239,6 +239,17 @@ func (r *oauthASRepository) DeleteAuthRequest(ctx context.Context, requestHash, 
 	return request, nil
 }
 
+func lockOAuthTeamTx(tx *gorm.DB, team uuid.UUID) error {
+	locked, err := storagepostgres.LockSystemWriteTeams(tx, []string{team.String()}, storagepostgres.TeamWriteOptions{})
+	if err != nil {
+		return err
+	}
+	if len(locked) == 0 {
+		return oauthOutcome{domain.ErrOAuthRecordNotFound}
+	}
+	return nil
+}
+
 func (r *oauthASRepository) ConsumeAuthRequestForCode(ctx context.Context, requestHash, bindingHash, csrfHash string, code *domain.OAuthAuthorizationCode, now time.Time) error {
 	if code.CreatedAt.IsZero() {
 		code.CreatedAt = now
@@ -247,7 +258,9 @@ func (r *oauthASRepository) ConsumeAuthRequestForCode(ctx context.Context, reque
 		if err := guardSSOCheckTx(ctx, tx); err != nil {
 			return err
 		}
-
+		if err := lockOAuthTeamTx(tx, code.Subject.TeamID); err != nil {
+			return err
+		}
 		request, err := deleteOAuthAuthRequestTx(tx, requestHash, bindingHash, csrfHash, now)
 		if err != nil {
 			return err
@@ -285,7 +298,20 @@ func (r *oauthASRepository) RedeemAuthorizationCode(ctx context.Context, codeHas
 			}
 		}
 
-		code, err := oauthQueryOne(tx, scanOAuthCode, `SELECT `+oauthCodeColumns+` FROM oauth_authorization_codes WHERE code_hash = $1 FOR UPDATE`, codeHash)
+		// Discover the owner without locking the code. Re-read the complete
+		// record under lock for single-use and replay decisions.
+		var team uuid.UUID
+		err := tx.Raw("SELECT team_id FROM oauth_authorization_codes WHERE code_hash=$1", codeHash).Row().Scan(&team)
+		if errors.Is(err, sql.ErrNoRows) {
+			return oauthOutcome{domain.ErrOAuthRecordNotFound}
+		}
+		if err != nil {
+			return err
+		}
+		if err := lockOAuthTeamTx(tx, team); err != nil {
+			return err
+		}
+		code, err := oauthQueryOne(tx, scanOAuthCode, `SELECT `+oauthCodeColumns+` FROM oauth_authorization_codes WHERE code_hash = $1 AND team_id = $2 FOR UPDATE`, codeHash, team)
 		if err != nil {
 			return err
 		}
@@ -377,12 +403,16 @@ func (r *oauthASRepository) RotateRefreshToken(ctx context.Context, tokenHash st
 		// Lock the grant before the refresh row, matching family revocation's
 		// grant-then-token order so rotation cannot deadlock with revocation.
 		// A refresh row's grant_id never changes.
-		var grantID uuid.UUID
-		err := tx.Raw(`SELECT grant_id FROM oauth_refresh_tokens WHERE token_hash = $1`, tokenHash).Row().Scan(&grantID)
+		var grantID, team uuid.UUID
+		err := tx.Raw(`SELECT g.id,g.team_id FROM oauth_refresh_tokens t JOIN oauth_grants g ON g.id=t.grant_id
+			WHERE t.token_hash = $1`, tokenHash).Row().Scan(&grantID, &team)
 		if errors.Is(err, sql.ErrNoRows) {
 			return oauthOutcome{domain.ErrOAuthRecordNotFound}
 		}
 		if err != nil {
+			return err
+		}
+		if err := lockOAuthTeamTx(tx, team); err != nil {
 			return err
 		}
 		grant, err = loadOAuthGrantTx(tx, grantID, true)
@@ -512,8 +542,13 @@ func (r *oauthASRepository) RevokeGrantByRefreshToken(ctx context.Context, token
 	}
 	var grant *domain.OAuthGrant
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		active, err := lockGrantOwnerTx(tx, `SELECT g.team_id FROM oauth_refresh_tokens t
+			JOIN oauth_grants g ON g.id=t.grant_id WHERE t.token_hash=$1 AND g.client_id=$2`, tokenHash, clientID)
+		if err != nil || !active {
+			return err
+		}
 		var grantID uuid.UUID
-		err := tx.Raw(`
+		err = tx.Raw(`
 			SELECT g.id
 			FROM oauth_refresh_tokens AS t
 			JOIN oauth_grants AS g ON g.id = t.grant_id
@@ -535,11 +570,30 @@ func (r *oauthASRepository) RevokeGrantByRefreshToken(ctx context.Context, token
 	return grant, nil
 }
 
+// A concurrent deletion makes a revocation a no-op. The caller still
+// rechecks the full owner and token predicates when locking the grant.
+func lockGrantOwnerTx(tx *gorm.DB, lookup string, args ...any) (bool, error) {
+	var team uuid.UUID
+	err := tx.Raw(lookup, args...).Row().Scan(&team)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	locked, err := storagepostgres.LockSystemWriteTeams(tx, []string{team.String()}, storagepostgres.TeamWriteOptions{})
+	return len(locked) != 0, err
+}
+
 func (r *oauthASRepository) RevokeGrant(ctx context.Context, grantID uuid.UUID, reason string, now time.Time) (*domain.OAuthGrant, error) {
 	var grant *domain.OAuthGrant
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		active, err := lockGrantOwnerTx(tx, "SELECT team_id FROM oauth_grants WHERE id=$1", grantID)
+		if err != nil || !active {
+			return err
+		}
 		var lockedID uuid.UUID
-		err := tx.Raw(`
+		err = tx.Raw(`
 			SELECT id FROM oauth_grants
 			WHERE id = $1 AND revoked_at IS NULL AND expires_at > $2
 			FOR UPDATE
@@ -565,8 +619,12 @@ func (r *oauthASRepository) RevokeOwnedGrant(ctx context.Context, filter domain.
 	}
 	var grant *domain.OAuthGrant
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		teams, err := storagepostgres.LockSystemWriteTeams(tx, []string{filter.TeamID.String()}, storagepostgres.TeamWriteOptions{})
+		if err != nil || len(teams) == 0 {
+			return err
+		}
 		var lockedID uuid.UUID
-		err := tx.Raw(`
+		err = tx.Raw(`
 			SELECT g.id FROM oauth_grants AS g
 			WHERE `+oauthOwnerPredicate+`
 			  AND g.id = $5 AND g.revoked_at IS NULL AND g.expires_at > $6
@@ -698,12 +756,16 @@ func (r *oauthASRepository) TouchGrantsLastUsed(ctx context.Context, updates []d
 		times = append(times, at.Format(time.RFC3339Nano))
 	}
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		teams, err := lockActivityTeams(tx, "SELECT DISTINCT team_id::text FROM oauth_grants WHERE id=ANY(?::uuid[]) ORDER BY 1", ids)
+		if err != nil || len(teams) == 0 {
+			return err
+		}
 		return tx.Exec(`
 			UPDATE oauth_grants AS g
 			SET last_used_at = GREATEST(COALESCE(g.last_used_at, '-infinity'::timestamptz), updates.at)
 			FROM unnest($1::uuid[], $2::timestamptz[]) AS updates(id, at)
-			WHERE g.id = updates.id
-		`, pq.Array(ids), pq.Array(times)).Error
+			WHERE g.id = updates.id AND g.team_id = ANY($3::uuid[])
+		`, pq.Array(ids), pq.Array(times), teams).Error
 	})
 	if err != nil {
 		return oauthStoreError("touch oauth grants last used", err)
@@ -725,16 +787,27 @@ func (r *oauthASRepository) Prune(ctx context.Context, now time.Time) (domain.OA
 	var result domain.OAuthPruneResult
 	clientAgeArgs := []any{now, now.Add(-oauthUnusedDCRClientAge), now.Add(-oauthIdleDCRClientAge)}
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		cutoff := now.Add(-oauthInactiveGrantRetention)
+		var candidates []string
+		if err := tx.Raw(`SELECT team_id::text FROM oauth_authorization_codes WHERE expires_at < $1
+			UNION SELECT team_id::text FROM oauth_grants WHERE revoked_at < $2 OR expires_at < $2
+			ORDER BY 1`, now, cutoff).Scan(&candidates).Error; err != nil {
+			return err
+		}
+		teams, err := storagepostgres.LockSystemWriteTeams(tx, candidates, storagepostgres.TeamWriteOptions{IncludeInactive: true})
+		if err != nil {
+			return err
+		}
 		steps := []struct {
 			count *int64
 			query string
 			args  []any
 		}{
 			{&result.AuthRequests, `DELETE FROM oauth_auth_requests WHERE expires_at <= $1`, []any{now}},
-			{&result.Codes, `DELETE FROM oauth_authorization_codes WHERE expires_at < $1`, []any{now}},
+			{&result.Codes, `DELETE FROM oauth_authorization_codes WHERE expires_at < $1 AND team_id=ANY($2::uuid[])`, []any{now, teams}},
 			{&result.AccessTokens, `DELETE FROM oauth_access_tokens WHERE expires_at < $1`, []any{now}},
 			{&result.RefreshTokens, `DELETE FROM oauth_refresh_tokens WHERE expires_at < $1`, []any{now}},
-			{&result.Grants, `DELETE FROM oauth_grants WHERE revoked_at < $1 OR expires_at < $1`, []any{now.Add(-oauthInactiveGrantRetention)}},
+			{&result.Grants, `DELETE FROM oauth_grants WHERE (revoked_at < $1 OR expires_at < $1) AND team_id=ANY($2::uuid[])`, []any{cutoff, teams}},
 			{&result.Clients, `
 				DELETE FROM oauth_clients AS c
 				WHERE NOT EXISTS (SELECT 1 FROM oauth_grants AS g WHERE g.client_id = c.client_id)

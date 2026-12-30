@@ -29,24 +29,32 @@ func maintenanceFinalizationError(ctx context.Context, claim topic.MaintenanceCl
 		Duration: time.Since(started), Cause: errors.Join(err, ctx.Err())}
 }
 
-func (s *Store) recoverMaintenanceBatches(ctx context.Context, now time.Time) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	started, phase := time.Now(), "recovery_candidates"
-	var claim topic.MaintenanceClaim
-	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
-		var batches []maintenanceRecoveryBatch
-		if err := tx.Raw(`SELECT batch.batch_id::text AS id,batch.run_id::text,batch.window_id::text,batch.team_id::text,
-		 batch.shared_space_id::text AS space_id,batch.space_generation AS generation,batch.lease_token::text,batch.lease_until,batch.created_at,batch.sources,batch.revisions,assessment.body
-		 FROM topic_maintenance_batches AS batch JOIN historical_organization_assessments AS assessment
+// Use the same eligibility check before taking team locks and again when
+// claiming batches. An in-flight provider call needs no recovery lock.
+const recoverableAssignments = ` FROM topic_maintenance_batches AS batch JOIN historical_organization_assessments AS assessment
 		 ON assessment.team_id=batch.team_id AND assessment.shared_space_id=batch.shared_space_id AND assessment.space_generation=batch.space_generation AND assessment.operation_key='maintenance:'||batch.batch_id::text
 		 JOIN memory_spaces AS space ON space.team_id=batch.team_id AND space.id=batch.shared_space_id AND space.generation=batch.space_generation AND space.lifecycle_state='active'
 		 JOIN teams AS team ON team.id=batch.team_id AND team.status='active' AND team.deleted_at IS NULL
 		 WHERE batch.batch_kind='assignment' AND batch.status='running' AND batch.lease_until>? AND batch.lease_until>clock_timestamp()
 		 AND ((COALESCE(assessment.body->'result'->>'failure_code','')='' AND assessment.body->'result'->>'current'='true')
 		 OR (COALESCE(assessment.body->'result'->>'failure_code','')<>'' AND assessment.body->'result'->>'current'='false'))
-		 AND NOT EXISTS(SELECT 1 FROM topic_maintenance_attempts AS attempt WHERE attempt.batch_id=batch.batch_id AND attempt.reconciled_at IS NULL)
-		 ORDER BY batch.batch_id LIMIT ? FOR UPDATE OF batch SKIP LOCKED`, now, topic.MaintenancePageSize).Scan(&batches).Error; err != nil {
+		 AND NOT EXISTS(SELECT 1 FROM topic_maintenance_attempts AS attempt WHERE attempt.batch_id=batch.batch_id AND attempt.reconciled_at IS NULL)`
+
+func (s *Store) recoverMaintenanceBatches(ctx context.Context, now time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	started, phase := time.Now(), "recovery_candidates"
+	var claim topic.MaintenanceClaim
+	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+		teams, err := lockRunningBatchTeams(tx, now, false)
+		if err != nil || len(teams) == 0 {
+			return err
+		}
+		var batches []maintenanceRecoveryBatch
+		if err := tx.Raw(`SELECT batch.batch_id::text AS id,batch.run_id::text,batch.window_id::text,batch.team_id::text,
+		 batch.shared_space_id::text AS space_id,batch.space_generation AS generation,batch.lease_token::text,batch.lease_until,batch.created_at,batch.sources,batch.revisions,assessment.body
+		`+recoverableAssignments+` AND batch.team_id=ANY(?::uuid[])
+		 ORDER BY batch.batch_id LIMIT ? FOR UPDATE OF batch SKIP LOCKED`, now, teams, topic.MaintenancePageSize).Scan(&batches).Error; err != nil {
 			return err
 		}
 		if len(batches) == 0 {

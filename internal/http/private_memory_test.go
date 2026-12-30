@@ -26,8 +26,6 @@ type privateMemoryHTTPServiceStub struct {
 	operation           *domain.PrivateMemoryErasureOperation
 	operations          []domain.PrivateMemoryErasureOperation
 	spaces              []domain.PrivateMemorySpaceMetadata
-	hold                *domain.PrivateMemoryLegalHold
-	holdChanged         bool
 	retentionRun        *domain.PrivateMemoryRetentionRun
 	retentionRuns       []domain.PrivateMemoryRetentionRun
 	credentialCommand   privacyservice.PrivateMemoryCommand
@@ -38,8 +36,6 @@ type privateMemoryHTTPServiceStub struct {
 	profileIdentityID   uuid.UUID
 	controlCommand      privacyservice.PrivateMemoryCommand
 	controlSpaceID      uuid.UUID
-	holdSpaceID         uuid.UUID
-	holdReason          string
 	retentionCommand    privacyservice.PrivateMemoryCommand
 	retentionActorClass domain.PrivateMemoryActorClass
 	requestErr          error
@@ -103,17 +99,6 @@ func (s *privateMemoryHTTPServiceStub) ListOperations(context.Context, int, int)
 
 func (s *privateMemoryHTTPServiceStub) ListSpaces(context.Context, int, int) ([]domain.PrivateMemorySpaceMetadata, error) {
 	return s.spaces, s.requestErr
-}
-
-func (s *privateMemoryHTTPServiceStub) PlaceLegalHold(_ context.Context, spaceID uuid.UUID, reason string) (*domain.PrivateMemoryLegalHold, bool, error) {
-	s.holdSpaceID = spaceID
-	s.holdReason = reason
-	return s.hold, s.holdChanged, s.requestErr
-}
-
-func (s *privateMemoryHTTPServiceStub) ReleaseLegalHold(_ context.Context, spaceID uuid.UUID) (*domain.PrivateMemoryLegalHold, bool, error) {
-	s.holdSpaceID = spaceID
-	return s.hold, s.holdChanged, s.requestErr
 }
 
 func (s *privateMemoryHTTPServiceStub) RunRetention(_ context.Context, command privacyservice.PrivateMemoryCommand, actorClass domain.PrivateMemoryActorClass) (*domain.PrivateMemoryRetentionRun, error) {
@@ -361,11 +346,6 @@ func TestPrivateMemoryControlHTTPRoutes(t *testing.T) {
 	spaceID := uuid.New()
 	operation := privateMemoryHTTPTestOperation(teamID, credentialID)
 	operation.SpaceID = &spaceID
-	releasedAt := now.Add(time.Hour)
-	hold := &domain.PrivateMemoryLegalHold{
-		ID: uuid.New(), TeamID: teamID, SpaceID: spaceID, ReasonCode: "legal_hold",
-		ActorClass: "control", PlacedAt: now, ReleasedAt: &releasedAt,
-	}
 	completedAt := now.Add(2 * time.Hour)
 	run := domain.PrivateMemoryRetentionRun{
 		ID: uuid.New(), ActorClass: domain.PrivateMemoryActorControl,
@@ -381,21 +361,14 @@ func TestPrivateMemoryControlHTTPRoutes(t *testing.T) {
 				LifecycleState: domain.MemorySpaceActive, PrivateContentAt: &now,
 				CreatedAt: now, UpdatedAt: now,
 			},
-			ActiveHold: hold,
 		}},
-		hold: hold, holdChanged: true, retentionRun: &run,
+		retentionRun:  &run,
 		retentionRuns: []domain.PrivateMemoryRetentionRun{run},
 	}
 	handler := &controlAccessHandler{privateMemory: stub}
 	e := echo.New()
 	e.HTTPErrorHandler = httperr.ErrorHandler
 	e.GET("/control/api/private-memory/spaces", handler.listPrivateMemorySpaces)
-	e.POST(
-		"/control/api/private-memory/spaces/:spaceId/legal-hold",
-		handler.placePrivateMemoryLegalHold,
-		httpmw.BindAndValidateStrict[dto.PrivateMemoryLegalHoldRequest](privateMemoryLegalHoldBodyKey),
-	)
-	e.DELETE("/control/api/private-memory/spaces/:spaceId/legal-hold", handler.releasePrivateMemoryLegalHold)
 	e.POST(
 		"/control/api/private-memory/spaces/:spaceId/erasures",
 		handler.requestControlPrivateMemoryErasure,
@@ -427,16 +400,11 @@ func TestPrivateMemoryControlHTTPRoutes(t *testing.T) {
 	rec := call(http.MethodGet, "/control/api/private-memory/spaces?limit=20&offset=5", "", "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), ownerProfileID.String())
-	require.Contains(t, rec.Body.String(), hold.ID.String())
-
-	rec = call(http.MethodPost, "/control/api/private-memory/spaces/"+spaceID.String()+"/legal-hold", `{"reason_code":"legal_hold"}`, "")
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	require.Equal(t, spaceID, stub.holdSpaceID)
-	require.Equal(t, "legal_hold", stub.holdReason)
-
-	rec = call(http.MethodDelete, "/control/api/private-memory/spaces/"+spaceID.String()+"/legal-hold", "", "")
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), `"released":true`)
+	require.NotContains(t, rec.Body.String(), "active_hold")
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		rec = call(method, "/control/api/private-memory/spaces/"+spaceID.String()+"/legal-hold", "", "")
+		require.Equal(t, http.StatusNotFound, rec.Code)
+	}
 
 	rec = call(http.MethodPost, "/control/api/private-memory/spaces/"+spaceID.String()+"/erasures", `{"acknowledge_irreversible":true}`, "erase-1")
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
@@ -479,7 +447,6 @@ func TestPrivateMemoryResponseHelpersAndBoundedErrors(t *testing.T) {
 	require.Equal(t, int64(2), operation.DeletedCounts["knowledge_ingests"])
 	require.Nil(t, privateMemoryTime(nil))
 	require.NotNil(t, privateMemoryTime(&now))
-	require.Empty(t, toPrivateMemoryLegalHold(nil).ID)
 	require.Empty(t, toPrivateMemoryRetentionRun(nil).ID)
 	require.Empty(t, toControlPrivateMemoryConfig(nil).Items)
 	require.Equal(t, 5, newPrivateMemoryPage([]string{"item"}, 5, 2).Pagination.Limit)
@@ -497,22 +464,15 @@ func TestPrivateMemoryResponseHelpersAndBoundedErrors(t *testing.T) {
 		privacyservice.ErrPrivateMemoryInvalidReason:            httperr.VALIDATION_ERROR,
 		privacyservice.ErrPrivateMemoryRuntimeConfigUnavailable: httperr.SERVICE_UNAVAILABLE,
 		privacyservice.ErrPrivateMemoryNotFound:                 httperr.NOT_FOUND,
-		privacyservice.ErrPrivateMemoryLegalHold:                httperr.CONFLICT,
 		privacyservice.ErrPrivateMemoryIdempotency:              httperr.CONFLICT,
 		privacyservice.ErrPrivateMemoryOperationConflict:        httperr.CONFLICT,
 		privacyservice.ErrPrivateMemoryRetentionDisabled:        httperr.CONFLICT,
-		privacyservice.ErrPrivateMemoryHoldConflict:             httperr.CONFLICT,
 		privacyservice.ErrPrivateMemoryManifest:                 httperr.SERVICE_UNAVAILABLE,
 	} {
 		mapped, ok := privateMemoryHTTPError(err).(*httperr.APIError)
 		require.True(t, ok)
 		require.Equal(t, code, mapped.Code)
 	}
-	legalHold, ok := privateMemoryHTTPError(privacyservice.ErrPrivateMemoryLegalHold).(*httperr.APIError)
-	require.True(t, ok)
-	require.Equal(t, "legal_hold", legalHold.ReasonCode)
-	require.Equal(t, "contact_operator", legalHold.NextAction)
-	require.False(t, legalHold.Retryable)
 
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -571,7 +531,7 @@ func TestPrivateMemoryOwnerHandlersRejectUnavailableOrWrongPrincipals(t *testing
 	credentialID := uuid.New()
 	apiPrincipal.CredentialID = &credentialID
 	assertCode(handler.getOwnerPrivateMemoryErasure(newContext(http.MethodGet, "/ui/api/private-memory/erasures/"+operationID.String(), apiPrincipal)), httperr.NOT_FOUND)
-	stub.requestErr = privacyservice.ErrPrivateMemoryLegalHold
+	stub.requestErr = privacyservice.ErrPrivateMemoryOperationConflict
 	assertCode(handler.getOwnerPrivateMemoryErasure(newContext(http.MethodGet, "/ui/api/private-memory/erasures/"+operationID.String(), apiPrincipal)), httperr.CONFLICT)
 }
 
@@ -594,13 +554,6 @@ func TestPrivateMemoryControlHandlersPropagateRepositoryFailures(t *testing.T) {
 	require.ErrorIs(t, handler.listPrivateMemoryErasures(newContext(http.MethodGet, "/control/api/private-memory/erasures", "", "", "")), backendErr)
 	require.ErrorIs(t, handler.listPrivateMemoryRetentionRuns(newContext(http.MethodGet, "/control/api/private-memory/retention-runs", "", "", "")), backendErr)
 	spaceID := uuid.New()
-	require.ErrorIs(t, handler.releasePrivateMemoryLegalHold(newContext(
-		http.MethodDelete,
-		"/control/api/private-memory/spaces/"+spaceID.String()+"/legal-hold",
-		"/control/api/private-memory/spaces/:spaceId/legal-hold",
-		"spaceId",
-		spaceID.String(),
-	)), backendErr)
 	operationID := uuid.New()
 	require.ErrorIs(t, handler.getPrivateMemoryErasure(newContext(
 		http.MethodGet,
@@ -632,27 +585,8 @@ func TestPrivateMemoryControlHandlersPropagateRepositoryFailures(t *testing.T) {
 	require.ErrorAs(t, err, &apiErr)
 	require.Equal(t, httperr.INVALID_UUID, apiErr.Code)
 
-	stub.hold = nil
-	stub.holdChanged = false
-	releaseContext := newContext(
-		http.MethodDelete,
-		"/control/api/private-memory/spaces/"+spaceID.String()+"/legal-hold",
-		"/control/api/private-memory/spaces/:spaceId/legal-hold",
-		"spaceId",
-		spaceID.String(),
-	)
-	require.NoError(t, handler.releasePrivateMemoryLegalHold(releaseContext))
-	response, err := echo.UnwrapResponse(releaseContext.Response())
-	require.NoError(t, err)
-	require.Contains(t, response.Unwrap().(*httptest.ResponseRecorder).Body.String(), `"released":false`)
-
 	stub.requestErr = backendErr
 	e.HTTPErrorHandler = httperr.ErrorHandler
-	e.POST(
-		"/control/api/private-memory/spaces/:spaceId/legal-hold",
-		handler.placePrivateMemoryLegalHold,
-		httpmw.BindAndValidateStrict[dto.PrivateMemoryLegalHoldRequest](privateMemoryLegalHoldBodyKey),
-	)
 	e.POST(
 		"/control/api/private-memory/spaces/:spaceId/erasures",
 		handler.requestControlPrivateMemoryErasure,
@@ -668,7 +602,6 @@ func TestPrivateMemoryControlHandlersPropagateRepositoryFailures(t *testing.T) {
 		body   string
 		key    string
 	}{
-		{target: "/control/api/private-memory/spaces/" + spaceID.String() + "/legal-hold", body: `{"reason_code":"legal_hold"}`},
 		{target: "/control/api/private-memory/spaces/" + spaceID.String() + "/erasures", body: `{"acknowledge_irreversible":true}`, key: "erase-error"},
 		{target: "/control/api/private-memory/retention-runs", body: `{"acknowledge_irreversible":true}`, key: "retention-error"},
 	} {

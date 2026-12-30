@@ -735,8 +735,8 @@ func TestRememberProcessorFailurePersistencePreservesDatabaseResult(t *testing.T
 	}
 }
 
-func TestRememberProcessorRetentionDegradationPreservesCommittedFailure(t *testing.T) {
-	ledger := &rememberFailureLedgerStub{failureErr: knowledgecontract.ErrRememberFailureRetentionDegraded}
+func TestRememberProcessorPreservesCommittedProviderFailure(t *testing.T) {
+	ledger := &rememberFailureLedgerStub{failureErr: nil}
 	logger := &rememberProcessorLogCapture{}
 	processor := &rememberSynchronousProcessor{ledger: ledger, logger: logger}
 	input := RememberProcessRequest{
@@ -756,7 +756,7 @@ func TestRememberProcessorRetentionDegradationPreservesCommittedFailure(t *testi
 	require.ErrorIs(t, err, ErrRememberProviderUnavailable)
 	require.NotErrorIs(t, err, ErrRememberPersistence)
 	require.Equal(t, string(SubmissionErrorProviderUnavailable), processErr.Status.Errors[0].Code)
-	require.Contains(t, logger.warns, "remember_failure_retention_degraded")
+	require.Empty(t, logger.warns)
 }
 
 func TestRememberProcessorConflictProjectsEverySubmittedItem(t *testing.T) {

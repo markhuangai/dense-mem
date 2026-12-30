@@ -561,7 +561,7 @@ describe("UserPortalApp", () => {
     await userEvent.click(screen.getByRole("button", { name: "Revoke key" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Revoke API key?" });
     expect(dialog).toHaveTextContent("Revoke Second key? This key will stop working immediately.");
-    expect(dialog).toHaveTextContent("This also queues permanent erasure of only this key’s private memory, subject to legal holds.");
+    expect(dialog).toHaveTextContent("This also queues permanent erasure of only this key’s private memory.");
     expect(dialog).not.toHaveTextContent("First key");
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();

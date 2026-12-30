@@ -32,13 +32,32 @@ func (r *Store) InspectTransferPrivacyTx(ctx context.Context, tx *gorm.DB, scope
 		if err != nil && !errors.Is(err, ErrPrivateMemoryNotFound) {
 			return nil, err
 		}
+		deleted, checkErr := deletedTeamTx(tx, scope.TeamID)
+		if checkErr != nil {
+			return nil, checkErr
+		}
+		if deleted && errors.Is(err, ErrPrivateMemoryNotFound) {
+			var retired bool
+			if e := tx.Raw(`SELECT EXISTS(SELECT FROM retired_memory_spaces r JOIN team_transfer_copies c
+ ON c.team_id=r.team_id AND c.space_id=r.space_id AND c.owner_membership_id=r.owner_membership_id
+ WHERE r.team_id=? AND r.space_id=? AND r.owner_membership_id=? AND NOT r.migration_archive AND c.job_id=?)`, scope.TeamID, *scope.SpaceID, scope.OwnerMembershipID, scope.JobID).Row().Scan(&retired); e != nil {
+				return nil, e
+			}
+			if !retired {
+				return nil, ErrPrivateMemoryManifest
+			}
+		}
 		if err == nil {
 			if space.TeamID != scope.TeamID || space.Kind != domain.MemorySpacePrivate || !sameTransferOwner(space.OwnerMembershipID, scope.OwnerMembershipID) {
 				return nil, ErrPrivateMemoryNotFound
 			}
 			if scope.LegacySourceSpaceID != nil {
 				var related bool
-				if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM memory_spaces legacy WHERE legacy.id=? AND legacy.team_id=? AND
+				legacySpaces := "memory_spaces"
+				if deleted {
+					legacySpaces = "(SELECT team_id,id FROM memory_spaces UNION ALL SELECT team_id,space_id FROM retired_memory_spaces)"
+				}
+				if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM `+legacySpaces+` legacy WHERE legacy.id=? AND legacy.team_id=? AND
 					(legacy.id=? OR EXISTS(SELECT 1 FROM private_memory_migration_records mapping WHERE mapping.team_id=?
 					AND mapping.source_space_id=legacy.id AND mapping.completed AND
 					(mapping.destination_space_id=? OR mapping.original_membership_ids @> ARRAY[?::uuid]))))`,
@@ -98,7 +117,7 @@ func (r *Store) InspectTransferPrivacyTx(ctx context.Context, tx *gorm.DB, scope
 			WHERE copy.job_id=? AND copy.state<>'disposed' AND (copy.space_id=? OR EXISTS(
 				SELECT 1 FROM team_transfer_privacy_targets target WHERE target.operation_id=? AND
 				((target.origin='local' AND target.kind='canonical' AND target.key_hash=copy.current_key_hash)
-				OR (target.origin='peer' AND target.kind='copy' AND target.key_hash=copy.copy_id)))) ON CONFLICT DO NOTHING`, scope.ID, scope.JobID, *scope.SpaceID, scope.ID).Error; err != nil {
+				OR (NOT ? AND target.origin='peer' AND target.kind='copy' AND target.key_hash=copy.copy_id)))) ON CONFLICT DO NOTHING`, scope.ID, scope.JobID, *scope.SpaceID, scope.ID, deleted).Error; err != nil {
 			return nil, err
 		}
 	} else {
@@ -134,8 +153,7 @@ func (r *Store) InspectTransferPrivacyTx(ctx context.Context, tx *gorm.DB, scope
 	if result.Copies > 500000 {
 		return nil, ErrPrivateMemoryManifest
 	}
-	if err := tx.Raw(`SELECT count(*),COALESCE(bool_or(dense_mem_private_space_held(affected.space_id)),false)
-		OR EXISTS(SELECT 1 FROM team_transfer_copies copy JOIN team_transfer_privacy_hold_spaces held ON held.space_id=copy.space_id
+	if err := tx.Raw(`SELECT count(*),EXISTS(SELECT 1 FROM team_transfer_copies copy JOIN team_transfer_privacy_hold_spaces held ON held.space_id=copy.space_id
 			WHERE held.operation_id=? AND copy.job_id=? AND (copy.state='held' OR copy.local_hold))
 		FROM team_transfer_privacy_hold_spaces affected WHERE affected.operation_id=?`, scope.ID, scope.JobID, scope.ID).Row().Scan(&result.HoldSpaces, &result.Held); err != nil {
 		return nil, err
@@ -151,8 +169,8 @@ func (r *Store) InspectTransferPrivacyTx(ctx context.Context, tx *gorm.DB, scope
 	}
 	result.Held = result.Held || result.LocalCopyHeld
 	if err := tx.Raw(`SELECT encode(sha256(convert_to(COALESCE(string_agg(item,E'\n' ORDER BY item),''),'UTF8')),'hex') FROM (
-		SELECT affected.space_id::text||':'||COALESCE(hold.id::text,'')||':'||COALESCE(extract(epoch FROM hold.released_at)::text,'') AS item
-		FROM team_transfer_privacy_hold_spaces affected LEFT JOIN private_memory_legal_holds hold USING(space_id) WHERE affected.operation_id=?
+		SELECT affected.space_id::text||'::' AS item
+		FROM team_transfer_privacy_hold_spaces affected WHERE affected.operation_id=?
 		UNION ALL SELECT copy.space_id::text||':'||copy.generation::text||':'||copy.privacy_version::text||':'||copy.local_hold::text
 		FROM team_transfer_copies copy JOIN team_transfer_privacy_hold_spaces affected USING(space_id) WHERE affected.operation_id=? AND copy.job_id=?) items`, scope.ID, scope.ID, scope.JobID).Row().Scan(&result.HoldFingerprint); err != nil {
 		return nil, err

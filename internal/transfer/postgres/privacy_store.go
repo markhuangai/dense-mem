@@ -113,7 +113,11 @@ func (r *store) PrivacySyncRecords(ctx context.Context, job uuid.UUID, limit int
 	}
 	result := []transfer.PrivacyRecord{}
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
-		rows, err := tx.Raw(privacySelect+" WHERE job_id=? AND phase<>'completed' ORDER BY updated_at,id LIMIT ? FOR UPDATE", job, limit).Rows()
+		rows, err := tx.Raw(`WITH batch AS MATERIALIZED (
+ SELECT id FROM team_transfer_privacy_operations WHERE job_id=? AND phase<>'completed' ORDER BY updated_at,id LIMIT ?
+ ), locked AS MATERIALIZED (
+ SELECT id FROM team_transfer_privacy_operations WHERE id IN (SELECT id FROM batch) AND phase<>'completed' ORDER BY id FOR UPDATE
+ ) `+privacySelect+" WHERE id IN (SELECT id FROM locked) ORDER BY updated_at,id", job, limit).Rows()
 		if err != nil {
 			return err
 		}
@@ -140,6 +144,10 @@ func (r *store) PrivacySyncRecords(ctx context.Context, job uuid.UUID, limit int
 	return result, storageError(err)
 }
 
+// A local purge can precede the first discovery pass. Its receipt still
+// identifies the job for a separate staging review.
+const reviewableCopy = `(copy.state<>'disposed' OR copy.disposal_receipt LIKE 'local-deletion:%')`
+
 // Queue age stays separate from peer availability so discovery cannot repeatedly overtake a waiting claim.
 const privacyReadyWork = `WITH scheduled AS (
  SELECT intent.id,intent.job_id,'operation' AS kind,COALESCE(intent.next_attempt_at,intent.created_at) AS due_at,intent.lease_until,
@@ -151,7 +159,7 @@ const privacyReadyWork = `WITH scheduled AS (
  UNION ALL
  SELECT poll.job_id,poll.job_id,'discovery',poll.next_attempt_at,poll.lease_until,
   ((job.direction='destination' AND job.phase NOT IN ('completed','aborted'))
-   OR EXISTS(SELECT 1 FROM team_transfer_copies copy WHERE copy.job_id=job.id AND copy.state<>'disposed')
+   OR EXISTS(SELECT 1 FROM team_transfer_copies copy WHERE copy.job_id=job.id AND ` + reviewableCopy + `)
    OR EXISTS(SELECT 1 FROM team_transfer_privacy_operations intent WHERE intent.job_id=job.id AND intent.phase<>'completed')
    OR EXISTS(SELECT 1 FROM team_transfer_fences fence WHERE fence.job_id=job.id AND fence.state='paused' AND fence.invalidated)),
   CASE WHEN job.direction='destination' THEN 'peer:'||(job.body->'review'->'source'->>'id')
@@ -221,7 +229,7 @@ func (r *store) PrivacyJobs(ctx context.Context, limit int, lease time.Duration)
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		var ids []uuid.UUID
 		if err := tx.Exec(`INSERT INTO team_transfer_privacy_peer_polls(job_id) SELECT job.id FROM team_transfer_jobs job
-			WHERE (job.direction='destination' AND job.phase NOT IN ('completed','aborted')) OR EXISTS(SELECT 1 FROM team_transfer_copies copy WHERE copy.job_id=job.id AND copy.state<>'disposed')
+			WHERE (job.direction='destination' AND job.phase NOT IN ('completed','aborted')) OR EXISTS(SELECT 1 FROM team_transfer_copies copy WHERE copy.job_id=job.id AND ` + reviewableCopy + `)
 			OR EXISTS(SELECT 1 FROM team_transfer_privacy_operations intent WHERE intent.job_id=job.id AND intent.phase<>'completed')
 			OR EXISTS(SELECT 1 FROM team_transfer_fences fence WHERE fence.job_id=job.id AND fence.state='paused' AND fence.invalidated) ON CONFLICT DO NOTHING`).Error; err != nil {
 			return err
@@ -272,7 +280,7 @@ func (r *store) EnsureStagingDisposal(ctx context.Context, job transfer.Job) err
 	}
 	return storageError(r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		var needed bool
-		if err := tx.Raw(`SELECT (EXISTS(SELECT 1 FROM team_transfer_fragments WHERE job_id=?) OR EXISTS(SELECT 1 FROM team_transfer_rebuild_documents WHERE job_id=?) OR EXISTS(SELECT 1 FROM team_transfer_rebuild_history WHERE job_id=?) OR EXISTS(SELECT 1 FROM team_transfer_copies WHERE job_id=? AND state<>'disposed'))
+		if err := tx.Raw(`SELECT (EXISTS(SELECT 1 FROM team_transfer_fragments WHERE job_id=?) OR EXISTS(SELECT 1 FROM team_transfer_rebuild_documents WHERE job_id=?) OR EXISTS(SELECT 1 FROM team_transfer_rebuild_history WHERE job_id=?) OR EXISTS(SELECT 1 FROM team_transfer_copies copy WHERE copy.job_id=? AND `+reviewableCopy+`))
 			AND NOT EXISTS(SELECT 1 FROM team_transfer_privacy_operations WHERE job_id=? AND kind='staging_disposal')`, job.ID, job.ID, job.ID, job.ID, job.ID).Row().Scan(&needed); err != nil {
 			return err
 		}

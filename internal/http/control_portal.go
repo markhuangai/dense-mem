@@ -207,8 +207,6 @@ func NewControlPortalServerWithServices(
 	registerTopicMaintenanceRoutes(api, settings)
 	if telemetry.PrivateMemory != nil {
 		api.GET("/private-memory/spaces", access.listPrivateMemorySpaces)
-		api.POST("/private-memory/spaces/:spaceId/legal-hold", access.placePrivateMemoryLegalHold, httpmw.BindAndValidateStrict[dto.PrivateMemoryLegalHoldRequest](privateMemoryLegalHoldBodyKey))
-		api.DELETE("/private-memory/spaces/:spaceId/legal-hold", access.releasePrivateMemoryLegalHold)
 		api.POST("/private-memory/spaces/:spaceId/erasures", access.requestControlPrivateMemoryErasure, httpmw.BindAndValidateStrict[dto.PrivateMemoryErasureRequest](privateMemoryErasureBodyKey))
 		api.GET("/private-memory/erasures", access.listPrivateMemoryErasures)
 		api.GET("/private-memory/erasures/:operationId", access.getPrivateMemoryErasure)
@@ -368,10 +366,18 @@ func (h *controlAccessHandler) deleteTeam(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := h.teams.Delete(c.Request().Context(), teamID, nil, "control", c.RealIP(), ""); err != nil {
+	ctx := c.Request().Context()
+	retained, err := h.teams.Delete(ctx, teamID, nil, "control", c.RealIP(), httpmw.GetCorrelationID(ctx))
+	result := map[string]any{"status": "deleted"}
+	if retained > 0 {
+		result["retained_sealed_records"] = retained
+	}
+	if errors.Is(err, accessservice.ErrTeamCleanupDegraded) {
+		result["degradation"] = "coordination_cleanup_failed"
+	} else if err != nil {
 		return err
 	}
-	return c.JSON(nethttp.StatusOK, map[string]any{"data": map[string]string{"status": "deleted"}})
+	return response.SuccessOK(c, result)
 }
 
 func (h *controlAccessHandler) listCredentials(c *echo.Context) error {

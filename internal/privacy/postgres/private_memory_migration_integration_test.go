@@ -3,27 +3,35 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	sessionpostgres "github.com/markhuangai/dense-mem/internal/session/postgres"
-
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
+	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/assessor"
+	"github.com/markhuangai/dense-mem/internal/audit"
 	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
 	auditpg "github.com/markhuangai/dense-mem/internal/audit/postgres"
+	"github.com/markhuangai/dense-mem/internal/config"
+	conflictpg "github.com/markhuangai/dense-mem/internal/conflict/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	portal "github.com/markhuangai/dense-mem/internal/http"
 	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/operations"
@@ -31,11 +39,14 @@ import (
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	remember "github.com/markhuangai/dense-mem/internal/remember/service"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	session "github.com/markhuangai/dense-mem/internal/session/contract"
 	"github.com/markhuangai/dense-mem/internal/session/extraction"
+	sessionpostgres "github.com/markhuangai/dense-mem/internal/session/postgres"
 	sessionservice "github.com/markhuangai/dense-mem/internal/session/service"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
+	rediscache "github.com/markhuangai/dense-mem/internal/storage/redis"
 )
 
 type privateMigrationFixture struct {
@@ -49,6 +60,11 @@ type privateMigrationFixture struct {
 }
 
 func legacyPrivateMigrationFixture(t *testing.T) *privateMigrationFixture {
+	t.Helper()
+	return legacyWriterFixture(t, false, false)
+}
+
+func legacyWriterFixture(t *testing.T, humanB, keyArchive bool) *privateMigrationFixture {
 	t.Helper()
 	dsn, cleanup := testfixture.LedgerDSN(t, storage.GetTestDSN())
 	t.Cleanup(cleanup)
@@ -91,10 +107,22 @@ func legacyPrivateMigrationFixture(t *testing.T) *privateMigrationFixture {
 		if err := tx.Raw(`SELECT id FROM memory_spaces WHERE team_id=? AND kind='profile_private' AND owner_profile_id=?`, f.team, f.user).Row().Scan(&f.legacy); err != nil {
 			return err
 		}
+		if humanB {
+			f.ownerB = f.user
+			if err := tx.Raw("SELECT id FROM team_memberships WHERE team_id=? AND actor_identity_id=?", f.team, f.user).Row().Scan(&f.memberB); err != nil {
+				return err
+			}
+			if err := tx.Exec("INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id) VALUES(?,?,?) ON CONFLICT DO NOTHING", f.team, f.user, f.user).Error; err != nil {
+				return err
+			}
+		}
 		for _, actor := range []struct {
 			id, member uuid.UUID
 			kind       string
 		}{{f.ownerA, f.memberA, "api_client"}, {f.ownerB, f.memberB, "api_client"}} {
+			if actor.id == f.user {
+				continue
+			}
 			if err := tx.Exec(`INSERT INTO actor_identities(id,kind,team_id,active) VALUES(?,?,?,true)`, actor.id, actor.kind, f.team).Error; err != nil {
 				return err
 			}
@@ -111,6 +139,11 @@ func legacyPrivateMigrationFixture(t *testing.T) *privateMigrationFixture {
 				}
 			}
 			if err := tx.Exec(`INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,credential_id) VALUES(?,?,?,?)`, f.team, actor.id, actor.id, actor.id).Error; err != nil {
+				return err
+			}
+		}
+		if keyArchive {
+			if err := tx.Raw("INSERT INTO memory_spaces(team_id,kind,owner_profile_id) VALUES(?,'profile_private',?) RETURNING id", f.team, f.ownerA).Row().Scan(&f.legacy); err != nil {
 				return err
 			}
 		}
@@ -142,8 +175,8 @@ func legacyPrivateMigrationFixture(t *testing.T) *privateMigrationFixture {
  VALUES(?,?,?,1,'original_request',convert_to('{"legacy_request":"A exact supporting evidence"}','UTF8'),now()-interval '7 days',now()-interval '1 second')`, f.team, f.ingestA, f.ownerA).Error; err != nil {
 			return err
 		}
-		return tx.Exec(`INSERT INTO audit_log(id,team_id,operation,entity_type,entity_id,actor_profile_id,before_payload,after_payload,metadata,memory_space_id)
- VALUES(?,?,'PRIVATE_WRITE','memory',?,?,'{"content":"A private audit before"}','{"content":"A private audit after"}','{"context":"B mixed private context"}',?)`, f.auditID, f.team, f.ingestA.String(), f.ownerA, f.legacy).Error
+		return tx.Exec(`INSERT INTO audit_log(id,team_id,timestamp,operation,entity_type,entity_id,actor_profile_id,before_payload,after_payload,metadata,memory_space_id)
+ VALUES(?,?,now()-interval '2 days','PRIVATE_WRITE','memory',?,?,'{"content":"A private audit before"}','{"content":"A private audit after"}','{"context":"B mixed private context"}',?)`, f.auditID, f.team, f.ingestA.String(), f.ownerA, f.legacy).Error
 	}))
 	return f
 }
@@ -153,8 +186,9 @@ func (f *privateMigrationFixture) applicationDB(t *testing.T) *gorm.DB {
 	require.NoError(t, f.db.Exec(fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD '%s' NOSUPERUSER NOBYPASSRLS;
  GRANT USAGE ON SCHEMA public TO %s;
  GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO %s;
+ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO %s;
  GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO %s;
- GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(UUID,UUID),dense_mem_lock_memory_space(UUID,UUID) TO %s`, ledgerTestRole, ledgerTestPassword, ledgerTestRole, ledgerTestRole, ledgerTestRole, ledgerTestRole)).Error)
+ GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(UUID,UUID),dense_mem_lock_memory_space(UUID,UUID) TO %s`, ledgerTestRole, ledgerTestPassword, ledgerTestRole, ledgerTestRole, ledgerTestRole, ledgerTestRole, ledgerTestRole)).Error)
 	app, err := gorm.Open(gormpostgres.Open(testfixture.LedgerAppDSN(t, f.dsn, ledgerTestRole, ledgerTestPassword)), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := app.DB()
@@ -310,6 +344,7 @@ func (f *privateMigrationFixture) checkPrivateAdmission(t *testing.T, spaces []u
 }
 
 func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) {
+	t.Run("local deletion preserves verified human contributions", checkLocalMixedDeletion)
 	f := legacyPrivateMigrationFixture(t)
 	f.seedDependentRelationship(t)
 	ctx := context.Background()
@@ -318,15 +353,7 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 		return tx.Exec(`INSERT INTO audit_log(id,team_id,timestamp,operation,entity_type,entity_id,actor_profile_id,before_payload,after_payload,metadata,memory_space_id)
  SELECT ?,team_id,now()-interval '45 days',operation,entity_type,entity_id,actor_profile_id,before_payload,after_payload,metadata,memory_space_id FROM audit_log WHERE id=?`, expiredAudit, f.auditID).Error
 	}))
-	// A signal is identified by both its security event and its index.
-	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
-		return tx.Exec(`WITH event AS (
-            INSERT INTO evidence_security_events(team_id,fragment_id,ingest_id,owner_profile_id,event_kind,decision,space_id,space_generation,occurrence_id,evidence_owner_profile_id)
-            VALUES(?,?,?,?,'deterministic_scan','guarded',?,1,?,?) RETURNING *
-        ) INSERT INTO evidence_security_signals(team_id,security_event_id,signal_index,owner_profile_id,kind,severity,span_start,span_end,quote,space_id,space_generation)
-          SELECT team_id,security_event_id,0,owner_profile_id,'instruction_override','low',0,1,'A',space_id,1 FROM event`,
-			f.team, f.evidence, f.ingestB, f.ownerB, f.legacy, f.duplicate, f.ownerA).Error
-	}))
+	f.seedSecuritySignal(t)
 	invocationSpaces := f.seedIndependentInvocations(t)
 	report, err := f.repo.InspectPrivateMemoryMigration(ctx)
 	require.NoError(t, err)
@@ -460,21 +487,6 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 		require.NoError(t, err)
 		require.Zero(t, deleted, "purge must skip mixed source diagnostics while any copied lineage space is locked")
 	}()
-	_, _, err = f.repo.PlaceLegalHold(ctx, spaceB, "copied-support-hold")
-	require.NoError(t, err)
-	require.NoError(t, f.rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
-		return tx.Exec(`UPDATE memory_spaces SET private_content_at=now()-interval '2 days' WHERE id IN (?,?)`, spaceA, spaceB).Error
-	}))
-	retention, created, err := f.repo.RunRetention(ctx, PrivateMemoryRetentionRequest{
-		ActorClass: domain.PrivateMemoryActorControl, RetentionDays: 1,
-		IdempotencyScopeHash: strings.Repeat("5", 64), RequestHash: strings.Repeat("6", 64),
-	})
-	require.NoError(t, err)
-	require.True(t, created)
-	require.Zero(t, retention.QueuedCount, "a hold on copied support excludes every affected space from retention")
-	deleted, err := knowledgepostgres.NewStore(app, f.rls).PurgeExpiredRememberAttemptDiagnostics(ctx, 100)
-	require.NoError(t, err)
-	require.Zero(t, deleted, "a hold on B also protects retained mixed source diagnostics")
 	checkAudit := func(purged bool) {
 		t.Helper()
 		_, err := auditpg.NewStore(app, f.rls).PruneAuditBatch(ctx, auditcontract.RetentionCursor{})
@@ -490,24 +502,12 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 			return nil
 		}))
 	}
-	checkAudit(false)
-	_, _, err = f.repo.RequestControlErasure(ctx, spaceA, strings.Repeat("1", 64), strings.Repeat("2", 64), "owner-erasure")
-	require.ErrorIs(t, err, ErrPrivateMemoryLegalHold)
-	_, _, err = f.repo.ReleaseLegalHold(ctx, spaceB)
-	require.NoError(t, err)
 	_, _, err = f.repo.RequestControlErasure(ctx, spaceA, strings.Repeat("1", 64), strings.Repeat("2", 64), "owner-erasure")
 	require.NoError(t, err)
 	require.NoError(t, f.repo.Prepare(ctx))
-	_, _, err = f.repo.PlaceLegalHold(ctx, spaceB, "post-queue-copy-hold")
-	require.NoError(t, err)
-	claim, err := f.repo.ClaimNext(ctx, "held-migration-test", 0)
-	require.NoError(t, err)
-	require.Nil(t, claim, "a copied-record hold must leave the erasure queued without consuming attempts")
-	_, _, err = f.repo.ReleaseLegalHold(ctx, spaceB)
-	require.NoError(t, err)
-	checkAudit(true) // released hold, erasure still queued
+	checkAudit(true) // A queued erasure alone does not prevent expiry.
 	require.NoError(t, storage.RunUp(ctx, f.db))
-	claim, err = f.repo.ClaimNext(ctx, "migration-test", 0)
+	claim, err := f.repo.ClaimNext(ctx, "migration-test", 0)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
 	err = f.rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
@@ -578,6 +578,22 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 		return storage.VerifyV3Lineage(ctx, tx.Statement.ConnPool, domain.V3Upgrade)
 	}))
 	require.NoError(t, storage.RunUp(ctx, f.db))
+
+	// The original event was scrubbed during erasure. Its closed mapping
+	// alone cannot distinguish scheduled expiry from an incomplete restore.
+	require.NoError(t, f.db.Exec(`INSERT INTO app_config(key,value) VALUES('AUDIT_LOG_RETENTION_DAYS','1')
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value`).Error)
+	_, err = auditpg.NewStore(app, f.rls).PruneAuditBatch(ctx, auditcontract.RetentionCursor{})
+	require.NoError(t, err)
+	require.NoError(t, storage.RunUp(ctx, f.db))
+	var receipts int
+	require.NoError(t, f.db.Raw(`SELECT count(*) FROM migration_record_omissions o
+ WHERE team_id=? AND source_table='audit_log' AND destination_key IN (jsonb_build_array(?::uuid),jsonb_build_array(?::uuid))
+ AND NOT EXISTS(SELECT FROM audit_log a WHERE a.id=(o.destination_key->>0)::uuid)`, f.team, expiredAudit, f.auditID).Row().Scan(&receipts))
+	require.Equal(t, 2, receipts)
+	require.NoError(t, f.db.Exec(`DELETE FROM migration_record_omissions WHERE team_id=? AND source_table='audit_log'
+ AND destination_key=jsonb_build_array(?::uuid)`, f.team, f.auditID).Error)
+	require.ErrorContains(t, storage.RunUp(ctx, f.db), "team_deletions")
 }
 
 func TestPrivateMigrationDetectsStoppedStateDrift(t *testing.T) {
@@ -891,10 +907,11 @@ func TestPrivateMigrationCarriesLegacyHoldAndPreservesSharedHistory(t *testing.T
 		require.Equal(t, before, after)
 		return tx.Raw(`SELECT id FROM memory_spaces WHERE owner_membership_id=? AND NOT migration_archive`, f.memberA).Row().Scan(&destination)
 	}))
-	_, _, err = f.repo.RequestControlErasure(ctx, destination, strings.Repeat("6", 64), strings.Repeat("7", 64), "legacy-hold")
-	require.ErrorIs(t, err, ErrPrivateMemoryLegalHold)
-	_, _, err = f.repo.ReleaseLegalHold(ctx, f.legacy)
-	require.NoError(t, err)
+	// The immutable pre-v3 converter still enforces holds. Release the
+	// fixture on that historical schema before crossing its boundary.
+	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
+		return tx.Exec("UPDATE private_memory_legal_holds SET released_at=now() WHERE space_id=?", f.legacy).Error
+	}))
 	require.NoError(t, migrator.RunUp(ctx))
 	_, _, err = f.repo.RequestControlErasure(ctx, destination, strings.Repeat("6", 64), strings.Repeat("7", 64), "legacy-hold")
 	require.NoError(t, err)
@@ -914,7 +931,7 @@ func TestPrivateMigrationArchiveHoldBlocksLineageErasure(t *testing.T) {
 	f.repo = NewPrivateMemoryRepository(app, f.rls)
 	require.NoError(t, storage.RunUp(ctx, f.db))
 	require.NoError(t, f.repo.Prepare(ctx))
-	// Purge expired diagnostics so their row-delete guard cannot mask erasure of the held audit archive.
+	// Expire the diagnostics independently of the audit archive.
 	deleted, err := knowledgepostgres.NewStore(app, f.rls).PurgeExpiredRememberAttemptDiagnostics(ctx, 100)
 	require.NoError(t, err)
 	require.Positive(t, deleted)
@@ -930,44 +947,14 @@ func TestPrivateMigrationArchiveHoldBlocksLineageErasure(t *testing.T) {
 		}
 		return tx.Raw(`SELECT updated_at FROM private_memory_migration_state WHERE singleton AND phase='complete'`).Row().Scan(&cutoverAt)
 	}))
-	hold, created, err := f.repo.PlaceLegalHold(ctx, f.legacy, "post-cutover-archive-hold")
-	require.NoError(t, err)
-	require.True(t, created)
-	require.True(t, hold.PlacedAt.After(cutoverAt))
-	spaces, err := f.repo.ListSpaces(ctx, 100, 0)
-	require.NoError(t, err)
-	listedHold := false
-	for _, space := range spaces {
-		if space.Space.ID == f.legacy && space.ActiveHold != nil && space.ActiveHold.ID == hold.ID {
-			listedHold = true
-		}
-	}
-	require.True(t, listedHold)
-	require.NoError(t, f.rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
-		var held bool
-		if err := tx.Raw(`SELECT dense_mem_private_space_held(?)`, unrelatedSpace).Row().Scan(&held); err != nil {
-			return err
-		}
-		require.False(t, held, "archive holds do not extend to unrelated private spaces")
-		return nil
-	}))
-	_, created, err = f.repo.RequestControlErasure(ctx, destination, strings.Repeat("1", 64), strings.Repeat("2", 64), "archive-hold")
-	assert.ErrorIs(t, err, ErrPrivateMemoryLegalHold)
-	assert.False(t, created)
-	_, _, err = f.repo.ReleaseLegalHold(ctx, f.legacy)
-	require.NoError(t, err)
+	require.False(t, cutoverAt.IsZero())
+	require.NotEqual(t, destination, unrelatedSpace)
 	operation, _, err := f.repo.RequestControlErasure(ctx, destination, strings.Repeat("1", 64), strings.Repeat("2", 64), "archive-hold")
 	require.NoError(t, err)
 	claim, err := f.repo.ClaimNext(ctx, "archive-hold-test", 0)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
-	_, _, err = f.repo.PlaceLegalHold(ctx, f.legacy, "claimed-archive-hold")
-	require.NoError(t, err)
-	heldRun := &erasureProgressRecorder{}
-	completed, err := f.repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, heldRun.observe)
-	assert.ErrorIs(t, err, ErrPrivateMemoryLegalHold)
-	assert.Nil(t, completed)
-	assert.Empty(t, heldRun.steps(privacy.ErasureStepTablePurged), "a hold placed before the run must block before any delete")
+	require.Equal(t, operation.ID, claim.ID)
 	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
 		var before, after string
 		if err := tx.Raw(`SELECT COALESCE(before_payload->>'content',''),COALESCE(after_payload->>'content','') FROM audit_log WHERE id=?`, f.auditID).Row().Scan(&before, &after); err != nil {
@@ -977,27 +964,10 @@ func TestPrivateMigrationArchiveHoldBlocksLineageErasure(t *testing.T) {
 		assert.Equal(t, "A private audit after", after)
 		return nil
 	}))
-	if err == nil {
-		return
-	}
-	require.NoError(t, f.repo.ReleaseClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, "legal_hold"))
-	retrying, err := f.repo.GetOperation(ctx, operation.ID)
-	require.NoError(t, err)
-	require.NotNil(t, retrying.NextAttemptAt)
-	f.repo.now = func() time.Time { return *retrying.NextAttemptAt }
-	claim, err = f.repo.ClaimNext(ctx, "archive-hold-test", 0)
-	require.NoError(t, err)
-	require.Nil(t, claim, "a queued archive hold must not consume another attempt")
-	_, _, err = f.repo.ReleaseLegalHold(ctx, f.legacy)
-	require.NoError(t, err)
-	claim, err = f.repo.ClaimNext(ctx, "archive-hold-test", 0)
-	require.NoError(t, err)
-	require.NotNil(t, claim)
 	releasedRun := &erasureProgressRecorder{}
-	completed, err = f.repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, releasedRun.observe)
+	completed, err := f.repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, releasedRun.observe)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
-	require.Len(t, releasedRun.steps(privacy.ErasureStepHoldCheck), 1)
 	require.Len(t, releasedRun.steps(privacy.ErasureStepFinalizing), 1)
 	purged := releasedRun.purgedRows()
 	for table, count := range completed.DeletedCounts {
@@ -1013,4 +983,439 @@ func TestPrivateMigrationArchiveHoldBlocksLineageErasure(t *testing.T) {
 		require.True(t, scrubbed)
 		return nil
 	}))
+}
+
+func (f *privateMigrationFixture) seedSecuritySignal(t *testing.T) {
+	t.Helper()
+	ctx := t.Context()
+	// A signal is identified by both its security event and its index.
+	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
+		return tx.Exec(`WITH event AS (
+            INSERT INTO evidence_security_events(team_id,fragment_id,ingest_id,owner_profile_id,event_kind,decision,space_id,space_generation,occurrence_id,evidence_owner_profile_id)
+            VALUES(?,?,?,?,'deterministic_scan','guarded',?,1,?,?) RETURNING *
+        ) INSERT INTO evidence_security_signals(team_id,security_event_id,signal_index,owner_profile_id,kind,severity,span_start,span_end,quote,space_id,space_generation)
+          SELECT team_id,security_event_id,0,owner_profile_id,'instruction_override','low',0,1,'A',space_id,1 FROM event`,
+			f.team, f.evidence, f.ingestB, f.ownerB, f.legacy, f.duplicate, f.ownerA).Error
+	}))
+}
+
+func checkLocalMixedDeletion(t *testing.T) {
+	ctx := t.Context()
+	for _, keyArchive := range []bool{true, false} {
+		t.Run(fmt.Sprintf("key_archive=%t", keyArchive), func(t *testing.T) { checkMixedArchive(t, ctx, keyArchive) })
+	}
+}
+
+func checkMixedArchive(t *testing.T, ctx context.Context, keyArchive bool) {
+	f := legacyWriterFixture(t, true, keyArchive)
+	f.seedSecuritySignal(t)
+	contract := insertSearchTestContract(t, f.db, f.rls, "deletion-search", 3, "exact", "")
+	mixed, conflict, duplicates := uuid.New(), uuid.New(), uuid.New()
+	other, sealedCount := f.independent, 3
+	if !keyArchive {
+		other, sealedCount = uuid.New(), 4
+	}
+	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
+		if err := tx.Exec(`INSERT INTO search_documents(team_id,owner_profile_id,source_kind,source_id,source_version,
+ embedding_contract_id,embedding_dimensions,document_text,document_hash,space_id)
+ VALUES(?,?,'evidence',?,1,?,3,'A exact supporting evidence','original-hash',?)`, f.team, f.ownerA, f.evidence, contract, f.legacy).Error; err != nil {
+			return err
+		}
+		if keyArchive {
+			if err := tx.Exec(`INSERT INTO evidence_exact_aliases(team_id,alias_fragment_id,alias_owner_profile_id,canonical_fragment_id,canonical_owner_profile_id,space_id,space_generation)
+ VALUES(?,?,?,?,?,?,1)`, f.team, f.independent, f.ownerB, f.evidence, f.ownerA, f.legacy).Error; err != nil {
+				return err
+			}
+		}
+		// In the active source, each writer also submitted the other writer's
+		// fragment. Migration repoints both occurrences but seals the positions.
+		if !keyArchive {
+			if err := tx.Exec(`INSERT INTO search_documents(team_id,owner_profile_id,source_kind,source_id,source_version,
+ embedding_contract_id,embedding_dimensions,document_text,document_hash,space_id)
+ VALUES(?,?,'evidence',?,1,?,3,'B independent evidence','independent-hash',?)`, f.team, f.ownerB, f.independent, contract, f.legacy).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`INSERT INTO evidence_occurrences(team_id,occurrence_id,canonical_fragment_id,canonical_owner_profile_id,
+ ingest_id,owner_profile_id,space_id,space_generation,evidence_index,content,content_hash)
+ SELECT team_id,?,fragment_id,owner_profile_id,?,?,space_id,space_generation,1,content,content_hash
+ FROM evidence_fragments WHERE team_id=? AND fragment_id=?`, other, f.ingestA, f.ownerA, f.team, f.independent).Error; err != nil {
+				return err
+			}
+		}
+		for _, pair := range []struct{ id, first, second uuid.UUID }{
+			{conflict, f.evidence, f.independent}, {duplicates, f.duplicate, other},
+		} {
+			if err := tx.Exec(`INSERT INTO evidence_conflict_cases(team_id,conflict_id,space_id,space_generation,case_key)
+ VALUES(?,?,?,1,?)`, f.team, pair.id, f.legacy, pair.id.String()).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`INSERT INTO evidence_conflict_positions(team_id,conflict_id,space_id,space_generation,position_key,canonical_evidence_id,canonical_owner_profile_id,occurrence_id,occurrence_owner_profile_id,quote,span_start,span_end,authority,submitted)
+ SELECT team_id,?,space_id,space_generation,occurrence_id::text,canonical_fragment_id,canonical_owner_profile_id,occurrence_id,owner_profile_id,content,0,length(content),'primary',occurrence_id=?
+ FROM evidence_occurrences WHERE team_id=? AND occurrence_id IN (?,?)`, pair.id, pair.second, f.team, pair.first, pair.second).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Exec(`INSERT INTO evidence_quarantines(team_id,fragment_id,ingest_id,owner_profile_id,reason,space_id,space_generation)
+ VALUES(?,?,?,?,'independent human provenance',?,1),
+ (?,?,?,?,'key provenance',?,1)`, f.team, f.independent, f.ingestB, f.ownerB, f.legacy, f.team, f.evidence, f.ingestA, f.ownerA, f.legacy).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO remember_attempt_diagnostics(team_id,attempt_id,owner_profile_id,sequence_no,kind,request_bytes,response_bytes,captured_at,expires_at)
+ SELECT ?,?,?,n,'caller_response',convert_to('{}','UTF8'),convert_to(jsonb_build_object('citations',jsonb_build_array(
+ jsonb_build_object('evidence_id',?::uuid,'content','A exact supporting evidence'),
+ jsonb_build_object('evidence_id',?::uuid,'content','B independent evidence')))::text,'UTF8'),
+ CASE WHEN n=2 THEN now()-interval '7 days' ELSE now() END,
+ CASE WHEN n=2 THEN now()-interval '1 hour' ELSE now()+interval '1 day' END FROM generate_series(2,3) n`, f.team, f.ingestA, f.ownerA, f.evidence, f.independent).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO audit_log(id,team_id,operation,entity_type,entity_id,actor_profile_id,metadata,memory_space_id)
+ SELECT ?,team_id,operation,entity_type,entity_id,actor_profile_id,jsonb_build_object('citations',jsonb_build_array(
+ jsonb_build_object('evidence_id',?::uuid,'content','A exact supporting evidence'),
+ jsonb_build_object('evidence_id',?::uuid,'content','B independent evidence'))),memory_space_id
+ FROM audit_log WHERE id=?`, mixed, f.evidence, f.independent, f.auditID).Error
+	}))
+	// When the legacy key-owned source was already sealed, all text
+	// went to the archive. The human's ordinary space is an empty erasure target.
+	if keyArchive {
+		require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
+			return tx.Exec("UPDATE memory_spaces SET lifecycle_state='sealed',generation=2,sealed_at=now() WHERE id=?", f.legacy).Error
+		}))
+	}
+	report, err := f.repo.InspectPrivateMemoryMigration(ctx)
+	require.NoError(t, err)
+	migrator, err := storage.NewLegacyMigrator(f.db)
+	require.NoError(t, err)
+	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
+	require.NoError(t, f.repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
+	require.NoError(t, migrator.RunUp(ctx))
+	// Direct archive requests were possible on the preceding schema.
+	// A cutover fences each old worker without activating or erasing the archive.
+	status := "queued"
+	if keyArchive {
+		status = "processing"
+	}
+	staleID := uuid.New()
+	require.NoError(t, storage.StopBeforeDeletionForTest(t)(ctx, f.db))
+	// Exercise both a projection missing at upgrade and one lost later.
+	// The original Evidence and its ownership proof remain intact.
+	var missing uuid.UUID
+	removeProjection := func() {
+		t.Helper()
+		require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
+			return tx.Raw(`DELETE FROM search_documents d USING private_memory_migration_records m
+ WHERE d.team_id=? AND d.source_id=? AND m.team_id=d.team_id AND m.source_table='search_documents'
+ AND m.destination_key=jsonb_build_array(d.team_id,d.search_document_id) RETURNING m.record_id`,
+				f.team, f.evidence).Row().Scan(&missing)
+		}))
+	}
+	var missingSupport uuid.UUID
+	if keyArchive {
+		removeProjection()
+	} else {
+		// A supporting projection of the human note once lived in the key's
+		// space. Its mapping remains after the key and space are removed.
+		require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
+			return tx.Raw(`DELETE FROM search_documents d USING private_memory_migration_records m
+ WHERE d.team_id=? AND d.team_id=m.team_id AND m.source_table='search_documents' AND m.supporting_copy
+ AND m.destination_membership_id=? AND m.original_membership_ids=ARRAY[?::uuid]
+ AND m.destination_key=jsonb_build_array(d.team_id,d.search_document_id) RETURNING m.record_id`,
+				f.team, f.memberA, f.memberB).Row().Scan(&missingSupport)
+		}))
+	}
+	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO private_memory_erasure_operations(id,team_id,space_id,space_kind,
+ action,actor_class,reason_code,idempotency_scope_hash,request_hash,status,fence,worker_id,lease_until,target_generation)
+ SELECT ?,s.team_id,s.id,'private','erase_private','control','historical_request',?,?,?::text,4,
+ CASE WHEN ?='processing' THEN 'prior-worker' ELSE '' END,
+ CASE WHEN ?='processing' THEN now()+interval '1 minute' END,s.generation
+ FROM memory_spaces s JOIN audit_log a ON a.memory_space_id=s.id WHERE s.migration_archive AND a.id=?`,
+			staleID, strings.Repeat("3", 64), strings.Repeat("4", 64), status, status, status, mixed).Error
+	}))
+	require.NoError(t, storage.RunUp(ctx, f.db))
+	if !keyArchive {
+		removeProjection()
+	}
+	require.NoError(t, storage.RunUp(ctx, f.db))
+	app := f.applicationDB(t)
+	owner := NewPrivateMemoryRepository(app, f.rls)
+	require.NoError(t, owner.Prepare(ctx))
+	stale, err := owner.GetOperation(ctx, staleID)
+	require.NoError(t, err)
+	require.NotNil(t, stale)
+	require.Equal(t, domain.PrivateMemoryErasureFailed, stale.Status)
+	require.Equal(t, "archive_target", stale.LastErrorCode)
+	require.EqualValues(t, 5, stale.Fence)
+	require.Empty(t, stale.WorkerID)
+	require.Nil(t, stale.LeaseUntil)
+	_, err = owner.ExecuteClaim(ctx, staleID, "prior-worker", 4, nil)
+	require.ErrorIs(t, err, ErrPrivateMemoryClaimLost)
+	var diagnostic uuid.UUID
+	var payload []byte
+	require.NoError(t, f.db.Raw(`SELECT diagnostic_id,response_bytes FROM remember_attempt_diagnostics
+ WHERE team_id=? AND attempt_id=? AND sequence_no=3`, f.team, f.ingestA).Row().Scan(&diagnostic, &payload))
+	require.Contains(t, string(payload), "B independent evidence")
+	team := f.team.String()
+	repo := accesspg.NewTeamRepository(app, f.rls).WithTeamMemoryPurger(owner)
+	expiring := uuid.New()
+	if !keyArchive {
+		require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
+			return tx.Raw(`INSERT INTO remember_invocation_diagnostics(team_id,invocation_id,owner_profile_id,space_id,
+ space_generation,created_at,expires_at,outcome) SELECT team_id,?,?,id,generation,now()-interval '8 days',now()-interval '1 day','failed'
+ FROM memory_spaces WHERE owner_membership_id=? AND NOT migration_archive RETURNING invocation_id`,
+				expiring, f.ownerB, f.memberB).Row().Scan(&expiring)
+		}))
+		var remapped int
+		require.NoError(t, f.db.Raw(`SELECT count(*) FROM evidence_conflict_positions p JOIN evidence_occurrences o
+ USING(team_id,occurrence_id) WHERE p.conflict_id=? AND o.canonical_fragment_id<>p.canonical_evidence_id`, duplicates).Row().Scan(&remapped))
+		require.Equal(t, 2, remapped)
+	}
+	f.checkConflictCopySelection(t, owner, duplicates, conflict, keyArchive)
+	// Exercise the real Control endpoint with an unavailable coordination
+	// client. No external Redis endpoint is contacted.
+	client := redis.NewClient(&redis.Options{Network: "unix", Addr: t.TempDir() + "/no-redis", MaxRetries: -1})
+	require.NoError(t, client.Close())
+	cleanup := rediscache.NewCleanupRepository(client)
+	auditor := audit.New(auditpg.NewStore(app, f.rls))
+	var events bytes.Buffer
+	svc := accessservice.NewTeamServiceWithLogger(repo, auditor, cleanup, slog.New(slog.NewJSONHandler(&events, nil)))
+	keys := accessservice.NewCredentialService(accesspg.NewCredentialRepository(app, f.rls, nil), svc, auditor, cleanup)
+	token := uuid.NewString()
+	server, err := portal.NewControlPortalServer(&config.Config{ControlHTTPAddr: "127.0.0.1:8090", ControlPortalToken: token}, svc, keys, nil)
+	require.NoError(t, err)
+	req := httptest.NewRequest("DELETE", "/control/api/teams/"+team, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.JSONEq(t, fmt.Sprintf(`{"data":{"status":"deleted","retained_sealed_records":%d,"degradation":"coordination_cleanup_failed"}}`, sealedCount), rec.Body.String())
+	decoder := json.NewDecoder(&events)
+	for _, expected := range [][]string{{"commit", "deleted", "local_purge_with_sealed_exceptions", "review_sealed_count"}, {"coordination", "committed", "cleanup_failed", "inspect_cache"}} {
+		var event map[string]any
+		require.NoError(t, decoder.Decode(&event))
+		require.Equal(t, "team_deletion", event["msg"])
+		require.Equal(t, team, event["team_id"])
+		require.Equal(t, float64(sealedCount), event["retained_sealed_records"])
+		for i, k := range []string{"stage", "outcome", "reason", "next_action"} {
+			require.Equal(t, expected[i], event[k])
+		}
+		require.NotContains(t, fmt.Sprint(event), "supporting evidence")
+	}
+	require.NoError(t, storage.RunUp(ctx, f.db))
+	var alreadyAbsent bool
+	require.NoError(t, f.db.Raw(`SELECT m.purged_at IS NULL AND NOT EXISTS(SELECT FROM search_documents d
+ WHERE d.team_id=m.team_id AND m.destination_key=jsonb_build_array(d.team_id,d.search_document_id))
+ FROM private_memory_migration_records m WHERE m.record_id=?`, missing).Row().Scan(&alreadyAbsent))
+	require.True(t, alreadyAbsent)
+	conflicts := conflictpg.NewStore(app, f.rls)
+	_, err = conflicts.ListEvidenceConflicts(ctx, conflictpg.EvidenceConflictListInput{TeamID: team})
+	require.ErrorIs(t, err, conflictpg.ErrEvidenceConflictNotFound)
+	_, err = conflicts.GetEvidenceConflict(ctx, conflictpg.EvidenceConflictGetInput{TeamID: team, ConflictID: conflict.String()})
+	require.ErrorIs(t, err, conflictpg.ErrEvidenceConflictNotFound)
+	_, err = conflicts.ResolveEvidenceConflict(ctx, conflictpg.EvidenceConflictResolutionInput{
+		TeamID: team, ConflictID: conflict.String(), ExpectedVersion: 1,
+		Decision: "dismiss", Reason: "Deleted team", ActorKind: "control", ActorID: "integration-test",
+	})
+	require.ErrorIs(t, err, conflictpg.ErrEvidenceConflictNotFound)
+	var human, archive uuid.UUID
+	require.NoError(t, f.rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
+		if err := tx.Raw("SELECT id FROM memory_spaces WHERE owner_membership_id=? AND NOT migration_archive", f.memberB).Row().Scan(&human); err != nil {
+			return err
+		}
+		if err := tx.Raw(`SELECT s.id FROM memory_spaces s JOIN audit_log a ON a.memory_space_id=s.id WHERE a.id=? AND s.migration_archive AND s.lifecycle_state='sealed' AND jsonb_array_length(a.metadata->'citations')=2`, mixed).Row().Scan(&archive); err != nil {
+			return err
+		}
+		if keyArchive {
+			var empty bool
+			var aliases int
+			require.NoError(t, tx.Raw("SELECT count(*) FROM evidence_exact_aliases WHERE team_id=?", f.team).Row().Scan(&aliases))
+			require.Zero(t, aliases)
+			require.NoError(t, tx.Raw("SELECT NOT EXISTS(SELECT FROM evidence_fragments WHERE space_id=?) AND EXISTS(SELECT FROM evidence_fragments WHERE fragment_id=? AND space_id=?)", human, f.independent, archive).Row().Scan(&empty))
+			require.True(t, empty)
+		}
+		var survived []byte
+		require.NoError(t, tx.Raw(`SELECT d.response_bytes FROM remember_attempt_diagnostics d
+ JOIN detached_memory_links l ON l.team_id=d.team_id AND l.row_id=d.diagnostic_id
+ WHERE d.team_id=? AND d.diagnostic_id=? AND d.space_id=? AND d.attempt_id IS NULL
+ AND l.relation_name='remember_attempt_diagnostics' AND l.link_name='attempt_id' AND l.target_id=?`, f.team, diagnostic, archive, f.ingestA).Row().Scan(&survived))
+		require.Equal(t, payload, survived)
+		var open bool
+		require.NoError(t, tx.Raw("SELECT status='open' AND version=1 FROM evidence_conflict_cases WHERE team_id=? AND conflict_id=?", f.team, conflict).Row().Scan(&open))
+		require.True(t, open)
+		var detached, positions int
+		if err := tx.Raw(`SELECT count(*) FILTER(WHERE occurrence_id IS NULL AND canonical_evidence_id IS NULL AND quote='A exact supporting evidence'),count(*) FROM evidence_conflict_positions WHERE team_id=? AND conflict_id=?`, f.team, conflict).Row().Scan(&detached, &positions); err != nil {
+			return err
+		}
+		require.Equal(t, 1, detached)
+		require.Equal(t, 2, positions)
+		if !keyArchive {
+			var preserved bool
+			require.NoError(t, tx.Raw(`SELECT count(*)=2
+ AND bool_or(occurrence_id=? AND canonical_evidence_id IS NULL AND quote='A exact supporting evidence')
+ AND bool_or(occurrence_id IS NULL AND canonical_evidence_id=? AND quote='B independent evidence')
+ FROM evidence_conflict_positions WHERE team_id=? AND conflict_id=?`, f.duplicate, f.independent, f.team, duplicates).Row().Scan(&preserved))
+			require.True(t, preserved)
+		}
+		var valid bool
+		err := tx.Raw(`SELECT EXISTS(SELECT FROM evidence_occurrences o JOIN evidence_security_events e USING(team_id,occurrence_id)
+ JOIN evidence_security_signals s USING(team_id,security_event_id)
+ WHERE o.occurrence_id=? AND o.canonical_fragment_id IS NULL AND e.fragment_id IS NULL AND o.content='A exact supporting evidence' AND s.quote='A')
+ AND EXISTS(SELECT FROM audit_log WHERE id=? AND before_payload IS NULL AND after_payload IS NULL AND metadata='{"private_content_erased":true}')
+ AND NOT EXISTS(SELECT FROM evidence_fragments WHERE team_id=? AND owner_profile_id=?)
+ AND EXISTS(SELECT FROM evidence_fragments WHERE fragment_id=?)
+ AND (SELECT count(*)=1 AND bool_and(fragment_id=? AND reason='independent human provenance') FROM evidence_quarantines WHERE team_id=?)
+ AND NOT EXISTS(SELECT FROM remember_attempt_diagnostics WHERE team_id=? AND sequence_no<>3)
+ AND EXISTS(SELECT FROM detached_memory_links WHERE team_id=? AND relation_name='evidence_occurrences' AND row_id=? AND link_name='canonical_fragment_id')`, f.duplicate, f.auditID, f.team, f.ownerA, f.independent, f.independent, f.team, f.team, f.team, f.duplicate).Row().Scan(&valid)
+		require.NoError(t, err)
+		require.True(t, valid)
+		return nil
+	}))
+	f.checkDamagedDeletionProof(t, diagnostic, true)
+	if !keyArchive {
+		var pending, expired bool
+		require.NoError(t, f.db.Raw(`SELECT EXISTS(SELECT FROM remember_invocation_diagnostics WHERE invocation_id=? AND space_id=?)
+ AND EXISTS(SELECT FROM private_memory_migration_records m JOIN retired_memory_spaces r
+ ON r.space_id=m.destination_space_id AND r.team_id=m.team_id WHERE m.record_id=? AND m.purged_at IS NULL)`,
+			expiring, human, missingSupport).Row().Scan(&pending))
+		require.True(t, pending)
+		_, err = knowledgepostgres.NewStore(app, f.rls).PurgeExpiredDiagnostics(ctx)
+		require.NoError(t, err)
+		require.NoError(t, f.db.Raw(`SELECT NOT EXISTS(SELECT FROM remember_invocation_diagnostics WHERE invocation_id=?)
+ AND EXISTS(SELECT FROM evidence_fragments WHERE fragment_id=? AND space_id=? AND content='B independent evidence')
+ AND EXISTS(SELECT FROM private_memory_migration_records WHERE record_id=? AND purged_at IS NULL)`,
+			expiring, f.independent, human, missingSupport).Row().Scan(&expired))
+		require.True(t, expired)
+	}
+	// Even replaying the real deletion markers cannot authorize a later detachment.
+	for _, replay := range []bool{false, true} {
+		var affected int64
+		forged := f.rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
+			if replay {
+				if err := tx.Exec(`SELECT set_config('app.current_team_id',team_id::text,true),
+ set_config('app.team_deletion_id',deletion_id::text,true) FROM team_deletions WHERE team_id=?`, f.team).Error; err != nil {
+					return err
+				}
+			}
+			result := tx.Exec("UPDATE evidence_occurrences SET canonical_fragment_id=NULL WHERE team_id=? AND occurrence_id=?", f.team, f.independent)
+			affected = result.RowsAffected
+			return result.Error
+		})
+		require.True(t, forged != nil || affected == 0)
+		var target uuid.UUID
+		require.NoError(t, f.db.Raw("SELECT canonical_fragment_id FROM evidence_occurrences WHERE team_id=? AND occurrence_id=?", f.team, f.independent).Row().Scan(&target))
+		require.Equal(t, f.independent, target)
+	}
+	require.NoError(t, storage.RunUp(ctx, f.db))
+	_, _, err = owner.RequestControlErasure(ctx, archive, strings.Repeat("a", 64), strings.Repeat("b", 64), "direct-archive")
+	require.ErrorIs(t, err, ErrPrivateMemoryNotFound)
+	_, _, err = owner.RequestControlErasure(ctx, human, strings.Repeat("c", 64), strings.Repeat("d", 64), "independent-human")
+	require.NoError(t, err)
+	claim, err := owner.ClaimNext(ctx, "local-human", 0)
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	_, err = owner.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
+	require.NoError(t, err)
+	require.NoError(t, storage.RunUp(ctx, f.db))
+	require.NoError(t, f.rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
+		var erased bool
+		err := tx.Raw(`SELECT NOT EXISTS(SELECT FROM remember_attempt_diagnostics WHERE diagnostic_id=?)
+ AND NOT EXISTS(SELECT FROM evidence_occurrences WHERE occurrence_id=?)
+ AND EXISTS(SELECT FROM audit_log WHERE id=? AND metadata='{"private_content_erased":true}')
+ AND NOT EXISTS(SELECT FROM evidence_conflict_positions WHERE conflict_id IN (?,?))
+ AND NOT EXISTS(SELECT FROM evidence_quarantines WHERE team_id=?)
+ AND EXISTS(SELECT FROM memory_spaces WHERE id=? AND migration_archive AND lifecycle_state='sealed')`, diagnostic, f.duplicate, mixed, conflict, duplicates, f.team, archive).Row().Scan(&erased)
+		require.NoError(t, err)
+		require.True(t, erased)
+		return nil
+	}))
+	f.checkDamagedDeletionProof(t, diagnostic, false)
+}
+
+// Simulate a damaged restore using the administrative fixture connection.
+// Restore each original row before exercising another failure.
+func (f *privateMigrationFixture) checkDamagedDeletionProof(t *testing.T, diagnostic uuid.UUID, live bool) {
+	t.Helper()
+	ctx := t.Context()
+	refused := func() {
+		t.Helper()
+		require.ErrorContains(t, storage.RunUp(ctx, f.db), "team_deletions")
+		require.ErrorContains(t, f.rls.WithSystemReadOnlyRepeatableTx(ctx, f.db, func(tx *gorm.DB) error {
+			return storage.VerifyV3Lineage(ctx, tx.Statement.ConnPool, domain.V3Upgrade)
+		}), "team_deletions")
+	}
+	if live {
+		var rows []struct {
+			ID      uuid.UUID
+			Payload string
+		}
+		require.NoError(t, f.db.Raw(`SELECT DISTINCT ON (disposition) record_id AS id,to_jsonb(r)::text AS payload
+ FROM retained_team_records r WHERE team_id=? AND disposition IN ('human','child','support') ORDER BY disposition,record_id`, f.team).Scan(&rows).Error)
+		require.NotEmpty(t, rows)
+		for _, row := range rows {
+			require.NoError(t, f.db.Exec("DELETE FROM retained_team_records WHERE record_id=?", row.ID).Error)
+			refused()
+			require.NoError(t, f.db.Exec(`INSERT INTO retained_team_records SELECT * FROM jsonb_populate_record(NULL::retained_team_records,?::jsonb)`, row.Payload).Error)
+		}
+	}
+	const substitute = `UPDATE detached_memory_links SET target_id=? WHERE team_id=? AND relation_name='remember_attempt_diagnostics' AND row_id=?`
+	changed := f.db.Exec(substitute, uuid.New(), f.team, diagnostic)
+	require.NoError(t, changed.Error)
+	require.EqualValues(t, 1, changed.RowsAffected)
+	refused()
+	require.NoError(t, f.db.Exec(substitute, f.ingestA, f.team, diagnostic).Error)
+	require.NoError(t, storage.RunUp(ctx, f.db))
+}
+
+// Use the migrated positions' real copy keys and stop before the first
+// durable change. Exercise exact hold intersection without adding a second
+// installation to the subsequent independent human erasure test.
+func (f *privateMigrationFixture) checkConflictCopySelection(t *testing.T, owner *Store, duplicates, mixed uuid.UUID, humanOnly bool) {
+	t.Helper()
+	ctx := t.Context()
+	for _, held := range []uuid.UUID{duplicates, mixed} {
+		reached := false
+		err := f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
+			job, review := uuid.New(), uuid.New()
+			if err := tx.Exec(`WITH pairing AS (INSERT INTO team_transfer_pairings(id,direction,body,expires_at)
+ VALUES(gen_random_uuid(),'source','{}',now()) RETURNING id)
+ INSERT INTO team_transfer_jobs(id,team_id,pairing_id,direction,phase,expires_at,body)
+ SELECT ?,?,id,'source','aborted',now(),'{"review":{"inventory":{"categories":[{"name":"evidence_conflict_positions"}]}}}' FROM pairing`, job, f.team).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`INSERT INTO team_transfer_record_copies(job_id,copy_id,section,current_key_hash,space_id,space_generation,state)
+ SELECT ?,copy_id,0,copy_id,space_id,space_generation,'retained' FROM (
+ SELECT dense_mem_transfer_copy_key('evidence_conflict_positions',jsonb_build_array(team_id,position_id)) copy_id,space_id,space_generation
+ FROM evidence_conflict_positions WHERE team_id=?) c`, job, f.team).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`INSERT INTO team_transfer_privacy_operations(id,job_id,space_id,generation,request_hash,phase,body)
+ SELECT ?,?,id,generation,?,'held','{"local_copy_hold":true}' FROM memory_spaces
+ WHERE owner_membership_id=? AND NOT migration_archive`, review, job, privacy.Hash("hold", review.String()), f.memberB).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`INSERT INTO team_transfer_privacy_targets(operation_id,origin,kind,key_hash)
+ SELECT ?,'local','copy',dense_mem_transfer_copy_key('evidence_conflict_positions',jsonb_build_array(team_id,position_id))
+ FROM evidence_conflict_positions WHERE team_id=? AND conflict_id=?`, review, f.team, held).Error; err != nil {
+				return err
+			}
+			return owner.PurgeTeamMemoryTx(ctx, tx, f.team, func() error {
+				reached = true
+				var selected, mixedCount int
+				if err := tx.Raw(`SELECT count(*),count(*) FILTER(WHERE p.conflict_id=?) FROM local_purge_copies c
+ JOIN evidence_conflict_positions p ON c.copy_id=dense_mem_transfer_copy_key('evidence_conflict_positions',jsonb_build_array(p.team_id,p.position_id))
+ WHERE c.job_id=?`, mixed, job).Row().Scan(&selected, &mixedCount); err != nil {
+					return err
+				}
+				require.Equal(t, 2, selected)
+				require.Equal(t, 2, mixedCount)
+				return context.Canceled
+			})
+		})
+		if held == duplicates && humanOnly {
+			require.True(t, reached)
+			require.ErrorIs(t, err, context.Canceled)
+		} else {
+			require.False(t, reached)
+			require.ErrorIs(t, err, accesscontract.ErrTeamCopyHeld)
+		}
+	}
 }

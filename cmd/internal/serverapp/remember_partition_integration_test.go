@@ -268,12 +268,6 @@ func TestRememberPartitionPostgres(t *testing.T) {
 		repo := privacy.NewPrivateMemoryRepository(app, rls)
 		require.NoError(t, repo.Prepare(t.Context()))
 		erase := privacy.PrivateMemoryErasureRequest{TeamID: actorA.TeamID, OwnerID: actorA.OwnerID, CredentialID: *actorA.CredentialID, IdempotencyScopeHash: strings.Repeat("e", 64), RequestHash: strings.Repeat("f", 64), ReasonCode: "owner_requested"}
-		_, _, err = repo.PlaceLegalHold(t.Context(), space, "partition_provenance")
-		require.NoError(t, err)
-		_, _, err = repo.RequestCredentialErasure(a, erase)
-		require.ErrorIs(t, err, privacy.ErrPrivateMemoryLegalHold)
-		_, _, err = repo.ReleaseLegalHold(t.Context(), space)
-		require.NoError(t, err)
 		reached, release := make(chan struct{}), make(chan struct{})
 		provider.beforeAssessment = func(ctx context.Context) {
 			close(reached)

@@ -232,7 +232,7 @@ test("Control Portal configures Entra claims-only login and employees see their 
       await employeePage.getByRole("button", { name: "Revoke key", exact: true }).click();
       const dialog = employeePage.getByRole("alertdialog", { name: "Revoke API key?" });
       await expect(dialog).toContainText(`Revoke ${credentialName}? This key will stop working immediately.`);
-      await expect(dialog).toContainText("This also queues permanent erasure of only this key’s private memory, subject to legal holds.");
+      await expect(dialog).toContainText("This also queues permanent erasure of only this key’s private memory.");
       await expect(dialog.getByRole("button", { name: "Revoke key and erase memory", exact: true })).toBeVisible();
       await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
       await expect(dialog).toBeHidden();

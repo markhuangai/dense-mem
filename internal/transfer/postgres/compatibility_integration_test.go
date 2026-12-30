@@ -14,6 +14,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/transfer"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -145,9 +146,16 @@ func TestTeamTransferRetentionAndPublicationDrift(t *testing.T) {
 }
 
 func TestTeamTransferPreservesExistingPrivacyHistory(t *testing.T) {
-	a, b := newPrivacyHost(t), newPrivacyHost(t)
 	ctx := t.Context()
-	team, retained := a.team(t, "existing-privacy-history")
+	source := newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, storage.StopBeforeDeletionForTest(t))
+	team, retained := source.team(t, "existing-privacy-history")
+	hold := uuid.New()
+	require.NoError(t, source.RLS.WithSystemTx(ctx, source.Admin, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO private_memory_legal_holds(id,team_id,space_id,reason_code,actor_class)
+ VALUES(?,?,?,'historical','control')`, hold, team, retained.MemorySpaceID).Error
+	}))
+	require.NoError(t, storage.RunUp(ctx, source.Admin))
+	a, b := privacyHostFor(t, source), newPrivacyHost(t)
 	erased := a.credential(t, team, "erased-before-transfer")
 	old := time.Now().UTC().Add(-90 * 24 * time.Hour).Truncate(time.Microsecond)
 	ingest, evidence := uuid.New(), uuid.New()
@@ -171,15 +179,6 @@ func TestTeamTransferPreservesExistingPrivacyHistory(t *testing.T) {
 		}
 		return nil
 	}))
-	_, created, err := a.owner.PlaceLegalHold(ctx, retained.MemorySpaceID, "historical_released_hold")
-	require.NoError(t, err)
-	require.True(t, created)
-	_, released, err := a.owner.ReleaseLegalHold(ctx, retained.MemorySpaceID)
-	require.NoError(t, err)
-	require.True(t, released)
-	_, created, err = a.owner.PlaceLegalHold(ctx, retained.MemorySpaceID, "historical_active_hold")
-	require.NoError(t, err)
-	require.True(t, created)
 	erasedEvidence := a.remember(t, erased, domain.MemorySpacePrivate, "Erased material must never return.")
 	operation, created, err := a.owner.RequestControlErasure(ctx, erased.MemorySpaceID, privacycontract.Hash("scope", "pre-transfer-erasure"), privacycontract.Hash("request", "pre-transfer-erasure"), "history_test")
 	require.NoError(t, err)
@@ -192,10 +191,27 @@ func TestTeamTransferPreservesExistingPrivacyHistory(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
 	snapshots := map[string]string{}
-	for _, name := range []string{"private_memory_legal_holds", "private_memory_erasure_operations", "private_memory_erased_operations", "memory_spaces"} {
+	for _, name := range []string{"private_memory_erasure_operations", "private_memory_erased_operations", "memory_spaces"} {
 		snapshots[name] = transferRelationSnapshot(t, a.transferDatabaseFixture, team, name)
 	}
-	publishPrivacyMove(t, a, b, team)
+	jobID := publishPrivacyMove(t, a, b, team)
+	job, err := a.Store.GetJob(ctx, jobID)
+	require.NoError(t, err)
+	category := job.Review.Inventory.Categories[sectionFor("private_memory_legal_holds")]
+	require.Equal(t, "private_memory_legal_holds", category.Name)
+	require.Zero(t, category.Rows)
+	var recorded bool
+	require.NoError(t, a.Admin.Raw(`SELECT EXISTS(SELECT FROM private_memory_legal_holds
+ WHERE id=? AND team_id=? AND space_id=? AND retired_at IS NOT NULL)`, hold, team, retained.MemorySpaceID).Row().Scan(&recorded))
+	require.True(t, recorded)
+	for _, host := range []*privacyHost{a, b} {
+		slot := inventory[sectionFor("private_memory_legal_holds")]
+		var empty bool
+		require.NoError(t, host.RLS.WithSystemTx(ctx, host.App, func(tx *gorm.DB) error {
+			return tx.Raw("SELECT NOT EXISTS(SELECT FROM private_memory_legal_holds t WHERE "+slot.Scope+")", team).Row().Scan(&empty)
+		}))
+		require.True(t, empty)
+	}
 	for name, before := range snapshots {
 		require.JSONEq(t, before, transferRelationSnapshot(t, b.transferDatabaseFixture, team, name), name)
 	}
@@ -211,8 +227,8 @@ func TestTeamTransferPreservesExistingPrivacyHistory(t *testing.T) {
 		if err := tx.Raw("SELECT count(*) FILTER (WHERE released_at IS NULL),count(*) FILTER (WHERE released_at IS NOT NULL) FROM private_memory_legal_holds WHERE space_id=?", retained.MemorySpaceID).Row().Scan(&active, &released); err != nil {
 			return err
 		}
-		require.Equal(t, 1, active)
-		require.Equal(t, 1, released)
+		require.Zero(t, active)
+		require.Zero(t, released)
 		return nil
 	}))
 }

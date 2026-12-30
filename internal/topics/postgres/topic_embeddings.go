@@ -13,6 +13,7 @@ import (
 
 	"github.com/lib/pq"
 	semantic "github.com/markhuangai/dense-mem/internal/semanticwrite/contract"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"gorm.io/gorm"
 )
@@ -122,7 +123,7 @@ func (s *Store) CompleteTopicEmbeddingBatch(ctx context.Context, turn topic.Main
 	}
 	sort.Slice(vectors, func(i, j int) bool { return vectors[i].item.ID < vectors[j].item.ID })
 	count := 0
-	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+	err := s.withMaintenanceTeam(ctx, turn.TeamID, func(tx *gorm.DB) error {
 		paused, err := maintenanceStateShared(tx)
 		if err != nil {
 			return err
@@ -253,6 +254,29 @@ func (s *Store) RecordVectorUsage(ctx context.Context, c topic.MaintenanceClaim,
 		return topic.ErrInvalid
 	}
 	return s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+		locked, err := storage.LockSystemWriteTeams(tx, []string{c.TeamID}, storage.TeamWriteOptions{})
+		if err != nil {
+			return err
+		}
+		if len(locked) == 0 {
+			// A callback may finish after local deletion. Consume just the
+			// pending report under its original lease, never reopen the batch.
+			report := tx.Exec(`UPDATE topic_maintenance_batches b
+ SET vector_input=vector_input+?,vector_reports=vector_reports+1,vector_exchanges='[]'
+ FROM retired_memory_spaces r WHERE b.batch_id=? AND b.team_id=? AND b.batch_kind='topic_embedding'
+ AND b.run_id=? AND b.window_id=? AND b.lease_token=? AND b.lease_until>clock_timestamp()
+ AND b.shared_space_id IS NULL AND b.status='lost' AND b.space_generation=?
+ AND r.team_id=b.team_id AND r.space_id=? AND r.owner_membership_id IS NULL AND r.generation=b.space_generation
+ AND b.vector_exchanges='[{"pending":true}]'::jsonb AND b.vector_calls>b.vector_reports
+ AND dense_mem_team_transfer_available(b.team_id)`, tokens, c.ID, c.TeamID, c.RunID, c.WindowID, c.LeaseToken, c.Generation, c.SpaceID)
+			if report.Error != nil {
+				return report.Error
+			}
+			if report.RowsAffected != 1 {
+				return topic.ErrLeaseLost
+			}
+			return nil
+		}
 		if err := maintenancePublicationFence(topic.WithMaintenanceClaim(ctx, c), tx, scope{TeamID: c.TeamID, SpaceID: c.SpaceID, Generation: c.Generation}); err != nil {
 			return err
 		}
@@ -277,7 +301,7 @@ func (s *Store) AdmitVectorExchange(ctx context.Context, c topic.MaintenanceClai
 	}
 	exchange := uuid.NewString()
 	prepared := false
-	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+	err := s.withMaintenanceTeam(ctx, c.TeamID, func(tx *gorm.DB) error {
 		paused, err := maintenanceStateShared(tx)
 		if err != nil {
 			return err
@@ -325,7 +349,7 @@ func (s *Store) AdmitVectorExchange(ctx context.Context, c topic.MaintenanceClai
 	// A previous chunk or retry can still own the item's logical charge.
 	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
-	refund := s.withMaintenanceSystem(recovery, func(tx *gorm.DB) error {
+	refund := s.withMaintenanceTeam(recovery, c.TeamID, func(tx *gorm.DB) error {
 		removed := tx.Exec(`UPDATE topic_maintenance_batches SET vector_exchanges=vector_exchanges - (-1),vector_calls=vector_calls-1
           WHERE batch_id=?::uuid AND status='running' AND vector_exchanges->-1->>'exchange'=? AND vector_exchanges->-1->'input' IS NULL`, c.ID, exchange)
 		if removed.Error != nil || removed.RowsAffected == 0 {

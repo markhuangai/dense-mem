@@ -21,7 +21,7 @@ func (s *Store) AdmitMaintenanceAttempt(ctx context.Context, claim topic.Mainten
 		return topic.ErrInvalid
 	}
 	insertReadyToCommit := false
-	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+	err := s.withMaintenanceTeam(ctx, claim.TeamID, func(tx *gorm.DB) error {
 		paused, err := maintenanceStateShared(tx)
 		if err != nil {
 			return err
@@ -133,7 +133,7 @@ func (s *Store) AdmitMaintenanceAttempt(ctx context.Context, claim topic.Mainten
 func (s *Store) CancelMaintenanceAdmission(ctx context.Context, claim topic.MaintenanceClaim, assessmentID string, number int, admittedAt time.Time) error {
 	recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
-	return s.withMaintenanceSystem(recoveryCtx, func(tx *gorm.DB) error {
+	return s.withMaintenanceTeam(recoveryCtx, claim.TeamID, func(tx *gorm.DB) error {
 		var status string
 		if err := tx.Raw(`SELECT status FROM topic_maintenance_batches WHERE batch_id=?::uuid AND window_id=?::uuid FOR UPDATE`, claim.ID, claim.WindowID).Row().Scan(&status); err != nil {
 			return err

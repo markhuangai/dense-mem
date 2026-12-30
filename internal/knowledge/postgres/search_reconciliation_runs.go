@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +14,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledgecontract "github.com/markhuangai/dense-mem/internal/knowledge/contract"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
 
 const (
@@ -356,13 +357,45 @@ func (r *Store) CompleteSearchReconciliationDocuments(
 	if len(input.Documents) > searchReconciliationBatchLimit {
 		return nil, fmt.Errorf("search: reconciliation batch exceeds %d documents", searchReconciliationBatchLimit)
 	}
+	teams := make([]string, len(input.Documents))
+	for i, document := range input.Documents {
+		team, err := uuid.Parse(strings.TrimSpace(document.TeamID))
+		if err != nil {
+			return nil, fmt.Errorf("search: reconciliation team id is invalid: %w", err)
+		}
+		teams[i] = team.String()
+		if document.Retired {
+			if strings.TrimSpace(document.SearchDocumentID) == "" {
+				return nil, errors.New("search: retired reconciliation document id is required")
+			}
+			continue
+		}
+		if strings.TrimSpace(document.SearchDocumentID) != "" {
+			if _, err := uuid.Parse(strings.TrimSpace(document.SearchDocumentID)); err != nil {
+				return nil, fmt.Errorf("search: reconciliation document id is invalid: %w", err)
+			}
+		}
+		if _, err := uuid.Parse(strings.TrimSpace(document.OwnerProfileID)); err != nil {
+			return nil, fmt.Errorf("search: reconciliation owner id is invalid: %w", err)
+		}
+		if document.SourceVersion < 1 || document.DocumentVersion < 1 || document.EmbeddingDimensions != input.EmbeddingDimensions || len(document.Embedding) != input.EmbeddingDimensions || strings.TrimSpace(document.DocumentHash) == "" {
+			return nil, errors.New("search: reconciliation document fence or vector is invalid")
+		}
+	}
 	result := &knowledgecontract.SearchReconciliationApplyResult{}
 	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
-		for _, document := range input.Documents {
+		// Selection and provider work run outside this transaction. Recheck
+		// the team before locking any existing or superseded document.
+		locked, err := storagepostgres.LockSystemWriteTeams(tx, teams, storagepostgres.TeamWriteOptions{})
+		if err != nil {
+			return err
+		}
+		for i, document := range input.Documents {
+			if _, ok := slices.BinarySearch(locked, teams[i]); !ok {
+				result.SkippedCount++
+				continue
+			}
 			if document.Retired {
-				if strings.TrimSpace(document.SearchDocumentID) == "" {
-					return errors.New("search: retired reconciliation document id is required")
-				}
 				placeholder := knowledgecontract.SearchDocumentForEmbedding{
 					SearchDocumentResult: knowledgecontract.SearchDocumentResult{
 						TeamID: document.TeamID, SearchDocumentID: document.SearchDocumentID,
@@ -395,20 +428,6 @@ func (r *Store) CompleteSearchReconciliationDocuments(
 				continue
 			}
 			missingDocument := strings.TrimSpace(document.SearchDocumentID) == ""
-			if !missingDocument {
-				if _, err := uuid.Parse(strings.TrimSpace(document.SearchDocumentID)); err != nil {
-					return fmt.Errorf("search: reconciliation document id is invalid: %w", err)
-				}
-			}
-			if _, err := uuid.Parse(strings.TrimSpace(document.TeamID)); err != nil {
-				return fmt.Errorf("search: reconciliation team id is invalid: %w", err)
-			}
-			if _, err := uuid.Parse(strings.TrimSpace(document.OwnerProfileID)); err != nil {
-				return fmt.Errorf("search: reconciliation owner id is invalid: %w", err)
-			}
-			if document.SourceVersion < 1 || document.DocumentVersion < 1 || document.EmbeddingDimensions != input.EmbeddingDimensions || len(document.Embedding) != input.EmbeddingDimensions || strings.TrimSpace(document.DocumentHash) == "" {
-				return errors.New("search: reconciliation document fence or vector is invalid")
-			}
 			if missingDocument {
 				updated, err := completeCanonicalSearchDocument(ctx, tx, &knowledgecontract.ActiveSearchContract{
 					EmbeddingContractID: input.EmbeddingContractID,

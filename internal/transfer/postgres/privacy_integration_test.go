@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
 	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
 	auditpg "github.com/markhuangai/dense-mem/internal/audit/postgres"
@@ -345,9 +346,23 @@ func TestTeamTransferPrivacyPacingSurvivesRestart(t *testing.T) {
 	persisted, err := b.Store.GetPrivacyRecord(ctx, id)
 	require.NoError(t, err)
 	require.Equal(t, checkpoint.PeerInventory.Fingerprint, persisted.PeerInventory.Fingerprint)
-	_, created, err := a.owner.PlaceLegalHold(ctx, key.MemorySpaceID, "drift_before_resumed_copy_page")
+	// The source has accepted the destination page, but its reply was
+	// lost. The destination must resume with a now-stale source inventory.
+	source, err := a.Store.GetPrivacyRecord(ctx, id)
 	require.NoError(t, err)
-	require.True(t, created)
+	require.NotNil(t, source.PeerInventory)
+	page, err := b.Store.PrivacyCopyPage(ctx, id, source.PeerInventory.Fingerprint, "")
+	require.NoError(t, err)
+	require.NotEmpty(t, page.Keys)
+	require.Empty(t, page.Next)
+	require.NoError(t, a.Store.SavePrivacyCopyPage(ctx, *source, *page))
+	_, err = a.Service.SetPrivacyHold(t.Context(), a.Actor, id, true, a.review(t, id).Version)
+	require.NoError(t, err)
+	changed, err := a.Store.GetPrivacyRecord(ctx, id)
+	require.NoError(t, err)
+	require.True(t, changed.LocalCopyHold)
+	require.NotEqual(t, persisted.PeerInventory.Fingerprint, changed.LocalInventory.Fingerprint)
+	require.False(t, persisted.PeerPageDone)
 	b.Service = transfer.NewService(b.Store, peer, b.Authority, nil, nil)
 	runPrivacyWorker(t, b.Service)
 	waitPrivacyReview(t, a, b, job, id, true, false)
@@ -357,9 +372,8 @@ func TestTeamTransferPrivacyPacingSurvivesRestart(t *testing.T) {
 	require.ErrorIs(t, err, transfer.ErrBlocked)
 	a.evidence(t, team, erased, true)
 	b.evidence(t, team, erased, true)
-	_, released, err := a.owner.ReleaseLegalHold(ctx, key.MemorySpaceID)
+	_, err = a.Service.SetPrivacyHold(t.Context(), a.Actor, id, false, a.review(t, id).Version)
 	require.NoError(t, err)
-	require.True(t, released)
 	left, right := approveErasure(t, a, b, job, id)
 	a.execute(t, a.claim(t, left))
 	b.execute(t, b.claim(t, right))
@@ -413,19 +427,208 @@ func TestTeamTransferPendingPrivacyPerSpace(t *testing.T) {
 	records, err := a.Store.ListPrivacyRecords(ctx, jobID, 100, 0)
 	require.NoError(t, err)
 	require.Len(t, records, 2)
+	// Force age order opposite to the global lock order.
+	ids := []uuid.UUID{records[0].Scope.ID, records[1].Scope.ID}
+	if ids[0].String() > ids[1].String() {
+		ids[0], ids[1] = ids[1], ids[0]
+	}
+	require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE team_transfer_privacy_operations SET updated_at=now()-CASE WHEN id=? THEN interval '1 hour' ELSE interval '2 hours' END WHERE job_id=?`, ids[0], jobID).Error
+	}))
+	synced := make(chan error, 1)
+	var batch []transfer.PrivacyRecord
+	require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+		var id uuid.UUID
+		if err := tx.Raw("SELECT id FROM team_transfer_privacy_operations WHERE id=? FOR UPDATE", ids[0]).Row().Scan(&id); err != nil {
+			return err
+		}
+		go func() { var err error; batch, err = a.Store.PrivacySyncRecords(ctx, jobID, 2); synced <- err }()
+		require.Eventually(t, func() bool {
+			var waiting bool
+			return tx.Raw("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))").Row().Scan(&waiting) == nil && waiting
+		}, 3*time.Second, 10*time.Millisecond)
+		return tx.Raw("SELECT id FROM team_transfer_privacy_operations WHERE id=? FOR UPDATE NOWAIT", ids[1]).Row().Scan(&id)
+	}))
+	require.NoError(t, <-synced)
+	require.Len(t, batch, 2)
+	require.Equal(t, ids[1], batch[0].Scope.ID)
+	require.Equal(t, ids[0], batch[1].Scope.ID)
+}
+
+func (h *privacyHost) deleteLocalTeam(t *testing.T, team uuid.UUID) error {
+	t.Helper()
+	name := team.String()
+	repo := accesspg.NewTeamRepository(h.App, h.RLS).WithTeamMemoryPurger(h.owner)
+
+	_, err := repo.DeleteLocal(t.Context(), team, auditcontract.Entry{ID: uuid.NewString(), ProfileID: &name, EntityID: name, Operation: "DELETE", ActorRole: "control", EntityType: "team", CorrelationID: uuid.NewString(), Metadata: []byte("{}"), Timestamp: time.Now().UTC()})
+	return err
+}
+
+func (h *privacyHost) assertLocalDisposal(t *testing.T, job uuid.UUID, keep uuid.UUID) {
+	t.Helper()
+	require.NoError(t, h.RLS.WithSystemTx(t.Context(), h.App, func(tx *gorm.DB) error {
+		for _, table := range []string{"team_transfer_fragments", "team_transfer_validated_rows", "team_transfer_rebuild_documents", "team_transfer_rebuild_history"} {
+			var count int
+			require.NoError(t, tx.Raw("SELECT count(*) FROM "+table+" p LEFT JOIN team_transfer_record_copies r USING(job_id,copy_id) WHERE p.job_id=? AND r.space_id IS DISTINCT FROM ?::uuid", job, keep).Row().Scan(&count))
+			require.Zero(t, count, table)
+		}
+		var disposed bool
+		require.NoError(t, tx.Raw("SELECT bool_and(state='disposed') FROM team_transfer_record_copies WHERE job_id=? AND space_id IS NULL", job).Row().Scan(&disposed))
+		require.True(t, disposed)
+		return nil
+	}))
+}
+
+// Replay a review locally with a copy page that names a surviving human
+// fragment. The retired key cannot select that copy or queue a canonical purge.
+func (h *privacyHost) checkRetiredKeyApproval(t *testing.T, job transfer.Job, id, human uuid.UUID) {
+	t.Helper()
+	ctx := t.Context()
+	scope := h.privacyRecord(t, job.ID, id).Scope
+	var copyID string
+	var humanOwner uuid.UUID
+	require.NoError(t, h.Admin.Raw(`SELECT c.copy_id,s.owner_membership_id FROM team_transfer_record_copies c
+ JOIN memory_spaces s ON s.id=c.space_id WHERE c.job_id=? AND c.space_id=? AND c.state<>'disposed' LIMIT 1`, job.ID, human).Row().Scan(&copyID, &humanOwner))
+	wrong := scope
+	wrong.ID, wrong.OwnerMembershipID = uuid.New(), &humanOwner
+	_, err := h.Store.ReceivePrivacyState(ctx, job, transfer.PrivacyPeerState{Scope: wrong})
+	require.ErrorIs(t, err, transfer.ErrDenied)
+	inventory := privacycontract.TransferPrivacyInventory{Copies: 1, Generation: scope.Generation, CopyFingerprint: transfer.Digest([]byte(copyID)),
+		CanonicalFingerprint: transfer.Digest(nil), HoldFingerprint: transfer.Digest(nil)}
+	inventory.Fingerprint = privacycontract.TransferPrivacyInventoryFingerprint(scope, inventory)
+	record, err := h.Store.ReceivePrivacyState(ctx, job, transfer.PrivacyPeerState{Scope: scope, Inventory: &inventory})
+	require.NoError(t, err)
+	require.NoError(t, h.Store.SavePrivacyCopyPage(ctx, *record, transfer.PrivacyCopyPage{ID: id, Fingerprint: inventory.Fingerprint, Keys: []string{copyID}}))
+	h.approve(t, id)
+	approved := h.privacyRecord(t, job.ID, id)
+	require.True(t, approved.LocalApproved)
+	require.Nil(t, approved.Scope.LocalOperationID)
+	require.NotNil(t, approved.LocalInventory)
+	require.Zero(t, approved.LocalInventory.CanonicalRows)
+	require.Zero(t, approved.LocalInventory.Copies)
+	wrong.ID = id
+	require.ErrorIs(t, h.RLS.WithSystemTx(ctx, h.App, func(tx *gorm.DB) error {
+		_, err := h.owner.InspectTransferPrivacyTx(ctx, tx, wrong)
+		return err
+	}), privacypg.ErrPrivateMemoryManifest)
+	require.ErrorIs(t, h.RLS.WithSystemTx(ctx, h.App, func(tx *gorm.DB) error {
+		_, err := h.owner.QueueTransferPrivacyTx(ctx, tx, wrong)
+		return err
+	}), privacypg.ErrPrivateMemoryOperationConflict)
 }
 
 func TestTeamTransferPrivacyApprovalsAndRecovery(t *testing.T) {
+	t.Run("retired_destination", func(t *testing.T) {
+		a, b := newPrivacyHost(t), newPrivacyHost(t)
+		team, _ := a.team(t, "retired-preview")
+		require.NoError(t, accesspg.NewTeamRepository(b.App, b.RLS).Create(t.Context(), &domain.Team{ID: team, Name: "formerly occupied"}))
+		require.NoError(t, b.deleteLocalTeam(t, team))
+		choice, pair := pairedTransfer(t, a.transferDatabaseFixture, b.transferDatabaseFixture, team)
+		review, err := b.Service.Preview(t.Context(), b.Actor, pair.Request.ID, transfer.Selection{Choice: choice.Reference, DestinationName: "unused"})
+		require.NoError(t, err)
+		require.Equal(t, "blocked", review.Status)
+		require.True(t, hasTransferFinding(review, "team_conflict"))
+	})
+
+	for _, side := range []string{"source", "destination", "destination_approved_human"} {
+		t.Run("delete_local_"+side, func(t *testing.T) {
+			ctx := t.Context()
+			a, b := newPrivacyHost(t), newPrivacyHost(t)
+			team, key := a.team(t, "local-delete")
+			_, person, _ := a.sso(t, team, "surviving-human")
+			var human uuid.UUID
+			require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+				return tx.Raw("SELECT s.id FROM memory_spaces s JOIN team_memberships m ON m.id=s.owner_membership_id WHERE m.team_id=? AND m.actor_identity_id=?", team, person.ID).Row().Scan(&human)
+			}))
+			evidence := a.remember(t, key, domain.MemorySpacePrivate, "Private note tied to the transferred key.")
+			job := publishPrivacyMove(t, a, b, team)
+			local, peer := a, b
+			if side != "source" {
+				local, peer = b, a
+			}
+			before := peer.fragments(t, job, key.MemorySpaceID)
+			require.Positive(t, before)
+			kept := local.fragments(t, job, human)
+			require.Positive(t, kept)
+			var held, pendingReview uuid.UUID
+			var previous, humanRequest *domain.PrivateMemoryErasureOperation
+			if side != "source" {
+				pendingReview, previous = local.request(t, job, key.MemorySpaceID)
+				held, humanRequest = local.request(t, job, human)
+				stopA, stopB := runPrivacyWorker(t, a.Service), runPrivacyWorker(t, b.Service)
+				waitPrivacyReview(t, a, b, job, held, false, false)
+				stopA()
+				stopB()
+				if side == "destination" {
+					_, err := local.Service.SetPrivacyHold(ctx, local.Actor, held, true, local.review(t, held).Version)
+					require.NoError(t, err)
+				} else {
+					local.approve(t, held)
+				}
+			}
+			// No worker can reach the other installation during deletion.
+			require.NoError(t, local.deleteLocalTeam(t, team))
+			local.assertLocalDisposal(t, job, human)
+			if held != uuid.Nil {
+				humanReview := local.privacyRecord(t, job, held)
+				require.Equal(t, side == "destination", humanReview.LocalCopyHold)
+				require.Equal(t, side == "destination_approved_human", humanReview.LocalApproved)
+				require.Equal(t, &humanRequest.ID, humanReview.Scope.LocalOperationID)
+				preserved, err := local.owner.GetOperation(ctx, humanRequest.ID)
+				require.NoError(t, err)
+				require.NotNil(t, preserved)
+				require.Equal(t, humanRequest.ID, preserved.ID)
+				require.Equal(t, &human, preserved.SpaceID)
+				require.Equal(t, domain.PrivateMemoryErasureQueued, preserved.Status)
+				require.Equal(t, humanRequest.Fence, preserved.Fence)
+				require.NotNil(t, humanRequest.TargetGeneration)
+				require.Equal(t, humanRequest.TargetGeneration, preserved.TargetGeneration)
+				local.lifecycle(t, human, domain.MemorySpaceSealed, *humanRequest.TargetGeneration+1)
+				superseded, err := local.owner.GetOperation(ctx, previous.ID)
+				require.NoError(t, err)
+				require.Equal(t, domain.PrivateMemoryErasureFailed, superseded.Status)
+				require.Equal(t, "superseded_by_team_deletion", superseded.LastErrorCode)
+				require.Greater(t, superseded.Fence, previous.Fence)
+				review := local.privacyRecord(t, job, pendingReview)
+				require.Equal(t, "approval_required", review.Phase)
+				require.Nil(t, review.Scope.LocalOperationID)
+				require.Empty(t, review.LocalReceipt)
+				require.Empty(t, review.PeerReceipt)
+			}
+			require.Equal(t, kept, local.fragments(t, job, human))
+			beforeJob, err := local.Store.GetJob(ctx, job)
+			require.NoError(t, err)
+			require.Equal(t, transfer.Completed, beforeJob.Phase)
+			if side == "destination" {
+				local.checkRetiredKeyApproval(t, *beforeJob, pendingReview, human)
+				require.Equal(t, kept, local.fragments(t, job, human))
+			}
+			require.NotEmpty(t, beforeJob.Decision)
+			local.evidence(t, team, evidence, false)
+			require.Zero(t, local.fragments(t, job, key.MemorySpaceID))
+			peer.evidence(t, team, evidence, true)
+			require.Equal(t, before, peer.fragments(t, job, key.MemorySpaceID))
+			require.NoError(t, storage.RunUp(ctx, local.App))
+			if side == "source" {
+				// Simulate a restore that lost only the key's transfer ownership proof.
+				lost := local.Admin.Exec("DELETE FROM retired_memory_spaces WHERE team_id=? AND space_id=?", team, key.MemorySpaceID)
+				require.NoError(t, lost.Error)
+				require.EqualValues(t, 1, lost.RowsAffected)
+				require.ErrorContains(t, storage.RunUp(ctx, local.App), "team_deletions")
+				require.ErrorContains(t, local.RLS.WithSystemTx(ctx, local.App, func(tx *gorm.DB) error {
+					return storage.VerifyV3Lineage(ctx, tx.Statement.ConnPool, domain.V3Fresh)
+				}), "team_deletions")
+			}
+		})
+	}
+
 	ctx := t.Context()
 	a, b := newPrivacyHost(t), newPrivacyHost(t)
 	team, key := a.team(t, "privacy-recovery")
 	other := a.credential(t, team, "held unrelated credential")
 	erased := a.remember(t, key, domain.MemorySpacePrivate, "Remove this owner's private evidence on both hosts.")
-	kept := a.remember(t, other, domain.MemorySpacePrivate, "This other owner remains under legal hold.")
+	kept := a.remember(t, other, domain.MemorySpacePrivate, "This other owner remains independent.")
 	job := publishPrivacyMove(t, a, b, team)
-	_, created, err := a.owner.PlaceLegalHold(ctx, other.MemorySpaceID, "unrelated_owner")
-	require.NoError(t, err)
-	require.True(t, created)
 	before := map[*privacyHost]int64{}
 	for _, host := range []*privacyHost{a, b} {
 		before[host] = host.fragments(t, job, other.MemorySpaceID)
@@ -472,17 +675,20 @@ func TestTeamTransferPrivacyApprovalsAndRecovery(t *testing.T) {
 	})
 	b.noClaim(t)
 	a.noClaim(t)
-	_, created, err = a.owner.PlaceLegalHold(ctx, key.MemorySpaceID, "retained_source")
+	require.ErrorIs(t, b.deleteLocalTeam(t, team), accesscontract.ErrTeamTransferBusy)
+	b.evidence(t, team, erased, true)
+	require.True(t, b.privacyRecord(t, job, id).LocalApproved)
+	_, err = a.Service.SetPrivacyHold(t.Context(), a.Actor, id, true, a.review(t, id).Version)
 	require.NoError(t, err)
-	require.True(t, created)
 	waitPrivacyReview(t, a, b, job, id, true, false)
 	blocked := b.review(t, id)
 	require.True(t, blocked.PeerHeld && !blocked.LocalHeld && !blocked.LocalApproved)
+	require.ErrorIs(t, a.deleteLocalTeam(t, team), accesscontract.ErrTeamCopyHeld)
+	a.evidence(t, team, erased, true)
 	_, err = b.Service.ApprovePrivacy(ctx, b.Actor, id, blocked.Version)
 	require.ErrorIs(t, err, transfer.ErrBlocked)
-	_, released, err := a.owner.ReleaseLegalHold(ctx, key.MemorySpaceID)
+	_, err = a.Service.SetPrivacyHold(t.Context(), a.Actor, id, false, a.review(t, id).Version)
 	require.NoError(t, err)
-	require.True(t, released)
 	waitPrivacyReview(t, a, b, job, id, false, false)
 	_, err = b.Service.ApprovePrivacy(ctx, b.Actor, id, initial.Version)
 	require.ErrorIs(t, err, transfer.ErrStale)
@@ -496,10 +702,12 @@ func TestTeamTransferPrivacyApprovalsAndRecovery(t *testing.T) {
 		approved <- err
 	}()
 	close(start)
-	_, created, err = b.owner.PlaceLegalHold(ctx, key.MemorySpaceID, "destination_racing_approval")
+	_, err = b.Service.SetPrivacyHold(ctx, b.Actor, id, true, version)
 	approvalErr := <-approved
+	if errors.Is(err, transfer.ErrStale) {
+		_, err = b.Service.SetPrivacyHold(ctx, b.Actor, id, true, b.review(t, id).Version)
+	}
 	require.NoError(t, err)
-	require.True(t, created)
 	require.True(t, approvalErr == nil || errors.Is(approvalErr, transfer.ErrStale) || errors.Is(approvalErr, transfer.ErrBlocked))
 	waitPrivacyReview(t, a, b, job, id, false, true)
 	require.True(t, a.review(t, id).PeerHeld)
@@ -508,13 +716,12 @@ func TestTeamTransferPrivacyApprovalsAndRecovery(t *testing.T) {
 		host.noClaim(t)
 		host.evidence(t, team, erased, true)
 	}
-	_, released, err = b.owner.ReleaseLegalHold(ctx, key.MemorySpaceID)
+	_, err = b.Service.SetPrivacyHold(t.Context(), b.Actor, id, false, b.review(t, id).Version)
 	require.NoError(t, err)
-	require.True(t, released)
 	left, right := approveErasure(t, a, b, job, id)
 	stopA()
-	_, _, err = a.owner.PlaceLegalHold(ctx, key.MemorySpaceID, "too_late_for_prepared_lineage")
-	require.ErrorIs(t, err, privacypg.ErrPrivateMemoryHoldConflict)
+	_, err = a.Service.SetPrivacyHold(ctx, a.Actor, id, true, a.review(t, id).Version)
+	require.ErrorIs(t, err, transfer.ErrConflict)
 	a.execute(t, a.claim(t, left))
 	b.execute(t, b.claim(t, right))
 	waitPrivacy(t, a, b, job, id, "destination receipt delivered while source signing worker is stopped", func(x, y transfer.PrivacyRecord) bool {
@@ -676,6 +883,11 @@ func TestTeamTransferPrivacyFailedOperationAndRetirement(t *testing.T) {
 
 func migratedPrivacyHost(t *testing.T) (*privacyHost, []*domain.Credential, []uuid.UUID) {
 	t.Helper()
+	return migratedPrivacyHostAt(t, storage.RunUp)
+}
+
+func migratedPrivacyHostAt(t *testing.T, install func(context.Context, *gorm.DB) error) (*privacyHost, []*domain.Credential, []uuid.UUID) {
+	t.Helper()
 	var writers, ingests []uuid.UUID
 	var team uuid.UUID
 	source := newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, func(ctx context.Context, db *gorm.DB) error {
@@ -685,6 +897,18 @@ func migratedPrivacyHost(t *testing.T) (*privacyHost, []*domain.Credential, []uu
 		rls := storage.NewRLS()
 		team, writers, ingests = testfixture.SeedLegacyPrivateHistory(t, db, rls, 3)
 		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			if err := tx.Exec(`INSERT INTO recall_feedback_events(recall_id,team_id,profile_id,space_id,space_generation,query,snapshot_state)
+ SELECT team_id::text,team_id,owner_profile_id,space_id,1,'pruned snapshot','captured' FROM knowledge_ingests WHERE team_id=? AND ingest_id=?`, team, ingests[0]).Error; err != nil {
+				return err
+			}
+			// The evidence-only converter removes the graph event. The other
+			// audit operations must continue to resolve through local transfer history.
+			for _, event := range []struct{ op, kind string }{{"DELETE", "memory"}, {"REVOKE", "credential"}, {"DELETE", "relationship"}} {
+				if err := tx.Exec(`INSERT INTO audit_log(team_id,operation,entity_type,entity_id,actor_profile_id,memory_space_id)
+ SELECT team_id,?,?,ingest_id::text,owner_profile_id,space_id FROM knowledge_ingests WHERE team_id=? AND ingest_id=?`, event.op, event.kind, team, ingests[0]).Error; err != nil {
+					return err
+				}
+			}
 			if err := testfixture.InsertLegacyAssessment(tx, team, ingests[0]); err != nil {
 				return err
 			}
@@ -718,7 +942,7 @@ func migratedPrivacyHost(t *testing.T) (*privacyHost, []*domain.Credential, []uu
 		require.NoError(t, repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
 		require.NoError(t, legacy.RunUpThroughEvidenceOnly(ctx))
 		require.NoError(t, legacy.RunUp(ctx))
-		return storage.RunUp(ctx, db)
+		return install(ctx, db)
 	})
 
 	repo := accesspg.NewCredentialRepository(source.App, source.RLS, nil)
@@ -763,6 +987,97 @@ func (h *privacyHost) verifySupport(t *testing.T, job, ingest uuid.UUID, destina
 }
 
 func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
+	priorDestination := func(t *testing.T) *transferDatabaseFixture {
+		t.Helper()
+		return newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, func(ctx context.Context, db *gorm.DB) error {
+			if err := storage.RunLegacyUp(ctx, db); err != nil {
+				return err
+			}
+			return storage.StopBeforeDeletionForTest(t)(ctx, db)
+		})
+	}
+	moveWithHistory := func(t *testing.T, a, b *privacyHost, team uuid.UUID) uuid.UUID {
+		t.Helper()
+		ctx := t.Context()
+		move := confirmTransfer(t, a.transferDatabaseFixture, b.transferDatabaseFixture, team)
+		staged := stageTransferManually(t, a.transferDatabaseFixture, b.transferDatabaseFixture, move)
+		if staged.Phase == transfer.AwaitingRebuild {
+			_, err := b.Service.Rebuild(ctx, b.Actor, move.ID, staged.RebuildReview.Version)
+			require.NoError(t, err)
+		}
+		startTransferWorker(t, b.Service)
+		return releasePrivacyMove(t, a, b, move)
+	}
+
+	t.Run("projected_history_missing_at_upgrade", func(t *testing.T) {
+		ctx := t.Context()
+		a, keys, _ := migratedPrivacyHostAt(t, storage.StopBeforeDeletionForTest(t))
+		b := privacyHostFor(t, priorDestination(t))
+		team := keys[0].TeamID
+		job := moveWithHistory(t, a, b, team)
+		// Restore a database missing only the projected event. Its transfer
+		// copy distinguishes this loss from the converter's graph omission.
+		var event string
+		require.NoError(t, b.Admin.Raw(`DELETE FROM team_transfer_history h USING private_memory_migration_records m
+ WHERE h.job_id=? AND h.operation='REVOKE' AND m.team_id=h.team_id AND m.source_table='audit_log'
+ AND h.source_event_id::text=m.destination_key->>0 RETURNING to_jsonb(h)::text`, job).Row().Scan(&event))
+		require.ErrorContains(t, storage.RunUp(ctx, b.Admin), "team_deletions")
+		require.NoError(t, b.Admin.Exec(`INSERT INTO team_transfer_history SELECT * FROM jsonb_populate_record(NULL::team_transfer_history,?::jsonb)`, event).Error)
+		require.NoError(t, storage.RunUp(ctx, b.Admin))
+		var omissions int
+		require.NoError(t, b.Admin.Raw(`SELECT count(*) FROM migration_record_omissions WHERE team_id=? AND source_table='audit_log' AND transfer_job_id IS NULL`, team).Row().Scan(&omissions))
+		require.Equal(t, 1, omissions)
+		require.NoError(t, storage.RunUp(ctx, b.App))
+	})
+
+	t.Run("projected_history_and_converter_omission", func(t *testing.T) {
+		ctx := t.Context()
+		a, keys, _ := migratedPrivacyHost(t)
+		b := newPrivacyHost(t)
+		team := keys[0].TeamID
+		job := moveWithHistory(t, a, b, team)
+		var projected, omitted int
+		require.NoError(t, b.Admin.Raw(`SELECT count(*) FILTER(WHERE h.operation IN ('DELETE','REVOKE')),
+ count(*) FILTER(WHERE o.transfer_job_id=$1)
+ FROM private_memory_migration_records m
+ LEFT JOIN migration_record_omissions o USING(record_id)
+ LEFT JOIN team_transfer_history h ON h.job_id=$1 AND h.source_event_id::text=m.destination_key->>0
+ WHERE m.source_table='audit_log' AND m.team_id=$2`, job, team).Row().Scan(&projected, &omitted))
+		require.Equal(t, 2, projected)
+		require.Equal(t, 1, omitted)
+		require.NoError(t, storage.RunUp(ctx, b.App))
+		require.NoError(t, b.deleteLocalTeam(t, team))
+		var remaining int
+		require.NoError(t, b.Admin.Raw(`SELECT count(*) FROM team_transfer_fragments f JOIN team_transfer_record_copies c USING(job_id,copy_id) WHERE c.job_id=? AND c.state='disposed'`, job).Row().Scan(&remaining))
+		require.Zero(t, remaining)
+		require.NoError(t, storage.RunUp(ctx, b.App))
+		require.NoError(t, b.Admin.Exec(`DELETE FROM team_transfer_history h USING private_memory_migration_records m
+ WHERE h.job_id=? AND h.operation='REVOKE' AND m.source_table='audit_log' AND h.source_event_id::text=m.destination_key->>0`, job).Error)
+		require.ErrorContains(t, storage.RunUp(ctx, b.App), "team_deletions")
+	})
+
+	t.Run("prior_direct_archive_requests", func(t *testing.T) {
+		ctx := t.Context()
+		a, keys, _ := migratedPrivacyHostAt(t, storage.StopBeforeDeletionForTest(t))
+		b := priorDestination(t)
+		team := keys[0].TeamID
+		job := confirmTransfer(t, a.transferDatabaseFixture, b, team)
+		beginTransferDownload(t, a.transferDatabaseFixture, b, job)
+		_, err := a.Service.Cancel(ctx, a.Actor, job.ID)
+		require.NoError(t, err)
+		var archive uuid.UUID
+		require.NoError(t, a.Admin.Raw("SELECT id FROM memory_spaces WHERE team_id=? AND migration_archive", team).Row().Scan(&archive))
+		for _, target := range []uuid.UUID{archive, uuid.New()} {
+			id := uuid.New()
+			require.NoError(t, a.Admin.Exec(`INSERT INTO team_transfer_privacy_operations(id,job_id,space_id,generation,request_hash,phase,body)
+ VALUES(?,?,?,1,?,'approval_required','{}')`, id, job.ID, target, privacycontract.Hash("old", id.String())).Error)
+			require.ErrorContains(t, storage.RunUp(ctx, a.Admin), "team_transfer_jobs")
+			require.NoError(t, a.Admin.Exec("UPDATE team_transfer_privacy_operations SET phase='completed' WHERE id=?", id).Error)
+		}
+		require.NoError(t, storage.RunUp(ctx, a.Admin))
+		require.NoError(t, storage.RunUp(ctx, a.Admin))
+	})
+
 	a, keys, copies := migratedPrivacyHost(t)
 	b := newPrivacyHost(t)
 	// Both origins must support current writes, transfer, erasure and
@@ -813,12 +1128,11 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 		id, _ := b.request(t, job, origin.MemorySpaceID)
 		if index == 0 {
 			// The converted supporting record lives in a third owner's space.
-			// A hold on either installation must protect the copy on both.
+			waitPrivacyReview(t, a, b, job, id, false, false)
 			for i, host := range hosts {
 				if !t.Run([]string{"held_source", "held_destination"}[i], func(t *testing.T) {
-					_, placed, err := host.owner.PlaceLegalHold(t.Context(), holder.MemorySpaceID, "converted_support")
+					_, err := host.Service.SetPrivacyHold(t.Context(), host.Actor, id, true, host.review(t, id).Version)
 					require.NoError(t, err)
-					require.True(t, placed)
 					waitPrivacyReview(t, a, b, job, id, host == a, host == b)
 					// Destination is active. A hold reported by either host must delay
 					// disposal, but membership in a finished check is not itself a hold.
@@ -843,9 +1157,8 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 						peer.verifySupport(t, job, firstCopy, holder, holder.MemorySpaceGeneration, false)
 						peer.evidence(t, team, kept, true)
 					}
-					_, released, err := host.owner.ReleaseLegalHold(t.Context(), holder.MemorySpaceID)
+					_, err = host.Service.SetPrivacyHold(t.Context(), host.Actor, id, false, host.review(t, id).Version)
 					require.NoError(t, err)
-					require.True(t, released)
 					waitPrivacyReview(t, a, b, job, id, false, false)
 					// The privacy workers also take the team lock during reconciliation.
 					deadline := time.Now().Add(5 * time.Second)
@@ -912,6 +1225,91 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 }
 
 func TestTeamTransferAbortedStagingDisposal(t *testing.T) {
+	t.Run("interrupted_before_space_metadata", func(t *testing.T) {
+		ctx := t.Context()
+		a, b := newPrivacyHost(t), newPrivacyHost(t)
+		team, key := a.team(t, "interrupted-before-space")
+		a.remember(t, key, domain.MemorySpacePrivate, "Do not infer an owner from the transfer ID.")
+		job := confirmTransfer(t, a.transferDatabaseFixture, b.transferDatabaseFixture, team)
+		beginTransferDownload(t, a.transferDatabaseFixture, b.transferDatabaseFixture, job)
+		aborted, err := a.Service.Cancel(ctx, a.Actor, job.ID)
+		require.NoError(t, err)
+		claim, err := b.Store.Claim(ctx, "learn-abort", time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, claim)
+		require.NoError(t, b.Store.SavePeerState(ctx, *claim, *aborted))
+		require.NoError(t, b.Store.FinishAttempt(ctx, *claim, nil, "", false))
+		dest, err := b.Store.GetJob(ctx, job.ID)
+		require.NoError(t, err)
+		require.Equal(t, transfer.Aborted, dest.Phase)
+		scope := privacycontract.TransferPrivacyScope{ID: uuid.New(), JobID: job.ID, TeamID: team, Kind: privacycontract.TransferErasure, SpaceID: &key.MemorySpaceID, OwnerMembershipID: &key.MembershipID, Generation: 1, RequestHash: privacycontract.Hash("interrupted", job.ID.String())}
+		_, err = b.Store.ReceivePrivacyState(ctx, *dest, transfer.PrivacyPeerState{Scope: scope})
+		require.ErrorIs(t, err, transfer.ErrDenied)
+		require.NoError(t, a.Store.EnsureStagingDisposal(ctx, *aborted))
+		records, err := a.Store.ListPrivacyRecords(ctx, job.ID, 100, 0)
+		require.NoError(t, err)
+		require.Len(t, records, 1)
+		require.Equal(t, privacycontract.TransferStagingDisposal, records[0].Scope.Kind)
+		_, err = b.Store.ReceivePrivacyState(ctx, *dest, transfer.PrivacyPeerState{Scope: records[0].Scope})
+		require.NoError(t, err)
+	})
+	checkAbort := func(t *testing.T, discovered bool) {
+		ctx := t.Context()
+		a, b := newPrivacyHost(t), newPrivacyHost(t)
+		team, key := a.team(t, "local-after-abort")
+		a.remember(t, key, domain.MemorySpacePrivate, "Aborted transfer note")
+		job := confirmTransfer(t, a.transferDatabaseFixture, b.transferDatabaseFixture, team)
+		stageTransferManually(t, a.transferDatabaseFixture, b.transferDatabaseFixture, job)
+		require.ErrorIs(t, a.deleteLocalTeam(t, team), accesscontract.ErrTeamTransferBusy)
+		peerBefore := b.fragments(t, job.ID, key.MemorySpaceID)
+		require.Positive(t, peerBefore)
+		aborted, err := a.Service.Cancel(ctx, a.Actor, job.ID)
+		require.NoError(t, err)
+		var revision int64
+		readRevision := func() int64 {
+			require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
+				return tx.Raw("SELECT revision FROM team_transfer_privacy_operations WHERE job_id=? AND kind='staging_disposal' AND phase='approval_required'", job.ID).Row().Scan(&revision)
+			}))
+			return revision
+		}
+		var before int64
+		if discovered {
+			require.NoError(t, a.Store.EnsureStagingDisposal(ctx, *aborted))
+			before = readRevision()
+		}
+		require.NoError(t, a.deleteLocalTeam(t, team))
+		if discovered {
+			require.Greater(t, readRevision(), before)
+		} else {
+			records, err := a.Store.ListPrivacyRecords(ctx, job.ID, 100, 0)
+			require.NoError(t, err)
+			require.Empty(t, records, "deletion must not request independent cleanup")
+			for range 2 {
+				jobs, err := a.Store.PrivacyJobs(ctx, 1, time.Minute)
+				require.NoError(t, err)
+				require.Len(t, jobs, 1)
+				require.Equal(t, job.ID, jobs[0].Job.ID)
+				require.NoError(t, a.Store.EnsureStagingDisposal(ctx, jobs[0].Job))
+				require.NoError(t, a.Store.FinishPrivacyDiscovery(ctx, jobs[0], time.Now().Add(-time.Minute), time.Time{}))
+			}
+			records, err = a.Store.ListPrivacyRecords(ctx, job.ID, 100, 0)
+			require.NoError(t, err)
+			require.Len(t, records, 1)
+			require.Equal(t, privacycontract.TransferStagingDisposal, records[0].Scope.Kind)
+			require.Equal(t, "approval_required", records[0].Phase)
+			require.False(t, records[0].LocalApproved || records[0].PeerApproved)
+			require.Empty(t, records[0].LocalReceipt)
+			require.Empty(t, records[0].PeerReceipt)
+		}
+		a.assertLocalDisposal(t, job.ID, uuid.Nil)
+		require.Equal(t, peerBefore, b.fragments(t, job.ID, key.MemorySpaceID))
+		current, err := a.Store.GetJob(ctx, job.ID)
+		require.NoError(t, err)
+		require.Equal(t, aborted.Decision, current.Decision)
+	}
+	t.Run("local_source_after_abort", func(t *testing.T) { checkAbort(t, true) })
+	t.Run("local_source_before_discovery", func(t *testing.T) { checkAbort(t, false) })
+
 	ctx := t.Context()
 	a, b := newPrivacyHost(t), newPrivacyHost(t)
 	team, key := a.team(t, "privacy-abort")

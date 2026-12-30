@@ -20,9 +20,8 @@ import (
 )
 
 const (
-	privateMemoryConfigBodyKey    = "private_memory_config_body"
-	privateMemoryErasureBodyKey   = "private_memory_erasure_body"
-	privateMemoryLegalHoldBodyKey = "private_memory_legal_hold_body"
+	privateMemoryConfigBodyKey  = "private_memory_config_body"
+	privateMemoryErasureBodyKey = "private_memory_erasure_body"
 )
 
 type PrivateMemoryServiceInterface interface {
@@ -34,8 +33,6 @@ type PrivateMemoryServiceInterface interface {
 	GetOperation(context.Context, uuid.UUID) (*domain.PrivateMemoryErasureOperation, error)
 	ListOperations(context.Context, int, int) ([]domain.PrivateMemoryErasureOperation, error)
 	ListSpaces(context.Context, int, int) ([]domain.PrivateMemorySpaceMetadata, error)
-	PlaceLegalHold(context.Context, uuid.UUID, string) (*domain.PrivateMemoryLegalHold, bool, error)
-	ReleaseLegalHold(context.Context, uuid.UUID) (*domain.PrivateMemoryLegalHold, bool, error)
 	RunRetention(context.Context, privacyservice.PrivateMemoryCommand, domain.PrivateMemoryActorClass) (*domain.PrivateMemoryRetentionRun, error)
 	ListRetentionRuns(context.Context, int, int) ([]domain.PrivateMemoryRetentionRun, error)
 }
@@ -64,16 +61,6 @@ type privateMemoryOperationResponse struct {
 	UpdatedAt          string                            `json:"updated_at"`
 }
 
-type privateMemoryLegalHoldResponse struct {
-	ID         string  `json:"id"`
-	TeamID     string  `json:"team_id"`
-	SpaceID    string  `json:"space_id"`
-	ReasonCode string  `json:"reason_code"`
-	ActorClass string  `json:"actor_class"`
-	PlacedAt   string  `json:"placed_at"`
-	ReleasedAt *string `json:"released_at,omitempty"`
-}
-
 type privateMemorySpaceResponse struct {
 	ID                string                           `json:"id"`
 	TeamID            string                           `json:"team_id"`
@@ -86,7 +73,6 @@ type privateMemorySpaceResponse struct {
 	RetiredAt         *string                          `json:"retired_at,omitempty"`
 	CreatedAt         string                           `json:"created_at"`
 	UpdatedAt         string                           `json:"updated_at"`
-	ActiveHold        *privateMemoryLegalHoldResponse  `json:"active_hold,omitempty"`
 }
 
 type privateMemoryRetentionRunResponse struct {
@@ -281,40 +267,6 @@ func (h *controlAccessHandler) listPrivateMemorySpaces(c *echo.Context) error {
 	return c.JSON(nethttp.StatusOK, newPrivateMemoryPage(items, limit, offset))
 }
 
-func (h *controlAccessHandler) placePrivateMemoryLegalHold(c *echo.Context) error {
-	spaceID, err := privateMemoryUUIDParam(c, "spaceId", "space ID")
-	if err != nil {
-		return err
-	}
-	body := httpmw.MustGetValidatedBody[dto.PrivateMemoryLegalHoldRequest](c.Request().Context(), privateMemoryLegalHoldBodyKey)
-	hold, created, err := h.privateMemory.PlaceLegalHold(c.Request().Context(), spaceID, body.ReasonCode)
-	if err != nil {
-		return privateMemoryHTTPError(err)
-	}
-	status := nethttp.StatusOK
-	if created {
-		status = nethttp.StatusCreated
-	}
-	return c.JSON(status, map[string]any{"data": toPrivateMemoryLegalHold(hold)})
-}
-
-func (h *controlAccessHandler) releasePrivateMemoryLegalHold(c *echo.Context) error {
-	spaceID, err := privateMemoryUUIDParam(c, "spaceId", "space ID")
-	if err != nil {
-		return err
-	}
-	hold, released, err := h.privateMemory.ReleaseLegalHold(c.Request().Context(), spaceID)
-	if err != nil {
-		return privateMemoryHTTPError(err)
-	}
-	var response *privateMemoryLegalHoldResponse
-	if hold != nil {
-		item := toPrivateMemoryLegalHold(hold)
-		response = &item
-	}
-	return c.JSON(nethttp.StatusOK, map[string]any{"data": map[string]any{"released": released, "hold": response}})
-}
-
 func (h *controlAccessHandler) requestControlPrivateMemoryErasure(c *echo.Context) error {
 	spaceID, err := privateMemoryUUIDParam(c, "spaceId", "space ID")
 	if err != nil {
@@ -412,16 +364,12 @@ func privateMemoryHTTPError(err error) error {
 		return httperr.New(httperr.SERVICE_UNAVAILABLE, "private-memory runtime configuration unavailable")
 	case errors.Is(err, privacyservice.ErrPrivateMemoryNotFound):
 		return httperr.New(httperr.NOT_FOUND, "private-memory target not found")
-	case errors.Is(err, privacyservice.ErrPrivateMemoryLegalHold):
-		return httperr.WithGuidance(httperr.New(httperr.CONFLICT, "private memory is under legal hold"), "legal_hold", "contact_operator", "Do not retry while the legal hold is active; contact an operator to review it.", false, nil, "")
 	case errors.Is(err, privacyservice.ErrPrivateMemoryIdempotency):
 		return httperr.WithGuidance(httperr.New(httperr.CONFLICT, "Idempotency-Key conflicts with a different request"), "idempotency_conflict", "correct_and_resubmit", "Reuse the Idempotency-Key only for the original request; submit a changed request with a new key.", false, nil, "")
 	case errors.Is(err, privacyservice.ErrPrivateMemoryOperationConflict):
 		return httperr.WithGuidance(httperr.New(httperr.CONFLICT, "private-memory erasure is already in progress"), "operation_in_progress", "retry_same_request", "Retry the same erasure request after the current operation completes.", true, nil, "")
 	case errors.Is(err, privacyservice.ErrPrivateMemoryRetentionDisabled):
 		return httperr.WithGuidance(httperr.New(httperr.CONFLICT, "private-memory retention is disabled"), "retention_disabled", "contact_operator", "Contact an operator to enable private-memory retention before retrying.", false, nil, "")
-	case errors.Is(err, privacyservice.ErrPrivateMemoryHoldConflict):
-		return httperr.WithGuidance(httperr.New(httperr.CONFLICT, "private-memory legal hold conflicts with the active hold"), "legal_hold_conflict", "contact_operator", "Stop the request and contact an operator to review the active legal hold.", false, nil, "")
 	case errors.Is(err, privacyservice.ErrPrivateMemoryManifest):
 		return httperr.New(httperr.SERVICE_UNAVAILABLE, "private-memory erasure is unavailable")
 	case errors.Is(err, privacyservice.ErrPrivateMemoryInternal):
@@ -467,21 +415,6 @@ func toPrivateMemoryOperation(operation *domain.PrivateMemoryErasureOperation, c
 	return response
 }
 
-func toPrivateMemoryLegalHold(hold *domain.PrivateMemoryLegalHold) privateMemoryLegalHoldResponse {
-	if hold == nil {
-		return privateMemoryLegalHoldResponse{}
-	}
-	return privateMemoryLegalHoldResponse{
-		ID:         hold.ID.String(),
-		TeamID:     hold.TeamID.String(),
-		SpaceID:    hold.SpaceID.String(),
-		ReasonCode: hold.ReasonCode,
-		ActorClass: hold.ActorClass,
-		PlacedAt:   hold.PlacedAt.UTC().Format(time.RFC3339Nano),
-		ReleasedAt: privateMemoryTime(hold.ReleasedAt),
-	}
-}
-
 func toPrivateMemorySpace(metadata domain.PrivateMemorySpaceMetadata) privateMemorySpaceResponse {
 	space := metadata.Space
 	response := privateMemorySpaceResponse{
@@ -498,10 +431,6 @@ func toPrivateMemorySpace(metadata domain.PrivateMemorySpaceMetadata) privateMem
 	}
 	if space.OwnerMembershipID != nil {
 		response.OwnerMembershipID = space.OwnerMembershipID.String()
-	}
-	if metadata.ActiveHold != nil {
-		hold := toPrivateMemoryLegalHold(metadata.ActiveHold)
-		response.ActiveHold = &hold
 	}
 	return response
 }

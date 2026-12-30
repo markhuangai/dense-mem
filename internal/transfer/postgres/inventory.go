@@ -60,6 +60,11 @@ var inventory = func() []relation {
 		result = append(result, teamRelation(name))
 	}
 	for index := range result {
+		// Keep the section index for signed inventories. Historic hold identities
+		// belong only to the installation that recorded them.
+		if result[index].Name == "private_memory_legal_holds" {
+			result[index].Scope += " AND false"
+		}
 		if result[index].Name == "remember_headings" {
 			result[index].Projection = "to_jsonb(t)-'local_heading_intake'-'checked_at'"
 		}
@@ -72,6 +77,13 @@ var inventory = func() []relation {
 }()
 
 var exclusions = map[string]string{
+	"retained_team_records":                      "Local sealed record attribution.",
+	"detached_memory_links":                      "Local retired reference receipts.",
+	"migration_record_omissions":                 "Local legacy conversion proof.",
+	"team_deletions":                             "Local deletion receipts do not grant authority on another host.",
+	"retired_memory_spaces":                      "Historical identities stay with local migration proof.",
+	"retired_team_memberships":                   "Retired memberships confer no access.",
+	"retired_ownership_aliases":                  "Deleted owner identities remain local.",
 	"app_config":                                 "Host configuration stays local. Selected team overrides require explicit local application.",
 	"search_index_generations":                   "B owns its physical search generations.",
 	"embedding_jobs":                             "Active provider work and leases stay local.",
@@ -108,7 +120,7 @@ var exclusions = map[string]string{
 	"oauth_refresh_tokens":                       "Refresh tokens never transfer.",
 	"private_memory_migration_state":             "Host upgrade coordination stays local. Scoped lineage travels.",
 	"private_memory_migration_constraints":       "Host upgrade coordination stays local.",
-	"private_memory_retention_runs":              "Global retention runs stay local. Scoped operations and holds travel.",
+	"private_memory_retention_runs":              "Global retention runs and transfer copy holds stay local. Scoped erasure operations travel.",
 	"data_migration_runs":                        "Host upgrade coordination stays local.",
 	"data_migration_checkpoints":                 "Host upgrade coordination stays local.",
 	"usage_metric_buckets":                       "Host usage aggregation stays local.",
@@ -454,8 +466,18 @@ func (r *store) inspectDestinationTx(tx *gorm.DB, source transfer.Inventory, nam
 		findings = append(findings, transfer.Finding{Code: "schema_incompatible", Level: "blocked", Message: "The hosts have different transfer schemas.", Remedy: "Install compatible releases on both hosts."})
 	}
 	var occupied bool
-	if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM teams WHERE id=? OR lower(name)=lower(?))", source.TeamID, name).Row().Scan(&occupied); err != nil {
+	if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM teams WHERE id=? OR (deleted_at IS NULL AND lower(name)=lower(?)))", source.TeamID, name).Row().Scan(&occupied); err != nil {
 		return "", nil, nil, err
+	}
+	// Recovery tests also run the original transfer protocol at the pre-deletion prefix.
+	var receipts bool
+	if err := tx.Raw("SELECT to_regclass('public.team_deletions') IS NOT NULL").Row().Scan(&receipts); err != nil {
+		return "", nil, nil, err
+	}
+	if !occupied && receipts {
+		if err := tx.Raw("SELECT EXISTS(SELECT FROM team_deletions WHERE team_id=?)", source.TeamID).Row().Scan(&occupied); err != nil {
+			return "", nil, nil, err
+		}
 	}
 	if occupied {
 		findings = append(findings, transfer.Finding{Code: "team_conflict", Level: "blocked", Message: "The team identifier or destination name is already used.", Remedy: "Choose an unused name. An occupied identifier requires a different source team."})
@@ -618,7 +640,6 @@ func sourceSummaryTx(tx *gorm.DB, team uuid.UUID) ([]transfer.Counter, error) {
 		"SELECT 'spaces.'||kind||'.'||lifecycle_state AS name,count(*) AS count FROM memory_spaces WHERE team_id=$1 GROUP BY kind,lifecycle_state",
 		"SELECT 'evidence.'||space.kind AS name,count(*) AS count FROM evidence_fragments fragment JOIN memory_spaces space ON space.team_id=fragment.team_id AND space.id=fragment.space_id WHERE fragment.team_id=$1 GROUP BY space.kind",
 		"SELECT 'stored_membership_grants.'||grant_name AS name,count(*) AS count FROM membership_grants grant_row JOIN team_memberships membership ON membership.id=grant_row.membership_id WHERE membership.team_id=$1 AND grant_name IN ('read','write') GROUP BY grant_name",
-		"SELECT 'legal_holds.'||CASE WHEN released_at IS NULL THEN 'active' ELSE 'released' END AS name,count(*) AS count FROM private_memory_legal_holds WHERE team_id=$1 GROUP BY 1",
 	}
 	result := []transfer.Counter{}
 	for _, query := range queries {

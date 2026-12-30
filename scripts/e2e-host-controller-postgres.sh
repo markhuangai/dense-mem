@@ -205,7 +205,7 @@ with_v2_checkpoint() {
 }
 
 verify_postgres_runtime_migration_state() {
-  local expected_version=20261229180059
+  local expected_version=20261230121500
   if [[ "$DENSE_MEM_IMAGE" == ghcr.io/markhuangai/dense-mem@sha256:4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f ]]; then
     expected_version=2026080603
   fi

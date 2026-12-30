@@ -211,7 +211,7 @@ func (s *Store) CompleteTopicConsolidationPair(ctx context.Context, claim topic.
 	if pair.Left.ID >= pair.Right.ID || pair.Left.Version < 1 || pair.Right.Version < 1 {
 		return result, topic.ErrInvalid
 	}
-	err = s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+	err = s.withMaintenanceTeam(ctx, claim.TeamID, func(tx *gorm.DB) error {
 		fence, err := sharedScope(ctx, tx, claim.TeamID)
 		if err != nil {
 			return err

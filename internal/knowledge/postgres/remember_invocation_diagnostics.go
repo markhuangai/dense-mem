@@ -272,11 +272,7 @@ func (r *Store) RecordRememberInvocationDiagnostic(ctx context.Context, input kn
 	if err != nil {
 		return err
 	}
-	if input.SpaceID != "" {
-		if err := r.synchronizeRememberAttemptDiagnosticHold(ctx, input.SpaceID); err != nil {
-			return fmt.Errorf("%w: %v", ErrRememberFailureRetentionDegraded, err)
-		}
-	}
+
 	return nil
 }
 
@@ -289,7 +285,7 @@ func (r *Store) ListRememberInvocationDiagnostics(ctx context.Context, filter kn
 	}
 	page := &knowledgecontract.RememberInvocationDiagnosticRecordPage{Records: []knowledgecontract.RememberInvocationDiagnosticRecord{}}
 	err := r.withSystemReadOnlyRepeatableTx(ctx, func(tx *gorm.DB) error {
-		where := `WHERE (NULLIF(?, '')::uuid IS NULL OR team_id = NULLIF(?, '')::uuid)
+		where := `WHERE EXISTS(SELECT FROM teams t WHERE t.id=remember_invocation_diagnostics.team_id AND t.deleted_at IS NULL) AND (NULLIF(?, '')::uuid IS NULL OR team_id = NULLIF(?, '')::uuid)
 			AND (NULLIF(?, '')::uuid IS NULL OR owner_profile_id = NULLIF(?, '')::uuid)
 			AND (NULLIF(?, '')::uuid IS NULL OR invocation_id = NULLIF(?, '')::uuid)
 			AND (NULLIF(?, '')::uuid IS NULL OR canonical_attempt_id = NULLIF(?, '')::uuid)
@@ -311,8 +307,7 @@ func (r *Store) ListRememberInvocationDiagnostics(ctx context.Context, filter kn
 			SELECT team_id::text, owner_profile_id::text, invocation_id::text,
 			       COALESCE(canonical_attempt_id::text, ''), COALESCE(space_id::text, ''),
 			       space_generation, request_hash, correlation_id, classification, outcome,
-			       failed_phase, error_code, retryable, duration_ms, created_at, completed_at, expires_at,
-			       dense_mem_private_space_held(space_id)
+			       failed_phase, error_code, retryable, duration_ms, created_at, completed_at, expires_at
 			FROM remember_invocation_diagnostics `+where+`
 			ORDER BY created_at DESC, invocation_id DESC LIMIT ? OFFSET ?`,
 			append(args, filter.Limit, filter.Offset)...).Rows()
@@ -357,9 +352,9 @@ func (r *Store) GetRememberInvocationDiagnostic(ctx context.Context, teamID, inv
 			       COALESCE(canonical_attempt_id::text, ''), COALESCE(space_id::text, ''),
 			       space_generation, request_hash, correlation_id, classification, outcome,
 			       failed_phase, error_code, retryable, duration_ms, request_bytes, request_capture_state, request_capture_reason,
-			       provider_exchanges, response_bytes, response_capture_state, response_capture_reason, created_at, completed_at, expires_at, dense_mem_private_space_held(space_id), uses_attempt_capture
+			       provider_exchanges, response_bytes, response_capture_state, response_capture_reason, created_at, completed_at, expires_at, uses_attempt_capture
 			FROM remember_invocation_diagnostics
-			WHERE team_id = ?::uuid AND invocation_id = ?::uuid`, teamID, invocationID).Row()
+			WHERE team_id = ?::uuid AND invocation_id = ?::uuid AND EXISTS(SELECT FROM teams t WHERE t.id=remember_invocation_diagnostics.team_id AND t.deleted_at IS NULL)`, teamID, invocationID).Row()
 		value, err := scanRememberInvocationDiagnostic(row, true)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrRememberInvocationDiagnosticNotFound
@@ -405,7 +400,7 @@ func scanRememberInvocationDiagnostic(scanner rememberInvocationScanner, include
 	if includeBodies {
 		args = append(args, &requestBody, &requestCaptureState, &requestCaptureReason, &exchangesJSON, &responseBody, &responseCaptureState, &responseCaptureReason)
 	}
-	args = append(args, &value.CreatedAt, &completedAt, &value.ExpiresAt, &value.RetainedByLegalHold)
+	args = append(args, &value.CreatedAt, &completedAt, &value.ExpiresAt)
 	if includeBodies {
 		args = append(args, &value.UsesAttemptCapture)
 	}
@@ -441,7 +436,7 @@ func scanRememberInvocationDiagnostic(scanner rememberInvocationScanner, include
 }
 
 func hideExpiredRememberInvocationDiagnostic(value *knowledgecontract.RememberInvocationDiagnosticRecord) {
-	if value == nil || value.RetainedByLegalHold || value.ExpiresAt.IsZero() || time.Now().UTC().Before(value.ExpiresAt) {
+	if value == nil || value.ExpiresAt.IsZero() || time.Now().UTC().Before(value.ExpiresAt) {
 		return
 	}
 	value.RequestBody = nil

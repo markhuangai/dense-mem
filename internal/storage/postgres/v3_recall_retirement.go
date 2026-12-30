@@ -80,8 +80,8 @@ SELECT CASE
    OR EXISTS (SELECT FROM lineage l JOIN team_transfer_copies c USING(team_id,space_id)
               WHERE c.local_hold OR c.state='held')
  THEN 'reconcile retained or unaccounted Recall copies on both peers'
- WHEN EXISTS (SELECT FROM affected WHERE dense_mem_private_space_held(space_id))
- THEN 'resolve held Recall lineage before retirement'
+ -- Private holds retire automatically on this upgrade. Transfer copy
+ -- holds above remain independent and continue to block disposal.
  WHEN EXISTS (SELECT FROM lineage l JOIN private_memory_erasure_operations op USING(space_id)
               WHERE op.status <> 'completed'
                 -- Recovery creates a new operation for the same sealed generation.

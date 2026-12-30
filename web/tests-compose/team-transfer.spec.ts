@@ -493,6 +493,36 @@ async function expectRemoval(both: Portal[], jobID: string, id: string, evidence
   return a;
 }
 
+async function assertLocalDeleteBlocked(portal: Portal, record: PrivacyFixture, id: string) {
+  const before = privacyStorage(portal.host, id, record.evidenceID);
+  expect(before.canonical).toBe(1);
+  expect(before.recoverable).toBeGreaterThan(0);
+  const csrf = await csrfToken(portal.page, portal.base);
+  const correlation = crypto.randomUUID();
+  const response = await portal.page.request.delete(portal.base + "/control/api/teams/" + record.team.id, {
+    headers: { "X-Dense-Mem-Control-CSRF": csrf, "X-Correlation-ID": correlation },
+  });
+  expect(response.status()).toBe(409);
+  expect(response.headers()["x-correlation-id"]).toBe(correlation);
+  expect((await response.json()).reason_code).toBe("transfer_copy_held");
+  expect(privacyStorage(portal.host, id, record.evidenceID)).toEqual(before);
+  // Never echo the raw log line or the candidate secrets in assertion output.
+  await expect.poll(() => {
+    const logs = spawnSync("docker", ["logs", "--tail", "3000", service("server")], { encoding: "utf8", maxBuffer: 64 << 20, timeout: 45000 });
+    if (logs.status !== 0 || logs.error) throw new Error("Private source log capture failed");
+    for (const line of (logs.stdout + "\n" + logs.stderr).split("\n")) {
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (event?.correlation_id !== correlation || (event.event ?? event.msg ?? event.message) !== "team_deletion") continue;
+      if ([csrf, aToken, record.api_key, record.team.name, record.evidenceID].some(value => line.includes(value))) return false;
+      return event.actor_role === "control" && event.team_id === record.team.id && event.stage === "eligibility" &&
+        event.outcome === "blocked" && event.reason === "transfer_copy_held" && event.duration_ms >= 0 &&
+        event.next_action === "Release the affected local transfer copy hold before deleting the team.";
+    }
+    return false;
+  }).toBe(true);
+}
+
 async function exerciseErasure(source: Page, destination: Page, jobID: string, record: PrivacyFixture) {
   const [a, b] = portals(source, destination);
   const offline = ingress("offline");
@@ -516,18 +546,22 @@ async function exerciseErasure(source: Page, destination: Page, jobID: string, r
     expect(pending.completed_at).toBeUndefined();
     space = pending.space_id;
     expect(offlineOperation.space_id).toBe(space);
-    await controlPrivacy(a, `/spaces/${space}/legal-hold`, "POST");
+    await controlPrivacy(a, `/spaces/${space}/legal-hold`, "POST", 404);
   } finally {
     ingress("online");
   }
 
-  await waitForPrivacy(a, jobID, (item) => item.id === id && item.local_held);
+  await waitForPrivacy(a, jobID, (item) => item.id === id);
+  await reviewPrivacy(a, id, false);
+  expect((await privacyDecision(a, "Place copy hold")).local_copy_held).toBe(true);
+  await assertLocalDeleteBlocked(a, record, id);
   const blocked = await reviewPrivacy(b, id, true);
   expect(blocked.peer_held).toBe(true);
   await expect(destination.getByRole("button", { name: "Approve erasure on B", exact: true })).toBeDisabled();
   expect((await portalRaw(destination, bControl, "privacy-approve", { privacy_id: id, version: blocked.version })).status()).toBe(409);
-  expect((await controlPrivacy(a, `/spaces/${space}/legal-hold`, "DELETE")).released).toBe(true);
-  await reviewPrivacy(b, id, false);
+  await reviewPrivacy(a, id, true);
+  expect((await privacyDecision(a, "Release copy hold")).local_copy_held).toBe(false);
+  const destinationReview = await reviewPrivacy(b, id, false);
   expect((await privacyDecision(b, "Approve erasure")).local_approved).toBe(true);
   const reviewed = await reviewPrivacy(a, id, false);
   expect(reviewed.space_id).toBe(space);
@@ -541,7 +575,9 @@ async function exerciseErasure(source: Page, destination: Page, jobID: string, r
   ingress("lose");
   let receipt: string | null;
   try {
-    await controlPrivacy(b, `/spaces/${space}/legal-hold`, "POST", 409);
+    const frozen = await portalRaw(destination, bControl, "privacy-hold", { privacy_id: id, version: destinationReview.version, place: true });
+    expect(frozen.status()).toBe(409);
+    expect((await frozen.json()).message).toContain("current phase");
     await expect.poll(() => Boolean(privacyStorage("A", id, record.evidenceID).local), waitForWorker).toBe(true);
     receipt = privacyStorage("A", id, record.evidenceID).local;
     const lost = ingress("state").lost;

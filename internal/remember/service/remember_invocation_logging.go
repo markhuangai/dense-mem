@@ -140,11 +140,6 @@ func (p *rememberSynchronousProcessor) recordRememberInvocation(
 		warningEvent := "remember_invocation_diagnostic_unavailable"
 		errorCode := "diagnostic_record_failed"
 		diagnosticState := "unavailable"
-		if errors.Is(err, repository.ErrRememberFailureRetentionDegraded) {
-			warningEvent = "remember_invocation_retention_degraded"
-			errorCode = "retention_sync_failed"
-			diagnosticState = "recorded_retention_degraded"
-		}
 		warningAttrs := []observability.LogAttr{
 			observability.String("error_code", errorCode),
 			observability.String("diagnostic_state", diagnosticState),

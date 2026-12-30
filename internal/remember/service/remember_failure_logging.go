@@ -31,20 +31,6 @@ func (p *rememberSynchronousProcessor) logRememberFailureRecordError(
 	p.logger.Error("remember_failure_record_failed", errors.New("[diagnostic unavailable]"), attrs...)
 }
 
-func (p *rememberSynchronousProcessor) logRememberFailureRetentionDegraded(
-	input RememberProcessRequest,
-	attemptID string,
-	phase string,
-	cause error,
-) {
-	if p == nil || p.logger == nil {
-		return
-	}
-	attrs := rememberFailureLogAttrs(input, attemptID, phase, "retention_sync_failed", rememberProcessCorrelationID(input.Metadata))
-	attrs = append(attrs, observability.String("degradation_code", "legal_hold_retention_sync_failed"))
-	p.logger.Warn("remember_failure_retention_degraded", attrs...)
-}
-
 func (p *rememberSynchronousProcessor) logRememberIdempotencyLockCleanupFailure(
 	input RememberProcessRequest,
 	submissionID string,

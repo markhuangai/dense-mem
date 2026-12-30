@@ -230,10 +230,23 @@ recording its abort. After release, recover forward on B. A retains the source
 inactive without automatic deletion.
 
 Track retained, staged and supporting copies under the [privacy rules](domain-model.md#lifecycle-and-privacy).
-Revocation, hold and erasure changes invalidate an unreleased snapshot. Later
+Revocation, transfer copy hold and erasure changes invalidate an unreleased snapshot. Later
 privacy operations need separate authority for the affected lineage on both
 hosts. Keep erasure pending while any recoverable copy is unaccounted for.
 An offline peer cannot be treated as successful disposal.
+
+For [local team deletion](domain-model.md#local-team-deletion), Access locks
+provisioning, transfer, team, spaces and claims in that order. Privacy follows
+the verified erasure inventory in the same forced-RLS transaction. Fence
+queued work, remove shared organization and recoverable local copies, scrub
+audit payloads and logs, and record the deletion audit before commit.
+Retain usage totals, signed decisions and non-content ownership receipts.
+Verify detached links against exact row and target IDs. Keep confirmed mixed
+content sealed and report its count in the audit, result and protected logs.
+Later erasure of the human contribution also removes orphaned support.
+A retired identity can verify historical lineage but grants no live access.
+Invalidate mutable transfer reviews. Never issue a peer receipt for local
+deletion. Report postcommit cache failures separately from the durable result.
 
 Require real policy and PostgreSQL regressions for preview isolation, consent,
 unchanged-count drift, replay, RLS, ownership, leases, checkpoints and handoff.
@@ -372,7 +385,9 @@ may delete expired local events, including maintenance commands and erasure
 events. An independent finite policy limits the lifetime of operational
 identifiers and payloads without deleting accounting, Evidence, erasure
 proof, transfer archives or replay receipts. Team deletion alone does not
-remove audit events.
+remove audit events. When retention expires a team deletion event, the same
+transaction records the expiry time, sealed count and integrity digest on
+the protected team receipt. Startup rejects an unexplained missing event.
 
 Use the saved installation-wide window, default 30 elapsed days and range
 1–365. Recheck it under lock for every short batch. A missing setting uses
@@ -434,6 +449,10 @@ current data without reading historical conversion progress. Retain historical
 checks for audit, recovery and explicit maintenance. Refuse service if
 required v3 proof is missing or inconsistent.
 
+Search documents are derived. A missing search entry does not block team
+deletion or count as a purge. Verify the original Evidence, ownership and
+audit history independently. Remove every targeted search entry still present.
+
 Both origins install the same assessment placement trigger at v3 entry.
 A legacy assessment can be sealed separately from its parent ingest. Only
 a fenced destination transfer may preserve that placement on insert. Other
@@ -444,7 +463,11 @@ inconsistent placements without rewriting history.
 Historical copies use bounded transactions and durable checkpoints. Verify
 the committed prefix and reconcile identities, counts and fingerprints
 before lifting the fence. Preserve original Evidence, receipts, historical
-mappings, [holds and erasure obligations](domain-model.md#lifecycle-and-privacy).
+mappings, [erasure obligations](domain-model.md#lifecycle-and-privacy) and proof of historical holds.
+The offline deletion migration automatically retires private legal holds,
+including imported holds. It removes their enforcement and diagnostic
+exemptions without purging data. Queued erasures and expired data can be
+processed as soon as workers restart. Transfer copy holds remain effective.
 Refuse incompatible writers or an incomplete cutover.
 
 Before reopening writes, recovery can use the verified backup. After writes

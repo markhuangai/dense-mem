@@ -299,7 +299,7 @@ func (x *finalizationFixture) recoverAfterExpiry(t *testing.T, boundary, rollbac
 	}
 	name := "finalization_expiry_" + uuid.NewString()
 	require.NoError(t, x.f.app.Callback().Row().After("gorm:row").Register(name, func(tx *gorm.DB) {
-		if boundary == "selection" && strings.Contains(tx.Statement.SQL.String(), "FROM topic_maintenance_batches AS batch JOIN historical_organization_assessments AS assessment") {
+		if boundary == "selection" && strings.Contains(tx.Statement.SQL.String(), "FOR UPDATE OF batch SKIP LOCKED") {
 			barrier(tx)
 		}
 	}))

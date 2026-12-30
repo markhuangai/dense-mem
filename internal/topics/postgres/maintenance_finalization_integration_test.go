@@ -356,7 +356,7 @@ func TestOntologyMaintenanceFinalizationRacesAndFences(t *testing.T) {
 			callback := "completion_time_" + uuid.NewString()
 			barrierSQL := "SELECT status,lease_until>"
 			if testCase.recovery {
-				barrierSQL = "SELECT batch.batch_id::text AS id,"
+				barrierSQL = "SELECT DISTINCT batch.team_id FROM topic_maintenance_batches AS batch JOIN "
 			}
 			require.NoError(t, f.app.Callback().Row().Before("gorm:row").Register(callback, func(tx *gorm.DB) {
 				if tx.Statement.Context.Value(barrierKey{}) != true || !strings.HasPrefix(tx.Statement.SQL.String(), barrierSQL) || !blocked.CompareAndSwap(false, true) {

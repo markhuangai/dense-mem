@@ -415,7 +415,7 @@ it.each([true, false])("submits an explicit local hold choice (%s) and cannot re
   await userEvent.click(screen.getByRole("button", { name: label }));
   const dialog = screen.getByRole("alertdialog");
   expect(dialog).toHaveTextContent("Temporary staging");
-  if (!place) expect(dialog).toHaveTextContent("All legal holds and the other host's holds stay in effect.");
+  if (!place) expect(dialog).toHaveTextContent("The other host’s copy holds stay in effect.");
   expect(traffic.some((call) => call.action === "privacy-hold")).toBe(false);
   await userEvent.click(within(dialog).getByRole("button", { name: label }));
   await waitFor(() => expect(traffic.find((call) => call.action === "privacy-hold")?.body).toEqual({ privacy_id: held.id, version: "hold-review", place }));

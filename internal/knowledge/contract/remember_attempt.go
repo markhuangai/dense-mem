@@ -132,7 +132,6 @@ type RememberInvocationDiagnosticRecord struct {
 	CreatedAt                   time.Time
 	CompletedAt                 time.Time
 	ExpiresAt                   time.Time
-	RetainedByLegalHold         bool
 }
 
 type RememberInvocationDiagnosticFilter struct {
@@ -207,7 +206,6 @@ type RememberAttemptDiagnosticRecordItem struct {
 	CaptureState        string
 	CapturedAt          time.Time
 	ExpiresAt           time.Time
-	RetainedByLegalHold bool
 }
 
 type RememberAttemptDiagnosticEvent struct {

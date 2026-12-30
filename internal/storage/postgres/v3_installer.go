@@ -229,8 +229,8 @@ func (m *Migrator) runV3(ctx context.Context, maintenance, down bool) (err error
 			return err
 		}
 	}
-	if down && a.applied <= 4 {
-		return refused("entry", "cannot roll back across v3 entry, integrity, OAuth retirement or Recall retirement")
+	if down && a.applied <= 6 {
+		return refused("entry", "cannot roll back across v3 entry, integrity, OAuth retirement, Recall retirement or team deletion")
 	}
 	locker, err := gooselock.NewPostgresSessionLocker()
 	if err != nil {
@@ -353,7 +353,7 @@ func (l *admissionLock) SessionLock(ctx context.Context, conn *sql.Conn) (err er
 		return l.b.validate(a)
 	}
 	if l.down {
-		if a.applied <= 4 || l.b.versions[a.applied-1] != e.version {
+		if a.applied <= 6 || l.b.versions[a.applied-1] != e.version {
 			return refused("goose_db_version", "rollback target changed")
 		}
 	} else if a.applied < len(l.b.versions) && l.b.versions[a.applied] < e.version {
@@ -390,14 +390,14 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 	// with their parent. All identifiers are quoted by PostgreSQL.
 	var locks string
 	if err := tx.QueryRowContext(ctx, `SELECT string_agg(format('LOCK TABLE public.%I IN %s MODE;',relname,
- CASE WHEN relname='v2_compatibility_markers' OR
+ CASE WHEN $3 OR relname='v2_compatibility_markers' OR
  ($1 AND relname IN ('evidence_fragments','remember_attempt_events','remember_attempt_diagnostics',
  'private_memory_migration_records','sso_identities','topic_draft_heads')) OR
- ($3 AND relname IN ('sso_providers','team_transfer_identity_mappings')) OR
+ ($4 AND relname IN ('sso_providers','team_transfer_identity_mappings')) OR
  ($2 AND starts_with(relname,'v2_migration_')) OR
- ($4 AND relname IN ('recall_rerank_outcomes','recall_outcomes','recall_feedback_events','memory_spaces')) THEN 'ACCESS EXCLUSIVE'
+ ($5 AND relname IN ('recall_rerank_outcomes','recall_outcomes','recall_feedback_events','memory_spaces')) THEN 'ACCESS EXCLUSIVE'
  ELSE 'SHARE ROW EXCLUSIVE' END),E'\n' ORDER BY relname COLLATE "C")
- FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p') AND NOT relispartition`, version == V3IntegrityVersion, version == V3RetirementVersion, version == V3OAuthRetirementVersion, version == V3RecallRetirementVersion).Scan(&locks); err != nil {
+ FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p') AND NOT relispartition`, version == V3IntegrityVersion, version == V3RetirementVersion, version == V3DeletionVersion, version == V3OAuthRetirementVersion, version == V3RecallRetirementVersion).Scan(&locks); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, locks); err != nil {
@@ -431,6 +431,17 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 		e.at("retire_recall", "v3_recall_retirement")
 	}
 	if version == V3OAuthRetirementVersion || version == V3RecallRetirementVersion {
+		if _, err = tx.ExecContext(ctx, body); err != nil {
+			return err
+		}
+		a.applied++
+		return verifyTransition(ctx, tx, a)
+	}
+	if version == V3DeletionVersion {
+		if a.applied != 5 {
+			return refused("v3_deletion", "audit retention required before team deletion")
+		}
+		e.at("deletion", "v3_deletion")
 		if _, err = tx.ExecContext(ctx, body); err != nil {
 			return err
 		}

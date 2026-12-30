@@ -49,7 +49,6 @@ func TestRunUpAutomaticallyMigratesLegacyPrivateHistory(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "complete", after.Status)
 		require.Equal(t, before.SourceFingerprint, after.SourceFingerprint)
-		require.NoError(t, RunDown(ctx, db, 0, logs))
 		require.ErrorIs(t, RunDown(ctx, db, 0, logs), storage.ErrInvalidMigrationState)
 	})
 	for _, name := range []string{"legacy", "startup_already_failed_at_cutover", "data_move_completed_before_interruption"} {

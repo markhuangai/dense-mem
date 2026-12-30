@@ -93,11 +93,11 @@ async function runScenario() {
   assert(await historicalContainsOwner(ownerA.apiKey), "historical positive control missing");
   for (const other of [ownerB, ownerC]) assert(!await historicalContainsOwner(other.apiKey), "historical private leak");
   await assertStrictErasureContract(ownerA.apiKey);
-  await placeHold(ownerASpace.id, "owner_hold");
-  assertDiagnosticRetention(ownerAFixture, true);
-  await expectStatus(ownerRequest(ownerA.apiKey, "owner-held"), 409, "owner erasure bypassed legal hold");
-  await releaseHold(ownerASpace.id);
-  assertDiagnosticRetention(ownerAFixture, false);
+  for (const method of ["POST", "DELETE"]) {
+    const removed = await controlRaw(`/private-memory/spaces/${ownerASpace.id}/legal-hold`, { method });
+    assert(removed.status === 404, "retired legal hold endpoint still exists");
+  }
+  assertDiagnosticExpiry(ownerAFixture);
   const ownerQueued = await ownerRequest(ownerA.apiKey, "owner-erase-1");
   assert(ownerQueued.status === 202, "credential owner erasure did not return 202");
   assertOwnerOperationShape(ownerQueued.payload.data);
@@ -122,9 +122,6 @@ async function runScenario() {
   const ownerCleanupCompleted = await waitControlOperation(ownerCleanup.payload.data.operation_id, "completed");
   assertErasedSpace(ownerASpace.id, ownerCleanupCompleted, { ...ownerAFixture, ingestID: postEraseIngest }, "active");
 
-  await placeHold(ssoProfileSpace.id, "profile_hold");
-  await expectStatus(ssoRequest(sso.a, "/ui/api/sso/private-memory", { method: "DELETE", idempotencyKey: "profile-held", body: irreversibleBody }), 409, "SSO profile erasure bypassed legal hold");
-  await releaseHold(ssoProfileSpace.id);
   const profileQueued = await ssoRequest(sso.a, "/ui/api/sso/private-memory", { method: "DELETE", idempotencyKey: "profile-erase", body: irreversibleBody });
   assert(profileQueued.status === 202, "SSO profile erasure did not return 202");
   assertOwnerOperationShape(profileQueued.payload.data);
@@ -140,9 +137,6 @@ async function runScenario() {
   assertPreserved(sharedSpace.id, sharedFixture);
   const profilePreservedAfterErase = seedSpaceContent({ teamID: teamAID, ownerID: sso.a.ownerID, keyID: ssoProfileCredential.credential.id, spaceID: ssoProfileSpace.id, label: "profile-preserved-after-credential-delete" });
 
-  await placeHold(controlSpace.id, "control_hold");
-  await expectStatus(controlErasure(controlSpace.id, "control-held"), 409, "control erasure bypassed legal hold");
-  await releaseHold(controlSpace.id);
   const controlQueued = await controlErasure(controlSpace.id, "control-erase");
   assert(controlQueued.status === 202, "control erasure did not return 202");
   const controlOperationID = controlQueued.payload.data?.operation_id;
@@ -200,7 +194,6 @@ async function runScenario() {
   assertCredentialStatus(recoveryTarget.credential.id, "active");
 
   await assertForeignSSOCredentialDeletionHidden(sso.b, sso.c, ssoCredentialTarget.credential.id);
-  await placeHold(ssoCredentialSpace.id, "credential_delete_hold");
   await acquireKnowledgeIngestLock();
   const ssoDeleteQueued = await deleteSSOCredential(sso.a, ssoCredentialTarget.credential.id, "sso-delete-held");
 	assert(ssoDeleteQueued.status === 202, "SSO credential deletion did not return 202");
@@ -222,9 +215,6 @@ async function runScenario() {
 	  && credentialDisableAudit[3] === "active"
 	  && credentialDisableAudit[4] === "member", "SSO credential disable did not append its owner audit event");
 	await assertCredentialDenied(ssoCredentialTarget.apiKey);
-  const heldOperation = postgresRow(`SELECT status FROM private_memory_erasure_operations WHERE id = ${sqlLiteral(ssoDeleteOperationID)}::uuid`);
-  assert(heldOperation[0] === "queued", "held SSO credential deletion was claimed before the hold was released");
-  await releaseHold(ssoCredentialSpace.id);
   const ssoDeleteReplay = await deleteSSOCredential(sso.a, ssoCredentialTarget.credential.id, "sso-delete-held");
   assert(ssoDeleteReplay.status === 202 && ssoDeleteReplay.payload.data?.operation_id === ssoDeleteOperationID, "disabled SSO credential did not replay its erasure operation");
   await waitControlOperation(ssoDeleteOperationID, "processing");
@@ -251,9 +241,7 @@ async function runScenario() {
   await assertSSOOperationVisibility(ssoDeleteOperationID, sso.a, sso.b, sso.c);
 
   setPrivateContentAge(retentionEligibleSpace.id, 60);
-  setPrivateContentAge(retentionHeldSpace.id, 60);
-  await placeHold(retentionHeldSpace.id, "retention_hold");
-  assertDiagnosticRetention(retentionHeldFixture, true);
+  setPrivateContentAge(retentionHeldSpace.id, 15);
   await updateRetentionDays(30);
   const retentionRun = await runRetention("retention-run-1");
   assert(retentionRun.status === 202 && retentionRun.payload.data?.queued_count === 1, "retention did not queue only the eligible space");
@@ -265,10 +253,10 @@ async function runScenario() {
   assertPreserved(retentionHeldSpace.id, retentionHeldFixture);
   assertSpaceState(retentionHeldSpace.id, "active", 1);
 
-  await releaseHold(retentionHeldSpace.id);
-  assertDiagnosticRetention(retentionHeldFixture, false);
+  setPrivateContentAge(retentionHeldSpace.id, 60);
+  assertDiagnosticExpiry(retentionHeldFixture);
   const heldRetentionRun = await runRetention("retention-run-2");
-  assert(heldRetentionRun.status === 202 && heldRetentionRun.payload.data?.queued_count === 1, "released retention hold did not queue the expired space");
+  assert(heldRetentionRun.status === 202 && heldRetentionRun.payload.data?.queued_count === 1, "retention retry did not queue the expired space");
   const heldOperationID = waitForSpaceOperationID(retentionHeldSpace.id, "retention");
   const heldCompleted = await waitControlOperation(heldOperationID, "completed");
   assertErasedSpace(retentionHeldSpace.id, heldCompleted, retentionHeldFixture, "active");
@@ -277,6 +265,45 @@ async function runScenario() {
   assertPreserved(sharedSpace.id, sharedFixture);
   await assertSharedRecallPreserved(sharedAPIKey, sharedFixture.sentinel);
   await assertCredentialUsable(sharedAPIKey);
+  // Use the disposable third team, preserving the host scenario's primary team.
+  const human = requiredSpace(spaces, (space) => space.team_id === teamC.id && space.owner_membership_id === sso.c.membershipID, "third SSO member");
+  const issued = await createSSOCredential(sso.c, `${runID} issued by C`);
+  sensitiveValues.add(issued.apiKey);
+  const expired = await createControlCredential(teamC.id, `${runID} expired C`, new Date(Date.now() - 3600000).toISOString());
+  sensitiveValues.add(expired.apiKey);
+  const beforeDeletion = await loadSpaces();
+  const issuedSpace = credentialSpace(beforeDeletion, issued.credential.id);
+  const expiredSpace = credentialSpace(beforeDeletion, expired.credential.id);
+  const expiredNote = seedSpaceContent({ teamID: teamC.id, ownerID: expired.credential.id, keyID: expired.credential.id, spaceID: expiredSpace.id, label: "expired-C" });
+  assert(postgresScalar(`SELECT expires_at < now() FROM credentials WHERE id=${sqlLiteral(expired.credential.id)}`) === "t", "fixture key must already be expired");
+  assertPreserved(expiredSpace.id, expiredNote);
+  const kept = seedSpaceContent({ teamID: teamC.id, ownerID: sso.c.ownerID, keyID: issued.credential.id, spaceID: human.id, label: "human-survivor" });
+  seedSpaceContent({ teamID: teamC.id, ownerID: issued.credential.id, keyID: issued.credential.id, spaceID: issuedSpace.id, label: "issued-secret" });
+  const sharedC = loadTeamSharedSpace(teamC.id);
+  seedSpaceContent({ teamID: teamC.id, ownerID: ownerC.credential.id, keyID: ownerC.credential.id, spaceID: sharedC.id, label: "shared-C" });
+  const attempts = `/remember-attempts?team_id=${teamC.id}&limit=100`;
+  const detail = `/teams/${teamC.id}/remember-attempts/${kept.ingestID}`;
+  const visible = await controlJSON(attempts);
+  assert(visible.pagination.total > 0 && visible.data.some((row) => row.attempt_id === kept.ingestID), "human attempt missing before deletion");
+  assert((await controlJSON(detail)).data.attempt_id === kept.ingestID, "human attempt detail missing before deletion");
+  await expectStatus(controlRaw(`/teams/${teamC.id}`, { method: "DELETE" }), 200, "local deletion failed");
+  const retired = postgresRow(`SELECT
+    (SELECT count(*) FROM credentials WHERE team_id=${sqlLiteral(teamC.id)}),
+    (SELECT count(*) FROM memory_spaces WHERE team_id=${sqlLiteral(teamC.id)} AND id<>${sqlLiteral(human.id)}),
+    (SELECT count(*) FROM evidence_fragments WHERE team_id=${sqlLiteral(teamC.id)} AND space_id<>${sqlLiteral(human.id)}),
+    (SELECT count(*) FROM teams WHERE id=${sqlLiteral(teamC.id)} AND deleted_at IS NOT NULL),
+    (SELECT count(*) FROM team_deletions d JOIN audit_log a ON a.id=d.deletion_id AND a.team_id=d.team_id WHERE d.team_id=${sqlLiteral(teamC.id)})`);
+  assert(retired.join(",") === "0,0,0,1,1", "local deletion left memory or lost proof");
+  assertPreserved(human.id, kept);
+  const hidden = await controlJSON(attempts);
+  assert(hidden.pagination.total === 0 && hidden.data.length === 0, "deleted team diagnostics still listed");
+  await expectStatus(controlRaw(detail), 404, "deleted team diagnostic still readable");
+  await assertCredentialDenied(issued.apiKey);
+  await assertCredentialDenied(ownerC.apiKey);
+  await expectStatus(controlRaw(`/teams/${teamC.id}`, { method: "DELETE" }), 404, "repeat deletion must be absent");
+  assertPreserved(ssoProfileSpace.id, profilePreservedAfterErase);
+  assertPreserved(sharedSpace.id, sharedFixture);
+  await assertSSOSession(sso.a);
   assertNoPrivateContentInTombstones();
   assertNoSensitiveLogs();
 
@@ -288,7 +315,7 @@ async function runScenario() {
     owner_control_retention_paths: true,
     session_only_retention: true,
     sso_profile_and_credential_paths: true,
-    legal_holds_and_idempotency: true,
+    retired_hold_routes_and_idempotency: true,
     abc_non_enumeration: true,
     complete_manifest_zero_counts: true,
     audit_tombstones_redacted: true,
@@ -301,7 +328,7 @@ async function runScenario() {
 
 async function assertSessionOnlyRetention() {
   const fixtures = {};
-  for (const [label, days] of [["expired", 45], ["held", 45], ["fresh", 1]]) {
+  for (const [label, days] of [["expired", 45], ["held", 20], ["fresh", 1]]) {
     const credential = await createControlCredential(teamAID, `${runID} session-only ${label}`);
     sensitiveValues.add(credential.apiKey);
     const space = credentialSpace(await loadSpaces(), credential.credential.id);
@@ -335,19 +362,18 @@ async function assertSessionOnlyRetention() {
     assert(postgresScalar(`SELECT count(*) FROM knowledge_ingests WHERE space_id = ${sqlLiteral(space.id)}::uuid`) === "0", "session-only retention fixture unexpectedly produced knowledge");
     fixtures[label] = space;
   }
-  await placeHold(fixtures.held.id, "session_only_retention");
   const first = await runRetention("session-only-retention-1");
-  assert(first.status === 202 && first.payload.data?.queued_count === 1, "retention did not queue only the expired unheld session-only space");
+  assert(first.status === 202 && first.payload.data?.queued_count === 1, "retention did not queue only the expired session-only space");
   await waitControlOperation(waitForSpaceOperationID(fixtures.expired.id, "retention"), "completed");
   assert(postgresScalar(`SELECT count(*) FROM session_events WHERE space_id = ${sqlLiteral(fixtures.expired.id)}::uuid`) === "0", "retention preserved expired raw session history");
   for (const label of ["held", "fresh"]) {
     assert(postgresScalar(`SELECT count(*) FROM session_events WHERE space_id = ${sqlLiteral(fixtures[label].id)}::uuid`) === "1", `retention erased ${label} session-only history`);
   }
-  assert(postgresScalar(`SELECT private_content_at IS NOT NULL AND private_content_at < now() - interval '30 days' FROM memory_spaces WHERE id = ${sqlLiteral(fixtures.held.id)}::uuid`) === "t", "session-only age backfill lost the original timestamp");
+  assert(postgresScalar(`SELECT private_content_at IS NOT NULL AND private_content_at > now() - interval '30 days' FROM memory_spaces WHERE id = ${sqlLiteral(fixtures.held.id)}::uuid`) === "t", "session-only age backfill lost the original timestamp");
   assert(postgresScalar(`SELECT private_content_at > now() - interval '30 days' FROM memory_spaces WHERE id = ${sqlLiteral(fixtures.fresh.id)}::uuid`) === "t", "session-only age backfill made fresh content expire");
-  await releaseHold(fixtures.held.id);
+  await updateRetentionDays(10);
   const released = await runRetention("session-only-retention-2");
-  assert(released.status === 202 && released.payload.data?.queued_count === 1, "released session-only hold did not become retention eligible");
+  assert(released.status === 202 && released.payload.data?.queued_count === 1, "older session-only space did not become retention eligible");
   await waitControlOperation(waitForSpaceOperationID(fixtures.held.id, "retention"), "completed");
   assert(postgresScalar(`SELECT count(*) FROM session_events WHERE space_id = ${sqlLiteral(fixtures.held.id)}::uuid`) === "0", "released session-only history escaped retention");
   assert(postgresScalar(`SELECT count(*) FROM session_events WHERE space_id = ${sqlLiteral(fixtures.fresh.id)}::uuid`) === "1", "fresh session-only history was not preserved");
@@ -358,10 +384,10 @@ async function createTeam(name) {
   return { id: requiredString(response.data?.id, "created team ID") };
 }
 
-async function createControlCredential(teamID, name) {
+async function createControlCredential(teamID, name, expiresAt) {
   const response = await controlJSON(`/teams/${teamID}/credentials`, {
     method: "POST",
-    body: { name, scopes: ["read", "write"], rate_limit: 300 },
+    body: { name, scopes: ["read", "write"], rate_limit: 300, expires_at: expiresAt },
   });
   return {
     apiKey: requiredString(response.data?.api_key, "created API key"),
@@ -509,22 +535,6 @@ async function runRetention(key) {
 
 async function deleteSSOCredential(actor, credentialID, key) {
   return ssoRequest(actor, `/ui/api/sso/credentials/${credentialID}`, { method: "DELETE", idempotencyKey: key, body: irreversibleBody });
-}
-
-async function placeHold(spaceID, reasonCode) {
-  const response = await controlRaw(`/private-memory/spaces/${spaceID}/legal-hold`, { method: "POST", body: { reason_code: reasonCode } });
-  assert(response.status === 201, "legal hold was not created");
-  const replay = await controlRaw(`/private-memory/spaces/${spaceID}/legal-hold`, { method: "POST", body: { reason_code: reasonCode } });
-  assert(replay.status === 200 && replay.payload.data?.id === response.payload.data?.id, "legal hold replay changed the hold");
-  const conflict = await controlRaw(`/private-memory/spaces/${spaceID}/legal-hold`, { method: "POST", body: { reason_code: `${reasonCode}_other` } });
-  assert(conflict.status === 409 && conflict.payload.reason_code === "legal_hold_conflict" && conflict.payload.next_action === "contact_operator" &&
-    conflict.payload.retryable === false && typeof conflict.payload.remediation === "string" && conflict.payload.remediation.includes("legal hold"),
-  `conflicting active legal hold returned incorrect guidance: ${JSON.stringify(conflict.payload)}`);
-}
-
-async function releaseHold(spaceID) {
-  const response = await controlRaw(`/private-memory/spaces/${spaceID}/legal-hold`, { method: "DELETE" });
-  assert(response.status === 200 && response.payload.data?.released === true, "legal hold was not released");
 }
 
 async function updateRetentionDays(days) {
@@ -697,7 +707,7 @@ function assertErasedSpace(spaceID, operation, fixture, lifecycle) {
           ON tables.table_schema = columns.table_schema AND tables.table_name = columns.table_name
         WHERE columns.table_schema = 'public' AND columns.column_name = 'space_id'
           AND tables.table_type = 'BASE TABLE'
-          AND columns.table_name NOT IN ('private_memory_erasure_operations', 'private_memory_legal_holds', 'remember_attempts')
+          AND columns.table_name NOT IN ('private_memory_erasure_operations', 'private_memory_legal_holds', 'retired_memory_spaces', 'remember_attempts')
       LOOP
         EXECUTE format('SELECT count(*) FROM %I WHERE space_id = $1', target_table) INTO remaining USING target_space;
         IF remaining <> 0 THEN
@@ -726,14 +736,14 @@ function assertSpaceState(spaceID, lifecycle, generation) {
   assert(state[0] === lifecycle && Number(state[1]) === generation, `memory space state was ${state.join("/")}; expected ${lifecycle}/${generation}`);
 }
 
-function assertDiagnosticRetention(fixture, retained) {
+function assertDiagnosticExpiry(fixture) {
   const row = postgresRow(`
-    SELECT retained_by_legal_hold, expires_at <= clock_timestamp()
+    SELECT expires_at <= clock_timestamp()
     FROM remember_attempt_diagnostics
     WHERE team_id = ${sqlLiteral(fixture.teamID)}::uuid
       AND diagnostic_id = ${sqlLiteral(fixture.diagnosticID)}::uuid
   `);
-  assert(row.length === 2 && row[0] === (retained ? "t" : "f") && row[1] === "t", `policy rejection diagnostic retention state was ${row.join("/")}; expected ${retained ? "held" : "released"}`);
+  assert(row[0] === "t", "diagnostic expiry changed");
 }
 
 function assertPreserved(spaceID, fixture) {
@@ -883,7 +893,7 @@ function privateMemoryManifestTables() {
       WHERE columns.table_schema = 'public' AND columns.column_name = 'space_id'
         AND tables.table_type = 'BASE TABLE'
           AND columns.table_name NOT IN (
-            'private_memory_erasure_operations', 'private_memory_legal_holds',
+            'private_memory_erasure_operations', 'private_memory_legal_holds', 'retired_memory_spaces',
             'team_transfer_copies', 'team_transfer_privacy_operations',
             'team_transfer_privacy_targets', 'team_transfer_privacy_hold_spaces',
             'team_transfer_fragments', 'team_transfer_record_copies',

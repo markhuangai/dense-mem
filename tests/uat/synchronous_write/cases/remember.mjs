@@ -760,6 +760,27 @@ async function runSupersessionFenceCase({ rpc, expect }) {
 async function runHistoricalEvidenceHandlesCase({ expect }) {
   const label = `historical-evidence-${randomUUID()}`;
   const teamID = await createKnownEvidenceTeam(label);
+  const mappings = [];
+  try {
+    const result = await checkHistoricalEvidenceHandles(expect, label, teamID, mappings);
+    assert.equal(mappings.length, 4);
+    return result;
+  } finally {
+    // A fresh installation has no transfer proof for these synthetic handles.
+    // Restore that invariant before the browser tests use the same database.
+    if (mappings.length) {
+      const removed = postgresExec(`
+        DELETE FROM private_memory_migration_records
+        WHERE team_id='${sqlLiteral(teamID)}'::uuid AND source_table='evidence_fragments'
+          AND record_id IN (${mappings.map(id => `'${sqlLiteral(id)}'::uuid`).join(",")})
+        RETURNING record_id
+      `, "historical-evidence-cleanup").trim().split(/\r?\n/);
+      assert.deepEqual(removed.sort(), mappings.sort());
+    }
+  }
+}
+
+async function checkHistoricalEvidenceHandles(expect, label, teamID, mappings) {
   const owner = await createKnownEvidenceCredential(teamID, `${label}-A`);
   const peer = await createKnownEvidenceCredential(teamID, `${label}-B`);
   const foreignTeam = await createKnownEvidenceTeam(`${label}-foreign`);
@@ -794,6 +815,7 @@ async function runHistoricalEvidenceHandlesCase({ expect }) {
     WHERE fragment.team_id='${sqlLiteral(teamID)}'::uuid AND fragment.fragment_id='${sqlLiteral(canonical)}'::uuid AND fragment.owner_profile_id='${sqlLiteral(owner.profileID)}'::uuid
     RETURNING record_id;
   `, "historical-evidence-handles-fixture").trim().split(/\r?\n/);
+  if (fixture.includes(mapping)) mappings.push(mapping);
   expect(JSON.stringify(fixture) === JSON.stringify([alias, alias, alias, mapping]), "historical fixtures must create every intended row");
 
   const aliasTrace = await mcpSuccessWithKey(owner.apiKey, "trace_memory", { evidence_id: alias });
@@ -841,6 +863,7 @@ async function runHistoricalEvidenceHandlesCase({ expect }) {
       WHERE fragment.team_id='${sqlLiteral(teamID)}'::uuid AND fragment.fragment_id='${sqlLiteral(targetID)}'::uuid AND fragment.owner_profile_id='${sqlLiteral(owner.profileID)}'::uuid
       RETURNING record_id;
     `, `historical-evidence-${fence}`).trim();
+    if (seeded === record) mappings.push(record);
     expect(seeded === record, `${fence} fixture must insert its intended mapping`);
     const request = singleItemArguments(`historical-${fence}`, "", "private");
     request.evidence[0].supersedes_evidence_ids = [unavailable];

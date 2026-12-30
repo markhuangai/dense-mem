@@ -936,7 +936,16 @@ func (r *directoryIdentityRepository) DirectoryConnectorSnapshot(ctx context.Con
 		if err != nil {
 			return err
 		}
+		var retired []struct{ TeamID, DeletionID uuid.UUID }
+		if err := tx.Raw("SELECT team_id,deletion_id FROM team_deletions").Scan(&retired).Error; err != nil {
+			return err
+		}
+		retiredIDs := make(map[uuid.UUID]uuid.UUID, len(retired))
+		for _, row := range retired {
+			retiredIDs[row.TeamID] = row.DeletionID
+		}
 		snapshot = &domain.DirectoryConnectorSnapshot{
+			RetiredIDs:     retiredIDs,
 			Connector:      *connector,
 			Groups:         groups,
 			Users:          users,

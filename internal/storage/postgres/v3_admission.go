@@ -64,6 +64,7 @@ var (
 	integrityCatalog       = catalogDigests("v3_integrity.sha256")
 	auditRetentionCatalog  = catalogDigests("v3_audit_retention.sha256")
 	oauthRetirementCatalog = catalogDigests("v3_oauth_retirement.sha256")
+	deletionCatalog        = catalogDigests("v3_deletion.sha256")
 	dailyPartition         = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
 )
 
@@ -100,6 +101,20 @@ func (b *v3Bundle) classify(ctx context.Context, tx *sql.Tx) (admission, error) 
 		if err != nil {
 			b.event.version = V3RecallRetirementVersion
 			b.event.verified(b, a)
+		}
+	}
+	if err == nil && b.deletion != "" && !a.empty && a.applied < 6 {
+		// Prepared handoffs and approvals may already bind a peer even when
+		// the local reply was lost. Finish recovery on the original version.
+		var busy bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM team_transfer_jobs WHERE phase NOT IN ('completed','aborted'))
+          OR EXISTS(SELECT FROM team_transfer_privacy_operations WHERE phase<>'completed'
+            AND (phase IN ('prepared','purging','pending_peer') OR (body->>'local_approved')::boolean
+                  OR COALESCE(body->>'peer_prepared','')<>''
+             OR (kind='erasure' AND NOT EXISTS(SELECT FROM memory_spaces s
+                 WHERE s.id=team_transfer_privacy_operations.space_id AND NOT s.migration_archive))))`).Scan(&busy)
+		if err == nil && busy {
+			err = refused("team_transfer_jobs", "complete or cancel transfers and finish privacy recovery on the prior version")
 		}
 	}
 	if err == nil && b.historical && a.applied >= 2 {
@@ -309,12 +324,15 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 		}
 		if dailyPartition.MatchString(name) {
 			name = "operation_logs_pYYYYMMDD"
+			if previous := observed[name]; previous != "" && previous != digest {
+				return nil, refused(name, "inconsistent partition schema")
+			}
 		}
 		allowed, known := checkpointCatalog[name]
-		if !known && integrityCatalog[name] == nil && auditRetentionCatalog[name] == nil {
+		if !known && integrityCatalog[name] == nil && auditRetentionCatalog[name] == nil && deletionCatalog[name] == nil {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !slices.Contains(auditRetentionCatalog[name], digest) && !(name == transferGuardName && digest == retiredTransferGuardDigest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
+		if !slices.Contains(auditRetentionCatalog[name], digest) && !slices.Contains(deletionCatalog[name], digest) && !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !(name == transferGuardName && digest == retiredTransferGuardDigest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
 		observed[name] = digest
@@ -323,28 +341,52 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 }
 
 func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string, a admission) error {
-	if (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
+	for name, hashes := range deletionCatalog {
+		if name == "operation_logs_pYYYYMMDD" && observed[name] == "" {
+			continue
+		}
+		if a.applied >= 6 {
+			if !(observed[name] == "" && hashes[0] == "-") && !slices.Contains(hashes, observed[name]) {
+				return refused(name, "local deletion catalog disagrees with journal")
+			}
+		} else if observed[name] != "" && slices.Contains(hashes, observed[name]) {
+			return refused(name, "unrecorded local deletion schema")
+		}
+	}
+	if !(a.applied >= 6 && deletionCatalog["semantic_assessments"] != nil) && (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
 		return refused("semantic_assessments", "placement trigger and entry history disagree")
 	}
 	for name, hashes := range auditRetentionCatalog {
+		if a.applied >= 6 && deletionCatalog[name] != nil {
+			continue
+		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 5) {
 			return refused(name, "audit retention and catalog disagree")
 		}
 	}
 	for name, hashes := range oauthRetirementCatalog {
+		if a.applied >= 6 && deletionCatalog[name] != nil {
+			continue
+		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 3) {
 			return refused(name, "OAuth retirement and catalog disagree")
 		}
 	}
 	for name, hashes := range integrityCatalog {
+		if a.applied >= 6 && deletionCatalog[name] != nil {
+			continue
+		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 2) {
 			return refused(name, "integrity migration and catalog disagree")
 		}
 	}
-	if (observed[transferGuardName] == retiredTransferGuardDigest) != (a.applied >= 4) {
+	if a.applied < 6 && (observed[transferGuardName] == retiredTransferGuardDigest) != (a.applied >= 4) {
 		return refused("transfer_guard", "Recall retirement and transfer guard disagree")
 	}
 	for name := range checkpointCatalog {
+		if a.applied >= 6 && deletionCatalog[name] != nil {
+			continue
+		}
 		if name == "recall_feedback_events" || name == "recall_outcomes" || name == "recall_rerank_outcomes" {
 			if (observed[name] == "") != (a.applied >= 4) {
 				return refused(name, "Recall retirement and catalog disagree")
@@ -427,7 +469,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		return refused("initialization", "incomplete defaults or private history")
 	}
 	if a.applied >= 2 {
-		return verifyIntegrity(ctx, tx, a.origin, a.applied >= 4)
+		return verifyIntegrity(ctx, tx, a.origin, a.applied >= 4, a.applied >= 6)
 	}
 	var marker bool
 	if err := tx.QueryRowContext(ctx, `SELECT count(*)=$1 AND count(*) FILTER(WHERE marker_kind=$2 AND version=$3 AND status='compatible'
@@ -474,16 +516,25 @@ func VerifyV3Lineage(ctx context.Context, tx gorm.ConnPool, origin string) error
 	if err := tx.QueryRowContext(ctx, "SELECT report FROM private_memory_migration_state WHERE singleton").Scan(&report); err != nil {
 		return err
 	}
+	var deleted bool
+	if err := tx.QueryRowContext(ctx, "SELECT to_regclass('public.team_deletions') IS NOT NULL").Scan(&deleted); err != nil {
+		return err
+	}
+	if deleted {
+		if err := VerifyDeletionReceipts(ctx, tx); err != nil {
+			return err
+		}
+	}
 	var retired bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT FROM goose_db_version WHERE version_id=$1 AND is_applied)", V3RecallRetirementVersion).Scan(&retired); err != nil {
 		return err
 	}
-	return verifyPrivateMappings(ctx, tx, origin, report, retired)
+	return verifyPrivateMappings(ctx, tx, origin, report, retired, deleted)
 }
 
 // Activation publishes an imported team's mappings, inventory and fence in
 // one transaction. Purging changes the mappings in place, never their count.
-func verifyPrivateMappings(ctx context.Context, tx gorm.ConnPool, origin string, report []byte, retired bool) error {
+func verifyPrivateMappings(ctx context.Context, tx gorm.ConnPool, origin string, report []byte, retired, deleted bool) error {
 	var invalid bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
    SELECT FROM team_transfer_jobs j
@@ -514,7 +565,7 @@ func verifyPrivateMappings(ctx context.Context, tx gorm.ConnPool, origin string,
 	if retired {
 		query = currentPrivateMappingQuery
 	}
-	rows, err := tx.QueryContext(ctx, query, string(report))
+	rows, err := tx.QueryContext(ctx, historicalIdentityQuery(query, deleted), string(report))
 	if err != nil {
 		return err
 	}

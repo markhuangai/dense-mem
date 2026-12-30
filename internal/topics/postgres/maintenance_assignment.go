@@ -15,7 +15,7 @@ import (
 func (s *Store) CommitMaintenanceAssignments(ctx context.Context, claim topic.MaintenanceClaim, publications []assignment.Publication) ([]topic.OrganizationOutcome, error) {
 	var outcomes []topic.OrganizationOutcome
 	// Only the transaction context carries the claim, for lock-wait reports.
-	err := s.withMaintenanceSystem(topic.WithMaintenanceClaim(ctx, claim), func(tx *gorm.DB) error {
+	err := s.withMaintenanceTeam(topic.WithMaintenanceClaim(ctx, claim), claim.TeamID, func(tx *gorm.DB) error {
 		fence, err := sharedScope(ctx, tx, claim.TeamID)
 		if err != nil {
 			return err
@@ -113,7 +113,7 @@ func checkAssignmentRetry(tx *gorm.DB, claim topic.MaintenanceClaim, source topi
 func (s *Store) CommitMaintenanceItemAssignment(ctx context.Context, claim topic.MaintenanceClaim, publication assignment.Publication) (topic.OrganizationOutcome, error) {
 	source := topic.SourceHandle{Kind: topic.EvidenceSource, ID: publication.EvidenceID, Version: 1}
 	outcome := topic.OrganizationOutcome{Source: source}
-	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+	err := s.withMaintenanceTeam(ctx, claim.TeamID, func(tx *gorm.DB) error {
 		fence, err := sharedScope(ctx, tx, claim.TeamID)
 		if err != nil {
 			return err

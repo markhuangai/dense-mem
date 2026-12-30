@@ -45,6 +45,26 @@ func (r *Store) QueueTransferPrivacyTx(ctx context.Context, tx *gorm.DB, scope p
 	}
 	space, err := privateMemorySpaceByIDTx(ctx, tx, *scope.SpaceID)
 	if errors.Is(err, ErrPrivateMemoryNotFound) {
+		var archived bool
+		if err := tx.Raw("SELECT EXISTS(SELECT FROM memory_spaces WHERE team_id=? AND id=? AND migration_archive)", scope.TeamID, *scope.SpaceID).Row().Scan(&archived); err != nil {
+			return nil, err
+		}
+		deleted, err := deletedTeamTx(tx, scope.TeamID)
+		if err != nil {
+			return nil, err
+		}
+		if deleted {
+			var retired bool
+			if err := tx.Raw("SELECT EXISTS(SELECT FROM retired_memory_spaces WHERE team_id=? AND space_id=? AND NOT migration_archive AND owner_membership_id=?)", scope.TeamID, *scope.SpaceID, scope.OwnerMembershipID).Row().Scan(&retired); err != nil {
+				return nil, err
+			}
+			if !retired {
+				return nil, ErrPrivateMemoryOperationConflict
+			}
+		}
+		if archived {
+			return nil, ErrPrivateMemoryOperationConflict
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -117,7 +137,7 @@ func (r *Store) QueueTransferPrivacyTx(ctx context.Context, tx *gorm.DB, scope p
 	}
 	operation, err := queuePrivateMemorySpaceTx(ctx, tx, space, queuePrivateMemoryInput{Action: action, ActorClass: domain.PrivateMemoryActorControl,
 		ReasonCode: "transfer_copy_privacy", TargetCredentialID: scope.TargetCredentialID, LegacySourceSpaceID: scope.LegacySourceSpaceID, RetireSpace: scope.RetireSpace,
-		QueueWhileHeld: scope.RetireSpace, IdempotencyScopeHash: privacycontract.Hash("transfer-privacy", scope.ID.String()), RequestHash: scope.RequestHash})
+		IdempotencyScopeHash: privacycontract.Hash("transfer-privacy", scope.ID.String()), RequestHash: scope.RequestHash})
 	if err != nil {
 		return nil, err
 	}

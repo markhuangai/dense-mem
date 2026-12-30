@@ -73,8 +73,29 @@ required through integrity publication.
   occurs during migration. Settle transfers and preserve needed audit history
   before upgrading. On **first server startup**, eligible events older than
   30 days can be deleted before an operator opens Control. The local Down
-  step restores the preceding catalog, never deleted events. Restore only
+  step restores the preceding catalog only before the irreversible team
+  deletion upgrade. It cannot restore deleted events. Restore only
   before reopening writes. Repair forward afterwards.
+- `20261230121500` is the irreversible local deletion boundary. Stop writers
+  and verify a restored backup. On the original version, complete or cancel
+  transfers and finish privacy operations with local approval, either host's
+  preparation, ongoing removal or a pending peer decision. Resolve unfinished
+  transfer erasures targeting an archive or a missing space, including those
+  on hold or awaiting approval. The installer rechecks under lock.
+  Allow for exclusive locks on altered tables, associated
+  indexes and log partitions, catalog scans and validation of Topic batches.
+  Retiring holds drops live fields and adds a transaction-wide timestamp.
+  No content backfill or sweep of previously deleted teams runs. Receipts
+  remain under forced RLS. Audit expiry preserves the deletion proof on the
+  team receipt without retaining the event payload. Existing private holds expire automatically,
+  including imports. Queued erasure, retention and diagnostic expiry may run
+  immediately on restart. Local transfer copy holds survive. Restore only
+  before reopening writes. Repair forward after reopening.
+  If the runtime role differs from the migration owner, reapply its existing
+  `SELECT, INSERT, UPDATE, DELETE` grants after the upgrade and before starting
+  the service. The seven new tables are `team_deletions`, `retired_memory_spaces`,
+  `retired_team_memberships`, `retired_ownership_aliases`, `retained_team_records`,
+  `detached_memory_links` and `migration_record_omissions`. Keep forced RLS in place.
 - `20260917010001` and `20261226010000` are separate control-retirement
   versions. Ordinary startup leaves all eight detached tables in place unless
   the matching retirement is already recorded. The explicit
@@ -121,11 +142,12 @@ OAuth checkpoint.
    Use a signed abort only before release. After release, recover forward.
 2. Account for every affected space, generation, mapped owner, retained
    transfer copy, inactive source and backup on both hosts. Confirm disposal
-   authority and resolve legal holds through the normal release process.
+   authority. This installer automatically retires private legal holds.
+   They do not delay feedback disposal. Transfer copy holds still apply.
    Stop if any copy is held, missing from the inventory or unclear. A completed
    transfer or an unreachable peer cannot establish clearance. Check both
    installations before upgrading either one. The local installer checks the
-   staging disposal receipts and local holds. It cannot inspect remote holds.
+   staging disposal receipts and local copy holds. It cannot inspect remote holds.
    Operators remain responsible for backup retention, erasure and any restored copies.
 3. Verify an offline restore. Stop ingress, workers, other writers and DDL.
    Start the upgrade with the migration owner. The installer checks local
@@ -163,6 +185,12 @@ freezing its release state. A fresh installation has no such historical
 inventory. Imports still require the activated transfer and destination
 fence. This proof cannot recover records lost before it was created.
 
+The deletion step retires active private holds automatically. Verify historical
+IDs against protected receipts after live spaces and memberships disappear.
+A detached reference must match its original team, row, column and target.
+Keep confirmed mixed records in the sealed archive. Record the count in the
+deletion audit even when a later independent erasure removes the content.
+
 ### Historical regressions
 
 The [v2.9.9 archive](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres)
@@ -195,7 +223,7 @@ env -i HOME="$HOME" PATH="$PATH" DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 \
 
 Keep tests of current behavior on both v3 origins. Some still need the archive
 to seed an intermediate state, such as control retirement before the feature
-snapshot or private copies under a hold. The [test guide](../../scripts/README.md#historical-postgresql-tests)
+snapshot or private copies under a transfer copy hold. The [test guide](../../scripts/README.md#historical-postgresql-tests)
 explains how to check the selection and replay the SQL assertions.
 
 ### Reference and recovery

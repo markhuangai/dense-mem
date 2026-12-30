@@ -8,7 +8,9 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 )
 
 // TestTeamServiceDelete_CallsStatePurger proves that a successful profile
@@ -16,30 +18,38 @@ import (
 func TestTeamServiceDelete_CallsStatePurger(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := requestctx.WithAuthenticationVerified(context.Background())
 	repo := new(MockTeamRepository)
 	audit := new(MockAuditService)
 	purger := new(MockTeamStatePurger)
 
 	id := uuid.New()
-	repo.On("GetByID", ctx, id).Return(&domain.Team{ID: id, Name: "p"}, nil)
-	repo.On("SoftDelete", ctx, id).Return(nil)
-	purger.On("PurgeTeamState", ctx, id.String()).Return(nil)
-	audit.On("Append", mock.Anything, mock.MatchedBy(func(entry AuditLogEntry) bool {
-		return entry.Operation == "DELETE" &&
-			entry.EntityType == "profile" &&
-			entry.EntityID == id.String() &&
-			entry.ProfileID != nil &&
-			*entry.ProfileID == id.String()
+	repo.On("DeleteLocal", ctx, id, mock.MatchedBy(func(entry auditcontract.Entry) bool {
+		return entry.EntityID == id.String() && entry.ActorRole == "control" && entry.Operation == "DELETE"
 	})).Return(nil)
+	purger.On("PurgeTeamState", mock.Anything, id.String()).Return(nil)
 
 	svc := NewTeamService(repo, audit, purger)
-	err := svc.Delete(ctx, id, nil, "system", "127.0.0.1", "corr-1")
+	_, err := svc.Delete(ctx, id, nil, "control", "127.0.0.1", "corr-1")
 	require.NoError(t, err)
 
-	purger.AssertCalled(t, "PurgeTeamState", ctx, id.String())
+	purger.AssertCalled(t, "PurgeTeamState", mock.Anything, id.String())
 	repo.AssertExpectations(t)
 	audit.AssertExpectations(t)
+}
+
+func TestDeletionReportsCommittedCleanupFailure(t *testing.T) {
+	ctx := requestctx.WithAuthenticationVerified(t.Context())
+	repo := new(MockTeamRepository)
+	purger := new(MockTeamStatePurger)
+	id := uuid.New()
+	repo.On("DeleteLocal", ctx, id, mock.Anything).Return(nil).Once()
+	purger.On("PurgeTeamState", mock.Anything, id.String()).Return(context.DeadlineExceeded).Once()
+	service := NewTeamService(repo, new(MockAuditService), purger)
+	_, deleteErr := service.Delete(ctx, id, nil, "control", "", "test")
+	require.ErrorIs(t, deleteErr, ErrTeamCleanupDegraded)
+	repo.AssertExpectations(t)
+	purger.AssertExpectations(t)
 }
 
 // TestTeamServiceDelete_NilPurgerIsSafe proves that a nil statePurger does not
@@ -47,18 +57,18 @@ func TestTeamServiceDelete_CallsStatePurger(t *testing.T) {
 func TestTeamServiceDelete_NilPurgerIsSafe(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := requestctx.WithAuthenticationVerified(context.Background())
 	repo := new(MockTeamRepository)
 	audit := new(MockAuditService)
 
 	id := uuid.New()
-	repo.On("GetByID", ctx, id).Return(&domain.Team{ID: id, Name: "p"}, nil)
-	repo.On("SoftDelete", ctx, id).Return(nil)
-	audit.On("Append", mock.Anything, mock.AnythingOfType("access.AuditLogEntry")).Return(nil)
+	repo.On("DeleteLocal", ctx, id, mock.MatchedBy(func(entry auditcontract.Entry) bool {
+		return entry.EntityID == id.String() && entry.ActorRole == "control" && entry.Operation == "DELETE"
+	})).Return(nil)
 
 	// purger is nil — this must not panic
 	svc := NewTeamService(repo, audit, nil)
-	err := svc.Delete(ctx, id, nil, "system", "127.0.0.1", "corr-2")
+	_, err := svc.Delete(ctx, id, nil, "control", "127.0.0.1", "corr-2")
 	require.NoError(t, err)
 
 	repo.AssertExpectations(t)
@@ -111,14 +121,12 @@ func (m *MockTeamRepository) Update(ctx context.Context, profile *domain.Team) e
 	return args.Error(0)
 }
 
-func (m *MockTeamRepository) SoftDelete(ctx context.Context, id uuid.UUID) error {
-	args := m.Called(ctx, id)
-	return args.Error(0)
+func (m *MockTeamRepository) DeleteLocal(ctx context.Context, id uuid.UUID, entry auditcontract.Entry) (int64, error) {
+	return 0, m.Called(ctx, id, entry).Error(0)
 }
 
-func (m *MockTeamRepository) HardDelete(ctx context.Context, id uuid.UUID) error {
-	args := m.Called(ctx, id)
-	return args.Error(0)
+func (m *MockAuditService) Prepare(_ context.Context, entry AuditLogEntry) (auditcontract.Entry, error) {
+	return auditcontract.Entry{ID: uuid.NewString(), EntityID: entry.EntityID, ActorRole: entry.ActorRole, Operation: entry.Operation}, nil
 }
 
 func (m *MockTeamRepository) CountActiveKeys(ctx context.Context, profileID uuid.UUID) (int64, error) {

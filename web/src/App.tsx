@@ -299,6 +299,7 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
     return navigate({ section: "teams", logs_scope: null, team_id: teamID, team_tab: tab, tab: null, remember_view: tab === "remember-attempts" ? "attempts" : null, attempt_id: null, invocation_id: null, correlation_id: null });
   }
 
+  const [deletionWarning, setDeletionWarning] = useState<{ retained: number; degraded: boolean }>();
   const teamPages = [
     ["overview", "Overview", Activity], ["credentials", "Credentials", KeyRound],
     ["remember-attempts", "Remember history", Activity], ["evidence-conflicts", "Evidence conflicts", AlertTriangle],
@@ -328,6 +329,12 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
     contextBar={<span className="current-team" aria-label="Current workspace">{activeTab === "teams" ? selectedTeam?.name ?? "Team unavailable" : "Service"}</span>}
     topbarActions={<>{themeMenu}{(activeTab === "all-teams" || activeTab === "teams" || loadState === "error") && <Button variant="ghost" size="icon" className="icon-button" type="button" aria-label="Refresh teams" disabled={loadState === "loading"} onClick={() => void transition(() => { setTeamEditorResetVersion((version) => version + 1); return loadTeams(); })}><RefreshCw size={17} aria-hidden="true" /></Button>}<Button variant="ghost" className="ghost-button max-md:size-8.5 max-md:p-0" type="button" aria-label="Sign out" onClick={onSignOut}><LogOut size={17} aria-hidden="true" /><span className="sign-out-label">Sign out</span></Button></>}
     detailLabel="Control details" error={authError || error || (unavailableTeam ? "Linked team is unavailable or you do not have access." : requestedSection && !sections.includes(requestedSection as PortalTab) ? "This section is unavailable. Choose a destination from navigation." : "")}>
+    {deletionWarning && <div role="alert">
+      Team deleted.{" "}
+      {deletionWarning.retained > 0 && <span>Sealed records retained: {deletionWarning.retained}. They contain inseparable SSO and key text and cannot be accessed. </span>}
+      {deletionWarning.degraded && <span>Cache cleanup could not be confirmed. Check the service logs. </span>}
+      <Button variant="ghost" onClick={() => setDeletionWarning(undefined)}>Dismiss</Button>
+    </div>}
     <PanelErrorBoundary key={activeTab}>
     <Suspense fallback={<LazyPanelFallback />}>
       {(activeTab === "all-teams" || (activeTab === "teams" && selectedTeam)) && <OnboardingPanel key={activeTab + ":" + (selectedTeam?.id ?? "all")} api={api} teamID={activeTab === "teams" ? selectedTeam?.id : undefined} onOpen={(section) => void openSection(section)} />}
@@ -340,7 +347,7 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
       )}</nav><TeamWorkspace key={selectedTeam.id + ":" + teamWorkspaceTab + ":" + entryIndex} api={api} team={selectedTeam} activeTab={teamWorkspaceTab} resetVersion={teamEditorResetVersion} refreshing={loadState === "loading"}
         onOpenLogs={(query) => { void navigate({ section: "logs", logs_scope: query?.team_id ? "team" : "all", team_id: query?.team_id ?? selectedTeamId, team_tab: null, tab: null, remember_view: null, attempt_id: null, correlation_id: query?.correlation_id ?? null, invocation_id: query?.invocation_id ?? null }); }}
         onUpdated={(team) => setTeams((current) => current.map((item) => item.id === team.id ? team : item))}
-        onDeleted={() => { setTeams((current) => current.filter((team) => team.id !== selectedTeam.id)); void navigate({ section: "all-teams", team_id: null, team_tab: null }); void loadTeams(); }}
+        onDeleted={(degraded, retained) => { setDeletionWarning(degraded || retained ? { retained, degraded } : undefined); setTeams((current) => current.filter((team) => team.id !== selectedTeam.id)); void navigate({ section: "all-teams", team_id: null, team_tab: null }); void loadTeams(); }}
         rememberLink={rememberLink.teamID === selectedTeam.id ? rememberLink : undefined}
         onRememberSelection={(view, id) => void navigate({ remember_view: view, attempt_id: view === "attempts" ? id : null, invocation_id: view === "calls" ? id : null }, true)}
       /></> : loadState === "loading" ? <LoadingState label="Loading teams" /> : <div className="empty-state">Choose an available team from All teams.</div>)}
@@ -426,7 +433,7 @@ function TeamWorkspace({
   activeTab: TeamWorkspaceTab;
   onOpenLogs: (query?: OperationLogQuery) => void;
   onUpdated: (team: Team) => void;
-  onDeleted: () => void;
+  onDeleted: (degraded: boolean, retained: number) => void;
   rememberLink?: RememberLink;
   onRememberSelection: (view: "calls" | "attempts", id: string) => void;
   resetVersion: number;
@@ -477,7 +484,7 @@ function TeamEditor({
   api: ControlApi;
   team: Team;
   onUpdated: (team: Team) => void;
-  onDeleted: () => void;
+  onDeleted: (degraded: boolean, retained: number) => void;
   resetVersion: number;
   refreshing: boolean;
 }) {
@@ -513,15 +520,15 @@ function TeamEditor({
   }
 
   async function remove() {
-    if (!await confirm({ title: "Delete team?", confirmLabel: "Delete team", destructive: true, description: `Delete team "${team.name}"? This disables access and hides the team. Knowledge is preserved. Audit events remain subject to audit log retention.` })) {
+    if (!await confirm({ title: "Delete team?", confirmLabel: "Delete team", destructive: true, description: `Delete team "${team.name}"? This permanently erases shared memory, topics, all API keys and each key’s private memory on this installation. SSO members’ own notes are preserved. Audit events remain subject to audit log retention. Inseparable legacy records stay sealed and may retain some key text. You cannot undo this.` })) {
       return;
     }
     setBusy(true);
     setError("");
     try {
-      await api.deleteTeam(team.id);
+      const result = await api.deleteTeam(team.id);
       clearDirty();
-      onDeleted();
+      onDeleted(Boolean(result.degradation), result.retained_sealed_records ?? 0);
     } catch (err) {
       setError(readError(err));
     } finally {

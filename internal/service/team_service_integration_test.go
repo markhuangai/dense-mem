@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -287,7 +289,8 @@ func TestTeamServiceDelete(t *testing.T) {
 	profile, err := service.Create(ctx, req, &actorKeyID, "system", "127.0.0.1", "test-correlation-id")
 	require.NoError(t, err, "Create should succeed")
 
-	err = service.Delete(ctx, profile.ID, &actorKeyID, "system", "127.0.0.1", "test-correlation-id")
+	repo.WithTeamMemoryPurger(privacy.NewStore(db, postgres.NewRLS()))
+	_, err = service.Delete(requestctx.WithAuthenticationVerified(ctx), profile.ID, nil, "control", "127.0.0.1", "test-correlation-id")
 	require.NoError(t, err, "Delete should succeed")
 
 	_, err = service.Get(ctx, profile.ID)
@@ -296,17 +299,11 @@ func TestTeamServiceDelete(t *testing.T) {
 	require.True(t, ok, "Error should be APIError")
 	assert.Equal(t, httperr.NOT_FOUND, apiErr.Code, "Error code should be NOT_FOUND")
 
-	var status string
-	var deleted bool
-	err = sqlDB.QueryRowContext(ctx, `
-		SELECT status, deleted_at IS NOT NULL
-		FROM teams
-		WHERE id = $1
-	`, profile.ID).Scan(&status, &deleted)
-	require.NoError(t, err, "Should query tombstoned team")
-	assert.Equal(t, "deleted", status)
-	assert.True(t, deleted)
-
+	var count int
+	require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT count(*) FROM teams WHERE id=$1", profile.ID).Scan(&count))
+	require.Zero(t, count)
+	_, deleteErr := service.Delete(requestctx.WithAuthenticationVerified(ctx), profile.ID, nil, "control", "", "")
+	require.Error(t, deleteErr)
 	var auditCount int
 	err = sqlDB.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM audit_log 
@@ -319,8 +316,7 @@ func TestTeamServiceDelete(t *testing.T) {
 	sqlDB.Exec("DELETE FROM teams WHERE id = $1", profile.ID.String())
 }
 
-// TestTeamServiceDeleteRevokesActiveKeys verifies team deletion revokes
-// profile-bound credentials without deleting their audit tombstones.
+// Frozen registry name. A successful deletion removes the key and its space.
 func TestTeamServiceDeleteRevokesActiveKeys(t *testing.T) {
 	ctx := context.Background()
 
@@ -346,7 +342,8 @@ func TestTeamServiceDeleteRevokesActiveKeys(t *testing.T) {
 		KeyPrefix: keyID.String()[:24], Scopes: []string{"read"},
 	}))
 
-	err = service.Delete(ctx, profile.ID, &actorKeyID, "system", "127.0.0.1", "test-correlation-id")
+	repo.WithTeamMemoryPurger(privacy.NewStore(db, postgres.NewRLS()))
+	_, err = service.Delete(requestctx.WithAuthenticationVerified(ctx), profile.ID, nil, "control", "127.0.0.1", "test-correlation-id")
 	require.NoError(t, err, "Delete should remove active keys and profile")
 
 	var keyCount int
@@ -356,30 +353,14 @@ func TestTeamServiceDeleteRevokesActiveKeys(t *testing.T) {
 		WHERE team_id = $1
 	`, profile.ID).Scan(&keyCount)
 	require.NoError(t, err, "Should query API keys")
-	assert.Equal(t, 1, keyCount, "credential tombstones should be preserved")
-
-	var revokedCount int
-	err = sqlDB.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM credentials
-		WHERE team_id = $1 AND status = 'revoked' AND revoked_at IS NOT NULL
-	`, profile.ID).Scan(&revokedCount)
-	require.NoError(t, err, "Should query revoked API keys")
-	assert.Equal(t, 1, revokedCount, "profile API keys should be revoked")
-
-	var profileCount int
-	err = sqlDB.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM teams
-		WHERE id = $1
-	`, profile.ID).Scan(&profileCount)
-	require.NoError(t, err, "Should query profiles")
-	assert.Equal(t, 1, profileCount, "team row should be preserved")
-
-	sqlDB.Exec("DELETE FROM ownership_aliases WHERE team_id = $1", profile.ID)
-	sqlDB.Exec("DELETE FROM credentials WHERE team_id = $1", profile.ID)
-	sqlDB.Exec("DELETE FROM team_memberships WHERE team_id = $1", profile.ID)
-	sqlDB.Exec("DELETE FROM actor_identities WHERE team_id = $1", profile.ID)
-	sqlDB.Exec("DELETE FROM audit_log WHERE entity_id = $1", profile.ID.String())
-	sqlDB.Exec("DELETE FROM teams WHERE id = $1", profile.ID.String())
+	require.Zero(t, keyCount)
+	for _, table := range []string{"memory_spaces", "team_memberships", "actor_identities", "ownership_aliases", "teams"} {
+		column := "team_id"
+		if table == "teams" {
+			column = "id"
+		}
+		var count int
+		require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT count(*) FROM "+table+" WHERE "+column+"=$1", profile.ID).Scan(&count))
+		require.Zero(t, count, table)
+	}
 }

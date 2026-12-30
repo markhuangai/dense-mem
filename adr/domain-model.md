@@ -66,9 +66,30 @@ Recheck visibility and authority when hydrating or mutating an old handle.
 Retained history remains subject to privacy obligations. Erasure covers
 recoverable sources, session events, checkpoints and supporting copies,
 including copies made for another destination during migration. Invalidate
-dependent memory and fence stale retries and jobs. A hold on any affected
-copy blocks physical purge. Following lineage for erasure grants no ordinary
+dependent memory and fence stale retries and jobs. A transfer copy hold blocks purge of the protected copy.
+Private-memory legal holds are retired. Following lineage for erasure grants no ordinary
 access to another private space. Ambiguous legacy attribution stays sealed.
+
+### Local team deletion
+
+Only Control administrators may permanently delete a team. Remove local
+shared memory, Topic history and assignments, every credential and each
+credential's private space before reporting success. The credential owns
+its notes even when an SSO user created it. Follow original writers through
+supporting copies. Preserve independent human notes and detach references
+to removed data. Keep only the inaccessible, scrubbed team and memberships
+required by surviving SSO spaces. Release the team name and forbid ID reuse.
+
+A team manager cannot authorize destruction of another writer's notes.
+Reject active directory provisioning, unfinished handoffs and affected local
+copy holds or frozen decisions. A hold protecting only surviving SSO notes
+does not block removal. Erase uncertain legacy records. Keep a sealed record
+only when verified sources prove human authorship. If it also contains
+inseparable key text, count the exception once and keep only indispensable
+support. Record removed links separately so surviving notes remain valid.
+An offline peer has no say in local deletion. A local result makes no claim
+about another installation. Independent erasure still requires the usual
+two-host review where applicable.
 
 ## Topics and equivalence
 

@@ -58,11 +58,11 @@ func (s *profileServiceStub) Update(ctx context.Context, id uuid.UUID, req acces
 	return &domain.Team{ID: id, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}, nil
 }
 
-func (s *profileServiceStub) Delete(ctx context.Context, id uuid.UUID, actorKeyID *string, actorRole, clientIP, correlationID string) error {
+func (s *profileServiceStub) Delete(ctx context.Context, id uuid.UUID, actorKeyID *string, actorRole, clientIP, correlationID string) (int64, error) {
 	if s.delete != nil {
-		return s.delete(ctx, id, actorKeyID, actorRole, clientIP, correlationID)
+		return 0, s.delete(ctx, id, actorKeyID, actorRole, clientIP, correlationID)
 	}
-	return nil
+	return 0, nil
 }
 
 func newTestEcho() *echo.Echo {
@@ -153,15 +153,12 @@ func TestTeamHandlerPatchRequiresValidatedBody(t *testing.T) {
 	assert.Contains(t, err.Error(), "request body not found")
 }
 
-func TestTeamHandlerDeleteUsesAuthenticatedTeam(t *testing.T) {
+func TestTeamHandlerDeleteDeniesManager(t *testing.T) {
 	teamID := uuid.New()
-	h := NewTeamHandler(&profileServiceStub{
-		delete: func(_ context.Context, id uuid.UUID, _ *string, actorRole, _, _ string) error {
-			require.Equal(t, teamID, id)
-			require.Equal(t, "manager", actorRole)
-			return nil
-		},
-	})
+	h := NewTeamHandler(&profileServiceStub{delete: func(context.Context, uuid.UUID, *string, string, string, string) error {
+		t.Fatal("manager deletion reached the service")
+		return nil
+	}})
 	e := newTestEcho()
 	e.DELETE("/ui/api/team", h.Delete)
 
@@ -170,6 +167,5 @@ func TestTeamHandlerDeleteUsesAuthenticatedTeam(t *testing.T) {
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), `"status":"deleted"`)
+	require.Equal(t, http.StatusForbidden, rec.Code)
 }

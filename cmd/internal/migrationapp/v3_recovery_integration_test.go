@@ -206,6 +206,7 @@ func TestV3Recovery(t *testing.T) {
 		const restorePrivate = `DELETE FROM private_memory_migration_state; COPY private_memory_migration_state FROM '/tmp/private-receipt'`
 		const liveCopy = ` WHERE source_table='evidence_fragments' AND supporting_copy AND NOT sealed AND purged_at IS NULL AND projection_rebuilt`
 		for _, installed := range []bool{false, true} {
+			restoreMappings := restoreMappingFixture(installed)
 			for _, table := range []string{"session_extraction_checkpoints", "semantic_assessments", "evidence_conflict_events"} {
 				// Restore the complete catalog and all other data. Re-inserting
 				// an assessment into a live database would rederive its space.
@@ -249,7 +250,11 @@ func TestV3Recovery(t *testing.T) {
 						continue
 					} // The payload no longer exists for comparison.
 					s.setup(t, "damaged", "UPDATE private_memory_migration_records SET "+change+" WHERE source_table='"+table+"'")
-					s.refuseLineage(t, "damaged", db, installed, "private_memory_migration_records")
+					object := "private_memory_migration_records"
+					if installed && table == "audit_log" && strings.HasPrefix(change, "destination_key=") {
+						object = "team_deletions"
+					}
+					s.refuseLineage(t, "damaged", db, installed, object)
 					s.setup(t, "damaged", restoreMappings)
 				}
 			}
@@ -266,7 +271,7 @@ func TestV3Recovery(t *testing.T) {
 				{`UPDATE private_memory_migration_records SET destination_key='[]'` + liveCopy, restoreMappings, "private_memory_migration_records"},
 				{`UPDATE private_memory_migration_records SET source_key=jsonb_build_array(team_id,'invalid')` + liveCopy, restoreMappings, "private_memory_migration_records"},
 				{`UPDATE private_memory_migration_records SET destination_key=jsonb_build_array(gen_random_uuid(),destination_key->1)` + liveCopy, restoreMappings, "private_memory_migration_records"},
-				{`DELETE FROM private_memory_migration_records WHERE record_id=(SELECT record_id FROM private_memory_migration_records WHERE projection_rebuilt LIMIT 1)`, restoreMappings},
+				{`DELETE FROM private_memory_migration_records WHERE record_id=(SELECT record_id FROM private_memory_migration_records WHERE projection_rebuilt AND source_table NOT IN ('audit_log','search_documents') LIMIT 1)`, restoreMappings},
 				{`UPDATE private_memory_migration_state SET report=jsonb_set(report,'{tables}','{}') WHERE singleton`, restorePrivate},
 				{`UPDATE private_memory_migration_state SET report=report-'tables' WHERE singleton`, restorePrivate},
 				{`UPDATE private_memory_migration_state SET source_fingerprint=NULL,report='{}' WHERE singleton`, restorePrivate},
@@ -354,7 +359,7 @@ func TestV3Recovery(t *testing.T) {
 			log.SetFlags(0)
 			log.SetPrefix("")
 			require.NoError(t, m.Status(ctx))
-			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n20261229031632 pending\n20261229032116 pending\n20261229180059 pending\n", output.String())
+			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n20261229031632 pending\n20261229032116 pending\n20261229180059 pending\n20261230121500 pending\n", output.String())
 		}()
 		_, afterStatus := s.dump(t, "zero_state", "--format=plain")
 		require.Empty(t, schemaDiff(t, original, afterStatus))
@@ -374,7 +379,7 @@ func TestV3Recovery(t *testing.T) {
 		v3Startup(t, db, domain.V3Fresh)
 		var ids []int64
 		require.NoError(t, db.Raw("SELECT id FROM goose_db_version ORDER BY id").Scan(&ids).Error)
-		require.Equal(t, []int64{1, 3, 4, 5, 6, 7}, ids)
+		require.Equal(t, []int64{1, 3, 4, 5, 6, 7, 8}, ids)
 		traceImport := s.addImportedMapping(t, "zero_state", db)
 		v3Startup(t, db, domain.V3Fresh)
 		traceImport()
@@ -548,7 +553,7 @@ func TestV3Recovery(t *testing.T) {
 			require.NoError(t, run())
 			assertRetired(t, db, storage.V3RetirementVersion)
 			require.Equal(t, markers, retirementMarkers(t, db))
-			before = v3History(t, db, storage.V3AuditRetentionVersion+1)
+			before = v3History(t, db, storage.V3DeletionVersion+1)
 			require.NoError(t, run())
 			pool, err := db.DB()
 			require.NoError(t, err)
@@ -559,7 +564,7 @@ func TestV3Recovery(t *testing.T) {
 				origin = domain.V3Upgrade
 			}
 			v3Startup(t, db, origin)
-			require.Equal(t, before, v3History(t, db, storage.V3AuditRetentionVersion+1))
+			require.Equal(t, before, v3History(t, db, storage.V3DeletionVersion+1))
 			assertRetired(t, db, storage.V3RetirementVersion)
 			assertNextMigration(t, db)
 			require.Equal(t, markers, retirementMarkers(t, db))
@@ -622,7 +627,7 @@ func TestV3Recovery(t *testing.T) {
 			v3Startup(t, copyDB, domain.V3Upgrade)
 			require.Equal(t, history, v3History(t, copyDB, 20261223120001))
 			require.Equal(t, before, preservedData(t, copyDB, true))
-			fixture.verify(t, copyDB)
+			fixture.verify(t, copyDB, true)
 			assertMarkerProtected(t, copyDB)
 		}
 	})
@@ -739,21 +744,32 @@ const redirectPrivateCopy = `UPDATE private_memory_migration_records m SET desti
  SELECT jsonb_build_array(e.team_id,e.fragment_id) FROM evidence_fragments e
  WHERE e.team_id=m.team_id AND e.space_id=m.destination_space_id AND e.fragment_id::text<>m.destination_key->>1)`
 
-const restoreMappings = `DELETE FROM private_memory_migration_records; COPY private_memory_migration_records FROM '/tmp/private-mappings'`
+func restoreMappingFixture(installed bool) string {
+	const reload = `DELETE FROM private_memory_migration_records; COPY private_memory_migration_records FROM '/tmp/private-mappings'`
+	if !installed {
+		return reload
+	}
+	// The omission receipts reference the original mapping IDs. Preserve the
+	// current database's receipts while reloading the fixture in one transaction.
+	return `CREATE TEMP TABLE saved_omissions ON COMMIT DROP AS TABLE migration_record_omissions;
+ DELETE FROM migration_record_omissions; ` + reload + `;
+ INSERT INTO migration_record_omissions SELECT * FROM saved_omissions`
+}
 
 func (s schemaCluster) verifyImportedHandles(t *testing.T, name string, db *gorm.DB, installed bool) {
 	t.Helper()
 	const imported = ` WHERE source_table='evidence_fragments' AND NOT projection_rebuilt AND purged_at IS NULL`
 	s.setup(t, name, "DELETE FROM private_memory_migration_records"+imported)
 	s.refuseLineage(t, name, db, installed, "private_memory_migration_records")
-	s.setup(t, name, restoreMappings)
+	s.setup(t, name, restoreMappingFixture(installed))
 	s.verifyCopyHandles(t, name, db, installed, imported)
 }
 
 func (s schemaCluster) verifyCopyHandles(t *testing.T, name string, db *gorm.DB, installed bool, filter string) {
 	t.Helper()
+	const missingWriter = `UPDATE private_memory_migration_records SET original_membership_ids=ARRAY[gen_random_uuid()]`
 	for _, change := range []string{
-		`UPDATE private_memory_migration_records SET original_membership_ids=ARRAY[gen_random_uuid()]`,
+		missingWriter,
 		`UPDATE private_memory_migration_records SET source_table='evidence_fragment'`,
 		`UPDATE private_memory_migration_records SET source_table='knowledge_ingests'`,
 		`UPDATE private_memory_migration_records SET record_id=gen_random_uuid()`,
@@ -774,8 +790,12 @@ func (s schemaCluster) verifyCopyHandles(t *testing.T, name string, db *gorm.DB,
 		  FROM (SELECT gen_random_uuid() id) missing`,
 	} {
 		s.setup(t, name, change+filter)
-		s.refuseLineage(t, name, db, installed, "private_memory_migration_records")
-		s.setup(t, name, restoreMappings)
+		object := "private_memory_migration_records"
+		if installed && change == missingWriter {
+			object = "team_deletions"
+		}
+		s.refuseLineage(t, name, db, installed, object)
+		s.setup(t, name, restoreMappingFixture(installed))
 	}
 }
 

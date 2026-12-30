@@ -41,7 +41,9 @@ WITH keys AS NOT MATERIALIZED (
 SELECT m.record_id,m.source_space_id,m.source_table,m.source_key,m.destination_space_id,
    CASE WHEN m.kind IN ('writer','session') AND m.supporting_copy AND NOT m.sealed AND m.source_table<>'session_events' THEN m.original_id END,
    m.id,
-   (m.completed AND s.kind='private' AND s.owner_membership_id=m.destination_membership_id AND s.migration_archive=m.sealed
+   (m.completed AND (s.lifecycle_state<>'detached' OR m.purged_at IS NOT NULL
+      OR (m.source_table='search_documents' AND e.owner_profile_id IS NULL))
+    AND s.kind='private' AND s.owner_membership_id=m.destination_membership_id AND s.migration_archive=m.sealed
     AND cardinality(m.original_membership_ids)>0
     AND CASE
     WHEN m.kind IN ('context','diagnostic') THEN
@@ -64,7 +66,8 @@ SELECT m.record_id,m.source_space_id,m.source_table,m.source_key,m.destination_s
       -- payloads must be scrubbed on erasure.
       AND CASE WHEN m.source_table='audit_log' THEN
         m.destination_key=jsonb_build_array(m.id)
-        AND (a.id IS NULL OR (a.team_id=m.team_id AND a.memory_space_id=m.destination_space_id
+        AND (a.id IS NULL OR (a.team_id=m.team_id AND (a.memory_space_id=m.destination_space_id
+          OR (a.memory_space_id IS NULL AND s.lifecycle_state='detached' AND m.purged_at IS NOT NULL))
           AND (m.purged_at IS NULL OR (a.before_payload IS NULL AND a.after_payload IS NULL
             AND a.metadata='{"private_content_erased":true}'::jsonb))))
       -- Retention prunes feedback and expiring diagnostics. Conflict
@@ -101,8 +104,8 @@ SELECT m.record_id,m.source_space_id,m.source_table,m.source_key,m.destination_s
           m.source_table<>'evidence_fragments' OR (m.replacements->'fragment_id'=m.destination_key->1
             AND m.replacements->'_historical_ids'->m.original_id=m.destination_key->1)
         ELSE m.original_id=m.id::text END END
-      -- External event identities can recur after a space reopens. Graph
-      -- projections were removed at the Evidence-only cutover.
+      -- External event identities can recur after a space reopens. An absent
+      -- search projection says nothing about the separately verified Evidence.
       AND CASE WHEN m.purged_at IS NOT NULL THEN e.owner_profile_id IS NULL
         OR (m.source_table='session_events' AND e.space_generation>m.destination_generation)
         WHEN m.source_table='search_documents' AND e.owner_profile_id IS NULL THEN true

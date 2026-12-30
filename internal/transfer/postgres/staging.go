@@ -78,6 +78,9 @@ func readStagedRecordTx(tx *gorm.DB, identity *transfer.PrivateIdentity, job uui
 
 func validateStagedRecordTx(tx *gorm.DB, identity *transfer.PrivateIdentity, job transfer.Job, record stagedRecord, span transfer.PartSpan) error {
 	item := inventory[record.Section]
+	if item.Name == "private_memory_legal_holds" {
+		return transfer.ErrIntegrity
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(record.Row, &fields); err != nil || fields == nil {
 		return transfer.ErrIntegrity
@@ -289,6 +292,11 @@ func transferInsertOrderTx(tx *gorm.DB) ([]string, error) {
 		return nil, err
 	}
 	dependencies = append(dependencies,
+		// Recorded-owner triggers check these identities immediately even
+		// when the surrounding import defers its foreign keys.
+		dependency{Child: "private_memory_migration_records", Parent: "memory_spaces"},
+		dependency{Child: "private_memory_migration_records", Parent: "team_memberships"},
+		dependency{Child: "private_memory_erased_operations", Parent: "teams"},
 		dependency{Child: "semantic_assessments", Parent: "knowledge_ingests"},
 		dependency{Child: "topic_record_heads", Parent: "topic_membership_revision_payloads"},
 		dependency{Child: "topic_assignment_outcomes", Parent: "topic_record_heads"},
@@ -623,7 +631,19 @@ func (r *store) publishHistoryTx(tx *gorm.DB, identity *transfer.PrivateIdentity
 			cursor = copyID
 		}
 		if len(copies) < 128 {
-			return nil
+			// The pre-deletion installer prefix is also used by recovery fixtures.
+			var installed bool
+			if err := tx.Raw("SELECT to_regclass('public.migration_record_omissions') IS NOT NULL").Row().Scan(&installed); err != nil || !installed {
+				return err
+			}
+			return tx.Exec(`INSERT INTO migration_record_omissions(record_id,team_id,source_table,destination_key,destination_space_id,transfer_job_id)
+ SELECT m.record_id,m.team_id,m.source_table,m.destination_key,m.destination_space_id,$1
+ FROM private_memory_migration_records m WHERE m.team_id=$2 AND m.completed AND (
+ (m.source_table='audit_log' AND NOT EXISTS(SELECT FROM team_transfer_history h
+ WHERE h.job_id=$1 AND h.source_event_id=(m.destination_key->>0)::uuid)
+ AND NOT EXISTS(SELECT FROM audit_log a WHERE a.id=(m.destination_key->>0)::uuid))
+ OR (m.source_table='search_documents' AND m.purged_at IS NULL AND NOT EXISTS(SELECT FROM search_documents d
+ WHERE d.team_id=m.team_id AND d.search_document_id=(m.destination_key->>1)::uuid)))`, job.ID, job.Review.Inventory.TeamID).Error
 		}
 	}
 }

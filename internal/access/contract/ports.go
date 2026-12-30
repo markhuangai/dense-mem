@@ -17,6 +17,10 @@ import (
 )
 
 var (
+	ErrTeamProvisioned                 = errors.New("directory provisioning is active")
+	ErrTeamTransferBusy                = errors.New("incomplete team transfer or privacy decision")
+	ErrTeamCopyHeld                    = errors.New("local transfer copy hold")
+	ErrTeamOwnership                   = errors.New("cannot separate private owners")
 	ErrSSOEntitlementSuperseded        = errors.New("sso entitlement check superseded")
 	ErrTeamInactive                    = knowledgecontract.ErrTeamInactive
 	ErrImportedMembershipDenied        = errors.New("imported membership access remains denied")

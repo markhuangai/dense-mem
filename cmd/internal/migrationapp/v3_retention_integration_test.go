@@ -92,11 +92,11 @@ func TestV3RetentionMeasurement(t *testing.T) {
 			})
 		}
 		require.Error(t, verify())
-		s.setup(t, "upgrade", `INSERT INTO private_memory_legal_holds(team_id,space_id,reason_code,actor_class)
- SELECT team_id,space_id,'later','control' FROM private_memory_legal_holds`)
+		s.setup(t, "upgrade", `INSERT INTO private_memory_legal_holds(team_id,space_id)
+ SELECT team_id,space_id FROM private_memory_legal_holds`)
 		require.NoError(t, verify())
 		grown := RetentionSnapshot(t, ctx, db)
-		require.EqualValues(t, 1, grown.ActiveHolds)
+		require.Zero(t, grown.ActiveHolds)
 		require.EqualValues(t, 2, grown.Tables["private_memory_legal_holds"].Rows)
 		// The historical check above deliberately accepts this same-count loss.
 		// Both current entry points must instead block it before serving.

@@ -250,4 +250,28 @@ try {
   for (const entry of fs.readdirSync(temporary)) fs.unlinkSync(path.join(temporary, entry));
   fs.rmdirSync(temporary);
 }
-console.log(JSON.stringify({ status: "ok", collector_digest: "sha256:39923a8e431bd1f57be82411999d389fcfe40857492e4365456d97a4c1f74be6", static_control_auth: true, ordinary_manager_denied: true, prohibited_content_absent: true, historical_dream_classifications: true, instance_and_team_export: true, cursor_scope_bound: true, bounded_pages: true, cancellation: true, disabled_endpoints: true, collector_outage_nonblocking: true, private_erasure_and_legal_hold: true }));
+
+// Delete only the disposable foreign team. The export must still carry
+// the sanitized event and the deletion audit, without either payload.
+const retiredEvent = randomUUID();
+assert.match(second.id, /^[0-9a-f-]{36}$/);
+sql(`BEGIN; SELECT set_config('app.tx_mode','system',true);
+ INSERT INTO audit_log(id,team_id,operation,entity_type,entity_id,actor_role,metadata)
+ VALUES('${retiredEvent}','${second.id}','DELETE','team','${second.id}','control','{"content":"${canary}"}'); COMMIT;`);
+const conflicts = `/teams/${second.id}/evidence-conflicts`;
+assert.equal((await controlRaw(conflicts)).status, 200);
+assert.equal((await controlJSON(`/teams/${second.id}`, { method: "DELETE" })).status, "deleted");
+assert.equal((await controlRaw(conflicts)).status, 404);
+const retiredExport = await controlRaw(`/audit/export?team_id=${second.id}`);
+assert.equal(retiredExport.status, 200);
+const retiredRaw = await retiredExport.text();
+scan(retiredRaw);
+const retiredEvents = retiredRaw.trim().split("\n").map(JSON.parse).slice(0, -1);
+assert.ok(retiredEvents.some((event) => event.id === retiredEvent));
+assert.ok(retiredEvents.some((event) => event.id !== retiredEvent && event.entity_type === "team" && event.operation === "DELETE"));
+assert.ok(retiredEvents.every((event) => event.team_id === second.id && !Object.hasOwn(event, "metadata")));
+const afterDelete = await controlRaw("/diagnostics/bundle");
+assert.equal(afterDelete.status, 200);
+scan(await afterDelete.text());
+
+console.log(JSON.stringify({ status: "ok", collector_digest: "sha256:39923a8e431bd1f57be82411999d389fcfe40857492e4365456d97a4c1f74be6", static_control_auth: true, ordinary_manager_denied: true, prohibited_content_absent: true, historical_dream_classifications: true, instance_and_team_export: true, cursor_scope_bound: true, bounded_pages: true, cancellation: true, disabled_endpoints: true, collector_outage_nonblocking: true, private_erasure_and_hold_retirement: true }));

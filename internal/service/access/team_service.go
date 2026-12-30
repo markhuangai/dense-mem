@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"io"
 	"log/slog"
 	"math"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -25,7 +28,7 @@ type TeamService interface {
 	List(ctx context.Context, limit, offset int) ([]*domain.Team, error)
 	Count(ctx context.Context) (int64, error)
 	Update(ctx context.Context, id uuid.UUID, req UpdateTeamRequest, actorKeyID *string, actorRole, clientIP, correlationID string) (*domain.Team, error)
-	Delete(ctx context.Context, id uuid.UUID, actorKeyID *string, actorRole, clientIP, correlationID string) error
+	Delete(ctx context.Context, id uuid.UUID, actorKeyID *string, actorRole, clientIP, correlationID string) (int64, error)
 }
 
 // CreateTeamRequest represents a request to create a new team.
@@ -300,58 +303,73 @@ func memoryWriteConfidenceThreshold(raw any) (float64, bool) {
 	}
 }
 
-// Delete tombstones a team and revokes its active API keys.
-// Knowledge, team, and audit rows remain available for historical trace.
-func (s *TeamServiceImpl) Delete(ctx context.Context, id uuid.UUID, actorKeyID *string, actorRole, clientIP, correlationID string) error {
-	// Get the existing team
-	existing, err := s.repo.GetByID(ctx, id)
+// ErrTeamCleanupDegraded is a committed deletion with incomplete optional
+// coordination cleanup. It must never prompt a destructive retry.
+var ErrTeamCleanupDegraded = errors.New("team deleted with incomplete coordination cleanup")
+
+func (s *TeamServiceImpl) Delete(ctx context.Context, id uuid.UUID, actorKeyID *string, actorRole, clientIP, correlationID string) (int64, error) {
+	if actorRole != "control" || actorKeyID != nil || !requestctx.AuthenticationVerifiedFromContext(ctx) {
+		return 0, httperr.New(httperr.FORBIDDEN, "Only Control administrators can delete teams.")
+	}
+	started := time.Now()
+	team := id.String()
+	if correlationID == "" {
+		correlationID = uuid.NewString()
+	}
+	var retained int64
+	logOutcome := func(level slog.Level, stage, outcome, reason, action string) {
+		logger := s.logger
+		if retained > 0 {
+			logger = logger.With("retained_sealed_records", retained)
+		}
+		logger.Log(ctx, level, "team_deletion", "team_id", team, "actor_role", actorRole, "correlation_id", correlationID,
+			"stage", stage, "outcome", outcome, "reason", reason, "next_action", action, "duration_ms", time.Since(started).Milliseconds())
+	}
+	writer, ok := s.auditService.(interface {
+		Prepare(context.Context, AuditLogEntry) (auditcontract.Entry, error)
+	})
+	if !ok {
+		return 0, httperr.New(httperr.SERVICE_UNAVAILABLE, "Team deletion audit is unavailable.")
+	}
+	audit, err := writer.Prepare(ctx, AuditLogEntry{ProfileID: &team, Operation: "DELETE", EntityType: "team", EntityID: team,
+		ActorRole: actorRole, ClientIP: clientIP, CorrelationID: correlationID, Metadata: map[string]any{"scope": "local"}})
 	if err != nil {
-		return fmt.Errorf("failed to get team: %w", err)
+		logOutcome(slog.LevelError, "audit", "blocked", "audit_unavailable", "check_audit_storage")
+		return 0, httperr.New(httperr.SERVICE_UNAVAILABLE, "Team deletion audit is unavailable.")
 	}
-	if existing == nil {
-		return httperr.New(httperr.NOT_FOUND, fmt.Sprintf("team with id '%s' not found", id.String()))
-	}
-
-	// Build before payload for audit
-	beforePayload := map[string]interface{}{
-		"id":          existing.ID.String(),
-		"name":        existing.Name,
-		"description": existing.Description,
-		"metadata":    existing.Metadata,
-		"config":      existing.Config,
-		"status":      "active",
-	}
-
-	if err := s.repo.SoftDelete(ctx, id); err != nil {
+	if retained, err = s.repo.DeleteLocal(ctx, id, audit); err != nil {
 		if errors.Is(err, accesscontract.ErrTeamNotFound) {
-			return httperr.New(httperr.NOT_FOUND, fmt.Sprintf("team with id '%s' not found", id.String()))
+			return 0, httperr.New(httperr.NOT_FOUND, "Team not found.")
 		}
-		return fmt.Errorf("failed to delete team: %w", err)
+		for _, conflict := range []struct {
+			cause        error
+			code, remedy string
+		}{
+			{accesscontract.ErrTeamProvisioned, "directory_provisioned", "Remove the directory assignment before deleting the team."},
+			{accesscontract.ErrTeamTransferBusy, "transfer_in_progress", "Finish or recover the outstanding transfer or privacy decision first."},
+			{accesscontract.ErrTeamCopyHeld, "transfer_copy_held", "Release the affected local transfer copy hold before deleting the team."},
+			{accesscontract.ErrTeamOwnership, "private_lineage_conflict", "Review the sealed records. Their owners could not be separated safely."},
+		} {
+			if errors.Is(err, conflict.cause) {
+				logOutcome(slog.LevelWarn, "eligibility", "blocked", conflict.code, conflict.remedy)
+				return 0, httperr.WithGuidance(httperr.New(httperr.CONFLICT, conflict.remedy), conflict.code, "contact_operator", conflict.remedy, false, nil, "")
+			}
+		}
+		logOutcome(slog.LevelError, "transaction", "not_confirmed", "database_failure", "verify_team_and_audit")
+		return 0, fmt.Errorf("failed to delete team: %w", err)
 	}
-
-	teamIDStr := existing.ID.String()
-	if err := s.auditService.Append(ctx, AuditLogEntry{
-		ProfileID:     &teamIDStr,
-		Operation:     "DELETE",
-		EntityType:    "profile",
-		EntityID:      existing.ID.String(),
-		BeforePayload: beforePayload,
-		ActorKeyID:    actorKeyID,
-		ActorRole:     actorRole,
-		ClientIP:      clientIP,
-		CorrelationID: correlationID,
-	}); err != nil {
-		// Log the audit failure but don't fail the operation
-		s.logAuditError(err, "DELETE", existing.ID.String(), correlationID)
+	if retained > 0 {
+		logOutcome(slog.LevelInfo, "commit", "deleted", "local_purge_with_sealed_exceptions", "review_sealed_count")
+	} else {
+		logOutcome(slog.LevelInfo, "commit", "deleted", "local_purge_verified", "none")
 	}
-
-	// Purge all team state (cache, session, stream) after hard-delete succeeds (nil-safe)
 	if s.statePurger != nil {
-		if err := s.statePurger.PurgeTeamState(ctx, id.String()); err != nil {
-			// Log but don't fail the operation
-			s.logger.Warn("team_state_purge_failed", slog.String("error", err.Error()), slog.String("team_id", id.String()))
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err = s.statePurger.PurgeTeamState(cleanup, team); err != nil {
+			logOutcome(slog.LevelWarn, "coordination", "committed", "cleanup_failed", "inspect_cache")
+			return retained, ErrTeamCleanupDegraded
 		}
 	}
-
-	return nil
+	return retained, nil
 }

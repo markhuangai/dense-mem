@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -24,7 +26,7 @@ type unitProfileRepo struct {
 	listErr       error
 	countErr      error
 	updateErr     error
-	softDeleteErr error
+	deleteErr     error
 	nameExists    bool
 	nameExistsErr error
 	created       *domain.Team
@@ -75,15 +77,16 @@ func (r *unitProfileRepo) Update(_ context.Context, profile *domain.Team) error 
 	return nil
 }
 
-func (r *unitProfileRepo) SoftDelete(_ context.Context, id uuid.UUID) error {
-	if r.softDeleteErr != nil {
-		return r.softDeleteErr
+func (r *unitProfileRepo) DeleteLocal(_ context.Context, id uuid.UUID, _ auditcontract.Entry) (int64, error) {
+	if r.profile == nil {
+		return 0, accesscontract.ErrTeamNotFound
+	}
+	if r.deleteErr != nil {
+		return 0, r.deleteErr
 	}
 	r.deletedID = id
-	return nil
+	return 0, nil
 }
-
-func (r *unitProfileRepo) HardDelete(context.Context, uuid.UUID) error { return nil }
 
 func (r *unitProfileRepo) CountActiveKeys(context.Context, uuid.UUID) (int64, error) { return 0, nil }
 
@@ -265,21 +268,24 @@ func TestTeamServiceUpdateDeleteSuccessAndFailureBranches(t *testing.T) {
 	statePurger := new(MockTeamStatePurger)
 	audit = new(MockAuditService)
 	audit.On("Append", ctx, mock.AnythingOfType("access.AuditLogEntry")).Return(errors.New("audit failed"))
-	statePurger.On("PurgeTeamState", ctx, id.String()).Return(errors.New("redis failed"))
+	statePurger.On("PurgeTeamState", mock.Anything, id.String()).Return(errors.New("redis failed"))
 	repo = &unitProfileRepo{profile: existing}
 	svc = NewTeamService(repo, audit, statePurger)
-	err = svc.Delete(ctx, id, nil, "system", "127.0.0.1", "corr")
-	require.NoError(t, err)
+	_, err = svc.Delete(requestctx.WithAuthenticationVerified(ctx), id, nil, "control", "127.0.0.1", "corr")
+	require.ErrorIs(t, err, ErrTeamCleanupDegraded)
 	require.Equal(t, id, repo.deletedID)
-
+	_, deleteErr := svc.Delete(ctx, id, nil, "control", "", "")
+	require.Error(t, deleteErr)
+	_, managerErr := svc.Delete(requestctx.WithAuthenticationVerified(ctx), id, nil, "manager", "", "")
+	require.Error(t, managerErr)
 	repo = &unitProfileRepo{profile: nil}
 	svc = NewTeamService(repo, new(MockAuditService), nil)
-	err = svc.Delete(ctx, id, nil, "system", "127.0.0.1", "corr")
+	_, err = svc.Delete(requestctx.WithAuthenticationVerified(ctx), id, nil, "control", "127.0.0.1", "corr")
 	require.Error(t, err)
 
-	repo = &unitProfileRepo{profile: existing, softDeleteErr: errors.New("delete failed")}
+	repo = &unitProfileRepo{profile: existing, deleteErr: errors.New("delete failed")}
 	svc = NewTeamService(repo, new(MockAuditService), nil)
-	err = svc.Delete(ctx, id, nil, "system", "127.0.0.1", "corr")
+	_, err = svc.Delete(requestctx.WithAuthenticationVerified(ctx), id, nil, "control", "127.0.0.1", "corr")
 	require.ErrorContains(t, err, "failed to delete team")
 
 }

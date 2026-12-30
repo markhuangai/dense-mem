@@ -106,6 +106,32 @@ func withSystemTx(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error, 
 	}, opts...)
 }
 
+// LockTeamInSystemTx uses the trusted team selected by a system transaction.
+// PostgreSQL checks UPDATE visibility for FOR SHARE. Restore the empty
+// WithSystemTx identity before the caller continues, even on a skipped row.
+// The result distinguishes active teams from retained inactive parents.
+func LockTeamInSystemTx(tx *gorm.DB, teamID string, skipLocked bool) (bool, error) {
+	if err := validateRLSTeam("team", teamID); err != nil {
+		return false, err
+	}
+	if err := tx.Exec("SELECT set_config('app.current_team_id',?,true)", teamID).Error; err != nil {
+		return false, err
+	}
+	query := "SELECT deleted_at IS NULL FROM teams WHERE id=? FOR SHARE"
+	if skipLocked {
+		query += " SKIP LOCKED"
+	}
+	var active bool
+	err := tx.Raw(query, teamID).Row().Scan(&active)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if restore := tx.Exec("SELECT set_config('app.current_team_id','',true)").Error; restore != nil {
+		return false, restore
+	}
+	return active, err
+}
+
 // WithSystemModeInTx temporarily clears the profile scope on the caller's
 // transaction, then restores the supplied IDs in profile mode.
 func WithSystemModeInTx(

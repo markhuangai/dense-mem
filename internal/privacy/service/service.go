@@ -25,14 +25,12 @@ var (
 	ErrPrivateMemoryAuditUnavailable         = errors.New("private-memory audit service is unavailable")
 	ErrPrivateMemoryRuntimeConfigUnavailable = errors.New("private-memory runtime configuration is unavailable")
 	ErrPrivateMemoryNotFound                 = privacycontract.ErrPrivateMemoryNotFound
-	ErrPrivateMemoryLegalHold                = privacycontract.ErrPrivateMemoryLegalHold
 	ErrPrivateMemoryIdempotency              = privacycontract.ErrPrivateMemoryIdempotency
 	ErrPrivateMemoryOperationConflict        = privacycontract.ErrPrivateMemoryOperationConflict
 	ErrPrivateMemoryManifest                 = privacycontract.ErrPrivateMemoryManifest
 	ErrPrivateMemoryClaimLost                = privacycontract.ErrPrivateMemoryClaimLost
 	ErrPrivateMemoryLockTimeout              = privacycontract.ErrPrivateMemoryLockTimeout
 	ErrPrivateMemoryRetentionDisabled        = privacycontract.ErrPrivateMemoryRetentionDisabled
-	ErrPrivateMemoryHoldConflict             = privacycontract.ErrPrivateMemoryHoldConflict
 	ErrPrivateMemoryInternal                 = privacycontract.ErrPrivateMemoryInternal
 )
 
@@ -254,18 +252,6 @@ func (s *PrivateMemoryService) ListOperations(ctx context.Context, limit, offset
 
 func (s *PrivateMemoryService) ListSpaces(ctx context.Context, limit, offset int) ([]domain.PrivateMemorySpaceMetadata, error) {
 	return s.repository.ListSpaces(ctx, limit, offset)
-}
-
-func (s *PrivateMemoryService) PlaceLegalHold(ctx context.Context, spaceID uuid.UUID, reasonCode string) (*domain.PrivateMemoryLegalHold, bool, error) {
-	reasonCode = strings.TrimSpace(reasonCode)
-	if !privateMemoryReasonPattern.MatchString(reasonCode) {
-		return nil, false, ErrPrivateMemoryInvalidReason
-	}
-	return s.repository.PlaceLegalHold(ctx, spaceID, reasonCode)
-}
-
-func (s *PrivateMemoryService) ReleaseLegalHold(ctx context.Context, spaceID uuid.UUID) (*domain.PrivateMemoryLegalHold, bool, error) {
-	return s.repository.ReleaseLegalHold(ctx, spaceID)
 }
 
 func (s *PrivateMemoryService) RunRetention(ctx context.Context, command PrivateMemoryCommand, actorClass domain.PrivateMemoryActorClass) (*domain.PrivateMemoryRetentionRun, error) {
@@ -550,13 +536,6 @@ func (r *privateMemoryErasureRun) observe(progress privacycontract.ErasureProgre
 	switch progress.Step {
 	case privacycontract.ErasureStepFinalizing:
 		r.finalizing.Store(true)
-	case privacycontract.ErasureStepHoldCheck:
-		if logger != nil {
-			logger.Info("private_memory_erasure_hold_check", append(r.attrs(),
-				observability.Int("destination_count", progress.DestinationCount),
-				observability.Int("elapsed_ms", int(progress.Elapsed.Milliseconds())),
-			)...)
-		}
 	case privacycontract.ErasureStepTablePurged:
 		if logger != nil && (progress.Rows > 0 || progress.Elapsed >= privateMemoryTableLogThreshold) {
 			logger.Info("private_memory_erasure_table_purged", append(r.attrs(),
@@ -629,8 +608,6 @@ func validatePrivateMemoryCommand(command PrivateMemoryCommand, defaultReason st
 
 func privateMemoryServiceErrorCode(err error) string {
 	switch {
-	case errors.Is(err, privacycontract.ErrPrivateMemoryLegalHold):
-		return "legal_hold"
 	case errors.Is(err, privacycontract.ErrPrivateMemoryManifest):
 		return "manifest_mismatch"
 	case errors.Is(err, privacycontract.ErrPrivateMemoryClaimLost):

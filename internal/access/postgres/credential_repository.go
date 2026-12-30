@@ -310,7 +310,7 @@ func (r *credentialRepository) RevokeForTeam(ctx context.Context, teamID, id uui
 	}
 	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, revokedGrants)
 	if rowsAffected > 0 {
-		if err := r.deactivateActorIfUnused(ctx, now, id); err != nil {
+		if err := r.deactivateActorIfUnused(ctx, now, teamID, id); err != nil {
 			return 0, fmt.Errorf("failed to reconcile revoked api credential actor: %w", err)
 		}
 	}
@@ -318,23 +318,27 @@ func (r *credentialRepository) RevokeForTeam(ctx context.Context, teamID, id uui
 	return rowsAffected, nil
 }
 
-func (r *credentialRepository) deactivateActorIfUnused(ctx context.Context, now time.Time, credentialID uuid.UUID) error {
+func (r *credentialRepository) deactivateActorIfUnused(ctx context.Context, now time.Time, teamID, credentialID uuid.UUID) error {
 	// Actor liveness spans teams, so reconcile it in a separate system transaction.
 	return r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		teams, err := storagepostgres.LockSystemWriteTeams(tx, []string{teamID.String()}, storagepostgres.TeamWriteOptions{})
+		if err != nil || len(teams) == 0 {
+			return err
+		}
 		if err := tx.Exec("SELECT set_config('app.transfer_security_action','revoke_credential',true)").Error; err != nil {
 			return err
 		}
 		return tx.Exec(`
 			UPDATE actor_identities AS actor
 			SET active = false, updated_at = $1
-			WHERE actor.id = (SELECT actor_identity_id FROM credentials WHERE id = $2)
+			WHERE actor.id = (SELECT actor_identity_id FROM credentials WHERE id = $2 AND team_id = $3)
 			  AND NOT EXISTS (
 				  SELECT 1
 				  FROM team_memberships AS membership
 				  WHERE membership.actor_identity_id = actor.id
 				    AND membership.status = 'active'
 			  )
-		`, now, credentialID).Error
+		`, now, credentialID, teamID).Error
 	})
 }
 
@@ -806,6 +810,14 @@ func (r *credentialRepository) TouchLastUsed(ctx context.Context, id uuid.UUID) 
 	return r.TouchLastUsedBatch(ctx, []LastUsedUpdate{{ID: id, At: time.Now().UTC()}})
 }
 
+func lockActivityTeams(tx *gorm.DB, lookup string, ids []string) (pq.StringArray, error) {
+	var teams []string
+	if err := tx.Raw(lookup, pq.Array(ids)).Scan(&teams).Error; err != nil {
+		return nil, err
+	}
+	return storagepostgres.LockSystemWriteTeams(tx, teams, storagepostgres.TeamWriteOptions{})
+}
+
 // TouchLastUsedBatch persists the newest activity timestamp per credential in one
 // system transaction. Older queued events cannot move a timestamp backwards.
 func (r *credentialRepository) TouchLastUsedBatch(ctx context.Context, updates []LastUsedUpdate) error {
@@ -817,27 +829,32 @@ func (r *credentialRepository) TouchLastUsedBatch(ctx context.Context, updates [
 		return nil
 	}
 	values := make([]string, 0, len(updates))
-	args := make([]interface{}, 0, len(updates)*2)
+	ids := make([]string, 0, len(updates))
+	args := make([]interface{}, 0, len(updates)*2+1)
 	for _, update := range updates {
+		ids = append(ids, update.ID.String())
 		values = append(values, "(?::uuid, ?::timestamptz)")
 		args = append(args, update.ID, update.At.UTC())
-	}
-	if len(values) == 0 {
-		return nil
 	}
 
 	// Auth-path update: callers only know the credential ID from bearer authentication,
 	// so this write runs without a team-scoped transaction.
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		teams, err := lockActivityTeams(tx, `SELECT DISTINCT team_id::text FROM credentials
+			WHERE id=ANY(?::uuid[]) AND kind='api_key' ORDER BY 1`, ids)
+		if err != nil || len(teams) == 0 {
+			return err
+		}
 		query := `
 			UPDATE credentials AS credential
 			SET last_used_at = updates.last_used_at
 			FROM (VALUES ` + strings.Join(values, ",") + `) AS updates(id, last_used_at)
 			WHERE credential.id = updates.id
+			  AND credential.team_id = ANY(?::uuid[])
 			  AND credential.kind = 'api_key'
 			  AND (credential.last_used_at IS NULL OR credential.last_used_at < updates.last_used_at)
 		`
-		return tx.Exec(query, args...).Error
+		return tx.Exec(query, append(args, teams)...).Error
 	})
 
 	if err != nil {
