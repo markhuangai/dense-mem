@@ -3,17 +3,17 @@ package http
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
 	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/audit"
 	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	settingsapp "github.com/markhuangai/dense-mem/internal/settings"
-	"net/http"
-	"net/http/httptest"
-	"slices"
-	"strings"
-	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -179,11 +179,7 @@ func (s *controlKeySvc) UpdateRoleForTeam(_ context.Context, profileID, id uuid.
 		if key.TeamID == profileID && key.ID == id {
 			key.Role = role
 			if role == accessservice.CredentialRoleManager {
-				hasFeedback := slices.Contains(key.Scopes, accessservice.CredentialScopeFeedbackRead)
 				key.Scopes = []string{accessservice.CredentialScopeRead, accessservice.CredentialScopeWrite}
-				if hasFeedback {
-					key.Scopes = append(key.Scopes, accessservice.CredentialScopeFeedbackRead)
-				}
 			}
 			return key, nil
 		}
@@ -202,11 +198,7 @@ func (s *controlKeySvc) UpdateScopesForTeam(_ context.Context, profileID, id uui
 	for _, key := range s.keys {
 		if key.TeamID == profileID && key.ID == id {
 			if key.GetRole() == accessservice.CredentialRoleManager {
-				hasFeedback := slices.Contains(normalized, accessservice.CredentialScopeFeedbackRead)
 				normalized = []string{accessservice.CredentialScopeRead, accessservice.CredentialScopeWrite}
-				if hasFeedback {
-					normalized = append(normalized, accessservice.CredentialScopeFeedbackRead)
-				}
 			}
 			key.Scopes = normalized
 			return key, nil
@@ -587,15 +579,15 @@ func TestControlPortalProfileAndKeyFlows(t *testing.T) {
 	require.Contains(t, rec.Body.String(), `"role":"member"`)
 	require.Equal(t, "member", keys.keys[len(keys.keys)-1].Role)
 
-	scopesBody := `{"scopes":["read","feedback:read"]}`
+	scopesBody := `{"scopes":["read"]}`
 	req = httptest.NewRequest(http.MethodPatch, "/control/api/teams/"+profileID.String()+"/credentials/"+keyID.String(), strings.NewReader(scopesBody))
 	req.Header.Set("Authorization", "Bearer secret")
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	server.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), `"scopes":["read","feedback:read"]`)
-	require.Equal(t, []string{"read", "feedback:read"}, keys.keys[len(keys.keys)-1].Scopes)
+	require.Contains(t, rec.Body.String(), `"scopes":["read"]`)
+	require.Equal(t, []string{"read"}, keys.keys[len(keys.keys)-1].Scopes)
 
 	rotateBody := `{"name":"Research Profile","rate_limit":120}`
 	req = httptest.NewRequest(http.MethodPost, "/control/api/teams/"+profileID.String()+"/credentials/"+keyID.String()+"/rotate", strings.NewReader(rotateBody))

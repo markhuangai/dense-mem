@@ -22,7 +22,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	privacypg "github.com/markhuangai/dense-mem/internal/privacy/postgres"
-	recallpg "github.com/markhuangai/dense-mem/internal/recall/postgres"
 	access "github.com/markhuangai/dense-mem/internal/service/access"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
@@ -1035,15 +1034,6 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 		a, keys, _ := migratedPrivacyHost(t)
 		b := newPrivacyHost(t)
 		team := keys[0].TeamID
-		// Only add the reranking child after migration. Updating historical
-		// feedback in a sealed archive is forbidden.
-		require.NoError(t, a.RLS.WithSystemTx(ctx, a.App, func(tx *gorm.DB) error {
-			inserted := tx.Exec(`INSERT INTO recall_rerank_outcomes(recall_id,decision_stages,method)
- SELECT recall_id,'[]','legacy' FROM recall_outcomes WHERE recall_id=?`, team.String())
-			require.NoError(t, inserted.Error)
-			require.EqualValues(t, 1, inserted.RowsAffected)
-			return nil
-		}))
 		job := moveWithHistory(t, a, b, team)
 		var projected, omitted int
 		require.NoError(t, b.Admin.Raw(`SELECT count(*) FILTER(WHERE h.operation IN ('DELETE','REVOKE')),
@@ -1054,29 +1044,11 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
  WHERE m.source_table='audit_log' AND m.team_id=$2`, job, team).Row().Scan(&projected, &omitted))
 		require.Equal(t, 2, projected)
 		require.Equal(t, 1, omitted)
-		liveRows := func() int {
-			var count int
-			require.NoError(t, b.Admin.Raw(`SELECT (SELECT count(*) FROM recall_feedback_events WHERE recall_id=$1)
- +(SELECT count(*) FROM recall_outcomes WHERE recall_id=$1)
- +(SELECT count(*) FROM recall_rerank_outcomes WHERE recall_id=$1)`, team.String()).Row().Scan(&count))
-			return count
-		}
-		require.Equal(t, 3, liveRows())
-		require.NoError(t, recallpg.NewFeedbackStore(b.App, b.RLS).PruneBefore(ctx, time.Now().UTC().Add(time.Minute)))
-		require.Zero(t, liveRows())
-		copies := func() int {
-			var count int
-			require.NoError(t, b.Admin.Raw(`SELECT count(DISTINCT c.copy_id) FROM team_transfer_record_copies c
- JOIN team_transfer_fragments f USING(job_id,copy_id)
- JOIN unnest(ARRAY['recall_feedback_events','recall_outcomes','recall_rerank_outcomes']) section(name)
- ON c.current_key_hash=dense_mem_transfer_copy_key(section.name,jsonb_build_array(?::text))
- WHERE c.job_id=?`, team.String(), job).Row().Scan(&count))
-			return count
-		}
-		require.Equal(t, 3, copies())
 		require.NoError(t, storage.RunUp(ctx, b.App))
 		require.NoError(t, b.deleteLocalTeam(t, team))
-		require.Zero(t, copies())
+		var remaining int
+		require.NoError(t, b.Admin.Raw(`SELECT count(*) FROM team_transfer_fragments f JOIN team_transfer_record_copies c USING(job_id,copy_id) WHERE c.job_id=? AND c.state='disposed'`, job).Row().Scan(&remaining))
+		require.Zero(t, remaining)
 		require.NoError(t, storage.RunUp(ctx, b.App))
 		require.NoError(t, b.Admin.Exec(`DELETE FROM team_transfer_history h USING private_memory_migration_records m
  WHERE h.job_id=? AND h.operation='REVOKE' AND m.source_table='audit_log' AND h.source_event_id::text=m.destination_key->>0`, job).Error)

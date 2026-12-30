@@ -1,19 +1,19 @@
 package http
 
 import (
-	"github.com/markhuangai/dense-mem/internal/conflict/evidence"
+	nethttp "net/http"
+	"time"
+
+	evidenceconflict "github.com/markhuangai/dense-mem/internal/conflict/evidence"
 	httpcontract "github.com/markhuangai/dense-mem/internal/http/contract"
 	"github.com/markhuangai/dense-mem/internal/http/handler"
 	operations "github.com/markhuangai/dense-mem/internal/operations"
-	"github.com/markhuangai/dense-mem/internal/recall"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
 	searchapp "github.com/markhuangai/dense-mem/internal/search"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	settings "github.com/markhuangai/dense-mem/internal/settings"
 	topics "github.com/markhuangai/dense-mem/internal/topics"
 	"github.com/markhuangai/dense-mem/internal/transfer"
-	nethttp "net/http"
-	"time"
 )
 
 type PostgresPoolMetrics struct {
@@ -37,7 +37,6 @@ type ControlPortalServices struct {
 	Config              settings.AppConfigService
 	Decisions           settings.DecisionConfigService
 	Logs                operations.OperationLogReader
-	RecallFeedback      recall.RecallFeedbackEventReader
 	TopicMaintenance    *topics.MaintenanceService
 	EvidenceConflicts   evidenceconflict.Reader
 	Convergence         searchapp.SearchConvergenceReader
@@ -64,7 +63,6 @@ type controlDiagnosticsHandler struct {
 	metrics             operations.UsageMetricsReader
 	postgresPool        func() PostgresPoolMetrics
 	operationLogs       operations.OperationLogReader
-	recallFeedback      recall.RecallFeedbackEventReader
 	convergence         searchapp.SearchConvergenceReader
 	rememberAttempts    rememberapp.RememberAttemptDiagnosticsReader
 	rememberInvocations rememberapp.RememberInvocationDiagnosticsReader

@@ -207,7 +207,7 @@ func reconcilePriorAbsences(tx *gorm.DB, team uuid.UUID) error {
   OR (m.source_table='remember_failure_artifacts' AND NOT EXISTS(SELECT FROM remember_failure_artifacts d WHERE d.team_id=m.team_id AND d.artifact_id::text=m.destination_key->>1))
   OR (m.source_table='remember_invocation_diagnostics' AND NOT EXISTS(SELECT FROM remember_invocation_diagnostics d WHERE d.team_id=m.team_id AND d.invocation_id::text=m.destination_key->>1))
   OR (m.source_table='session_submission_diagnostics' AND NOT EXISTS(SELECT FROM session_submission_diagnostics d WHERE d.team_id=m.team_id AND d.space_id=m.destination_space_id AND d.diagnostic_id::text=m.destination_key->>2))
-  OR (m.source_table='recall_feedback_events' AND NOT EXISTS(SELECT FROM recall_feedback_events d WHERE d.team_id=m.team_id AND d.recall_id::text=m.destination_key->>0)))`, team).Error
+  OR m.source_table='recall_feedback_events')`, team).Error
 }
 
 func purgeOrganizationTx(tx *gorm.DB, team uuid.UUID) error {

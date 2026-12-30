@@ -548,9 +548,6 @@ BEGIN
     IF team IS NULL AND TG_TABLE_NAME='membership_grants' THEN
         SELECT team_id INTO team FROM team_memberships WHERE id=COALESCE(after_row->>'membership_id',before_row->>'membership_id')::uuid;
     END IF;
-    IF team IS NULL AND TG_TABLE_NAME IN ('recall_outcomes','recall_rerank_outcomes') THEN
-        SELECT team_id INTO team FROM recall_feedback_events WHERE recall_id=COALESCE(after_row->>'recall_id',before_row->>'recall_id');
-    END IF;
     PERFORM set_config('app.tx_mode',COALESCE(previous_mode,''),true);
     IF team IS NOT NULL THEN
         PERFORM set_config('app.tx_mode','system',true);
@@ -563,9 +560,6 @@ BEGIN
         privacy_action:=current_setting('app.private_memory_action',true);
         actual_space:=NULLIF(COALESCE(after_row->>'space_id',before_row->>'space_id',
             CASE WHEN TG_TABLE_NAME='memory_spaces' THEN COALESCE(after_row->>'id',before_row->>'id') END),'')::uuid;
-        IF actual_space IS NULL AND TG_TABLE_NAME IN ('recall_outcomes','recall_rerank_outcomes') THEN
-            SELECT space_id INTO actual_space FROM recall_feedback_events WHERE recall_id=COALESCE(after_row->>'recall_id',before_row->>'recall_id');
-        END IF;
         IF TG_TABLE_NAME<>'private_memory_erasure_operations' AND EXISTS(
             SELECT 1 FROM team_transfer_privacy_operations intent JOIN team_transfer_privacy_hold_spaces affected ON affected.operation_id=intent.id
             WHERE intent.kind='erasure' AND intent.phase IN ('prepared','purging','pending_peer')

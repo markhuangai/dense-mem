@@ -133,7 +133,6 @@ def _documents(result: RecallResult, k: int) -> list[Document]:
             "related_topics",
             "conflicts",
             "degradations",
-            "suggested_actions",
         ):
             if not isinstance(context[key], list) or any(
                 not isinstance(item, dict) for item in context[key]

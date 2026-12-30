@@ -301,7 +301,7 @@ const (
 var oauthConnectionAliasPattern = regexp.MustCompile(domain.OAuthConnectionAliasPattern)
 
 // oauthScopeOrder is the canonical scope order used in grants and responses.
-var oauthScopeOrder = []string{CredentialScopeRead, CredentialScopeWrite, CredentialScopeFeedbackRead}
+var oauthScopeOrder = []string{CredentialScopeRead, CredentialScopeWrite}
 
 // OAuthASService owns built-in authorization-server policy (ADR 0024).
 type OAuthASService struct {
@@ -651,7 +651,7 @@ func (s *OAuthASService) BeginAuthorization(ctx context.Context, in OAuthAuthori
 	}
 	scopes, ok := parseOAuthScope(in.Scope)
 	if !ok {
-		return nil, fail("invalid_scope", "scope may contain only read, write, and feedback:read", "invalid_scope")
+		return nil, fail("invalid_scope", "scope may contain only read and write", "invalid_scope")
 	}
 	if len(scopes) > 0 && !hasCredentialScope(scopes, CredentialScopeRead) {
 		return nil, fail("invalid_scope", "scope must include read", "invalid_scope")
@@ -1267,6 +1267,19 @@ func validOAuthOwnerFilter(filter domain.OAuthGrantOwnerFilter) bool {
 
 var errOAuthOwnerFilterInvalid = errors.New("oauth grant owner filter is invalid")
 
+// A released source retains its frozen grants. Both portals advertise only
+// scopes that the current server supports, without changing stored authority.
+func portalOAuthGrants(grants []*domain.OAuthGrant) []*domain.OAuthGrant {
+	for i, grant := range grants {
+		if grant != nil {
+			projected := *grant
+			projected.Scopes = intersectOAuthGrants(grant.Scopes, oauthScopeOrder)
+			grants[i] = &projected
+		}
+	}
+	return grants
+}
+
 // ListOwnedGrants lists the caller's own active grants in one team.
 func (s *OAuthASService) ListOwnedGrants(ctx context.Context, filter domain.OAuthGrantOwnerFilter) ([]*domain.OAuthGrant, error) {
 	if s == nil || s.store == nil {
@@ -1279,7 +1292,7 @@ func (s *OAuthASService) ListOwnedGrants(ctx context.Context, filter domain.OAut
 	if err != nil {
 		return nil, fmt.Errorf("list owned oauth grants: %w", err)
 	}
-	return grants, nil
+	return portalOAuthGrants(grants), nil
 }
 
 // RevokeOwnedGrant revokes one of the caller's own grants. Unknown, foreign,
@@ -1320,7 +1333,7 @@ func (s *OAuthASService) ListGrants(ctx context.Context, teamID *uuid.UUID, limi
 	if err != nil {
 		return nil, 0, fmt.Errorf("list oauth grants: %w", err)
 	}
-	return grants, total, nil
+	return portalOAuthGrants(grants), total, nil
 }
 
 // RevokeGrantAsOperator revokes any active grant with an audit record.

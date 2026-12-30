@@ -167,7 +167,7 @@ without relaxing RLS or PostgreSQL operator protections.
 
 | Need | Contract |
 | --- | --- |
-| Find relevant memory | `recall_memory` ranks authorized Evidence, applies temporal and [direct Topic filters](domain-model.md#topics-and-equivalence), and can return related Topics. Candidate expansion is opt-in. Keep conflict context, provenance and voluntary feedback tied to the final selection. |
+| Find relevant memory | `recall_memory` ranks authorized Evidence, applies temporal and [direct Topic filters](domain-model.md#topics-and-equivalence), and can return related Topics. Candidate expansion is opt-in. Keep conflict context and provenance tied to the final selection. Return `recall_id` for correlation. |
 | Browse a space | `list_evidence` reads current canonical Evidence in one authenticated space. Recheck visibility before each limit. Return up to 50 IDs with creation times and exact previews of up to 256 code points. An exclusive UUID cursor confers no rights and creates no snapshot. Search projection health cannot hide eligible rows. |
 | Explain one result | `trace_memory` takes one authorized Evidence ID. Return exact content, canonical hashes, occurrences, source revisions, decisions, bounded lifecycle history and explicit omissions. |
 

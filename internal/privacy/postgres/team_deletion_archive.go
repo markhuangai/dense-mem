@@ -11,7 +11,7 @@ import (
 	access "github.com/markhuangai/dense-mem/internal/access/contract"
 )
 
-// The converter used a space-wide writer list for diagnostics, feedback,
+// The converter used a space-wide writer list for diagnostics,
 // conflicts and audits. It is an allowlist, never proof of a contribution.
 // Only keep a mixed record when its own source references and exact text
 // establish authorship. All content-bearing work tables are transaction-local.
@@ -107,7 +107,7 @@ func inventoryArchiveTx(tx *gorm.DB, team uuid.UUID, ordered []string, tables ma
 	if err := tx.Exec(`UPDATE archive_rows a SET disposition='human',humans=ARRAY[w.member]
  FROM deletion_writers w WHERE a.author=w.owner AND w.human AND w.member=ANY(a.owners)
  AND NOT a.supporting AND a.disposition IS NULL AND a.relation_name NOT LIKE 'evidence_conflict_%'
- AND cardinality(a.owners)=1 AND a.relation_name NOT IN ('audit_log','recall_feedback_events',
+ AND cardinality(a.owners)=1 AND a.relation_name NOT IN ('audit_log',
  'remember_attempt_diagnostics','remember_invocation_diagnostics','remember_failure_artifacts','semantic_assessments',
  'session_extraction_checkpoints','session_submission_diagnostics')`).Error; err != nil {
 		return err
@@ -163,7 +163,6 @@ func inventoryBoundAuthors(tx *gorm.DB, team uuid.UUID, tables map[string]*priva
 	// authenticated writer, not merely a matching ID in another space.
 	for _, item := range []struct{ name, payload, anchor string }{
 		{"audit_log", "r.metadata", "r.entity_id"},
-		{"recall_feedback_events", "r.snapshot_metadata", "r.recall_id::text"},
 		{"semantic_assessments", "r.response_history", "r.attempt_id::text"},
 		{"remember_attempt_diagnostics", "dense_mem_citation_payload(r.response_bytes)", "r.attempt_id::text"},
 		{"remember_invocation_diagnostics", "dense_mem_citation_payload(r.response_bytes)", "r.canonical_attempt_id::text"},
@@ -174,9 +173,6 @@ func inventoryBoundAuthors(tx *gorm.DB, team uuid.UUID, tables map[string]*priva
  WHERE m.team_id=r.team_id AND m.source_space_id=context_row.source_space_id
  AND m.source_table IN ('knowledge_ingests','remember_attempts')
  AND (` + item.anchor + ` IN (m.destination_key->>1,m.source_key->>1)) AND m.completed AND m.purged_at IS NULL)`
-		if item.name == "recall_feedback_events" {
-			bind = `r.snapshot_metadata->>'recall_id'=r.recall_id::text AND EXISTS(SELECT FROM deletion_writers actor WHERE actor.owner=a.author AND actor.member=ANY(a.owners))`
-		}
 		q := `INSERT INTO archive_authors
  SELECT DISTINCT a.unit,w.member,w.human FROM archive_rows a
  JOIN ` + pq.QuoteIdentifier(item.name) + ` r ON a.row_key=` + migrationKeySQL("r", tables[item.name].Key) + `

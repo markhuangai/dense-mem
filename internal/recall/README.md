@@ -20,6 +20,14 @@ MCP returns -32602 with a `valid_at_retired` issue at `/valid_at`. The browser
 endpoint returns HTTP 422 for the retired parameter. Never substitute a
 recorded-time cutoff for a real-world effective date.
 
+## Client upgrade
+
+Refresh tool discovery and stop submitting ratings. A cached
+`submit_recall_session_feedback` call receives JSON-RPC `-32601` with
+`tool_not_available`. Recall omits `suggested_actions` and keeps `recall_id`
+for correlation. Upgrade strict clients before the server. Remember and
+session receipts retain the existing contract version.
+
 ## Ranked reads
 
 Recall keeps strict full-text hits first and fills remaining text slots with bounded name and term pairs.
@@ -49,8 +57,8 @@ transaction. A valid response covers the whole submitted shortlist and stable
 ties keep the previous order. On exhausted optional failure, keep the full
 prior authorized order and report a degradation; do not merge partial scores.
 Cancellation or a lost required grant is not an optional failure. Recheck
-eligibility before returning, and derive conflicts, related Topics and the
-one feedback snapshot from the actual final selection.
+eligibility before returning, and derive conflicts and related Topics from
+the final selection. Keep `recall_id` for correlation with protected diagnostics.
 
 Current, unfiltered reads can run one embedding alongside sequential scoped text reads.
 Recall checks the search contract and document versions again before using those candidates.
@@ -60,7 +68,7 @@ Use DEBUG events `recall_overlap`, `recall_ranking` and `recall_timing` to separ
 from SQL and selection time. Overlapping intervals cannot be summed into request latency.
 
 For a dispatched MCP call, the DEBUG console event `mcp_tool_timing` also covers
-policy, embedding, reranking, space merge, related topics and feedback snapshot
+policy, embedding, reranking, space merge and related topics
 when reached. Compare `lexical` and `query_embedding` offsets. The `join`
 interval measures only the remaining wait after the lexical branches finish.
 The read-stage `total` can occur once per space. Use the handler's `elapsed_us`

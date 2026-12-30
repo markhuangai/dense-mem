@@ -120,8 +120,8 @@ LEFT JOIN writers w ON m.kind IN ('context','diagnostic') AND w.team_id=m.team_i
 LEFT JOIN audit_log a ON m.source_table='audit_log' AND a.id=m.id
 -- Look up only converted records, including the space for session primary keys.
 LEFT JOIN LATERAL (
- SELECT NULL::uuid AS owner_profile_id,space_id,space_generation FROM recall_feedback_events WHERE m.source_table='recall_feedback_events' AND team_id=m.team_id AND recall_id=m.source_key->>0
- UNION ALL SELECT owner_profile_id,space_id,space_generation FROM remember_attempt_diagnostics WHERE m.source_table='remember_attempt_diagnostics' AND team_id=m.team_id AND diagnostic_id=m.id
+ -- Historical Recall payloads
+ SELECT owner_profile_id AS owner_profile_id,space_id,space_generation FROM remember_attempt_diagnostics WHERE m.source_table='remember_attempt_diagnostics' AND team_id=m.team_id AND diagnostic_id=m.id
  UNION ALL SELECT owner_profile_id,space_id,space_generation FROM remember_failure_artifacts WHERE m.source_table='remember_failure_artifacts' AND team_id=m.team_id AND artifact_id=m.id
  UNION ALL SELECT owner_profile_id,space_id,space_generation FROM remember_invocation_diagnostics WHERE m.source_table='remember_invocation_diagnostics' AND team_id=m.team_id AND invocation_id=m.id
  UNION ALL SELECT owner_profile_id,space_id,space_generation FROM semantic_assessments WHERE m.source_table='semantic_assessments' AND team_id=m.team_id AND semantic_assessment_id=m.id

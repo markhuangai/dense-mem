@@ -309,7 +309,7 @@ func TestRecallOntologyPunctuatedKeysAndAliases(t *testing.T) {
 	}
 }
 
-func TestRecallOntologyFeedbackAlternatesDoNotInflateResults(t *testing.T) {
+func TestRecallOntologyAlternatesDoNotInflateResults(t *testing.T) {
 	f := newRecallOntologyFixture(t)
 	handles := []topic.SourceHandle{f.evidence(t, 0, "Atlas stores data in PostgreSQL.", nil), f.evidence(t, 1, "PostgreSQL is Atlas's datastore.", nil)}
 	producer, _ := f.organizer(t, map[string]string{"Atlas stores data in PostgreSQL.": "same", "PostgreSQL is Atlas's datastore.": "same"})
@@ -319,21 +319,10 @@ func TestRecallOntologyFeedbackAlternatesDoNotInflateResults(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Results, 1)
 	hit := result.Results[0]
-	refs := recallservice.FeedbackResultRefs(&recallcontract.RecallResult{Results: []recallcontract.RecallResultItem{{EvidenceID: hit.EvidenceID, EquivalentEvidenceIDs: hit.EquivalentEvidenceIDs, Rank: hit.Rank}}})
-	team, owner, space := uuid.MustParse(f.team), uuid.MustParse(f.owners[2]), uuid.MustParse(f.space)
-	recallID := "rec_" + uuid.NewString()
-	store := NewFeedbackStore(f.app, f.rls)
-	require.NoError(t, store.RecordSnapshot(f.actor(2, "member"), domain.RecallFeedbackEvent{RecallID: recallID, TeamID: &team, ProfileID: &owner, SpaceID: &space, SpaceGeneration: f.generation, ResultRefs: refs}))
-	saved, err := store.Get(f.actor(2, "member"), recallID)
-	require.NoError(t, err)
-	require.NotNil(t, saved)
-	require.Equal(t, 1, saved.ResultCount)
-	require.Len(t, saved.ResultRefs, 2)
-	require.Equal(t, hit.EvidenceID, saved.ResultRefs[1].EquivalentTo)
-	feedback := recallservice.NewRecallFeedbackEventService(store, nil, nil)
-	require.NoError(t, feedback.RecordRecallFeedback(f.actor(2, "member"), domain.RecallFeedbackSubmission{RecallID: recallID, Quality: "high", Used: true, AnswerSupported: true, IrrelevantRefs: []domain.RecallFeedbackJudgedResultRef{{Type: domain.RecallFeedbackResultTypeEvidence, ID: hit.EquivalentEvidenceIDs[0], Rank: 1}}}))
-	saved, err = store.Get(f.actor(2, "member"), recallID)
-	require.NoError(t, err)
-	require.Equal(t, 1, saved.ResultCount)
-	require.Equal(t, hit.EquivalentEvidenceIDs[0], saved.IrrelevantRefs[0].ID)
+	refs := recallservice.SelectionRefs(&recallcontract.RecallResult{Results: []recallcontract.RecallResultItem{{EvidenceID: hit.EvidenceID, EquivalentEvidenceIDs: hit.EquivalentEvidenceIDs, Rank: hit.Rank}}})
+	require.Len(t, hit.EquivalentEvidenceIDs, 1)
+	require.Len(t, refs, 2)
+	require.Equal(t, hit.EvidenceID, refs[0].ID)
+	require.Equal(t, hit.EvidenceID, refs[1].EquivalentTo)
+	require.Equal(t, hit.EquivalentEvidenceIDs[0], refs[1].ID)
 }

@@ -163,15 +163,20 @@ func preservedData(t *testing.T, db *gorm.DB, spans bool) map[string]string {
 	return result
 }
 
-func assertDefaults(t *testing.T, db *gorm.DB, baseURL string) string {
+func assertDefaults(t *testing.T, db *gorm.DB, baseURL string, retired bool) string {
 	t.Helper()
+	feedbackKeys := 2
+	if retired {
+		feedbackKeys = 0
+	}
 	var settings string
 	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {
 		var revision string
 		var valid bool
 		if err := tx.Raw(`SELECT (SELECT value FROM app_config WHERE key='update_time'),
    (SELECT jsonb_object_agg(key,value)::text FROM app_config WHERE key<>'update_time'),
-   (SELECT count(*)=20 AND count(*) FILTER(WHERE key IN ('SSO_PUBLIC_BASE_URL','MCP_PUBLIC_BASE_URL'))=0 FROM app_config)
+   (SELECT count(*)=? AND count(*) FILTER(WHERE key IN ('RECALL_FEEDBACK_ENABLED','RECALL_FEEDBACK_RETENTION_DAYS'))=?
+     AND count(*) FILTER(WHERE key IN ('SSO_PUBLIC_BASE_URL','MCP_PUBLIC_BASE_URL'))=0 FROM app_config)
    AND (SELECT value FROM app_config WHERE key='PUBLIC_BASE_URL')=?
    AND (SELECT value FROM app_config WHERE key='APP_TIMEZONE')='Local'
    AND (SELECT value FROM app_config WHERE key='OPERATION_LOG_MAX_MIB')='1024'
@@ -182,7 +187,7 @@ func assertDefaults(t *testing.T, db *gorm.DB, baseURL string) string {
    AND NOT EXISTS(SELECT 1 FROM remember_headings)
    AND NOT EXISTS(SELECT 1 FROM recall_heading_vectors)
    AND NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname IN ('offline_upgrade_fence','feature_storage_write_gate','operation_logs_partition_fence'))
-   AND EXISTS(SELECT 1 FROM private_memory_migration_state WHERE phase='complete')`, baseURL).Row().Scan(&revision, &settings, &valid); err != nil {
+   AND EXISTS(SELECT 1 FROM private_memory_migration_state WHERE phase='complete')`, 18+feedbackKeys, feedbackKeys, baseURL).Row().Scan(&revision, &settings, &valid); err != nil {
 			return err
 		}
 		require.True(t, valid)
@@ -194,7 +199,7 @@ func assertDefaults(t *testing.T, db *gorm.DB, baseURL string) string {
 
 func assertDefaultsAndReceipts(t *testing.T, db *gorm.DB, baseURL string, gooseRows int) {
 	t.Helper()
-	assertDefaults(t, db, baseURL)
+	assertDefaults(t, db, baseURL, false)
 	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {
 		var valid bool
 		if err := tx.Raw(`SELECT (SELECT count(*)=3 FROM data_migration_runs WHERE migration_version IN (20261113010001,20261124010001,20261125010001) AND phase='complete' AND inventory_fingerprint<>'' AND schema_fingerprint<>'' AND source_fingerprint IS NOT NULL)
@@ -214,15 +219,27 @@ func (f schemaData) verify(t *testing.T, db *gorm.DB, holdsRetired bool) {
 		var valid bool
 		if err := tx.Raw(`SELECT (SELECT count(*)=2 FROM topics WHERE topic_key IN ('topic_0','topic_1') AND search_tsv IS NOT NULL)
    AND (SELECT count(*)=2 FROM historical_topic_marker_dispositions)
-   AND EXISTS(SELECT 1 FROM recall_outcomes WHERE recall_id='before-upgrade' AND method='legacy' AND result_refs->0->>'evidence_id'=?)
-   AND EXISTS(SELECT 1 FROM memory_spaces WHERE id=? AND sealed_at IS NOT NULL)`, f.shared, f.b.MemorySpaceID).Row().Scan(&valid); err != nil {
+   AND EXISTS(SELECT 1 FROM memory_spaces WHERE id=? AND sealed_at IS NOT NULL)`, f.b.MemorySpaceID).Row().Scan(&valid); err != nil {
 			return err
 		}
 		require.True(t, valid)
 		return nil
 	}))
 	p := privacy.NewPrivateMemoryRepository(db, rls)
-	require.NoError(t, p.Prepare(ctx))
+	var retired bool
+	require.NoError(t, db.Raw("SELECT EXISTS(SELECT FROM goose_db_version WHERE version_id=? AND is_applied)", storage.V3RecallRetirementVersion).Row().Scan(&retired))
+	if retired {
+		require.NoError(t, p.Prepare(ctx))
+	} else {
+		require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
+			var legacy bool
+			if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM recall_outcomes WHERE recall_id='before-upgrade' AND method='legacy' AND result_refs->0->>'evidence_id'=?)`, f.shared).Row().Scan(&legacy); err != nil {
+				return err
+			}
+			require.True(t, legacy)
+			return nil
+		}))
+	}
 	op, err := p.GetOperation(ctx, f.erasure)
 	require.NoError(t, err)
 	require.NotNil(t, op)

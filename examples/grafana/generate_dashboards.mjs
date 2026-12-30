@@ -70,12 +70,6 @@ function quantile(metric, value, multiplier = 1, window = "$window") {
   return `${multiplier} * histogram_quantile(${value}, ${buckets}) and on() (${up})`;
 }
 
-function recallRate(extra) {
-  const all = counter("densemem_recall_feedback_total");
-  const matched = `(${counter("densemem_recall_feedback_total", extra)} or vector(0))`;
-  return `100 * (${matched}) / (${all})`;
-}
-
 function cost(component = "") {
   const componentLabels = component ? `component="${component}"` : "";
   const costValue = sparseIncrease("densemem_ai_operation_cost_usd_total", componentLabels);
@@ -155,11 +149,11 @@ const dashboards = [
     uid: "dense-mem-ai-recall",
     title: "Dense-Mem AI and Recall",
     tags: ["dense-mem", "operations", "ai"],
-    description: "System-wide provider, assessor, recall, and feedback measures. Missing usage, unpriced calls, and absent feedback remain no-data states instead of appearing as zero.",
+    description: "System-wide provider, assessor, and recall measures. Missing usage and unpriced calls remain no-data states instead of appearing as zero.",
     groups: [
       { start: 50, title: "Feature and model usage" },
       { start: 1, title: "Embedding and verifier" },
-      { start: 12, title: "Recall and host feedback" },
+      { start: 12, title: "Recall" },
       { start: 30, title: "Evidence assessor" },
       { start: 42, title: "Cost and provider completeness" },
     ],
@@ -188,16 +182,6 @@ const dashboards = [
       panel(15, "Recall request rate", "reqps", rate("densemem_recall_requests_total"), timeseries, "series/recalls"),
       panel(16, "Recall results per request", "short", histogramAverage("densemem_recall_results", 1, "$__rate_interval"), timeseries, "series/recall_results"),
       panel(17, "Recall p95 latency", "ms", quantile("densemem_recall_duration_seconds", "0.95", 1000, "$__rate_interval"), timeseries, "series/recall_p95_latency"),
-      panel(18, "LLM recall used", "percent", recallRate('used="true"'), stat, "card/llm_recall_used_rate"),
-      panel(19, "LLM answers supported", "percent", recallRate('answer_supported="true"'), stat, "card/llm_recall_answer_supported_rate"),
-      panel(20, "LLM recall quality", "percent", histogramAverage("densemem_recall_feedback_quality_score", 100), stat, "card/llm_recall_quality_score"),
-      panel(21, "LLM missing context", "percent", recallRate('missing_context="true"'), stat, "card/llm_recall_missing_context_rate"),
-      panel(22, "LLM irrelevant recall", "percent", recallRate('irrelevant="true"'), stat, "card/llm_recall_irrelevant_rate"),
-      panel(23, "LLM recall used rate", "percent", `100 * (${rate("densemem_recall_feedback_total", 'used="true"', true)}) / (${rate("densemem_recall_feedback_total")})`, timeseries, "series/llm_recall_used_rate"),
-      panel(24, "LLM answer supported rate", "percent", `100 * (${rate("densemem_recall_feedback_total", 'answer_supported="true"', true)}) / (${rate("densemem_recall_feedback_total")})`, timeseries, "series/llm_recall_answer_supported_rate"),
-      panel(25, "LLM recall quality", "percent", histogramAverage("densemem_recall_feedback_quality_score", 100, "$__rate_interval"), timeseries, "series/llm_recall_quality_score"),
-      panel(26, "LLM missing context rate", "percent", `100 * (${rate("densemem_recall_feedback_total", 'missing_context="true"', true)}) / (${rate("densemem_recall_feedback_total")})`, timeseries, "series/llm_recall_missing_context_rate"),
-      panel(27, "LLM irrelevant recall rate", "percent", `100 * (${rate("densemem_recall_feedback_total", 'irrelevant="true"', true)}) / (${rate("densemem_recall_feedback_total")})`, timeseries, "series/llm_recall_irrelevant_rate"),
       panel(30, "Assessor requests", "short", counter("densemem_assessor_requests_total"), stat, "card/assessor_requests"),
       panel(31, "Assessor request failures", "short", counterWithParentZero("densemem_assessor_requests_total", 'outcome=~"provider_error|malformed_exhausted"', "densemem_assessor_requests_total"), stat, "card/assessor_request_failures"),
       panel(32, "Assessor validation failures", "short", counterWithParentZero("densemem_assessor_validation_failures_total", "", "densemem_assessor_requests_total"), stat, "card/assessor_validation_failures"),

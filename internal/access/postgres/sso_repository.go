@@ -405,7 +405,9 @@ func (r *sSORepository) CreateMapping(ctx context.Context, mapping *domain.SSOGr
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'manual', CASE WHEN $8 THEN NULL ELSE $9::timestamptz END, $9, $9)
 			ON CONFLICT (provider_id, team_id, group_id) DO UPDATE
 			SET group_name = EXCLUDED.group_name,
-			    scopes = EXCLUDED.scopes,
+			    scopes = CASE WHEN sso_group_mappings.role=EXCLUDED.role
+			        AND array_remove(sso_group_mappings.scopes,'feedback:read')=EXCLUDED.scopes
+			        THEN sso_group_mappings.scopes ELSE EXCLUDED.scopes END,
 			    role = EXCLUDED.role,
 			    enabled = EXCLUDED.enabled,
 			    retired_at = CASE WHEN EXCLUDED.enabled THEN NULL ELSE COALESCE(sso_group_mappings.retired_at, EXCLUDED.updated_at) END,
@@ -493,7 +495,8 @@ func (r *sSORepository) UpdateMapping(ctx context.Context, mapping *domain.SSOGr
 			SET team_id = $1,
 			    group_id = $2,
 			    group_name = $3,
-			    scopes = $4,
+			    scopes = CASE WHEN team_id=$1 AND group_id=$2 AND role=$5
+			        AND array_remove(scopes,'feedback:read')=$4::text[] THEN scopes ELSE $4::text[] END,
 			    role = $5,
 			    enabled = $6,
 			    retired_at = CASE WHEN $6 THEN NULL ELSE COALESCE(retired_at, $7) END,

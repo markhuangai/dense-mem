@@ -70,7 +70,6 @@ func TestValidateContractInputIssuesDispatchesToolSpecificValidation(t *testing.
 	}{
 		{name: "recall", tool: ToolRecallMemory, args: map[string]any{"query": "durable memory", "known_evidence_ids": []any{duplicateID, duplicateID}}, scope: "read", want: "duplicate"},
 		{name: "retract", tool: ToolRetractEvidence, args: map[string]any{"evidence_ids": []any{duplicateID, duplicateID}}, scope: "write", want: "duplicate"},
-		{name: "recall feedback", tool: ToolSubmitRecallSessionFeedback, args: map[string]any{"recalls": []any{map[string]any{"quality": "low"}}}, scope: "write", want: "feedback_comment"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -185,10 +184,6 @@ func TestContractValidationErrorsDoNotEchoSubmittedIdentifiers(t *testing.T) {
 		err  error
 	}{
 		{name: "unique array", err: validateUniqueStringArray(map[string]any{"evidence_ids": []any{secret, secret}}, "evidence_ids")},
-		{name: "recall feedback", err: validateRecallFeedback(map[string]any{"recalls": []any{
-			map[string]any{"recall_event_id": secret},
-			map[string]any{"recall_event_id": secret},
-		}})},
 		{name: "source revision", err: validateSourceRevisionBatch(1, map[string]any{
 			"source_key":      secret,
 			"source_revision": "two",

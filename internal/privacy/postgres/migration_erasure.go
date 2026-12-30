@@ -146,14 +146,6 @@ func preparePrivateMemoryPurgeRowsTx(ctx context.Context, tx *gorm.DB, space *do
 			break
 		}
 	}
-	for _, name := range []string{"recall_outcomes", "recall_rerank_outcomes"} {
-		if err := tx.Exec(`INSERT INTO private_memory_purge_rows SELECT ?,jsonb_build_array(child.recall_id),parent.space_id
-			FROM `+pq.QuoteIdentifier(name)+` child JOIN recall_feedback_events parent USING(recall_id)
-			JOIN private_memory_purge_rows target ON target.table_name='recall_feedback_events' AND target.row_key=jsonb_build_array(parent.recall_id)
-			WHERE parent.team_id=? ON CONFLICT DO NOTHING`, name, space.TeamID).Error; err != nil {
-			return nil, nil, err
-		}
-	}
 	// Search projections are content-bearing copies even though their source references are polymorphic.
 	if err := tx.Exec(`INSERT INTO private_memory_purge_rows SELECT 'search_documents',jsonb_build_array(document.team_id,document.search_document_id),document.space_id FROM search_documents document
   JOIN private_memory_purge_rows target ON target.space_id=document.space_id AND target.table_name=CASE document.source_kind WHEN 'evidence' THEN 'evidence_fragments' ELSE '' END AND target.row_key=jsonb_build_array(document.team_id,document.source_id)
@@ -254,15 +246,6 @@ func purgePreparedLineageTx(ctx context.Context, tx *gorm.DB, space *domain.Memo
 		}
 		if remaining != 0 {
 			return nil, fmt.Errorf("%w: lineage purge retained %s rows", ErrPrivateMemoryManifest, name)
-		}
-	}
-	for _, name := range []string{"recall_outcomes", "recall_rerank_outcomes"} {
-		var remaining int64
-		if err := tx.Raw(`SELECT count(*) FROM `+pq.QuoteIdentifier(name)+` row JOIN private_memory_purge_rows target ON target.table_name=? AND target.row_key=jsonb_build_array(row.recall_id)`, name).Row().Scan(&remaining); err != nil {
-			return nil, err
-		}
-		if remaining != 0 {
-			return nil, fmt.Errorf("%w: recall outcome cascade retained rows", ErrPrivateMemoryManifest)
 		}
 	}
 

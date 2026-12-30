@@ -157,6 +157,10 @@ const retirementApplied = postgresRow(`
   ) AND EXISTS (
     SELECT FROM goose_db_version WHERE version_id = 20261228010000 AND is_applied
   ) AND EXISTS (
+    SELECT FROM goose_db_version WHERE version_id = 20261229031632 AND is_applied
+  ) AND EXISTS (
+    SELECT FROM goose_db_version WHERE version_id = 20261229032116 AND is_applied
+  ) AND EXISTS (
     SELECT FROM goose_db_version WHERE version_id = 20261229165910 AND is_applied
   ) AND EXISTS (
     SELECT FROM v2_compatibility_markers WHERE marker_kind = 'v3_integrity'

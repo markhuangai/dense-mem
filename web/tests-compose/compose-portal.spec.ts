@@ -295,76 +295,25 @@ test("MCP supersedes and retracts caller-owned evidence against compose", async 
   expect(replay.decision_id).toBe(retraction.decision_id);
 });
 
-test("MCP recall feedback is submitted and retained in operator telemetry", async ({ request }) => {
-  test.setTimeout(180_000);
-  const created = await request.post(`${controlUrl}/control/api/teams`, {
-    headers: bearer(controlToken), data: { name: `Feedback ${randomUUID()}` },
-  });
-  expect(created.status()).toBe(201);
-  const { data: { id: teamID } } = await created.json() as { data: { id: string } };
-  const key = await createTeamCredential(request, "Feedback", ["read", "write"], teamID);
-  const call = (method: string, params: unknown) => mcpCall(request, method, params, key.api_key);
-  const recallFeedbackWasEnabled = await recallFeedbackEnabled(request);
-  try {
-    await setRecallFeedback(request, true);
-    await call("initialize", {
-      protocolVersion: "2025-11-25",
-      capabilities: {},
-      clientInfo: { name: "compose-recall-feedback", version: "1.0.0" },
-    });
-
-    const toolsResponse = await call("tools/list", {});
-    expect(mcpToolNames(toolsResponse)).toEqual(expect.arrayContaining(["recall_memory", "submit_recall_session_feedback"]));
-
-    const recallPayload = mcpToolPayload(await call("tools/call", {
-      name: "recall_memory",
-      arguments: {
-        query: "compose e2e recall feedback",
-        limit: 5,
-      },
-    }));
-
-    expect(Array.isArray(recallPayload.results)).toBe(true);
-    expect(typeof recallPayload.recall_id).toBe("string");
-    expect(String(recallPayload.recall_id)).toMatch(/^rec_/);
-
-    const submitPayload = mcpToolPayload(await call("tools/call", {
-      name: "submit_recall_session_feedback",
-      arguments: {
-        recalls: [{
-          recall_event_id: recallPayload.recall_id,
-          used: true,
-          answer_supported: true,
-          quality: "high",
-          missing_context: false,
-          irrelevant: false,
-        }],
-      },
-    }));
-    expect(submitPayload.recorded).toBe(true);
-    expect(submitPayload.recorded_count).toBe(1);
-
-    const query = `{team_id="${teamID}",__name__=~"densemem_recall_feedback_(total|quality_score_(sum|count))"}`;
-    const samples = await expectSamples(request, query);
-    const one = (suffix: string) => {
-      const matches = samples.filter(({ metric }) => metric.__name__ === `densemem_recall_feedback_${suffix}`);
-      expect(matches).toHaveLength(1);
-      return matches[0];
-    };
-    const event = one("total");
-    const total = Number(event.value[1]);
-    expect(total).toBe(1);
-    expect(event.metric).toMatchObject({
-      team_id: teamID, quality: "high", used: "true", answer_supported: "true",
-      missing_context: "false", irrelevant: "false",
-    });
-    const count = Number(one("quality_score_count").value[1]);
-    expect(count).toBe(total);
-    expect(100 * Number(one("quality_score_sum").value[1]) / count).toBe(100);
-  } finally {
-    await setRecallFeedback(request, recallFeedbackWasEnabled);
-    expect(await recallFeedbackEnabled(request)).toBe(recallFeedbackWasEnabled);
+test("Recall remains available without feedback or operator routes", async ({ request }) => {
+  const tools = mcpToolNames(await mcpCall(request, "tools/list", {}));
+  expect(tools).toContain("recall_memory");
+  expect(tools).not.toContain("submit_recall_session_feedback");
+  const recall = mcpToolPayload(await mcpCall(request, "tools/call", {
+    name: "recall_memory", arguments: { query: "compose recall retirement", limit: 5 },
+  }));
+  expect(Array.isArray(recall.results)).toBe(true);
+  expect(recall.recall_id).toMatch(/^rec_/);
+  expect(recall).not.toHaveProperty("suggested_actions");
+  for (const path of ["/recall-feedback-events", `/recall-feedback-events/${recall.recall_id}`, "/config/recall-feedback"]) {
+    const url = `${controlUrl}/control/api${path}`;
+    expect((await request.get(url, { headers: bearer(controlToken) })).status()).toBe(404);
+    expect([401, 403, 404]).toContain((await request.get(url)).status());
   }
+  const patch = await request.patch(`${controlUrl}/control/api/config/recall-feedback`, {
+    headers: bearer(controlToken), data: { items: [{key: "RECALL_FEEDBACK_ENABLED", value: "true"}] },
+  });
+  expect(patch.status()).toBe(404);
 });
 
 test("user portal logs in with a real API key and shows only that credential", async ({ page, request }, testInfo) => {
@@ -664,27 +613,6 @@ async function setSSOCookieSecure(request: APIRequestContext, enabled: boolean) 
     data: { items: [{ key: "SSO_COOKIE_SECURE", value: String(enabled) }] },
   });
   expect(response.status()).toBe(200);
-}
-
-async function recallFeedbackEnabled(request: APIRequestContext) {
-  const response = await request.get(`${controlUrl}/control/api/config/recall-feedback`, {
-    headers: bearer(controlToken),
-  });
-  if (response.status() !== 200) {
-    throw new Error(`get recall feedback config failed: ${response.status()} ${await response.text()}`);
-  }
-  const payload = await response.json() as { data?: { effective?: { enabled?: boolean } } };
-  return payload.data?.effective?.enabled === true;
-}
-
-async function setRecallFeedback(request: APIRequestContext, enabled: boolean) {
-  const response = await request.patch(`${controlUrl}/control/api/config/recall-feedback`, {
-    headers: bearer(controlToken),
-    data: { items: [{ key: "RECALL_FEEDBACK_ENABLED", value: enabled ? "true" : "false" }] },
-  });
-  if (response.status() !== 200) {
-    throw new Error(`set recall feedback failed: ${response.status()} ${await response.text()}`);
-  }
 }
 
 async function prometheusSamples(request: APIRequestContext, query: string) {

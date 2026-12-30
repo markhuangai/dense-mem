@@ -22,7 +22,7 @@
       "run": "^TestRecallRerankDepthAndIsolation$",
       "phase": "precheck",
       "source": "internal/recall/postgres/rerank_depth_integration_test.go",
-      "required_subtests": ["actual_channel_reads", "authorized_shortlist_promotes_position_21", "final_conflicts_topics_and_feedback"]
+      "required_subtests": ["actual_channel_reads", "authorized_shortlist_promotes_position_21", "final_conflicts_topics_and_selection"]
     },
     {
       "id": "recall/TestRecallHopAuthorizationAndFreshness",
@@ -184,20 +184,6 @@
       "source": "internal/recall/postgres/recall_failed_document_integration_test.go"
     },
     {
-      "id": "repository/TestRecallFeedbackEventRepositoryFencesSealedPrivateSpace",
-      "package": "./internal/recall/postgres",
-      "run": "^TestRecallFeedbackEventRepositoryFencesSealedPrivateSpace$",
-      "phase": "precheck",
-      "source": "internal/recall/postgres/recall_feedback_event_repository_integration_test.go"
-    },
-    {
-      "id": "repository/TestRecallFeedbackEventRepositoryRecordsSnapshotBeforeFeedback",
-      "package": "./internal/recall/postgres",
-      "run": "^TestRecallFeedbackEventRepositoryRecordsSnapshotBeforeFeedback$",
-      "phase": "precheck",
-      "source": "internal/recall/postgres/recall_feedback_event_repository_integration_test.go"
-    },
-    {
       "id": "repository/TestRecallReadBenchmarkCountsTransactionStatements",
       "package": "./internal/recall/postgres",
       "run": "^TestRecallReadBenchmarkCountsTransactionStatements$",
@@ -289,9 +275,9 @@
       "source": "internal/recall/postgres/recall_topic_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologyFeedbackAlternatesDoNotInflateResults",
+      "id": "repository/TestRecallOntologyAlternatesDoNotInflateResults",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyFeedbackAlternatesDoNotInflateResults$",
+      "run": "^TestRecallOntologyAlternatesDoNotInflateResults$",
       "phase": "precheck",
       "source": "internal/recall/postgres/recall_topic_integration_test.go"
     },

@@ -121,29 +121,6 @@ func validateStagedRecordTx(tx *gorm.DB, identity *transfer.PrivateIdentity, job
 	if err := tx.Raw(query, string(record.Row)).Row().Scan(&actualCopy, &actualSpace, &actualGeneration); err != nil {
 		return err
 	}
-	if item.Name == "recall_outcomes" || item.Name == "recall_rerank_outcomes" {
-		var recallID string
-		if json.Unmarshal(fields["recall_id"], &recallID) != nil || recallID == "" {
-			return transfer.ErrIntegrity
-		}
-		var parentCopy string
-		if err := tx.Raw("SELECT dense_mem_transfer_copy_key('recall_feedback_events',jsonb_build_array(?::text))", recallID).Row().Scan(&parentCopy); err != nil {
-			return err
-		}
-		parent, _, err := readStagedRecordTx(tx, identity, job.ID, parentCopy)
-		if err != nil {
-			return err
-		}
-		var scope struct {
-			TeamID     uuid.UUID `json:"team_id"`
-			SpaceID    uuid.UUID `json:"space_id"`
-			Generation int64     `json:"space_generation"`
-		}
-		if json.Unmarshal(parent.Row, &scope) != nil || scope.TeamID != job.Review.Inventory.TeamID {
-			return transfer.ErrIntegrity
-		}
-		actualSpace, actualGeneration = scope.SpaceID, scope.Generation
-	}
 	if actualCopy != span.CopyID || actualSpace != span.SpaceID {
 		return transfer.ErrIntegrity
 	}

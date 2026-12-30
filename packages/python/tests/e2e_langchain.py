@@ -16,7 +16,6 @@ from e2e_support import (
     assert_no_credentials_in_logs,
     control,
     credential,
-    literal,
     oauth_credentials,
     provider_health,
     raw_call,
@@ -338,22 +337,11 @@ def assert_fidelity(documents, raw, team):
             assert metadata[key] == raw[key]
         assert not {"rank", "score", "source", "relationship_ids"} & metadata.keys()
         recall_ids.add(metadata["recall_id"])
-        for action in metadata["suggested_actions"]:
-            if "recall_event_id" in action:
-                assert action["recall_event_id"] == metadata["recall_id"]
+        assert "suggested_actions" not in metadata and "suggested_actions" not in raw
     assert len(recall_ids) == 1
     recall_id = recall_ids.pop()
     assert recall_id and recall_id != raw["recall_id"]
-    assert (
-        sql(
-            "SELECT count(*) FROM recall_feedback_events WHERE recall_id="
-            + literal(recall_id)
-            + " AND team_id="
-            + literal(team)
-            + "::uuid"
-        )
-        == "1"
-    )
+    assert sql("SELECT to_regclass('public.recall_feedback_events') IS NULL") == "t"
 
 
 async def faults(token, foreign_team, all_visible):
@@ -423,11 +411,6 @@ async def faults(token, foreign_team, all_visible):
 
 async def main():
     assert "/site-packages/" in __import__("densemem").__file__
-    control(
-        "/config/recall-feedback",
-        {"items": [{"key": "RECALL_FEEDBACK_ENABLED", "value": "true"}]},
-        method="PATCH",
-    )
     token_a = credential(TEAM)
     token_b = credential(TEAM, scopes=["read"])
     team_c = control("/teams", {"name": "LangChain C " + str(uuid4())})["id"]

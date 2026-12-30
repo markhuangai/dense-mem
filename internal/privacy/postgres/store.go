@@ -81,7 +81,6 @@ var privateMemoryErasureManifest = []string{
 	"evidence_conflict_cases",
 	"evidence_conflict_positions",
 	"evidence_conflict_events",
-	"recall_feedback_events",
 }
 
 var privateMemoryCatalogExclusions = []string{

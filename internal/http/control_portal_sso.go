@@ -314,7 +314,7 @@ func toControlSSOGroupMapping(mapping *domain.SSOGroupMapping) controlSSOGroupMa
 		TeamName:   mapping.TeamName,
 		GroupID:    mapping.GroupID,
 		GroupName:  mapping.GroupName,
-		Scopes:     append([]string{}, mapping.Scopes...),
+		Scopes:     accessservice.VisibleMappingScopes(mapping.Scopes),
 		Role:       mapping.Role,
 		Enabled:    mapping.Enabled,
 		Origin:     mapping.Origin,

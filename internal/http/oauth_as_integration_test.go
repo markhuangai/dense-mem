@@ -148,11 +148,13 @@ func TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration(t *testing.T) {
 			protected, err := oauthex.GetProtectedResourceMetadata(ctx, metadataURL, resource, client.discovery)
 			require.NoError(t, err)
 			require.Equal(t, []string{issuer}, protected.AuthorizationServers)
+			require.Equal(t, []string{"read", "write"}, protected.ScopesSupported)
 
 			metadata, err := oauthex.GetAuthServerMeta(ctx, env.server.URL+"/.well-known/oauth-authorization-server"+test.basePath, protected.AuthorizationServers[0], client.discovery)
 			require.NoError(t, err)
 			require.NotNil(t, metadata)
 			require.Equal(t, issuer, metadata.Issuer)
+			require.Equal(t, []string{"read", "write"}, metadata.ScopesSupported)
 			require.Equal(t, issuer+"/oauth/authorize", metadata.AuthorizationEndpoint)
 			require.Equal(t, issuer+"/oauth/token", metadata.TokenEndpoint)
 			require.Equal(t, issuer+"/oauth/register", metadata.RegistrationEndpoint)
@@ -187,6 +189,15 @@ func TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration(t *testing.T) {
 			require.NotNil(t, stored)
 			require.Equal(t, domain.OAuthRegistrationDCR, stored.RegistrationKind)
 			require.Equal(t, domain.OAuthTokenEndpointAuthNone, stored.TokenEndpointAuthMethod)
+
+			_, pkce := oauthIntegrationPKCE(t)
+			stale := url.Values{
+				"client_id": {registered.ClientID}, "redirect_uri": {oauthIntegrationRedirectURI}, "resource": {resource},
+				"response_type": {"code"}, "code_challenge_method": {"S256"}, "code_challenge": {pkce}, "scope": {"read feedback:read"},
+			}
+			denied := client.do(t, nethttp.MethodGet, metadata.AuthorizationEndpoint+"?"+stale.Encode(), nil, nil)
+			require.Equal(t, nethttp.StatusFound, denied.status)
+			require.Equal(t, "invalid_scope", mustParseOAuthIntegrationURL(t, denied.header.Get(echo.HeaderLocation)).Query().Get("error"))
 
 			// Authorization code flow with browser consent and PKCE S256.
 			code, verifier := client.authorizeWithTeamKey(t, oauthIntegrationAuthorization{

@@ -36,9 +36,6 @@ func recallContractOutput(res *recall.RecallResult) map[string]any {
 	if res.Degradations == nil {
 		res.Degradations = []recall.RecallDegradationResult{}
 	}
-	if res.SuggestedActions == nil {
-		res.SuggestedActions = []recall.RecallSuggestedAction{}
-	}
 	state := res.SearchStates.Evidence
 	if state == "" {
 		state = res.SearchState
@@ -46,7 +43,7 @@ func recallContractOutput(res *recall.RecallResult) map[string]any {
 	if state == "" {
 		state = string(domain.SearchProjectionCurrent)
 	}
-	return map[string]any{"recall_id": res.RecallID, "results": results, "conflicts": res.Conflicts, "related_topics": res.RelatedTopics, "topics_truncated": res.TopicsTruncated, "search_states": map[string]any{"evidence": state}, "degradations": res.Degradations, "suggested_actions": res.SuggestedActions}
+	return map[string]any{"recall_id": res.RecallID, "results": results, "conflicts": res.Conflicts, "related_topics": res.RelatedTopics, "topics_truncated": res.TopicsTruncated, "search_states": map[string]any{"evidence": state}, "degradations": res.Degradations}
 }
 func traceContractOutput(trace *tracecontract.EvidenceTraceResult) (map[string]any, error) {
 	return structToMap(trace)

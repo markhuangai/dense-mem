@@ -45,10 +45,10 @@ func VerifyV3Authority(ctx context.Context, tx gorm.ConnPool, origin string) err
 	if err != nil {
 		return err
 	}
-	if a.origin != origin || len(versions) < 4 || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3DeletionVersion {
+	if a.origin != origin || len(versions) < 5 || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3DeletionVersion {
 		return refused("v3 authority", "missing integrity history or incompatible origin")
 	}
-	for i := 4; i < len(versions); i++ {
+	for i := 5; i < len(versions); i++ {
 		if versions[i] <= versions[i-1] {
 			return refused("v3 authority", "invalid subsequent history")
 		}
@@ -61,7 +61,7 @@ func VerifyV3Authority(ctx context.Context, tx gorm.ConnPool, origin string) err
 	if !retiredOK {
 		return refused("retirement", "detached tables and receipt disagree")
 	}
-	return verifyIntegrity(ctx, tx, origin, true)
+	return verifyIntegrity(ctx, tx, origin, true, true)
 }
 
 var controlTables = func() []string {
@@ -156,7 +156,7 @@ func mappingDigest(ctx context.Context, tx gorm.ConnPool) (inventoryDigest, erro
 	return result, rows.Err()
 }
 
-func verifyIntegrity(ctx context.Context, tx gorm.ConnPool, origin string, deleted bool) error {
+func verifyIntegrity(ctx context.Context, tx gorm.ConnPool, origin string, retired, deleted bool) error {
 	var body []byte
 	var valid bool
 	err := tx.QueryRowContext(ctx, `SELECT
@@ -181,7 +181,7 @@ func verifyIntegrity(ctx context.Context, tx gorm.ConnPool, origin string, delet
 	if err := verifyWriterInventory(ctx, tx, proof, body, deleted); err != nil {
 		return err
 	}
-	if err := verifyPrivateMappings(ctx, tx, origin, body, deleted); err != nil {
+	if err := verifyPrivateMappings(ctx, tx, origin, body, retired, deleted); err != nil {
 		return err
 	}
 	mappings, err := mappingDigest(ctx, tx)
@@ -259,7 +259,7 @@ func VerifyDeletionIntegrity(ctx context.Context, tx gorm.ConnPool) error {
 	if origin != domain.V3Upgrade && origin != domain.V3Fresh {
 		return refused("v3 authority", "invalid origin")
 	}
-	return verifyIntegrity(ctx, tx, origin, true)
+	return verifyIntegrity(ctx, tx, origin, true, true)
 }
 
 // Bind the non-content receipts to the immutable audit record. These

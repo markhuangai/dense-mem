@@ -109,7 +109,7 @@ func TestV3RetentionMeasurement(t *testing.T) {
 func measureRestarts(t *testing.T, db *gorm.DB, origin string) {
 	t.Helper()
 	ctx := t.Context()
-	history := v3History(t, db, storage.V3IntegrityVersion)
+	history := v3History(t, db, storage.V3RecallRetirementVersion)
 	repo := operationspg.NewAuthorityRepository(db, storage.NewRLS())
 	logger := slog.New(slog.DiscardHandler)
 	hosted := os.Getenv("DENSE_MEM_CI_PRECHECK_RUN_ID") != "" && os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK") != "" && testing.CoverMode() == ""
@@ -134,7 +134,7 @@ func measureRestarts(t *testing.T, db *gorm.DB, origin string) {
 		require.NoError(t, err)
 		require.NoError(t, operations.CheckActiveAuthority(authority))
 		require.Equal(t, origin, authority.Marker.MarkerKind)
-		require.Equal(t, history, v3History(t, db, storage.V3IntegrityVersion))
+		require.Equal(t, history, v3History(t, db, storage.V3RecallRetirementVersion))
 		if !hosted {
 			return
 		}

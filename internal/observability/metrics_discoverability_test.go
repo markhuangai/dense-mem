@@ -3,8 +3,6 @@ package observability
 import (
 	"context"
 	"testing"
-
-	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 )
 
 func TestNoopDiscoverabilityMetricsNeverPanics(t *testing.T) {
@@ -13,7 +11,6 @@ func TestNoopDiscoverabilityMetricsNeverPanics(t *testing.T) {
 	m.IncEmbeddingError("timeout")
 	m.ObserveRecallLatency(5)
 	m.ObserveRecall(5, 2, "ok")
-	m.ObserveRecallFeedback(recallcontract.FeedbackObservation{Used: true, AnswerSupported: true, Quality: "high"})
 }
 
 func TestInMemoryDiscoverabilityMetricsRecordsActiveSignals(t *testing.T) {
@@ -22,12 +19,6 @@ func TestInMemoryDiscoverabilityMetricsRecordsActiveSignals(t *testing.T) {
 	m.IncEmbeddingError("timeout")
 	m.ObserveRecallLatency(42)
 	m.ObserveRecall(7.5, 3, "ok")
-	m.ObserveRecallFeedback(recallcontract.FeedbackObservation{
-		Used:            true,
-		AnswerSupported: false,
-		Quality:         "medium",
-		MissingContext:  true,
-	})
 
 	if got := m.EmbeddingSamples(); len(got) != 1 || got[0].DurationMs != 123.4 || got[0].Outcome != "ok" {
 		t.Fatalf("embedding samples = %+v", got)
@@ -40,9 +31,6 @@ func TestInMemoryDiscoverabilityMetricsRecordsActiveSignals(t *testing.T) {
 	}
 	if got := m.RecallSamples(); len(got) != 1 || got[0].ResultCount != 3 || got[0].Outcome != "ok" {
 		t.Fatalf("recall samples = %+v", got)
-	}
-	if got := m.RecallFeedbackSamples(); len(got) != 1 || got[0].Quality != "medium" || got[0].QualityScore != 0.5 || !got[0].MissingContext {
-		t.Fatalf("recall feedback = %+v", got)
 	}
 }
 
@@ -57,7 +45,6 @@ func TestRecordDiscoverabilityMetricsUsesUnscopedRecorder(t *testing.T) {
 	RecordVerifierTokens(ctx, metrics, "verify-model", 2, 3, 5)
 	RecordRecallLatency(ctx, metrics, 7)
 	RecordRecall(ctx, metrics, 8, 2, "ok")
-	RecordRecallFeedback(ctx, metrics, recallcontract.FeedbackObservation{Used: true, Quality: "high"})
 
 	if got := metrics.EmbeddingSamples(); len(got) != 1 || got[0].DurationMs != 12 {
 		t.Fatalf("embedding samples = %+v", got)
@@ -67,9 +54,6 @@ func TestRecordDiscoverabilityMetricsUsesUnscopedRecorder(t *testing.T) {
 	}
 	if got := metrics.RecallSamples(); len(got) != 1 || got[0].ResultCount != 2 {
 		t.Fatalf("recall samples = %+v", got)
-	}
-	if got := metrics.RecallFeedbackSamples(); len(got) != 1 || got[0].Quality != "high" {
-		t.Fatalf("recall feedback = %+v", got)
 	}
 }
 
@@ -82,7 +66,6 @@ func TestInMemoryDiscoverabilityMetricsIsConcurrentSafe(t *testing.T) {
 			m.ObserveEmbeddingLatency(1, "ok")
 			m.IncEmbeddingError("timeout")
 			m.ObserveRecall(1, 1, "ok")
-			m.ObserveRecallFeedback(recallcontract.FeedbackObservation{Quality: "high"})
 		}()
 	}
 	for i := 0; i < 50; i++ {

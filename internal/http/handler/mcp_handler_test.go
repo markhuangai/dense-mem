@@ -193,8 +193,7 @@ func TestMCPHandlerRejectedStreamsDoNotDisableProxyBuffering(t *testing.T) {
 func TestMCPHandlerToolsListFiltersByScope(t *testing.T) {
 	reg := registry.New()
 	require.NoError(t, reg.Register(mcpContractTool(t, registry.ToolRecallMemory)))
-	require.NoError(t, reg.Register(mcpContractTool(t, registry.ToolSubmitRecallSessionFeedback)))
-	h := NewMCPHandlerWithLifecycleAndRuntimeConfig(reg, testMCPLogger(), nil, progressFeedbackConfig{})
+	h := NewMCPHandlerWithLifecycle(reg, testMCPLogger(), nil)
 	e := echo.New()
 	profileID := uuid.New()
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
@@ -251,7 +250,7 @@ func TestMCPHandlerPostValidationBranches(t *testing.T) {
 }
 
 func TestMCPHandlerSDKPostInitialize(t *testing.T) {
-	h := NewMCPHandlerWithLifecycleAndRuntimeConfig(registry.New(), testMCPLogger(), nil, nil)
+	h := NewMCPHandlerWithLifecycle(registry.New(), testMCPLogger(), nil)
 	e := echo.New()
 	profileID := uuid.New()
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`))
@@ -268,7 +267,7 @@ func TestMCPHandlerSDKPostInitialize(t *testing.T) {
 }
 
 func TestMCPHandlerSDKPostValidationBranches(t *testing.T) {
-	h := NewMCPHandlerWithLifecycleAndRuntimeConfig(registry.New(), testMCPLogger(), nil, nil)
+	h := NewMCPHandlerWithLifecycle(registry.New(), testMCPLogger(), nil)
 	e := echo.New()
 	profileID := uuid.New()
 	newContext := func(body string) (*echo.Context, *httptest.ResponseRecorder) {
@@ -379,7 +378,7 @@ func TestMCPHandlerNegotiationDiagnostics(t *testing.T) {
 		{"tools/call", registry.ToolRecallMemory, future, future, "unsupported_version", -32022},
 		{"tools/call", "missing", future, future, "unsupported_version", -32022},
 		{"tools/call", registry.ToolIngestSession, future, future, "unsupported_version", -32022},
-		{"tools/call", registry.ToolSubmitRecallSessionFeedback, future, future, "unsupported_version", -32022},
+		{"tools/call", "submit_recall_session_feedback", future, future, "unsupported_version", -32022},
 		{"tools/call", "missing", future, current, "version_mismatch", -32020},
 		{"tools/call", "missing", "", current, "version_mismatch", -32020},
 		{"tools/call", "missing", current, current, "", -32602},
@@ -388,7 +387,7 @@ func TestMCPHandlerNegotiationDiagnostics(t *testing.T) {
 			for _, level := range []slog.Level{observability.LevelTrace, slog.LevelInfo} {
 				var console bytes.Buffer
 				logger := observability.NewConsoleWithProtector(level, observability.NewCredentialProtector(), &console)
-				h := NewMCPHandlerWithLifecycleAndRuntimeConfig(reg, logger.ContextSlog(), nil, progressFeedbackConfig{})
+				h := NewMCPHandlerWithLifecycle(reg, logger.ContextSlog(), nil)
 				meta := map[string]any{sdkmcp.MetaKeyProtocolVersion: tc.meta, "progressToken": "private-progress-marker"}
 				if tc.code != -32602 {
 					meta[sdkmcp.MetaKeyClientCapabilities] = map[string]any{}
@@ -516,7 +515,7 @@ func TestMCPHandlerSDKUsesStreamLifecycleForEventStreams(t *testing.T) {
 		require.Equal(t, profileID.String(), gotProfileID)
 		return work(ctx)
 	}}
-	h := NewMCPHandlerWithLifecycleAndRuntimeConfig(registry.New(), testMCPLogger(), lifecycle, nil)
+	h := NewMCPHandlerWithLifecycle(registry.New(), testMCPLogger(), lifecycle)
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -641,7 +640,7 @@ func TestMCPStageTimingHTTPCorrelation(t *testing.T) {
 	reg, err := registry.BuildActive(registry.Dependencies{RecallBindings: registry.RecallBindings{Inventory: recall.NewInventoryService(inventoryProgressRepository{}, nil)}})
 	require.NoError(t, err)
 	names := registry.ContractToolNames()
-	require.Len(t, names, 7)
+	require.Len(t, names, 6)
 	for _, name := range names {
 		_, ok := reg.Get(name)
 		require.True(t, ok, name)

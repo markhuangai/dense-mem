@@ -2,13 +2,14 @@ package registry
 
 import (
 	"context"
+	"testing"
+
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	session "github.com/markhuangai/dense-mem/internal/session/contract"
 	service "github.com/markhuangai/dense-mem/internal/session/service"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestSessionPrivateScopeAllowsTeamReadOnlyAndRejectsSharedOrMissingRead(t *testing.T) {
@@ -38,7 +39,7 @@ func TestSessionPrivateScopeAllowsTeamReadOnlyAndRejectsSharedOrMissingRead(t *t
 func TestSessionDiscoveryAndInvocationUseSameUnavailablePredicate(t *testing.T) {
 	api := service.NewService(service.Dependencies{Enabled: false})
 	tool := bindSessionTool(toolMap(t)[ToolIngestSession], Dependencies{SessionBindings: SessionBindings{Service: api}})
-	require.False(t, ToolVisible(context.Background(), tool, RuntimeToolPolicy{}))
+	require.False(t, ToolVisible(context.Background(), tool))
 	_, err := tool.Invoke(context.Background(), "ignored", map[string]any{})
 	require.ErrorIs(t, err, ErrToolDisabled)
 	require.True(t, ContractToolRuntimeOptional(ToolIngestSession))

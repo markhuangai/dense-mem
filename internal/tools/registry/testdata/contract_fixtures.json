@@ -80,7 +80,6 @@
         "evidence": "current"
       },
       "degradations": [],
-      "suggested_actions": [],
       "related_topics": [],
       "topics_truncated": false
     }
@@ -107,39 +106,6 @@
       "search_documents": [],
       "omissions": [],
       "truncated": false
-    }
-  },
-  {
-    "name": "valid recall session feedback",
-    "tool": "submit_recall_session_feedback",
-    "scopes": [
-      "read",
-      "write"
-    ],
-    "valid": true,
-    "input": {
-      "recalls": [
-        {
-          "recall_event_id": "rec-1",
-          "used": true,
-          "answer_supported": false,
-          "quality": "low",
-          "missing_context": true,
-          "irrelevant": true,
-          "feedback_comment": "The result omitted the current architecture.",
-          "irrelevant_result_refs": [
-            {
-              "type": "evidence",
-              "id": "00000000-0000-0000-0000-000000000001",
-              "rank": 1
-            }
-          ]
-        }
-      ]
-    },
-    "output": {
-      "recorded": true,
-      "recorded_count": 1
     }
   },
   {
@@ -368,25 +334,6 @@
         }
       ],
       "target_space": "team_shared"
-    }
-  },
-  {
-    "name": "feedback judgment requires comment",
-    "tool": "submit_recall_session_feedback",
-    "scopes": [
-      "read",
-      "write"
-    ],
-    "valid": false,
-    "input": {
-      "recalls": [
-        {
-          "recall_event_id": "rec-1",
-          "used": false,
-          "answer_supported": false,
-          "quality": "low"
-        }
-      ]
     }
   },
   {

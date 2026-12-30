@@ -786,6 +786,7 @@ func TestPrivateMigrationPreservesSessionIdentityAndRecomputesMixedCheckpoints(t
 	})
 	require.ErrorIs(t, err, storage.ErrInvalidMigrationState)
 
+	require.NoError(t, storage.RunUp(ctx, f.db))
 	// Erasing and reopening a space permits the same external event identity
 	// under a fresh operation key. The earlier mapping stays purged.
 	repo := NewPrivateMemoryRepository(app, f.rls)
@@ -889,6 +890,7 @@ func TestPrivateMigrationArchiveHoldBlocksLineageErasure(t *testing.T) {
 	require.NoError(t, migrator.RunUp(ctx))
 	app := f.applicationDB(t)
 	f.repo = NewPrivateMemoryRepository(app, f.rls)
+	require.NoError(t, storage.RunUp(ctx, f.db))
 	require.NoError(t, f.repo.Prepare(ctx))
 	// Expire the diagnostics independently of the audit archive.
 	deleted, err := knowledgepostgres.NewStore(app, f.rls).PurgeExpiredRememberAttemptDiagnostics(ctx, 100)

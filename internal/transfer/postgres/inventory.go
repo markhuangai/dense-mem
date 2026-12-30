@@ -49,7 +49,7 @@ var inventory = func() []relation {
 		"evidence_conflict_cases", "evidence_conflict_positions", "evidence_conflict_events", "semantic_assessments",
 		"session_submissions", "session_events", "session_extraction_checkpoints", "session_submission_receipts",
 		"private_memory_legal_holds", "private_memory_erasure_operations", "private_memory_erased_operations", "private_memory_migration_records",
-		"search_documents", "search_projection_generations", "recall_feedback_events", "recall_outcomes", "recall_rerank_outcomes",
+		"search_documents", "search_projection_generations",
 		"topics", "topic_memberships", "evidence_equivalences", "topic_embeddings", "topic_catalog_heads", "topic_publications",
 		"topic_record_heads", "topic_record_revisions", "topic_source_dependencies", "topic_revision_dependencies",
 		"topic_draft_heads", "topic_draft_revisions", "topic_draft_envelopes", "historical_organization_assessments",
@@ -70,9 +70,6 @@ var inventory = func() []relation {
 		}
 		if result[index].Name == "credentials" {
 			result[index].Scope += " AND t.kind='api_key'"
-		}
-		if result[index].Name == "recall_outcomes" || result[index].Name == "recall_rerank_outcomes" {
-			result[index].Scope = "t.recall_id IN (SELECT recall_id FROM recall_feedback_events WHERE team_id=$1)"
 		}
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })

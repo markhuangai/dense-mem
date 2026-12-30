@@ -12,7 +12,6 @@ import (
 	promcollectors "github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 )
 
@@ -33,7 +32,6 @@ type ScopedDiscoverabilityMetrics interface {
 	ObserveVerifierTokens(ctx context.Context, model string, promptTokens, completionTokens, totalTokens int64)
 	ObserveRecallLatencyFor(ctx context.Context, durationMs float64)
 	ObserveRecallFor(ctx context.Context, durationMs float64, resultCount int, outcome string)
-	ObserveRecallFeedbackFor(ctx context.Context, feedback recallcontract.FeedbackObservation)
 }
 
 // PrometheusMetrics exports Dense-Mem operational metrics through a private
@@ -58,8 +56,6 @@ type PrometheusMetrics struct {
 	recallCalls     *prometheus.CounterVec
 	recallDur       *prometheus.HistogramVec
 	recallResults   *prometheus.HistogramVec
-	recallFeedback  *prometheus.CounterVec
-	recallQuality   *prometheus.HistogramVec
 
 	rememberAcknowledgements   *prometheus.CounterVec
 	rememberAcknowledgementDur *prometheus.HistogramVec
@@ -144,15 +140,6 @@ func NewPrometheusMetrics(pricingResolvers ...AIPricingResolver) *PrometheusMetr
 			Help:    "Recall result count per request.",
 			Buckets: []float64{0, 1, 2, 5, 10, 20, 50, 100},
 		}, append(identityLabels(), "outcome")),
-		recallFeedback: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "densemem_recall_feedback_total",
-			Help: "Host LLM online recall feedback events with bounded judgment labels.",
-		}, append(identityLabels(), "used", "answer_supported", "quality", "missing_context", "irrelevant")),
-		recallQuality: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "densemem_recall_feedback_quality_score",
-			Help:    "Numeric host LLM online recall quality score.",
-			Buckets: []float64{0, 0.5, 1},
-		}, identityLabels()),
 		rememberAcknowledgements: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "densemem_remember_acknowledgements_total",
 			Help: "Remember requests acknowledged after durable staging by outcome.",
@@ -209,7 +196,6 @@ func NewPrometheusMetrics(pricingResolvers ...AIPricingResolver) *PrometheusMetr
 		m.embeddingCalls, m.embeddingErrors, m.embeddingDur, m.embeddingTokens,
 		m.verifierCalls, m.verifierDur, m.verifierTokens,
 		m.recallCalls, m.recallDur, m.recallResults,
-		m.recallFeedback, m.recallQuality,
 		m.rememberAcknowledgements, m.rememberAcknowledgementDur,
 		m.aiOperationTokens, m.aiOperationCosts, m.aiOperationItems, m.aiOperationUnpriced,
 		m.assessorCalls, m.assessorDur, m.assessorTokens, m.assessorValidation, m.assessorValidationFields,
@@ -422,23 +408,6 @@ func EstimateAIOperationCostUSD(component string, usage AIOperationUsage, pricin
 	return cost, true
 }
 
-func (m *PrometheusMetrics) ObserveRecallFeedback(feedback recallcontract.FeedbackObservation) {
-	m.ObserveRecallFeedbackFor(context.Background(), feedback)
-}
-
-func (m *PrometheusMetrics) ObserveRecallFeedbackFor(ctx context.Context, feedback recallcontract.FeedbackObservation) {
-	quality := normalizeRecallFeedbackQuality(feedback.Quality)
-	labels := append(identityValues(ctx),
-		boolLabel(feedback.Used),
-		boolLabel(feedback.AnswerSupported),
-		quality,
-		boolLabel(feedback.MissingContext),
-		boolLabel(feedback.Irrelevant),
-	)
-	m.recallFeedback.WithLabelValues(labels...).Inc()
-	m.recallQuality.WithLabelValues(identityValues(ctx)...).Observe(recallFeedbackQualityScore(quality))
-}
-
 func (m *PrometheusMetrics) ObserveAssessorCall(inputTokens, outputTokens int, durationSeconds float64, outcome string) {
 	outcome = normalizeAssessorCallOutcome(outcome)
 	m.assessorCalls.WithLabelValues(outcome).Inc()
@@ -530,35 +499,6 @@ func statusClass(status int) string {
 	return strconv.Itoa(status/100) + "xx"
 }
 
-func normalizeRecallFeedbackQuality(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "high", "medium", "low":
-		return strings.ToLower(strings.TrimSpace(value))
-	default:
-		return unknownMetricLabel
-	}
-}
-
-func recallFeedbackQualityScore(quality string) float64 {
-	switch normalizeRecallFeedbackQuality(quality) {
-	case "high":
-		return 1
-	case "medium":
-		return 0.5
-	case "low":
-		return 0
-	default:
-		return 0
-	}
-}
-
-func boolLabel(value bool) string {
-	if value {
-		return "true"
-	}
-	return "false"
-}
-
 // RecordEmbeddingLatency preserves the narrow DiscoverabilityMetrics contract
 // while allowing scoped recorders to attach request identity and model labels.
 func RecordEmbeddingLatency(ctx context.Context, metrics DiscoverabilityMetrics, model string, durationMs float64, outcome string) {
@@ -638,17 +578,6 @@ func RecordRecall(ctx context.Context, metrics DiscoverabilityMetrics, durationM
 		return
 	}
 	metrics.ObserveRecall(durationMs, resultCount, outcome)
-}
-
-func RecordRecallFeedback(ctx context.Context, metrics DiscoverabilityMetrics, feedback recallcontract.FeedbackObservation) {
-	if metrics == nil {
-		return
-	}
-	if scoped, ok := metrics.(ScopedDiscoverabilityMetrics); ok {
-		scoped.ObserveRecallFeedbackFor(ctx, feedback)
-		return
-	}
-	metrics.ObserveRecallFeedback(feedback)
 }
 
 func normalizeAssessorCallOutcome(value string) string {

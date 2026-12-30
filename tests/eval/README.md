@@ -1,5 +1,10 @@
 # Runner evaluation and public dataset seeds
 
+Historical Recall captures can contain `suggested_actions`. The replay reader
+keeps their original projection. New responses omit that field. Compare
+captures with the same client and catalog revision when checking byte
+identity. Retirement changes neither cohort definitions nor scoring.
+
 Import new public datasets with local Docker. Stable releases refresh existing seeds on GitHub Actions. Evaluation campaigns and benchmarks
 run on GitHub-hosted runners. Selective synthetic unit and policy checks use
 `bash scripts/test-evaluation.sh`.

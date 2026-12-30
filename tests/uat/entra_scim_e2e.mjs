@@ -75,18 +75,21 @@ async function createProvider() {
 }
 
 async function createDirectoryConnector(providerID) {
-  return controlEnvelope(`/control/api/sso/providers/${providerID}/directory-connector`, {
-    method: "POST",
-    body: {
+  const path = `/control/api/sso/providers/${providerID}/directory-connector`;
+  const body = {
       group_pattern: "^gAD7485(?P<team>.+?)(?P<role>Readonly|Member|Manager)Permission$",
       role_entitlements: {
         Readonly: { role: "member", scopes: ["read"] },
         Member: { role: "member", scopes: ["read", "write"] },
-        Manager: { role: "manager", scopes: ["read", "write", "feedback:read"] },
+        Manager: { role: "manager", scopes: ["read", "write"] },
       },
       max_auto_teams: 10,
-    },
-  }, 201);
+  };
+  const stale = structuredClone(body);
+  stale.role_entitlements.Manager.scopes.push("feedback:read");
+  await expectResponse(controlURL + path, { method: "POST", headers: { ...controlHeaders, "Content-Type": "application/json" }, body: JSON.stringify(stale) }, 422);
+  // The successful create also proves the invalid request created no connector.
+  return controlEnvelope(path, { method: "POST", body }, 201);
 }
 
 async function issueSCIMToken(credential) {

@@ -69,7 +69,6 @@ type transportCompositionInputs struct {
 	operationLogHealth func(context.Context) error
 	usageMetrics       operations.UsageMetricsService
 	evidenceConflicts  conflictevidence.Reader
-	recallFeedback     recall.RecallFeedbackEventReader
 	topicMaintenance   *topics.MaintenanceService
 	topicManagement    *topics.ManagementService
 	recall             recall.RecallService
@@ -167,7 +166,6 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 		Config:              deps.appConfig,
 		Decisions:           deps.decisionConfig,
 		Logs:                deps.operationLogs,
-		RecallFeedback:      deps.recallFeedback,
 		TopicMaintenance:    deps.topicMaintenance,
 		EvidenceConflicts:   deps.evidenceConflicts,
 		Convergence:         deps.convergence,
@@ -195,11 +193,10 @@ func buildPublicServer(deps transportCompositionInputs, healthConfig densehttp.H
 		sse.NewHeartbeatSenderWithInterval(time.Duration(deps.cfg.GetSSEHeartbeatSeconds())*time.Second),
 		time.Duration(deps.cfg.GetSSEMaxDurationSeconds())*time.Second,
 	)
-	mcpHandler := handler.NewMCPHandlerWithLifecycleAndRuntimeConfig(
+	mcpHandler := handler.NewMCPHandlerWithLifecycle(
 		deps.toolRegistry,
 		rootDiagnosticLogger(deps.logger),
 		streamLifecycle,
-		deps.appConfig,
 	)
 	mcpHandler.SetStreamKeepAlive(time.Duration(deps.cfg.GetSSEHeartbeatSeconds()) * time.Second)
 	mcpHandler.SetOperationObserver(observability.NewMCPObserver(registry.ContractToolNames(), deps.telemetry.Metrics, deps.telemetry.Exports))

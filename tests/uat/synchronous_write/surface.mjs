@@ -4,7 +4,6 @@ export const TERMINAL_TOOLS = Object.freeze([
   "ingest_session",
   "recall_memory",
   "trace_memory",
-  "submit_recall_session_feedback",
   "list_evidence",
 ]);
 

@@ -90,7 +90,6 @@ class RecallResult(TypedDict):
     conflicts: list[dict[str, Any]]
     search_states: dict[str, SearchState]
     degradations: list[dict[str, Any]]
-    suggested_actions: list[dict[str, Any]]
 
 
 class TraceResult(TypedDict):

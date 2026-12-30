@@ -567,14 +567,14 @@ func TestCanonicalCredentialLifecycleRetainsDisabledIdentity(t *testing.T) {
 	rows, err := repo.UpdateNameForTeam(ctx, teamID, keyID, "renamed-key")
 	require.NoError(t, err)
 	require.Equal(t, int64(1), rows)
-	rows, err = repo.UpdateRoleForTeam(ctx, teamID, keyID, "manager", []string{"read", "feedback:read"})
+	rows, err = repo.UpdateRoleForTeam(ctx, teamID, keyID, "manager", []string{"read"})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), rows)
 	loaded, err := repo.GetByIDForTeam(ctx, teamID, keyID)
 	require.NoError(t, err)
 	require.Equal(t, "renamed-key", loaded.Name)
 	require.Equal(t, "manager", loaded.Role)
-	require.Equal(t, []string{"read", "feedback:read"}, loaded.Scopes)
+	require.Equal(t, []string{"read"}, loaded.Scopes)
 	require.Equal(t, active.MemorySpaceID, loaded.MemorySpaceID)
 	require.Equal(t, active.TeamSharedSpaceID, loaded.TeamSharedSpaceID)
 
@@ -746,7 +746,7 @@ func (r *canonicalSSORefreshGroups) ResolveGroups(context.Context, domain.SSOPro
 	return []string{"test-group"}, nil
 }
 func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.T) {
-	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+	admin, app, rls, cleanup := setupLedgerWithInstaller(t, "", storagepostgres.RunLegacyUp)
 	defer cleanup()
 	ctx := context.Background()
 	team := uuid.MustParse(createLedgerTeam(t, admin, rls, "cache-refresh-auth"))
@@ -756,7 +756,16 @@ func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.
 	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
 		return tx.Exec(`UPDATE sso_providers SET groups_endpoint='https://issuer.example.test/users/{subject}/groups',client_secret_env='TEST_SERVICE',groups_scopes=ARRAY['read'] WHERE id=(SELECT provider_id FROM sso_identities WHERE id=?)`, owner).Error
 	}))
+	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+		return tx.Exec(`UPDATE sso_group_mappings SET scopes=ARRAY['read','write','feedback:read'];`).Error
+	}))
+	var revision int64
+	require.NoError(t, admin.Raw("SELECT authority_revision FROM sso_providers").Row().Scan(&revision))
+	require.NoError(t, storagepostgres.RunUp(ctx, admin))
 	ssoRepo := NewSSORepository(app, rls)
+	provider, err := ssoRepo.GetProvider(ctx, *credential.SSOProviderID)
+	require.NoError(t, err)
+	require.EqualValues(t, revision, provider.AuthorityRevision)
 	for _, lookup := range []string{"prefix", "portal_id"} {
 		t.Run(lookup, func(t *testing.T) {
 			require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -104,10 +105,10 @@ func normalizeDirectoryRoleEntitlements(values map[string]domain.DirectoryRoleEn
 		}
 		scopes, err := NormalizeCredentialScopes(entitlement.Scopes)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %s", ErrDirectoryInvalidValue, credentialScopeValidationMessage)
 		}
 		if role == CredentialRoleManager {
-			scopes = managerCredentialScopes(scopes)
+			scopes = StandardCredentialScopes()
 		}
 		if strings.EqualFold(capture, "manager") && role != CredentialRoleManager {
 			return nil, fmt.Errorf("%w: directory role entitlement %q must map to manager", ErrDirectoryInvalidValue, capture)
@@ -156,4 +157,38 @@ func validateDirectoryConnectorTransition(current domain.DirectoryConnector, des
 		}
 	}
 	return fmt.Errorf("%w: connector must transition through observe before active", ErrDirectoryInvalidValue)
+}
+
+// Older directory policies count this retired scope when choosing a group.
+// Keep that input private to reconciliation until those policies are replaced.
+// It must never become an effective grant or a new configuration option.
+const legacyDirectoryScope = "feedback:read"
+
+// VisibleMappingScopes returns the usable part of an existing group policy.
+func VisibleMappingScopes(scopes []string) []string {
+	return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return scope == legacyDirectoryScope })
+}
+
+func visibleDirectoryRoles(roles map[string]domain.DirectoryRoleEntitlement) map[string]domain.DirectoryRoleEntitlement {
+	out := make(map[string]domain.DirectoryRoleEntitlement, len(roles))
+	for key, role := range roles {
+		role.Scopes = VisibleMappingScopes(role.Scopes)
+		out[key] = role
+	}
+	return out
+}
+
+func normalizeStoredConnector(connector *domain.DirectoryConnector) error {
+	stored := connector.RoleEntitlements
+	connector.RoleEntitlements = visibleDirectoryRoles(stored)
+	if err := normalizeDirectoryConnector(connector); err != nil {
+		return err
+	}
+	for key, role := range connector.RoleEntitlements {
+		if slices.Contains(stored[key].Scopes, legacyDirectoryScope) {
+			role.Scopes = append(role.Scopes, legacyDirectoryScope)
+			connector.RoleEntitlements[key] = role
+		}
+	}
+	return nil
 }

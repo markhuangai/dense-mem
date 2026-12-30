@@ -32,13 +32,12 @@ func testConformanceToolExamples(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	server := NewServerWithScopesTeamContextAndRuntimeConfig(
+	server := NewServerWithScopesAndTeamContext(
 		reg,
 		"profile-a",
 		[]string{"read", "write"},
 		TeamContext{},
 		logger,
-		recallFeedbackConfigStub{enabled: true},
 	)
 	response := conformanceRPC(t, server, `{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}`)
 	if response.Error != nil {

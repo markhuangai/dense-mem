@@ -19,12 +19,12 @@ func TestRetiredDreamToolsAndHypothesisInputsAreAbsent(t *testing.T) {
 	require.True(t, present)
 	require.NotContains(t, schemaProperties(tool.OutputSchema), "related_hypotheses")
 	require.Error(t, ValidateContractInput(tool, map[string]any{"query": "memory", "include_hypotheses": true}, []string{"read"}))
-	feedback, present := reg.Get(ToolSubmitRecallSessionFeedback)
-	require.True(t, present)
-	require.Error(t, ValidateContractInput(feedback, map[string]any{"recalls": []any{map[string]any{
-		"recall_event_id": "rec-1", "quality": "medium", "used": false, "answer_supported": false,
-		"hypothesis_feedback": []any{},
-	}}}, []string{"write"}))
+	_, present = reg.Get("submit_recall_session_feedback")
+	require.False(t, present)
+	require.NotContains(t, ContractToolNames(), "submit_recall_session_feedback")
+	require.NotContains(t, schemaProperties(tool.OutputSchema), "suggested_actions")
+	degradation := schemaProperties(tool.OutputSchema)["degradations"]["items"].(map[string]any)
+	require.ElementsMatch(t, []string{"evidence", "topics"}, schemaProperties(degradation)["frontier"]["enum"])
 }
 
 func TestRetiredMemoryPackToolsAreAbsent(t *testing.T) {
@@ -41,6 +41,6 @@ func TestRetiredMemoryPackToolsAreAbsent(t *testing.T) {
 func TestRecallDoesNotPromptForOptionalFeedback(t *testing.T) {
 	output := recallContractOutput(&recall.RecallResult{RecallID: "rec-1"})
 	require.NotContains(t, output, "related_hypotheses")
-	require.Empty(t, output["suggested_actions"])
+	require.NotContains(t, output, "suggested_actions")
 	require.Equal(t, "dense-mem.v2.8.0", domain.ContractVersion)
 }

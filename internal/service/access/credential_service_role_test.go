@@ -71,10 +71,10 @@ func TestCredentialServiceUpdateRoleBranches(t *testing.T) {
 			TeamID:  profileID,
 			Name:    "research",
 			Role:    CredentialRoleMember,
-			Scopes:  []string{CredentialScopeRead, CredentialScopeFeedbackRead},
+			Scopes:  []string{CredentialScopeRead},
 			KeyHash: "secret",
 		}
-		wantScopes := []string{CredentialScopeRead, CredentialScopeWrite, CredentialScopeFeedbackRead}
+		wantScopes := []string{CredentialScopeRead, CredentialScopeWrite}
 		mockRepo.On("GetByIDForTeam", ctx, profileID, keyID).Return(key, nil)
 		mockRepo.On("UpdateRoleForTeam", ctx, profileID, keyID, CredentialRoleManager, wantScopes).Return(int64(1), nil)
 		mockAuditService.On("Append", ctx, mock.MatchedBy(func(entry AuditLogEntry) bool {

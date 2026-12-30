@@ -43,7 +43,7 @@ func TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam(t *testing
 		ProviderID:        provider.ID,
 		Status:            domain.DirectoryConnectorActive,
 		GroupPattern:      "^(?P<team>.+?)(?P<role>Manager)$",
-		RoleEntitlements:  map[string]domain.DirectoryRoleEntitlement{"Manager": {Role: "manager", Scopes: []string{"read", "write", "feedback:read"}}},
+		RoleEntitlements:  map[string]domain.DirectoryRoleEntitlement{"Manager": {Role: "manager", Scopes: []string{"read", "write"}}},
 		MaxAutoTeams:      5,
 		CredentialVersion: 1,
 	}
@@ -103,7 +103,7 @@ func TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam(t *testing
 			TeamName:        "Research",
 			CreateTeam:      true,
 			Origin:          domain.DirectoryBindingCreated,
-			Entitlement:     domain.DirectoryRoleEntitlement{Role: "manager", Scopes: []string{"read", "write", "feedback:read"}},
+			Entitlement:     domain.DirectoryRoleEntitlement{Role: "manager", Scopes: []string{"read", "write"}},
 		}},
 		ProfileGrants: []domain.DirectoryProfileGrant{{
 			IdentityID:      user.IdentityID,
@@ -112,7 +112,7 @@ func TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam(t *testing
 			Email:           user.Email,
 			DisplayName:     user.DisplayName,
 			GroupExternalID: group.ExternalID,
-			Entitlement:     domain.DirectoryRoleEntitlement{Role: "manager", Scopes: []string{"read", "write", "feedback:read"}},
+			Entitlement:     domain.DirectoryRoleEntitlement{Role: "manager", Scopes: []string{"read", "write"}},
 		}},
 	}
 	require.NoError(t, directoryRepo.ApplyDirectoryReconcilePlan(ctx, createPlan))
@@ -201,7 +201,7 @@ func TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam(t *testing
 			TeamID:          teamID,
 			TeamName:        "Research",
 			Origin:          domain.DirectoryBindingCreated,
-			Entitlement:     domain.DirectoryRoleEntitlement{Role: "manager", Scopes: []string{"read", "write", "feedback:read"}},
+			Entitlement:     domain.DirectoryRoleEntitlement{Role: "manager", Scopes: []string{"read", "write"}},
 		}},
 	}
 	require.NoError(t, directoryRepo.ApplyDirectoryReconcilePlan(ctx, restorePlan))

@@ -3,12 +3,13 @@ package http
 import (
 	"context"
 	"encoding/json"
-	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	"io"
 	nethttp "net/http"
 	"strings"
 	"testing"
 	"time"
+
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
@@ -141,19 +142,11 @@ func TestUserPortalSSOCreateKeyRequestValidation(t *testing.T) {
 		require.ErrorContains(t, err, "cannot create credential above sso entitlement")
 	})
 
-	t.Run("caps feedback scope to entitlement", func(t *testing.T) {
-		req, err := userPortalSSOCreateCredentialRequest(userPortalCreateSSOCredentialRequest{
-			Scopes:    []string{accessservice.CredentialScopeRead, accessservice.CredentialScopeFeedbackRead},
-			RateLimit: 30,
-		}, identity, []string{accessservice.CredentialScopeRead, accessservice.CredentialScopeFeedbackRead})
-		require.NoError(t, err)
-		require.Equal(t, []string{accessservice.CredentialScopeRead, accessservice.CredentialScopeFeedbackRead}, req.Scopes)
-
-		_, err = userPortalSSOCreateCredentialRequest(userPortalCreateSSOCredentialRequest{
-			Scopes:    []string{accessservice.CredentialScopeRead, accessservice.CredentialScopeFeedbackRead},
-			RateLimit: 30,
-		}, identity, []string{accessservice.CredentialScopeRead})
-		require.ErrorContains(t, err, "cannot create credential above sso entitlement")
+	t.Run("rejects retired permission", func(t *testing.T) {
+		_, err := userPortalSSOCreateCredentialRequest(userPortalCreateSSOCredentialRequest{
+			Scopes: []string{"read", "feedback:read"}, RateLimit: 30,
+		}, identity, accessservice.StandardCredentialScopes())
+		require.Error(t, err)
 	})
 
 	t.Run("rejects bad rate limit and expiry", func(t *testing.T) {

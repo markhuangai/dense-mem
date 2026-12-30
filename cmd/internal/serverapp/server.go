@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	sessionpostgres "github.com/markhuangai/dense-mem/internal/session/postgres"
 	"log/slog"
 	"net"
 	nethttp "net/http"
 	"os"
 	"strings"
 	"time"
+
+	sessionpostgres "github.com/markhuangai/dense-mem/internal/session/postgres"
 
 	"github.com/labstack/echo/v5"
 	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
@@ -133,7 +134,6 @@ func runActiveServer(
 	securityRepo := settingspostgres.NewSecurityRepository(pgDB.GetDB(), rlsHelper)
 	usageMetricsRepo := operationspostgres.NewUsageMetricsRepository(pgDB.GetDB(), rlsHelper)
 	telemetryLifecycleRepo := operationspostgres.NewTelemetryLifecycleRepository(pgDB.GetDB(), rlsHelper)
-	recallFeedbackEventRepo := recallpostgres.NewFeedbackStore(pgDB.GetDB(), rlsHelper)
 	privateMemoryRepo := privacy.NewStore(pgDB.GetDB(), rlsHelper)
 	teamRepo.WithTeamMemoryPurger(privateMemoryRepo)
 	knowledgeStore := knowledgepostgres.NewStore(pgDB.GetDB(), rlsHelper)
@@ -301,17 +301,16 @@ func runActiveServer(
 	topicMaintenance.WithTopicEmbeddings(topicStore, retryEmbedder, time.Duration(cfg.GetAIEmbeddingTimeoutSeconds())*time.Second)
 	topicMaintenance.WithMetrics(discoverabilityMetrics)
 	applications := buildApplicationBundle(applicationCompositionDependencies{
-		TopicAssignment:      topicAssignment,
-		PublicSeedAdmission:  seedAdmission,
-		Knowledge:            knowledgeStore,
-		SessionRepository:    sessionpostgres.New(pgDB.GetDB(), rlsHelper, knowledgeStore.CommitEvidenceTx, knowledgeStore.WithSubmissionLock),
-		RememberPersistence:  knowledgeStore,
-		TraceStore:           traceStore,
-		Search:               searchRepo,
-		RecallSearch:         recallStore,
-		RecallFeedbackEvents: recallFeedbackEventRepo,
-		Assessor:             assessorProvider,
-		Decisions:            decisions, DecisionSettings: appConfigService,
+		TopicAssignment:     topicAssignment,
+		PublicSeedAdmission: seedAdmission,
+		Knowledge:           knowledgeStore,
+		SessionRepository:   sessionpostgres.New(pgDB.GetDB(), rlsHelper, knowledgeStore.CommitEvidenceTx, knowledgeStore.WithSubmissionLock),
+		RememberPersistence: knowledgeStore,
+		TraceStore:          traceStore,
+		Search:              searchRepo,
+		RecallSearch:        recallStore,
+		Assessor:            assessorProvider,
+		Decisions:           decisions, DecisionSettings: appConfigService,
 		SessionAssessor:             assessorProvider,
 		SessionEnabled:              cfg.SessionIngestEnabled && cfg.GetAIVerifierAPIURL() != "" && cfg.GetAIVerifierAPIKey() != "" && cfg.IsEmbeddingConfigured(),
 		RememberModel:               sessionModels.remember,
@@ -333,14 +332,8 @@ func runActiveServer(
 	recallSvc := applications.Recall
 	lifecycleSvc := applications.Lifecycle
 	contextSvc := applications.Context
-	recallFeedbackEventService := applications.RecallFeedback
 
 	toolRegistry, err := registry.BuildActive(registry.Dependencies{
-		Core: registry.CoreDependencies{
-			Metrics:              discoverabilityMetrics,
-			RecallFeedbackConfig: appConfigService,
-			RecallFeedbackEvents: recallFeedbackEventService,
-		},
 		RememberBindings:  registry.RememberBindings{Service: rememberSvc},
 		SessionBindings:   registry.SessionBindings{Service: applications.Session},
 		RecallBindings:    registry.RecallBindings{Service: recallSvc, Inventory: recall.NewInventoryService(recallStore, logger)},
@@ -395,7 +388,6 @@ func runActiveServer(
 		operationLogHealth:       operationLogService.CheckReadiness,
 		usageMetrics:             usageMetricsService,
 		evidenceConflicts:        evidenceConflictService,
-		recallFeedback:           recallFeedbackEventService,
 		topicMaintenance:         topicMaintenance,
 		topicManagement:          topics.NewManagementService(topicStore, auditService).WithPublicationDiagnostics(publicationDiagnostics),
 		recall:                   recallSvc,
@@ -508,8 +500,6 @@ func runActiveServer(
 	if err := startupCheck(); err != nil {
 		return abortStartup(err)
 	}
-	recallFeedbackEventService.Start(lifecycle.Context())
-	lifecycle.add(managedRuntimeWorker{name: "recall feedback", shutdown: recallFeedbackEventService.Shutdown, shutdownTimeout: writerShutdownTimeout})
 	if err := startupCheck(); err != nil {
 		return abortStartup(err)
 	}

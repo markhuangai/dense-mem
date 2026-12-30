@@ -15,7 +15,6 @@ import (
 	operationspg "github.com/markhuangai/dense-mem/internal/operations/postgres"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
-	recall "github.com/markhuangai/dense-mem/internal/recall/postgres"
 	searchcontract "github.com/markhuangai/dense-mem/internal/search/contract"
 	searchpostgres "github.com/markhuangai/dense-mem/internal/search/postgres"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
@@ -400,55 +399,6 @@ func checkRetiredActorDuringDeletion(t *testing.T) {
 	require.True(t, gone)
 }
 
-func checkDelayedRecallWrites(t *testing.T) {
-	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
-	defer cleanup()
-	ctx := t.Context()
-	team := uuid.MustParse(createLedgerTeam(t, admin, rls, "retained-feedback"))
-	sibling := uuid.MustParse(createLedgerTeam(t, admin, rls, "prunable-feedback"))
-	human := createLedgerSSOIdentity(t, admin, rls, team)
-	var space uuid.UUID
-	var generation int64
-	require.NoError(t, admin.Raw(`SELECT s.id,s.generation FROM memory_spaces s JOIN team_memberships m ON m.id=s.owner_membership_id
- WHERE s.team_id=? AND m.actor_identity_id=?`, team, human).Row().Scan(&space, &generation))
-	store := recall.NewFeedbackStore(app, rls)
-	cutoff := time.Now().UTC()
-	old := cutoff.Add(-time.Hour)
-	original := domain.RecallFeedbackEvent{RecallID: uuid.NewString(), CreatedAt: old, TeamID: &team, ProfileID: &human,
-		SpaceID: &space, SpaceGeneration: generation, Query: "original"}
-	require.NoError(t, store.RecordSnapshot(ctx, original))
-	for _, id := range []*uuid.UUID{&sibling, nil} {
-		require.NoError(t, store.RecordSnapshot(ctx, domain.RecallFeedbackEvent{RecallID: uuid.NewString(), CreatedAt: old, TeamID: id}))
-	}
-	late := original
-	late.RecallID, late.Query = uuid.NewString(), "late"
-	feedback := original
-	feedback.FeedbackAt, feedback.FeedbackComment = &cutoff, "late judgment"
-	results := deleteDuringWrites(t, admin, NewTeamRepository(app, rls), team, "%FROM teams%FOR SHARE%",
-		func(ctx context.Context) error {
-			// Pruning skips the locked team and still visits other expired history.
-			if err := store.PruneBefore(ctx, cutoff); err != nil {
-				return err
-			}
-			return store.RecordSnapshot(ctx, late)
-		},
-		func(ctx context.Context) error { return store.RecordFeedback(ctx, feedback) })
-	for _, err := range results {
-		require.ErrorIs(t, err, recall.ErrRecallFeedbackEventNotFound)
-	}
-	var intact bool
-	require.NoError(t, admin.Raw(`SELECT count(*)=1 AND bool_and(recall_id=? AND query='original' AND feedback_at IS NULL
- AND feedback_comment='' AND space_id=? AND space_generation=?) FROM recall_feedback_events`, original.RecallID, space, generation).Row().Scan(&intact))
-	require.True(t, intact)
-	hidden, err := store.Get(ctx, original.RecallID)
-	require.NoError(t, err)
-	require.Nil(t, hidden)
-	require.NoError(t, store.PruneBefore(ctx, cutoff))
-	var remaining int
-	require.NoError(t, admin.Raw("SELECT count(*) FROM recall_feedback_events").Row().Scan(&remaining))
-	require.Zero(t, remaining)
-}
-
 func checkDeletionDuringMaintenance(t *testing.T) {
 	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()
@@ -526,7 +476,6 @@ func TestTeamHardDeleteRemovesEmptyTeamMemorySpaceCatalog(t *testing.T) {
 	t.Run("claim_and_request_races", checkDeletionClaimRaces)
 	t.Run("diagnostic_expiry_and_search_retirement", checkDeletionDuringMaintenance)
 	t.Run("retired_actor", checkRetiredActorDuringDeletion)
-	t.Run("delayed_recall_writes", checkDelayedRecallWrites)
 	t.Run("logout", func(t *testing.T) {
 		admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
 		defer cleanup()

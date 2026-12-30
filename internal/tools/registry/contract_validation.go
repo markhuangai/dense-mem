@@ -101,24 +101,3 @@ func validateContractUUID(value any, path string) error {
 	}
 	return nil
 }
-
-func validateRecallFeedback(args map[string]any) error {
-	recalls, _ := args["recalls"].([]any)
-	seen := map[string]struct{}{}
-	for i, raw := range recalls {
-		item, _ := objectFields(raw)
-		recallID, _ := item["recall_event_id"].(string)
-		if _, exists := seen[recallID]; exists {
-			return fmt.Errorf("recalls[%d].recall_event_id: duplicate value", i)
-		}
-		seen[recallID] = struct{}{}
-		comment, _ := item["feedback_comment"].(string)
-		quality, _ := item["quality"].(string)
-		missing, _ := item["missing_context"].(bool)
-		irrelevant, _ := item["irrelevant"].(bool)
-		if (quality == "low" || missing || irrelevant) && strings.TrimSpace(comment) == "" {
-			return fmt.Errorf("recalls[%d].feedback_comment is required for negative feedback", i)
-		}
-	}
-	return nil
-}

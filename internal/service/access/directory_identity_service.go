@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -133,9 +134,6 @@ func (s *DirectoryIdentityService) UpdateConnector(ctx context.Context, connecto
 	if err != nil {
 		return nil, err
 	}
-	if current.Status == domain.DirectoryConnectorActive && directoryConnectorPolicyChanged(*current, connector) {
-		return nil, fmt.Errorf("%w: disable the directory connector before changing its group policy", ErrDirectoryResourceConflict)
-	}
 	connector.ProviderID = current.ProviderID
 	connector.Status = current.Status
 	connector.CredentialVersion = current.CredentialVersion
@@ -144,6 +142,14 @@ func (s *DirectoryIdentityService) UpdateConnector(ctx context.Context, connecto
 	connector.OAuthClientSecretHash = current.OAuthClientSecretHash
 	if err := normalizeDirectoryConnector(&connector); err != nil {
 		return nil, err
+	}
+	if current.Status == domain.DirectoryConnectorActive && directoryConnectorPolicyChanged(*current, connector) {
+		return nil, fmt.Errorf("%w: disable the directory connector before changing its group policy", ErrDirectoryResourceConflict)
+	}
+	for key, old := range current.RoleEntitlements {
+		if next, ok := connector.RoleEntitlements[key]; ok && next.Role == old.Role && slices.Equal(next.Scopes, VisibleMappingScopes(old.Scopes)) {
+			connector.RoleEntitlements[key] = old
+		}
 	}
 	if err := s.repo.UpdateDirectoryConnector(ctx, &connector); err != nil {
 		return nil, err
@@ -502,7 +508,7 @@ func (s *DirectoryIdentityService) connectorSnapshot(ctx context.Context, connec
 		return nil, ErrDirectoryResourceNotFound
 	}
 	connector := snapshot.Connector
-	if err := normalizeDirectoryConnector(&connector); err != nil {
+	if err := normalizeStoredConnector(&connector); err != nil {
 		return nil, err
 	}
 	snapshot.Connector = connector
@@ -536,8 +542,8 @@ func directoryConnectorPolicyChanged(current, updated domain.DirectoryConnector)
 	if current.GroupPattern != updated.GroupPattern || current.MaxAutoTeams != updated.MaxAutoTeams {
 		return true
 	}
-	currentJSON, _ := json.Marshal(current.RoleEntitlements)
-	updatedJSON, _ := json.Marshal(updated.RoleEntitlements)
+	currentJSON, _ := json.Marshal(visibleDirectoryRoles(current.RoleEntitlements))
+	updatedJSON, _ := json.Marshal(visibleDirectoryRoles(updated.RoleEntitlements))
 	return string(currentJSON) != string(updatedJSON)
 }
 
@@ -584,7 +590,7 @@ func normalizeDirectoryGroup(group *domain.DirectoryGroup) {
 
 func buildDirectoryReconcilePlan(snapshot domain.DirectoryConnectorSnapshot) (domain.DirectoryReconcilePlan, domain.DirectoryPreview, error) {
 	connector := snapshot.Connector
-	if err := normalizeDirectoryConnector(&connector); err != nil {
+	if err := normalizeStoredConnector(&connector); err != nil {
 		return domain.DirectoryReconcilePlan{}, domain.DirectoryPreview{}, err
 	}
 	re, err := directoryGroupPatternRegexp(connector.GroupPattern)
@@ -796,7 +802,10 @@ func addDirectoryGroupGrants(grants map[string]domain.DirectoryProfileGrant, gro
 
 func strongestDirectoryGrant(existing, candidate domain.DirectoryProfileGrant) domain.DirectoryProfileGrant {
 	merged := append(append([]string(nil), existing.Entitlement.Scopes...), candidate.Entitlement.Scopes...)
-	scopes, err := NormalizeCredentialScopes(merged)
+	scopes, err := NormalizeCredentialScopes(VisibleMappingScopes(merged))
+	if slices.Contains(merged, legacyDirectoryScope) {
+		scopes = append(scopes, legacyDirectoryScope)
+	}
 	winner := existing
 	if directoryEntitlementRank(candidate.Entitlement) > directoryEntitlementRank(existing.Entitlement) {
 		winner = candidate
@@ -818,6 +827,7 @@ func directoryEntitlementRank(entitlement domain.DirectoryRoleEntitlement) int {
 func directoryProfileGrants(values map[string]domain.DirectoryProfileGrant) []domain.DirectoryProfileGrant {
 	items := make([]domain.DirectoryProfileGrant, 0, len(values))
 	for _, value := range values {
+		value.Entitlement.Scopes = VisibleMappingScopes(value.Entitlement.Scopes)
 		items = append(items, value)
 	}
 	sort.Slice(items, func(i, j int) bool {
@@ -838,7 +848,7 @@ func directoryPreviewFromPlan(plan domain.DirectoryReconcilePlan) domain.Directo
 			DisplayName:   action.GroupDisplayName,
 			TeamID:        action.TeamID,
 			TeamName:      action.TeamName,
-			Entitlement:   action.Entitlement,
+			Entitlement:   domain.DirectoryRoleEntitlement{Role: action.Entitlement.Role, Scopes: VisibleMappingScopes(action.Entitlement.Scopes)},
 			BindingOrigin: action.Origin,
 		})
 	}
