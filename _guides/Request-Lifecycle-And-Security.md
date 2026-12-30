@@ -204,7 +204,7 @@ Retained source, staging and supporting copies remain subject to the original wr
 
 ## Private Erasure Boundary
 
-Erasure seals the authorized private target, advances/fences its generation, checks applicable holds, and purges the catalog-complete scope. Old receipts and unfinished jobs cannot recreate erased content. Unaffected spaces remain separate. [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}) owns the request/status workflow; [Operations Runbook]({{ '/Operations-Runbook/#private-memory-erasure' | relative_url }}) owns operator recovery.
+Erasure seals the authorized private target, advances/fences its generation, checks applicable transfer copy holds, and purges the catalog-complete scope. Old receipts and unfinished jobs cannot recreate erased content. Unaffected spaces remain separate. [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}) owns the request/status workflow; [Operations Runbook]({{ '/Operations-Runbook/#private-memory-erasure' | relative_url }}) owns operator recovery.
 
 ## Historical provider use
 
