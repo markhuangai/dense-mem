@@ -211,7 +211,7 @@ Only `completed` with `transaction_outcome=committed` and a verified receipt est
 | --- | --- |
 | `counted` | Exact counted rows. |
 | `affected` | PostgreSQL command row count; it does not measure rows scanned or values changed. |
-| `matched` | Matching legal holds. |
+| `matched` | Matching historical holds during legacy conversion. |
 | `verified` | Retained fingerprints whose equality check passed. |
 | `completed` with unit `tables` | Completed table work units, including checked absent tables. |
 

@@ -45,7 +45,7 @@ A team reader can submit its own exact source but cannot supersede another owner
 
 Use `retract_evidence` with owned Evidence IDs, a reason, and a retained operation key. It appends lifecycle history and removes current eligibility while retaining provenance. Resend only the unchanged original request when recovery permits.
 
-Physical private erasure is a separate operation with generation fencing and legal-hold checks. See [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}).
+Physical private erasure is a separate operation with generation fencing and transfer copy checks. See [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}).
 
 ## Evidence Conflicts
 

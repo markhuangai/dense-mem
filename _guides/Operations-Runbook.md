@@ -68,10 +68,34 @@ flowchart TB
   Source -->|Unknown or inconsistent| Stop["Keep ingress closed and inspect"]
 ~~~
 
+**Before installing a build containing `20261229165910`**, check the queued
+erasures and retention dates. The upgrade automatically retires all private
+legal holds, including imports. Workers can erase previously protected data
+on restart. Transfer copy holds remain. On the original version, complete
+or cancel transfers and finish privacy operations already approved locally,
+prepared on either host, purging or waiting for the peer. Resolve every
+unfinished transfer erasure targeting an archive or a missing space, even
+if it is held or awaiting approval.
+
+If the application runs under a separate database role, have the migration
+owner reapply its existing table grants after the upgrade and before restarting
+the application. Grants on existing tables do not extend to new tables.
+Replace `app_role` with the existing runtime role and keep forced row-level
+security enabled.
+
+~~~sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  public.team_deletions, public.retired_memory_spaces,
+  public.retired_team_memberships, public.retired_ownership_aliases,
+  public.retained_team_records, public.detached_memory_links,
+  public.migration_record_omissions
+TO app_role;
+~~~
+
 1. Close ingress, drain requests and stop every service, worker and schema writer. Keep older binaries stopped throughout the transition. Record image digests, database versions, team and owner counts, Evidence and provenance fingerprints, receipts, audit history, legal holds and sealed erasures. Restore the [backup](#backup) in isolation and verify the recorded state before proceeding. Repeat the backup and restore check at each irreversible boundary.
 2. For an earlier installation, finish the applicable stages below in order. Pin each server as `ghcr.io/markhuangai/dense-mem@sha256:<digest>`. Retain the linked source, its ordered SQL, Go executors, tests and recovery instructions with each backup.
 3. Start one installer against the writable PostgreSQL primary with the application table owner and the unshadowed `public` schema. Keep other processes and DDL stopped. A matching pre-change RC database qualifies by its complete schema, history and receipts. A matching version number alone is insufficient. Never edit Goose rows, create a receipt by hand or start an older image against a database that has crossed the boundary. If you use separate roles, finish pending migrations as the owner before restarting the restricted application login. Preserve its table and sequence privileges and the [operation-log maintenance grants](#operation-log-partition-upgrade).
-4. Check the [schema and authority requirements]({{ '/PostgreSQL-Cluster-Safe-Schema/#migrations-and-proof' | relative_url }}). Compare the recorded fingerprints and verify private and team visibility, replay, Trace, Recall and hold enforcement. Cold-start the same image, check readiness and confirm there is no pending migration before reopening traffic.
+4. Check the [schema and authority requirements]({{ '/PostgreSQL-Cluster-Safe-Schema/#migrations-and-proof' | relative_url }}). Compare the recorded fingerprints and verify private and team visibility, replay, Trace, Recall, historical receipts and transfer copy holds. Cold-start the same image, check readiness and confirm there is no pending migration before reopening traffic.
 
 | If starting from | Pinned source and stage | Linux amd64 image digest |
 | --- | --- | --- |
@@ -323,9 +347,34 @@ WHERE datname = current_database()
 
 Use the control Evidence-conflict workspace. Inspect exact positions and provenance before a version-fenced resolve/dismiss command. The current procedure and routes are in [Conflicts And Corrections]({{ '/Conflicts-And-Corrections/#operator-inspection-and-decision' | relative_url }}).
 
+## Local team deletion
+
+For builds containing `20261229165910`, follow [Deleting a team]({{ '/Portals-And-API-Keys/#deleting-a-team' | relative_url }}).
+Check the installation before confirming. Deletion is permanent and local.
+Remove active directory provisioning first. Recover incomplete local handoffs
+and frozen operations that affect the deletion. Resolve overlapping transfer
+copy holds with the responsible operator. A hold limited to preserved SSO
+notes can stay in place.
+
+A positive `retained_sealed_records` count means that many sealed records
+contain verified SSO notes inseparable from key content. Review the count
+in the deletion audit. The records remain inaccessible. Unverified legacy
+content is erased. A separate `coordination_cleanup_failed` warning can
+appear alongside the count.
+
+If a key erasure was still waiting for transfer approval, its earlier local
+request shows `failed` with `superseded_by_team_deletion`. The separate
+transfer review stays pending. This does not mean the team deletion failed.
+
+A conflict leaves the team unchanged. Use the correlation ID to find
+`team_deletion` in protected logs and follow the recorded reason and next
+action. Success confirms the database transaction and audit. A cache warning
+requires checking cache cleanup. If the response is lost, check the team
+and audit before retrying. A repeated delete returns `404`.
+
 ## Private-Memory Erasure
 
-Inspect the exact private target, operation state, active generation, and applicable legal holds. A queued acknowledgement is not physical completion. Let the privacy owner seal/fence and verify its catalog-complete purge. Do not unseal a target or reset generations to retry a stale writer.
+Inspect the exact private target, operation state, active generation, and transfer copy holds. A queued acknowledgement is not physical completion. Let the privacy owner seal/fence and verify its catalog-complete purge. Do not unseal a target or reset generations to retry a stale writer.
 
 Erasure includes raw intake, extraction checkpoints, retained memory, dependent projections, and applicable migration copies. Unaffected spaces remain separate. Owner-facing requests and polling are in [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}).
 
@@ -414,12 +463,12 @@ A restored backup can predate the transfer decision or source fence. Keep a rest
 
 ### Privacy After Transfer
 
-A retained source and interrupted staging remain recoverable copies. Legal holds, erasure and retention continue to cover the original writer's complete affected lineage. A privacy or revocation change before release invalidates the snapshot and prevents activation.
+A retained source and interrupted staging remain recoverable copies. Erasure and retention continue to cover the original writer's complete affected lineage. A privacy or revocation change before release invalidates the snapshot and prevents activation.
 
 After handoff, submit new erasure, retention and credential retirement requests on B. A remains inactive and accepts only the narrow privacy procedure. Before release, requests on A invalidate the snapshot and deliver a signed abort to B. A stays paused until its operator explicitly chooses **Reopen source team** or cancels the transfer. A private generation sealed for erasure remains sealed while its copy obligations are pending.
 
 1. Open the job on each host and choose **View privacy operations**. While an erasure is pending, the receiving host rejects a second erasure ID for the same transfer and private space. Retries use the existing ID. Other spaces can proceed independently. Select the same operation and choose **Review privacy operation**. Check the owner, affected generations, canonical row and copy counts, holds, and any credential retirement consequence. The two hosts have independent review versions and approvals.
-2. Resolve holds through the host that owns each hold. **Place copy hold on A/B** protects this operation's local transfer copies. **Release copy hold on A/B** releases only that local copy hold; it cannot release an imported canonical legal hold. A successful purge preparation freezes its scope. A conflicting new hold returns a visible conflict and must not be treated as placed.
+2. Resolve holds through the host that owns each hold. **Place copy hold on A/B** protects this operation's local transfer copies. **Release copy hold on A/B** releases only that local copy hold. A successful purge preparation freezes its scope. A conflicting new hold returns a visible conflict and must not be treated as placed.
 3. Confirm **Approve erasure on A/B** independently on both hosts. B coordinates the fixed peer route. Both hosts check the complete affected lineage and holds before either purges. An unreachable peer or missing approval leaves the operation pending and does not consume local erasure attempts. If the approving operator loses authority before its local purge, review and approve the same frozen scope using an eligible local operator.
 4. Use **Refresh privacy operations** to see both purge results and their reconciled receipts. A locally finished purge is still pending until both hosts verify removal. Quota waits and server restarts retain verified copy-page progress; changed inventories require renewed review. Discovery and pending operations share the source's request budget across teams and pairings. The displayed retry time includes that source's next availability. In private operator logs, `transfer_privacy_peer_wait_scheduled` records the job, operation, queue due time and peer availability; let the scheduled work continue rather than resetting it. A lost response reuses the existing durable decision and receipt. Never manually reopen a generation, reset an operation or treat an offline host as forgotten.
 

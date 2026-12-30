@@ -441,13 +441,6 @@ erase-status:
   to: "Owner-visible operation status"
   use: "The worker only records completion after verifying the covered data was purged for the target generation."
   value: "completed"
-hold-status:
-  path: "last_error_code"
-  type: "string"
-  from: "Erasure worker · applicable hold"
-  to: "Owner-visible operation status"
-  use: "An applicable hold keeps the operation visibly blocked and the targeted private data protected from purge."
-  value: "legal_hold"
 retention-days:
   path: "PRIVATE_MEMORY_RETENTION_DAYS"
   type: "integer"

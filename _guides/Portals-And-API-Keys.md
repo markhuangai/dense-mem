@@ -139,9 +139,7 @@ The list contains only your grants: those approved with the API credential you s
 flowchart TB
   Owner["Authorized owner request<br/>Retained key + irreversible acknowledgement"] --> Queue["202: durable erasure operation"]
   Queue --> Seal["Seal/fence exact private target"]
-  Seal --> Holds{"Applicable legal hold?"}
-  Holds -->|"Yes"| Wait["Remain visibly blocked"]
-  Holds -->|"No"| Purge["Purge covered data and verify"]
+  Seal --> Purge["Purge covered data and verify"]
   Purge --> Done["Completed operation status"]
 ```
 
@@ -153,7 +151,22 @@ flowchart TB
 
 Erasure and SSO-owned credential deletion require a retained `Idempotency-Key` and exactly `{"acknowledge_irreversible":true}`. Poll the returned owner-visible erasure operation until its terminal status; this is separate from synchronous Remember/session processing.
 
-Deleting a credential disables that credential and retires its own private space. It does not erase the issuing user's separate space or team-shared memory. Expiry alone does not erase history. Retention, migration-copy lineage, and applicable holds are handled by the privacy owner; see [Operations Runbook]({{ '/Operations-Runbook/#private-memory-erasure' | relative_url }}).
+Deleting a credential disables that credential and retires its own private space. It does not erase the issuing user's separate space or team-shared memory. Expiry alone does not erase history. Retention, migration-copy lineage, and transfer copy holds are handled by the privacy owner; see [Operations Runbook]({{ '/Operations-Runbook/#private-memory-erasure' | relative_url }}).
+
+## Deleting a team
+
+In an image with migration `20261229165910`, a Control administrator opens
+**Team settings**, chooses **Delete** and confirms **Delete team**. Cancel
+leaves the team unchanged. Team managers receive `403` from `DELETE /ui/api/team`.
+
+Deleting Finance immediately erases this installation’s shared notes, Topics,
+assignments and all Finance keys with their private spaces. If Maya issued
+a Finance key, its notes disappear. Her own SSO notes stay in an inaccessible
+space. If an older sealed record contains both her own notes and key text
+that cannot be separated, Control reports how many such records remain
+sealed. Her account and other teams keep working. Reusing the team name
+creates a new identity with no access to the old notes. See the
+[operator procedure]({{ '/Operations-Runbook/#local-team-deletion' | relative_url }}).
 
 ## Control Workspace
 
@@ -167,4 +180,4 @@ Deleting a credential disables that credential and retires its own private space
 | Review or revoke MCP OAuth connections | [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}) |
 | Organize shared Evidence | [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}) |
 
-The control portal also manages teams, security settings/bans, retention, legal holds, and administrative audit access. It has no factual graph explorer, Dream workspace, or mutable RRF policy editor.
+The control portal also manages teams, security settings/bans, retention, and administrative audit access. It has no factual graph explorer, Dream workspace, or mutable RRF policy editor.
