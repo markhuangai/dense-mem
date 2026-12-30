@@ -133,6 +133,10 @@ func headingEvent(message string) bool {
 }
 
 func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Capture, usage map[string]evalharness.UsageTotals) error {
+	var topics *evalharness.TopicReport
+	if capture != nil {
+		topics = capture.Topics
+	}
 	search, _ := ctx.Value(searchLogKey{}).(*searchLogs)
 	timings := search
 	if timings == nil {
@@ -150,6 +154,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 	}
 	groups := map[string]*captured{}
 	type exchange struct {
+		dispatch    evalharness.Dispatch
 		Correlation string
 		Failed      bool
 		Phase       string
@@ -163,7 +168,20 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		}
 	}
 	exchanges := map[string]*exchange{}
+	var wireOrder []string
 	decisions := map[string]evalharness.UsageTotals{}
+	// Non-Recall Decisions can reuse operation and batch numbers. Retain every
+	// completion, including identical retries, within its protected log stream.
+	type decisionKey struct {
+		operation, workload, exchange, correlation string
+		batch, attempt                             int
+	}
+	type payloads struct {
+		requests  []string
+		responses []evalharness.Dispatch
+		ambiguous bool
+	}
+	bodies := map[decisionKey]*payloads{}
 	type decisionJoin struct {
 		first                                   evalharness.CaptureFailure
 		correlation, operation, workload, space string
@@ -191,6 +209,10 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		lineNumber++
 		line := scanner.Text()
 		var record struct {
+			Invocation     string                             `json:"invocation_id"`
+			Assessment     string                             `json:"assessment_id"`
+			BatchID        string                             `json:"batch_id"`
+			Attempt        int                                `json:"attempt"`
 			Level          string                             `json:"level"`
 			Message        string                             `json:"msg"`
 			Operation      string                             `json:"operation_id"`
@@ -296,6 +318,52 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				continue
 			}
 			attempt.record(decisions)
+			if topics != nil {
+				key := decisionKey{record.Operation, attempt.Workload, record.Exchange, record.Correlation, attempt.Batch, attempt.Attempt}
+				d := evalharness.Dispatch{}
+				// A failed admission may still log both bodies. Consume them
+				// before deciding whether a physical request took place.
+				if q := bodies[key]; q != nil {
+					if len(q.responses) > 0 {
+						d = q.responses[0]
+						q.responses = q.responses[1:]
+					} else {
+						d.Ambiguous = true
+					}
+					if len(q.requests) > 0 {
+						d.RequestHash = q.requests[0]
+						q.requests = q.requests[1:]
+					} else {
+						d.Ambiguous = true
+					}
+					d.Ambiguous = d.Ambiguous || q.ambiguous
+					if len(q.requests)+len(q.responses) == 0 {
+						delete(bodies, key)
+					}
+				} else {
+					d.Ambiguous = true
+				}
+				if attempt.Diagnostics.HTTPMS != nil {
+					if d.Ambiguous {
+						d.CostUSD, d.Cached, d.Input, d.Output, d.Total = nil, nil, nil, nil, nil
+					}
+					if d.Input == nil && d.Output == nil && attempt.Usage != nil {
+						d.Input = new(int64(attempt.Usage.InputTokens))
+						d.Output = new(int64(attempt.Usage.OutputTokens))
+					}
+					d.Batch, d.Operation, d.Correlation = record.BatchID, record.Operation, record.Correlation
+					d.Exchange, d.Invocation, d.Attempt = record.Exchange, record.Invocation, attempt.Attempt
+					d.Stage = decisionStage(attempt.Workload)
+					d.Continuation = attempt.Batch > 1
+					if !d.Continuation {
+						d.Participants = attempt.Groups
+					}
+					d.Failed = attempt.Status < 200 || attempt.Status >= 300 || attempt.Reason != ""
+					d.Timeout = timeoutStatus(attempt.Status) || attempt.Reason == "deadline"
+					d.Regenerated = attempt.Attempt > 1 && !topics.Background(d.Batch, d.Operation)
+					topics.Observe(d)
+				}
+			}
 			if attempt.Workload == "recall_reranking" || attempt.Workload == "recall_evidence_assessment" {
 				stage := evalharness.StageObservation{Lookup: attempt.Lookup, Stage: attempt.Workload, Route: "decision", Batch: attempt.Batch, Attempt: attempt.Attempt, Failed: attempt.Status < 200 || attempt.Status >= 300 || attempt.Reason != "" || record.Level == "ERROR"}
 				if attempt.Space != "" {
@@ -445,6 +513,35 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				finished[key] = true
 			}
 			if !wire {
+				if topics != nil {
+					if record.Message == "decision.exchange.payload" {
+						var a decisionAttempt
+						if err := json.Unmarshal([]byte(line), &a); err != nil {
+							return err
+						}
+						key := decisionKey{record.Operation, a.Workload, record.Exchange, record.Correlation, a.Batch, a.Attempt}
+						q := bodies[key]
+						if q == nil {
+							q = &payloads{}
+							bodies[key] = q
+						}
+						switch record.Direction {
+						case "request":
+							q.requests = append(q.requests, hashBytes(body))
+						case "response":
+							q.responses = append(q.responses, reportedUsage(body))
+						}
+						if len(q.requests) > 1 || len(q.responses) > 1 {
+							q.ambiguous = true
+						}
+					}
+					if record.Message == "recall_ranked_candidates" {
+						topics.ObserveRanking(record.Correlation, body)
+					}
+					if topics.Background(record.BatchID, record.Operation) && record.Message == "decision.exchange.payload" {
+						continue
+					}
+				}
 				// Forward only complete, verified payloads to the protected answer log.
 				if search == nil || search.answers {
 					if timings.answers && recallDiagnostic(record.Message) {
@@ -490,13 +587,16 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				if err := search.exchange(ctx, capture, record.Exchange, record.Direction, identity, body); err != nil {
 					return err
 				}
-			} else if err := capture.EmitContext(ctx, kind, map[string]any{"identity": identity, "body": string(body)}); err != nil {
-				return errors.Join(payloadErr, err)
+			} else if !topics.Background(record.BatchID, record.Operation) {
+				if err := capture.EmitContext(ctx, kind, map[string]any{"identity": identity, "body": string(body)}); err != nil {
+					return errors.Join(payloadErr, err)
+				}
 			}
 			item := exchanges[record.Exchange]
 			if item == nil {
 				item = &exchange{First: failure, Correlation: record.Correlation}
 				exchanges[record.Exchange] = item
+				wireOrder = append(wireOrder, record.Exchange)
 			}
 			if item.Correlation != record.Correlation {
 				reject(failure, "exchange_identity_mismatch", "mismatched exchange correlation")
@@ -508,9 +608,22 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 			if record.Direction == "transport_error" {
 				item.Failed = true
+				if topics != nil {
+					reason := strings.ToLower(string(body))
+					item.dispatch.Timeout = item.dispatch.Timeout || strings.Contains(reason, "deadline exceeded") ||
+						strings.Contains(reason, "client.timeout") || strings.Contains(reason, "i/o timeout") ||
+						strings.Contains(reason, "timeout awaiting response headers")
+				}
 			}
 			if record.Direction == "request" {
 				item.Request = true
+				item.dispatch.Operation, item.dispatch.Batch = record.Operation, record.BatchID
+				item.dispatch.Attempt, item.dispatch.Assessment = record.Attempt, record.Assessment
+				item.dispatch.Invocation, item.dispatch.Exchange = record.Invocation, record.Exchange
+				if topics != nil {
+					item.dispatch.RequestHash = hashBytes(body)
+				}
+				item.dispatch.Regenerated = record.Attempt > 1 && !topics.Background(record.BatchID, record.Operation)
 				var request struct {
 					Input json.RawMessage `json:"input"`
 					Text  struct {
@@ -529,7 +642,22 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 					if name == "" {
 						name = request.Text.Format.Name
 					}
+					if topics != nil {
+						item.dispatch.Participants = 1
+						if len(request.Input) > 0 && request.Input[0] == '[' {
+							var inputs []json.RawMessage
+							if json.Unmarshal(request.Input, &inputs) == nil {
+								item.dispatch.Participants = int64(len(inputs))
+							}
+						}
+					}
 					switch name {
+					case "topic_assignment_v1":
+						if topics != nil {
+							item.Phase = "foreground_assignment"
+						} else {
+							item.Phase = "other"
+						}
 					case "remember_heading_v1", "remember_heading_v2":
 						item.Phase = "heading_assessment"
 					case "dense_mem_semantic_partition_response":
@@ -553,6 +681,13 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 			if record.Direction == "response" {
 				item.Response = true
+				if topics != nil {
+					u := reportedUsage(body)
+					item.dispatch.Input, item.dispatch.Output, item.dispatch.Total, item.dispatch.Cached = u.Input, u.Output, u.Total, u.Cached
+					item.dispatch.CostUSD = u.CostUSD
+					item.dispatch.Timeout = item.dispatch.Timeout || timeoutStatus(record.Status)
+					item.dispatch.UnknownTimeout = record.TransportState == "no_response"
+				}
 				item.Failed = item.Failed || record.Status < 200 || record.Status >= 300 || record.TransportState == "no_response"
 				var response struct {
 					Usage *struct {
@@ -602,7 +737,13 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		return payloadErr
 	}
 	maps.Copy(usage, decisions)
-	for id, item := range exchanges {
+	for key, q := range bodies {
+		topics.UnmatchedPayloads(key.operation, int64(max(len(q.requests), len(q.responses))))
+	}
+	type embeddingKey struct{ correlation, invocation, stage, hash string }
+	failedEmbeddings := map[embeddingKey]bool{}
+	for _, id := range wireOrder {
+		item := exchanges[id]
 		if timings.answers && (item.Phase == "embedding" || item.Phase == "recall_assessment") {
 			stage := evalharness.StageObservation{Stage: item.Phase, Exchange: hashBytes([]byte(id)), Failed: item.Failed}
 			if item.Usage != nil {
@@ -618,6 +759,22 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		if item.Phase == "" {
 			item.Phase = "other"
 		}
+		item.dispatch.Stage, item.dispatch.Correlation, item.dispatch.Failed = item.Phase, item.Correlation, item.Failed
+		if topics != nil && (item.Phase == "embedding" || item.Phase == "heading_embedding") && !topics.Background(item.dispatch.Batch, item.dispatch.Operation) {
+			key := embeddingKey{item.Correlation, item.dispatch.Invocation, item.Phase, item.dispatch.RequestHash}
+			if key.correlation != "" || key.invocation != "" {
+				item.dispatch.Retry = failedEmbeddings[key]
+				failedEmbeddings[key] = item.Failed
+			}
+			if err := capture.EmitContext(ctx, "topic_embedding_dispatch", map[string]any{
+				"stage": item.Phase, "correlation_id": item.Correlation, "invocation_id": item.dispatch.Invocation,
+				"exchange_id": id, "retry": item.dispatch.Retry, "failed": item.Failed, "missing_usage": item.Usage == nil,
+				"items": item.dispatch.Participants, "timeout": item.dispatch.Timeout,
+			}); err != nil {
+				return err
+			}
+		}
+		topics.Observe(item.dispatch)
 		total := usage[item.Phase]
 		total.Attempts++
 		if item.Usage == nil {
@@ -645,6 +802,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 }
 
 type decisionAttempt struct {
+	Groups  int64  `json:"group_count"`
 	Lookup  int    `json:"lookup"`
 	Space   string `json:"space_id"`
 	Status  int    `json:"status"`

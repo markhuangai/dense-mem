@@ -212,6 +212,10 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 			})
 		}
 		callCtx = context.WithValue(callCtx, readerHTTPKey{}, &result.ReaderWait)
+		var reportedCost *float64
+		if capture != nil && capture.Topics != nil {
+			callCtx = context.WithValue(callCtx, readerCostKey{}, &reportedCost)
+		}
 		before := result.ReaderWait.Attempts
 		response, callErr = e.transport.Complete(callCtx, request)
 		switch e.transport.(type) {
@@ -241,8 +245,16 @@ func (e answerExchange) complete(ctx context.Context, request modelprovider.Stru
 		}
 		if plan.status == 524 || plan.status == http.StatusGatewayTimeout || plan.status == http.StatusRequestTimeout || plan.network == modelprovider.NetworkTimeout || errors.Is(callErr, context.DeadlineExceeded) {
 			result.ReaderWait.Timeouts++
+			attempt.Timeout = capture != nil && capture.Topics != nil
 		}
 		retry := plan.reason == "scheduled"
+		if capture != nil && capture.Topics != nil {
+			attempt.CostUSD = reportedCost
+			attempt.Retry = retrying
+			if response.Diagnostics != nil && response.Diagnostics.Cache != nil {
+				attempt.Cached = response.Diagnostics.Cache.CachedTokens
+			}
+		}
 		result.Attempts = append(result.Attempts, attempt)
 		if !plan.due.IsZero() {
 			if err := capture.EmitTerminal(ctx, "answer_transport_retry", map[string]any{

@@ -32,6 +32,15 @@ function scoringSet(value = "full", live, controls) {
   return value;
 }
 
+function topicBaseline(value, live, set, controls, workers) {
+  if (value === undefined || value === false || value === "false") return false;
+  if ((value !== true && value !== "true") || !live || set !== "quick-100" || controls.reader_mode !== "single" ||
+      controls.decision_provider !== "configured" || !controls.multi_hop || ![undefined, "", "4"].includes(workers)) {
+    throw new Error("Topic comparison requires live quick-100, single reader, configured Decisions, multi-hop and four workers");
+  }
+  return true;
+}
+
 function imageReference(image, repository) {
   let reference = image;
   if (typeof image === "string" && typeof repository === "string" && !image.includes("/") && image.trim() === image && image.length > 0) {
@@ -90,7 +99,8 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
     const select = mode === "live" ? liveScoringSelection : scoringSelection;
     const controls = select(submitted?.reader_mode, submitted?.multi_hop, submitted?.decision_provider);
     if (Object.hasOwn(submitted || {}, "smoke")) throw new Error("The smoke input is retired. Use scoring_set=smoke-10 for a preflight.");
-    scoringSet(submitted?.scoring_set, mode === "live", controls);
+    const set = scoringSet(submitted?.scoring_set, mode === "live", controls);
+    topicBaseline(submitted?.topic_baseline, mode === "live", set, controls, submitted?.answer_workers);
   }
   if ((submitted?.evaluation_phase && submitted.evaluation_phase !== "answers") || String(submitted?.end_campaign) === "true") {
     throw new Error("Evaluation phases and campaigns are retired. Submit a fresh request without those inputs.");
@@ -140,4 +150,4 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   return { pull, image: preview.image };
 }
 
-module.exports = { scoringSelection, liveScoringSelection, scoringSet, copiedPublisher, authorizeDispatch, evaluationSource, imageReference, requireDispatchAdmins };
+module.exports = { topicBaseline, scoringSelection, liveScoringSelection, scoringSet, copiedPublisher, authorizeDispatch, evaluationSource, imageReference, requireDispatchAdmins };

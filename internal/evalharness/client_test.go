@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -530,6 +531,12 @@ func TestMCPResponseDecodingAndWireFailures(t *testing.T) {
 		client := &HTTPClient{Client: server.Client()}
 		require.NoError(t, client.doJSON(context.Background(), http.MethodPost, server.URL, "", nil, nil))
 		server.Close()
+		// A closed loopback port can yield EOF instead of a dial failure.
+		client.Client = &http.Client{Transport: &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				return nil, errors.New("fixture dial failure")
+			},
+		}}
 		var logs bytes.Buffer
 		client.ExchangeCapture = captureFixture(&logs)
 		require.ErrorContains(t, client.doJSON(context.Background(), http.MethodPost, server.URL, "", nil, nil), "dependency unavailable")

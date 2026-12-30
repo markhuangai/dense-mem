@@ -1,3 +1,4 @@
+import { topicComparison, topicSummary } from "./topic-comparison.mjs";
 import { checkSmokeReport } from "./heading-backfill.mjs";
 import { headingPolicy } from "./heading-admission.mjs";
 import { readArchivedTrial } from "./archived-trial.mjs";
@@ -492,7 +493,7 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(workflow.env.EVAL_PHASE, "answers");
   const results = workflowJob(workflow, "aggregate");
   const download = results.steps.find(step => step.id === "download");
-  assert.equal(download.with.pattern, "evaluation-*-off");
+  assert.equal(download.with.pattern, "${{ inputs.topic_baseline && 'evaluation-topics-*' || 'evaluation-*-off' }}");
   assert.match(datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name, /matrix.dataset/);
   assert.equal(download.with["run-id"], undefined);
   const aggregateStep = runStep(results, "workflow.mjs aggregate");
@@ -505,7 +506,7 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.deepEqual(Object.values(caller.jobs).filter(job => job.uses === "./.github/workflows/evaluation.yml"), [evaluation]);
   assert.equal(call.mode, "${{ inputs.mode }}");
   assert.deepEqual(inputs.reader_mode.options, ["single", "single+multiple"]);
-  for (const [key, value] of [["decision_provider", "default"], ["reader_mode", "single"], ["multi_hop", true], ["scoring_set", "full"]]) {
+  for (const [key, value] of [["decision_provider", "default"], ["reader_mode", "single"], ["multi_hop", true], ["scoring_set", "full"], ["topic_baseline", false]]) {
     assert.equal(inputs[key].default, value);
     assert.equal(workflow.on.workflow_call.inputs[key].default, value);
     assert.equal(call[key], "${{ inputs." + key + " }}");
@@ -560,7 +561,7 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(comparisonUpload.with["retention-days"], 90);
   assert.match(comparisonUpload.with.name, /smoke-10.*evaluation-smoke-comparison.*quick-100.*evaluation-quick-comparison.*evaluation-comparison/);
   assert.match(datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name,
-    /smoke-10.*smoke-.*quick-100.*quick-.*matrix.dataset.*-off/);
+    /evaluation-topics-.*evaluation-.*-off.*smoke-10.*smoke-.*quick-100.*quick-.*matrix.dataset/);
   const scoring = datasets.steps.filter(step => step.run?.includes("workflow.mjs run"));
   assert.equal(scoring.length, 1);
   assert.equal(scoring[0].id, "score");
@@ -2103,4 +2104,100 @@ test("live smoke requires ten ordered questions per selected pack and can only p
   assert.equal(aggregate(registry, reports, { ...opts, scoring_set: "full" }).expected_answers, 5000);
   delete opts.pins.hotpotqa.headings;
   assert.equal(aggregate(registry, reports, opts).complete, false);
+});
+
+test("Topic opt-in fixes controls, isolates jobs and retains a single roster", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "topic-matrix-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const env = { ...hostedTest, EVAL_MODE: "live", EVAL_TOPIC_BASELINE: "true", EVAL_HEADING_POLICY: "remember.heading.v1", EVAL_SCORING_SET: "quick-100",
+    EVAL_DECISION_PROVIDER: "configured", EVAL_MULTI_HOP: "true", EVAL_READER_MODE: "single", EVAL_ANSWER_WORKERS: "4",
+    EVAL_DATASET_SELECTION: '{"hotpotqa":true}', GITHUB_OUTPUT: path.join(root, "out"), RUNNER_TEMP: root };
+  await main("matrix", env);
+  const [{ include }] = fs.readFileSync(env.GITHUB_OUTPUT, "utf8").split("\n").slice(0, 1).map(s => JSON.parse(s.slice(7)));
+  assert.deepEqual(include.map(row => row.arm), ["off", "enabled", "probes"]);
+  assert.equal(include[0].roster_sha256, include[1].roster_sha256);
+  const paths = include.map(row => location({ ...env, EVAL_DATASET: row.dataset, EVAL_TOPIC_ARM: row.arm }, true));
+  assert.equal(new Set(paths.map(p => p.directory)).size, 3);
+  for (const overrides of [{ EVAL_HEADING_POLICY: "" }, { EVAL_MODE: "fixtures" }, { EVAL_ANSWER_WORKERS: "5" }, { EVAL_MULTI_HOP: "false" },
+    { EVAL_SCORING_SET: "smoke-10" }, { EVAL_SCORING_SET: "full" }, { EVAL_DECISION_PROVIDER: "absent" }]) {
+    await assert.rejects(main("matrix", { ...env, ...overrides }));
+  }
+  assert.throws(() => location({ ...env, EVAL_TOPIC_ARM: "probes", EVAL_DATASET: "hotpotqa" }, true));
+});
+
+test("Topic pairing requires matching complete inputs while allowing changed retrieval", () => {
+  const dataset = registry.datasets[0], hash = "c".repeat(64);
+  const headings = { policy: "remember.heading.v1", digest: hash, vectors: 2, titles: 2, generated: 0, skipped: 0,
+    embedding_contract_sha256: hash, search_generation_sha256: hash };
+  const plan = { ...campaign, headingPolicy: headings.policy, scoring_set: "quick-100", answerWorkers: 4, reader_mode: "single", decision_provider: "configured",
+    live: true, pins: { [dataset.id]: { image: seedPin, headings, mapping: hash, canonical: hash, search: hash } } };
+  const reports = ["off", "enabled", "probes"].map(condition => {
+    const report = quickReport(dataset, false);
+    const enabled = condition !== "off";
+    const id = condition === "probes" ? "topic_probes" : dataset.id;
+    Object.assign(report.identity, { model: "dense-mem-testing", condition, dataset: id, run_id: "42-" + id + "-" + condition,
+      answer_workers: 4, decision_provider: "configured" });
+    report.identity.heading_policy = headings.policy;
+    if (condition !== "probes") report.headings = headings;
+    report.server_settings.recall_reranking = true;
+    report.scores_sha256 = hash;
+    report.topic_baseline = { version: 1, decisions: { recall_reranking: true }, search_sha256: hash, mapping_sha256: hash, decision_revision_sha256: hash,
+      policy_sha256: hash, maintenance_concurrency: 4, derived_sha256: hash, phases: { catch_up: { settled: enabled } },
+      state: { enabled, paused: true, counts: { eligible: 2, organized: enabled ? 1 : 0, uncategorized: 1, failed: 0, pending: 0, ambiguous: 0 },
+        coverage_complete: enabled, discovery_complete: enabled, active: 0, work: {}, usage: { attempts: 0, unreconciled_attempts: 0 },
+        communities: { pending: 0, failed: 0 }, equivalence: { pending: 0, failed: 0 } } };
+    if (condition === "probes") {
+      delete report.identity.seed_image;
+      const { phases } = report.topic_baseline;
+      for (const key of ["idle", "repair", "unrelated"]) phases[key] = { settled: true };
+      for (const key of ["new", "replay", "same_text", "semantic", "private"]) {
+        phases[key] = { wall_ms: 20, stages: { remember: { requests: 1 }, foreground_assignment: { requests: 0 } } };
+      }
+      const searches = {};
+      for (const phase of ["off", "enabled", "immediate", "repaired"]) {
+        for (const kind of ["ordinary", "alias", "direct", "paraphrases"]) {
+          searches[phase + "_" + kind] = { available: true, hits: 2, alias_route: kind === "alias",
+            member_visible: phase !== "immediate", repeated_slots: kind === "paraphrases" ? 1 : null };
+        }
+      }
+      searches.off_direct = { available: false };
+      report.topic_baseline.probes = { idle_verified: true, repair_verified: true, unrelated_verified: true, semantic_reuse_verified: true,
+        searches, stale_upper_ms: 30, last_stale_ms: 17, paused_ms: 10, remember: { count: 7, p50_ms: 5, p95_ms: 12 },
+        recall: { count: 17, p50_ms: 2, p95_ms: 4 } };
+    }
+    report.comparison_matrix[0].condition = condition;
+    for (const s of report.scores) Object.assign(s, { condition, f1: 0.5,
+      membership: { version: 1, gold_count: 10, ordinal_sha256: hash, candidate_union: [1023], returned_top10: [enabled ? 1023 : 127] },
+      recall_at_10: enabled ? 1 : 0.7, all_support_retrieved: enabled });
+    for (const row of report.initial_recall.outcomes) row.sources = { recall_at_5: 0.6, recall_at_10: enabled ? 1 : 0.7, all_support_at_10: enabled };
+    return bindInitial(report);
+  });
+  const compare = list => topicComparison({ datasets: [dataset] }, list, plan);
+  assert.throws(() => topicComparison({ datasets: [dataset] }, reports, { ...plan, headingPolicy: "" }), /headings/);
+  const result = compare(reports);
+  assert.equal(result.complete, true);
+  assert.equal(result.datasets[0].paired.recall_at_10.wins, 100);
+  assert.equal(result.datasets[0].paired.f1.ties, 100);
+  assert.match(topicSummary(result), /100 \/ 0 \/ 0/);
+  for (const mutate of [
+    r => { delete r[2].topic_baseline.probes.searches.immediate_ordinary; },
+    r => { delete r[2].topic_baseline.probes.searches.enabled_paraphrases.repeated_slots; },
+    r => { delete r[2].topic_baseline.probes.stale_upper_ms; },
+    r => { delete r[2].topic_baseline.phases.semantic; },
+    r => { r[2].topic_baseline.phases.replay.stages.foreground_assignment.requests = 1; },
+    r => { r[2].topic_baseline.probes.remember.p95_ms = null; },
+    r => { r[2].identity.model = "different"; }, r => { delete r[2].identity.heading_policy; },
+    r => { r[2].server_settings.multi_hop = false; }, r => { r[2].capture_failure = {}; },
+    r => { r[2].topic_baseline.decision_revision_sha256 = "d".repeat(64); },
+    r => { delete r[0].headings; }, r => { delete r[1].identity.heading_policy; },
+    r => { r[1].server_usage = { heading_embedding: { attempts: 1 } }; }, r => r.pop(), r => r.push(r[0]), r => r[1].initial_recall.outcomes.reverse(),
+    r => { r[1].topic_baseline.state.counts.failed = 1; }, r => { r[0].owned_cleanup = false; },
+    r => { r[1].topic_baseline.mapping_sha256 = "a".repeat(64); }, r => { r[1].topic_baseline.raw = "private-canary"; },
+    r => { r[1].identity.seed_image = "wrong"; }, r => { r[1].topic_baseline.state.paused = false; }]) {
+    const list = structuredClone(reports);
+    mutate(list);
+    const invalid = compare(list);
+    assert.equal(invalid.complete, false);
+    assert.doesNotMatch(JSON.stringify(invalid), /private-canary/);
+  }
 });

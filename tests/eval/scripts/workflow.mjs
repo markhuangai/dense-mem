@@ -11,6 +11,7 @@ import { buildBootableSeed, extractSeed, verifySeedFiles, restoreSeed, dumpSeed,
 import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, scoringRoster, sha256, aggregate, retrievalPasses, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
 import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
+import { topicComparison, topicSummary } from "./topic-comparison.mjs";
 import { evaluationSummary } from "./report.mjs";
 
 const label = "io.dense-mem.eval.run";
@@ -115,7 +116,10 @@ export function location(env, scoring = false) {
   if (!/^[a-z0-9_]+$/.test(dataset || "")) throw new Error("Invalid dataset job identity");
   const seedBuildID = env.EVAL_LOCAL_SEED_ID;
   if (seedBuildID && (env.GITHUB_ACTIONS === "true" || !/^local-[a-f0-9]{32}$/.test(seedBuildID) || !path.isAbsolute(env.EVAL_LOCAL_SEED_ROOT || ""))) throw new Error("Invalid local seed runtime identity");
-  const condition = scoring ? "off" : "";
+  const arm = env.EVAL_TOPIC_ARM;
+  if (arm && (env.EVAL_TOPIC_BASELINE !== "true" || !scoring || seedBuildID || !["off", "enabled", "probes"].includes(arm) ||
+      (arm === "probes") !== (dataset === "topic_probes"))) throw new Error("Invalid Topic workload identity");
+  const condition = scoring ? arm || "off" : "";
   const pass = env.EVAL_RETRIEVAL_PASS || "";
   if (pass && (!scoring || seedBuildID || env.EVAL_PHASE !== "retrieval" || !retrievalPasses.includes(pass))) throw new Error("Invalid retrieval pass identity");
   const runID = `${seedBuildID || env.GITHUB_RUN_ID}-${dataset}${condition ? "-" + condition : ""}${pass ? "-" + pass : ""}`;
@@ -251,7 +255,8 @@ export async function setup(env, options = {}) {
   const preparing = operation === "prepare" || operation === "bootstrap";
   const { signal, intakeProof = false, skipAISecurityReview = false, resumable = false } = options;
   const seedImage = options.seedImage ?? env.EVAL_SEED_IMAGE ?? "";
-  const bootable = !preparing && !intakeProof;
+  const probes = paths.condition === "probes";
+  const bootable = !preparing && !intakeProof && !probes;
   const seedOptions = { intakeProof: intakeProof && !preparing, bootable, allowLocal: fixture || operation === "verify-seed" };
   signal?.throwIfAborted();
   if (paths.seedBuildID && (env.EVAL_MODE !== "live" || (!preparing && !backfill && operation !== "verify-seed"))) throw new Error("Local runtime permits only public seed preparation and restore verification");
@@ -290,7 +295,7 @@ export async function setup(env, options = {}) {
   const registry = JSON.parse(registryBytes);
   registryMatrix(registry);
   const dataset = registry.datasets.find((row) => row.id === paths.dataset);
-  if (!dataset && operation !== "bootstrap") throw new Error("Dataset is not registered");
+  if (!dataset && !probes && operation !== "bootstrap") throw new Error("Dataset is not registered");
   const dataDir = options.dataDirectory || path.join(paths.directory, "data");
   const outputDir = path.join(paths.directory, "public");
   const seedDir = options.seedDirectory || options.exportDirectory || path.join(paths.directory, "seed");
@@ -308,9 +313,10 @@ export async function setup(env, options = {}) {
   }
   if (selection.reader_mode) {
     manifest.scoring_set = dispatch.scoringSet(env.EVAL_SCORING_SET, true, selection);
-    manifest.question_ids = scoringRoster(dataset, manifest.scoring_set).question_ids;
+    if (!probes) manifest.question_ids = scoringRoster(dataset, manifest.scoring_set).question_ids;
   }
   if (checkpoint) manifest.resume_scope = checkpoint.scope;
+  if (env.EVAL_TOPIC_ARM) manifest.topic_baseline = true;
   if (paths.condition) manifest.condition = paths.condition;
   if (operation === "run") manifest.answer_workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
   if (!fixture && !intakeProof && (backfill || operation === "verify-seed" || operation === "prepare" ||
@@ -326,8 +332,8 @@ export async function setup(env, options = {}) {
   startupStep("manifest_write", () => save(paths.manifestFile, manifest));
   const prefix = `densemem-eval-${paths.runID}`;
   const state = { runID: paths.runID, source: env.EVAL_SOURCE_REVISION, image: env.EVAL_IMAGE, network: `${prefix}-network`, volume: `${prefix}-postgres`, containers: [`${prefix}-server`, `${prefix}-postgres`, `${prefix}-seed`, ...(fixture || fixed ? [`${prefix}-provider`] : [])], environment: {} };
-  const password = fixture || refreshing ? secret() : env.DENSE_MEM_EVAL_DATABASE_PASSWORD;
-  const apiKey = options.apiKey || (fixture ? secret() : env.DENSE_MEM_EVAL_TEAM_API_KEY);
+  const password = fixture || refreshing || probes ? secret() : env.DENSE_MEM_EVAL_DATABASE_PASSWORD;
+  const apiKey = options.apiKey || (fixture || probes ? secret() : env.DENSE_MEM_EVAL_TEAM_API_KEY);
   const controlToken = secret();
   for (const value of [password, apiKey, controlToken]) mask(value, env);
   state.environment = { EVAL_DATABASE_PASSWORD: password, EVAL_CONTROL_TOKEN: controlToken, EVAL_API_KEY: apiKey, EVAL_SERVER_CONTAINER: `${prefix}-server`, DENSE_MEM_EVAL_API_KEY: fixture || offline || pass ? secret() : env.DENSE_MEM_EVAL_API_KEY, DENSE_MEM_EVAL_EMBED_API_KEY: fixture || offline || fixed ? secret() : env.DENSE_MEM_EVAL_EMBED_API_KEY };
@@ -365,7 +371,7 @@ export async function setup(env, options = {}) {
       throw error;
     }
   }
-  if ((!preparing || intakeProof || skipAISecurityReview) && !seed) throw new Error("Runner evaluation requires a verified seed");
+  if (!probes && (!preparing || intakeProof || skipAISecurityReview) && !seed) throw new Error("Runner evaluation requires a verified seed");
   const checkpointIdentity = { ...(backfill ? { operation, version: 2, policy: manifest.heading_policy, model: manifest.model, base_release: manifest.base_release } : { version: 1 }), run_id: paths.runID, volume: state.volume, source_revision: manifest.source_revision, image: manifest.image, registry_sha256: manifest.registry_sha256,
     bootstrap_image: seedImage, scope: seed?.scope, skip_ai_security_review: skipAISecurityReview };
   if (checkpoint && !isDeepStrictEqual(checkpoint, checkpointIdentity)) throw new Error("Seed checkpoint identity differs from the pinned build and bootstrap");
@@ -373,7 +379,8 @@ export async function setup(env, options = {}) {
   if (skipAISecurityReview) save(path.join(paths.directory, "seed-admission-scope.json"), seed.scope);
   progress("source_validation");
   if (operation !== "bootstrap") {
-    if (fixture) { fs.mkdirSync(dataDir, { mode: 0o700, recursive: true }); for (const source of [dataset.corpus, dataset.questions]) fs.copyFileSync(path.join("tests/eval/fixtures", source.path), path.join(dataDir, source.path)); }
+    if (probes) fs.mkdirSync(dataDir, { mode: 0o700 });
+    else if (fixture) { fs.mkdirSync(dataDir, { mode: 0o700, recursive: true }); for (const source of [dataset.corpus, dataset.questions]) fs.copyFileSync(path.join("tests/eval/fixtures", source.path), path.join(dataDir, source.path)); }
     else {
       if (pass && pass !== "b-live-1") {
         const original = location({ ...env, EVAL_RETRIEVAL_PASS: "b-live-1" }, true);
@@ -470,7 +477,7 @@ export async function setup(env, options = {}) {
   const startupLogs = spawnSync("docker", ["logs", `${prefix}-server`], { encoding: "utf8", maxBuffer: 64 << 20 });
   if (startupLogs.status !== 0) throw new Error("Runner startup timing capture failed");
   Object.assign(manifest.timings_ms, startupTimings(startupLogs.stdout + startupLogs.stderr, Date.now()));
-  if (!seed) {
+  if (!seed && !probes) {
     const team = await control(state, "POST", "/teams", { name: "public-rag-evaluation" });
     state.environment.EVAL_TEAM_ID = team.id;
     save(paths.stateFile, state);
@@ -533,6 +540,7 @@ export async function cleanup(env, { retainVolume = false, scoring = false } = {
   for (const file of ["server.env", "postgres.env"]) { const target = path.join(paths.directory, file); if (fs.existsSync(target)) fs.unlinkSync(target); }
   if (paths.condition && (env.EVAL_RETRIEVAL_PASS || fs.existsSync(path.join(paths.directory, "public", "scores.json")))) {
     const receipt = { run_id: paths.runID, complete: true };
+    if (env.EVAL_TOPIC_ARM) receipt.scores_sha256 = sha256(fs.readFileSync(path.join(paths.directory, "public", "scores.json")));
     save(path.join(paths.directory, "public", "cleanup.json"), receipt);
   }
   delete state.environment; save(paths.stateFile, state);
@@ -575,6 +583,9 @@ export async function main(mode, env = process.env, signal) {
   const controls = live ? select(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP, env.EVAL_DECISION_PROVIDER) :
     { reader_mode: "single+multiple", multi_hop: false };
   const scoringSet = dispatch.scoringSet(env.EVAL_SCORING_SET, live, controls);
+  const baseline = dispatch.topicBaseline(env.EVAL_TOPIC_BASELINE, live, scoringSet, controls, env.EVAL_ANSWER_WORKERS);
+  if (baseline && !["matrix", "pin-seeds", "aggregate"].includes(mode) && !env.EVAL_TOPIC_ARM) throw new Error("Missing Topic workload");
+  if (baseline && env.EVAL_HEADING_POLICY !== "remember.heading.v1") throw new Error("Topic comparison requires prepared headings");
   if (scoringSet === "smoke-10" && !env.EVAL_HEADING_POLICY) throw new Error("Smoke requires prepared headings");
   rejectRetiredSelectors(env);
   if ((env.EVAL_PHASE && env.EVAL_PHASE !== "answers") || env.EVAL_RETRIEVAL_PASS || env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {
@@ -588,6 +599,10 @@ export async function main(mode, env = process.env, signal) {
     const matrix = { include: datasets.map(dataset => ({
       dataset: dataset.id, roster_sha256: live ? scoringRoster(dataset, scoringSet).roster_sha256 : undefined,
     })) };
+    if (baseline) {
+      matrix.include = matrix.include.flatMap(row => ["off", "enabled"].map(arm => ({ ...row, arm })));
+      matrix.include.push({ dataset: "topic_probes", arm: "probes" });
+    }
     const maxParallel = Math.floor(20 / workers);
     fs.appendFileSync(env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\nanswer_workers=${workers}\nmax_parallel=${maxParallel}\n`);
     if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `Answer workers per job: ${workers}. Concurrent jobs: up to ${maxParallel}.\n`);
@@ -620,7 +635,7 @@ export async function main(mode, env = process.env, signal) {
         const seed = await verifySeedFiles(directory, id, registryHash, corpus.rows, { ...bootable, diagnostic: details });
         const headings = env.EVAL_HEADING_POLICY ? verifiedPreparation(
           JSON.parse(docker(["image", "inspect", image]))[0].Config.Labels, seed, env.EVAL_HEADING_POLICY).proof : undefined;
-        images[id] = { image, headings };
+        images[id] = { image, headings, ...(baseline && { canonical: seed.canonical_sha256, mapping: seed.mapping_sha256, search: seed.search_sha256 }) };
         process.stdout.write(`${JSON.stringify({ level: "INFO", event: "eval_seed_pinned", ...details, elapsed_ms: Date.now() - started })}\n`);
       } catch (error) {
         if (failure === "seed_verification_failed") failure = seedVerificationReason(error);
@@ -661,10 +676,11 @@ export async function main(mode, env = process.env, signal) {
     const files = downloaded && fs.existsSync(root) ? fs.readdirSync(root, { recursive: true }) : [];
     for (const file of files) {
       if (path.basename(file) !== "scores.json") continue;
-      let report;
+      let report, hash;
       try {
         const bytes = fs.readFileSync(path.join(root, file));
         report = JSON.parse(bytes);
+        hash = sha256(bytes);
       } catch {
         process.stderr.write("One numeric evaluation report could not be read. Its dataset remains incomplete.\n");
         continue;
@@ -680,12 +696,14 @@ export async function main(mode, env = process.env, signal) {
         process.stderr.write("One evaluation cleanup receipt could not be read. Its scores remain available.\n");
       }
       const owned = clean?.complete === true && clean.run_id === report?.identity?.run_id;
-      reports.push({ ...report, owned_cleanup: owned });
+      reports.push({ ...report, owned_cleanup: owned && (!baseline || clean.scores_sha256 === hash),
+        ...(baseline && { scores_sha256: hash }) });
     }
     const source = env.EVAL_SOURCE_REVISION;
     const image = env.EVAL_IMAGE;
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
-    const report = aggregate({ ...registry, datasets }, reports, {
+    const summarize = baseline ? topicComparison : aggregate;
+    const report = summarize({ ...registry, datasets }, reports, {
       ...controls, live, scoring_set: scoringSet, headingPolicy: env.EVAL_HEADING_POLICY, runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
       registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers,
       pins: live ? JSON.parse(env.EVAL_PINNED_SEEDS || "{}") ?? {} : undefined,
@@ -699,10 +717,10 @@ export async function main(mode, env = process.env, signal) {
     if (env.EVAL_IMAGE_REVISION) {
       report.image_revision = env.EVAL_IMAGE_REVISION;
       report.requested_image = env.EVAL_REQUESTED_IMAGE;
-      report.scoring_method = live ? "shared" : "fixtures";
+      report.scoring_method = baseline ? "topics" : live ? "shared" : "fixtures";
     }
     if (live) report.seed_version = seedVersion;
-    report.full_public_campaign = live && scoringSet === "full" && datasets.length === registry.datasets.length;
+    report.full_public_campaign = !baseline && live && scoringSet === "full" && datasets.length === registry.datasets.length;
     console.info("evaluation_results", JSON.stringify({ run_id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
       download: env.EVAL_DOWNLOAD_OUTCOME, dataset_jobs: env.EVAL_DATASET_RESULT, complete: report.complete,
       scoring_set: report.scoring_set, completed: report.completed_answers, expected: report.expected_answers,
@@ -710,7 +728,7 @@ export async function main(mode, env = process.env, signal) {
         expected: row.expected, unavailable: Boolean(row.unavailable), cleanup: row.owned_cleanup })) }));
     fs.mkdirSync(path.join(root, "aggregate"), { recursive: true }); save(path.join(root, "aggregate/comparison.json"), report);
     const heading = live ? datasets.map(({ id }) => id).join(", ") : "Synthetic fixtures";
-    const markdown = evaluationSummary(report, { heading, source, image, workers });
+    const markdown = baseline ? topicSummary(report) : evaluationSummary(report, { heading, source, image, workers });
     fs.appendFileSync(env.GITHUB_STEP_SUMMARY, markdown);
     if (!report.complete) {
       process.exitCode = 1;

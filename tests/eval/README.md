@@ -343,8 +343,9 @@ leaves its selected dataset incomplete. Other verified datasets can finish.
 Each scoring job starts its pinned PostgreSQL image in fresh writable storage.
 Dense-Mem applies pending migrations. Before and after scoring, the runner
 verifies the locked inputs, authenticated scope, row counts, source mappings,
-canonical and search fingerprints, and embedding contract. Topic maintenance
-must be disabled and drained with zero organized sources and provider attempts.
+canonical and search fingerprints, and embedding contract. Both comparison jobs start with Topic maintenance
+disabled and drained, zero organized sources and zero maintenance attempts.
+Ordinary scoring keeps that state throughout.
 
 The seed image build creates the schema, loads memory spaces before rows whose
 checks resolve shared-space identity, then restores remaining data and indexes
@@ -360,6 +361,76 @@ The separate `mode=fixtures` path prepares three synthetic documents through a d
 provider, including a document that succeeds after two HTTP 524 responses.
 The fixture builds and boots one seed and scores 14 answers across seven
 questions and two policies. The provider is local to the GitHub-hosted job.
+
+### Compare Topic automation
+
+Leave **Compare Topics** (`topic_baseline`) off for ordinary scoring. For a
+separately authorized measurement select `mode=live`, `topic_baseline=true`,
+`scoring_set=quick-100`, `reader_mode=single`, `decision_provider=configured`,
+`multi_hop=true` and four answer workers. Choose the agreed datasets. Use
+the latest eligible instrumented production image and record the workflow
+revision separately. A preview or a passing PR alone does not establish
+release availability.
+
+The workflow resolves the image and each selected seed once. It starts two
+isolated jobs per dataset and one disposable write and repair job. At most
+five jobs run concurrently. Quick selects 100 questions per dataset while
+the entire seed still needs organization. The two scoring jobs use the
+same ordered questions, canonical Evidence, mappings, search and frozen
+headings. Both require a seed with verified `remember.heading.v1` headings.
+The enabled job lets normal scheduling finish assignment, vectors,
+consolidation, placement and equivalence. It pauses admission, checks that
+in-flight work drained and keeps Topic reads enabled. Valid uncategorized
+Evidence counts separately. Both scoring jobs reject heading generation.
+
+Each job allows 330 minutes for model work within 360 minutes. If organization
+stalls, inspect the last numeric `progress.json` and any terminal report for
+coverage, pending or failed work and usage. Enabled scoring requires full
+convergence. An interruption, changed inputs, capture gap or missing cleanup
+leaves the comparison incomplete. Recovery only preserves existing work.
+Never retry without a new authorization.
+
+The separate `topic_probes` job uses real providers on synthetic data. It
+compares ordinary searches, a unique alias, direct membership and judged
+paraphrases. It checks a completed empty maintenance command, makes a
+material manager edit, searches immediately and again after reassessment,
+then checks an unrelated new Topic. A stale assignment can remain visible.
+Use the last stale and first repaired observation times together with the
+intentional pause. The job also measures a new shared write, replay, new-key
+duplicate, attempted semantic reuse and private write. A live model can
+choose a different outcome. An unverified case cannot certify a baseline.
+
+Open `evaluation-topics-comparison` and the `evaluation-topics-<dataset>-<arm>`
+artifacts. Keep this sample separate from full benchmark and seed-promotion
+receipts.
+
+- Compare per-question first Recall at five and ten, complete gold source
+  coverage at ten, exact match and F1. Wins and losses are from the enabled
+  job's perspective. Check denominators and degraded results. The disabled
+  direct filter is unavailable. Only the judged probes have labels for
+  repeated meanings in separate result slots.
+- Read `topic_baseline.phases` in each job's scores. Phase wall time includes
+  waits. Throughput uses items over wall time. Inspect Remember and Recall
+  latency distributions alongside their sample sizes. The reader is billed
+  separately when costs are reported. The `recall`, `recall_memory` and
+  `remember` stages count client requests. Keep them separate from provider
+  requests, which include retries. A replay can have one client request and
+  zero provider requests. Check `unknown_timeouts` for missing responses
+  without clear timeout evidence. A partition request can also provide a heading.
+  Distinct heading calls appear separately on fresh writes. Do not add
+  runtime log totals to durable maintenance totals. Cached tokens are a
+  subset of input. Check missing, partial, unmatched and unreconciled counts
+  and the number of priced requests. No price is inferred.
+- For diagnosis, match the run, phase and timestamps to protected
+  `topic_progress`, tool correlations, batch and provider events. Verify
+  effective settings, attempts, status, timeouts and explicit omissions.
+  Leave raw text, keys and provider exchanges out of public results.
+- Before artifacts expire, preserve the authorized numeric rows and summaries
+  with the issue. Record image and seed digests, image and runner SHAs,
+  question IDs in order, probe version, models, settings, concurrency,
+  overlapping load, run links, report hashes and limitations. Agree on
+  acceptable latency and quality changes before comparing the cleanup.
+  Match the same controls on the next build.
 
 ## Prove seed intake before a push
 

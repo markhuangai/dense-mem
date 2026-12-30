@@ -23,7 +23,8 @@ func TestRetiredDreamToolsAndHypothesisInputsAreAbsent(t *testing.T) {
 	require.False(t, present)
 	require.NotContains(t, ContractToolNames(), "submit_recall_session_feedback")
 	require.NotContains(t, schemaProperties(tool.OutputSchema), "suggested_actions")
-	require.NotContains(t, tool.OutputSchema, "feedback")
+	degradation := schemaProperties(tool.OutputSchema)["degradations"]["items"].(map[string]any)
+	require.ElementsMatch(t, []string{"evidence", "topics"}, schemaProperties(degradation)["frontier"]["enum"])
 }
 
 func TestRetiredMemoryPackToolsAreAbsent(t *testing.T) {
