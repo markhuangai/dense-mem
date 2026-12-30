@@ -15,6 +15,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/embedding"
+	"github.com/markhuangai/dense-mem/internal/evalharness"
 	searchmaintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
 	searchpostgres "github.com/markhuangai/dense-mem/internal/search/postgres"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
@@ -57,6 +58,7 @@ func checkVectorAccounting(t *testing.T) {
 		{"usage on second chunk", 0, 2, 2, 1},
 		{"admission on second chunk", 2, 0, 1, 1},
 		{"provider 503 then success", 0, 0, 4, 3},
+		{"batched retry without usage", 0, 0, 2, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newOrganizationFixture(t)
@@ -73,16 +75,24 @@ func checkVectorAccounting(t *testing.T) {
 			}
 			revalidationPublish(t, f, changes...)
 			providerRetry := tc.admission == 0 && tc.report == 0
+			width := 1
+			if tc.name == "batched retry without usage" {
+				width = len(items)
+			}
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if calls.Add(1) == 1 && providerRetry {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}
+				if width > 1 {
+					fmt.Fprint(w, `{"data":[{"index":0,"embedding":[0,1,0]},{"index":1,"embedding":[0,1,0]},{"index":2,"embedding":[0,1,0]}]}`)
+					return
+				}
 				fmt.Fprint(w, `{"data":[{"index":0,"embedding":[0,1,0]}],"usage":{"prompt_tokens":17}}`)
 			}))
 			defer server.Close()
-			provider := embedding.NewOpenAIEmbeddingProvider(&config.Config{AIAPIURL: server.URL, AIAPIKey: "fixture", AIEmbeddingModel: "fixture-embedding", AIEmbeddingDimensions: 3, AIEmbeddingMaxBatchItems: 1, AIEmbeddingTimeoutSeconds: 5}, server.Client())
+			provider := embedding.NewOpenAIEmbeddingProvider(&config.Config{AIAPIURL: server.URL, AIAPIKey: "fixture", AIEmbeddingModel: "fixture-embedding", AIEmbeddingDimensions: 3, AIEmbeddingMaxBatchItems: width, AIEmbeddingTimeoutSeconds: 5}, server.Client())
 			repo := &vectorAccountingFault{Store: f.store, failAdmission: tc.admission, failReport: tc.report}
 			service, _ := maintenanceServiceFixture(t, f, maintenanceSettings(t, f), nil)
 			service.WithTopicEmbeddings(repo, embedding.NewRetryEmbeddingProviderWithKey(provider, nil, "fixture"), 5*time.Second)
@@ -105,7 +115,24 @@ func checkVectorAccounting(t *testing.T) {
 			var exchanges, reports, tokens, vectors, logical, skipped int
 			require.NoError(t, f.admin.Raw(`SELECT vector_calls,vector_reports,vector_input,logical_count,skipped_count,
  (SELECT count(*) FROM topic_embeddings WHERE team_id=b.team_id) FROM topic_maintenance_batches b WHERE batch_id=?::uuid`, repo.batchID).Row().Scan(&exchanges, &reports, &tokens, &logical, &skipped, &vectors))
-			require.Equal(t, min(tc.requests, len(items)), logical)
+			require.Equal(t, min(tc.requests*width, len(items)), logical)
+			if width > 1 {
+				pool, err := f.admin.DB()
+				require.NoError(t, err)
+				n := evalharness.Native{DB: pool, Scope: evalharness.Scope{TeamID: f.team, SpaceID: f.space, Generation: f.generation}}
+				phase, err := n.TopicPhaseForTest(ctx)
+				require.NoError(t, err)
+				u := phase.Stages["topic_embedding"]
+				require.NotNil(t, u)
+				require.EqualValues(t, 3, u.Logical)
+				require.EqualValues(t, 2, u.Requests)
+				require.EqualValues(t, 1, u.Retries)
+				require.EqualValues(t, 2, u.Unknown)
+				n.Scope.Generation++
+				other, err := n.TopicPhaseForTest(ctx)
+				require.NoError(t, err)
+				require.Empty(t, other.Stages)
+			}
 			require.Equal(t, len(items)-logical, skipped)
 			require.Equal(t, tc.requests, exchanges)
 			require.Equal(t, tc.storedReports, reports)

@@ -96,6 +96,15 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	if err != nil {
 		return err
 	}
+	if manifest.TopicProbes() {
+		if args[0] == "validate" {
+			return nil
+		}
+		if args[0] != "run" {
+			return errors.New("invalid Topic probe operation")
+		}
+		return runTopicProbes(ctx, manifest, console, logger, protector)
+	}
 	dataset, err := registry.Dataset(manifest.Dataset)
 	if err != nil {
 		return err

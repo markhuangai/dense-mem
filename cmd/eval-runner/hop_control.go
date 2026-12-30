@@ -34,8 +34,12 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 	// Docker resolves these Path/Args when creating the actual container.
 	// The pinned image name alone doesn't attest its working startup command:
 	// require the production Dockerfile command and the workflow's scoring DB command.
+	entry := "seed-postgres-entrypoint.sh"
+	if m.TopicProbes() {
+		entry = "docker-entrypoint.sh"
+	}
 	if app.Path != "/app/docker-entrypoint.sh" || !slices.Equal(app.Args, []string{"/app/server"}) ||
-		pg.Path != "seed-postgres-entrypoint.sh" || !slices.Equal(pg.Args, []string{"postgres", "-c", "max_connections=100"}) {
+		pg.Path != entry || !slices.Equal(pg.Args, []string{"postgres", "-c", "max_connections=100"}) {
 		return nil, refused
 	}
 	prefix := "densemem-eval-" + m.RunID
@@ -84,11 +88,16 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 		head := app.Config.Labels["io.dense-mem.preview.head"]
 		runtimePassword := setting("EVAL_RUNTIME_PASSWORD")
 		decoded, err := base64.RawURLEncoding.Strict().DecodeString(runtimePassword)
-		if policy != "remember.heading.v1" || revision == "" || revision != setting("EVAL_IMAGE_REVISION") || (head != "" && head != revision) || err != nil || len(decoded) != 32 || runtimePassword == password {
+		if policy != "remember.heading.v1" || revision == "" || revision != setting("EVAL_IMAGE_REVISION") || (head != "" && head != revision) {
 			return nil, refused
 		}
-		required["POSTGRES_USER"] = "eval_runtime"
-		required["POSTGRES_PASSWORD"] = runtimePassword
+		if !m.TopicProbes() {
+			if err != nil || len(decoded) != 32 || runtimePassword == password {
+				return nil, refused
+			}
+			required["POSTGRES_USER"] = "eval_runtime"
+			required["POSTGRES_PASSWORD"] = runtimePassword
+		}
 	}
 	if m.DecisionProvider == "absent" {
 		for _, entry := range app.Config.Env {

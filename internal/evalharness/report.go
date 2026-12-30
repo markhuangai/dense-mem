@@ -112,6 +112,7 @@ type Reproducibility struct {
 }
 
 type Report struct {
+	Topics             *TopicReport           `json:"topic_baseline,omitempty"`
 	Initial            *InitialMeasurements   `json:"initial_recall,omitempty"`
 	Headings           *HeadingMeasurement    `json:"headings,omitempty"`
 	ServerSettings     *ServerSettings        `json:"server_settings,omitempty"`
@@ -258,7 +259,7 @@ func ScoreObservation(question Question, observation Observation, corpus map[str
 }
 
 func scoreInitial(question Question, observation Observation, corpus map[string]CorpusItem, mapping KnowledgeMapping, canonical map[string]CanonicalEvidence) (CaseScore, func([]MemoryCall) float64, error) {
-	if question.ID != observation.QuestionID || observation.Condition != scoringCondition {
+	if question.ID != observation.QuestionID || (observation.Condition != scoringCondition && observation.Condition != topicEnabled) {
 		return CaseScore{}, nil, errors.New("observation identity mismatch")
 	}
 	gold := map[string]bool{}
@@ -328,7 +329,7 @@ func scoreInitial(question Question, observation Observation, corpus map[string]
 			return CaseScore{}, nil, errors.New("unmapped initial Evidence")
 		}
 	}
-	score := CaseScore{QuestionID: question.ID, Condition: scoringCondition, Recall1: recall(1), Recall5: recall(5), Recall10: recall(10),
+	score := CaseScore{QuestionID: question.ID, Condition: observation.Condition, Recall1: recall(1), Recall5: recall(5), Recall10: recall(10),
 		InitialMS: initial.ElapsedMS, InitialEmpty: len(rows) == 0, InitialDigest: initialDigest(rows, canonical), Degraded: len(degraded) > 0,
 		InitialTextCoverage: coverage([]MemoryCall{initial})}
 	score.AllSupport5 = score.Recall5 == 1
@@ -493,7 +494,7 @@ func FinalizeReport(report *Report) error {
 		return errors.New("invalid reader_mode")
 	}
 	questions := report.ExpectedAnswers / len(policies)
-	if report.Identity.Condition != scoringCondition {
+	if report.Identity.Condition != scoringCondition && (report.Identity.Condition != topicEnabled || report.Topics == nil) {
 		return errors.New("invalid scoring condition")
 	}
 	if questions <= 0 || report.ExpectedAnswers%len(policies) != 0 {
@@ -503,7 +504,7 @@ func FinalizeReport(report *Report) error {
 	report.CompletedAnswers = 0
 	seen := map[string]bool{}
 	for _, score := range report.Scores {
-		if score.Condition != scoringCondition || !slices.Contains(policies, score.Policy) || score.QuestionID == "" {
+		if score.Condition != report.Identity.Condition || !slices.Contains(policies, score.Policy) || score.QuestionID == "" {
 			return errors.New("invalid scored condition or policy")
 		}
 		key := score.Condition + ":" + score.Policy + ":" + score.QuestionID
@@ -517,7 +518,7 @@ func FinalizeReport(report *Report) error {
 		return a.Condition+":"+a.Policy+":"+a.QuestionID < b.Condition+":"+b.Policy+":"+b.QuestionID
 	})
 	for _, policy := range policies {
-		axis := AxisSummary{Condition: scoringCondition, Policy: policy, Expected: questions}
+		axis := AxisSummary{Condition: report.Identity.Condition, Policy: policy, Expected: questions}
 		for _, score := range report.Scores {
 			if score.Policy != policy {
 				continue

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 )
@@ -31,6 +32,38 @@ func runnerMaintenanceSnapshot(t *testing.T, f *ontologyFixture) (evalharness.Na
 }
 
 func TestRunnerCampaignTerminalUnknownUsageAndReceiptIdentity(t *testing.T) {
+	t.Run("explicit Decision zero output", func(t *testing.T) {
+		x := newFinalizationFixture(t)
+		pool, err := x.f.admin.DB()
+		require.NoError(t, err)
+		n := evalharness.Native{DB: pool, Scope: evalharness.Scope{TeamID: x.f.team, SpaceID: x.f.space, Generation: x.f.generation}}
+		claim := *x.claim
+		claim.Participants = []string{claim.Sources[0].ID}
+		// Each read covers all attempts admitted so far in this batch.
+		for i, tc := range []struct {
+			kind, policy, revision         string
+			input, total, partial, unknown int
+		}{
+			{"decision", "topic_assignment", "rev-1", 100, 100, 0, 0},
+			{"screen", "evidence_equivalence", "rev-1", 100, 100, 0, 0},
+			{"screen", "evidence_equivalence_v1", "", 100, 100, 1, 0},
+			{"decision", "topic_assignment", "rev-1", 0, 0, 1, 1},
+			{"decision", "topic_assignment", "rev-1", 100, 99, 2, 1},
+		} {
+			id := uuid.NewString()
+			claim.CallKind = tc.kind
+			claim.RequestIdentity = &modelprovider.RequestIdentity{Provider: "openai", Model: "fixture", Policy: tc.policy, SettingsVersion: tc.revision, RequestHash: testHash(id)}
+			require.NoError(t, x.f.store.AdmitMaintenanceAttempt(t.Context(), claim, id, 1, 100, 1, time.Now()))
+			require.NoError(t, x.f.store.ReconcileMaintenanceAttempt(t.Context(), claim, id, topic.AssessmentAttempt{Number: 1, ReportedInputTokens: tc.input, ReportedTotalTokens: tc.total, ReportedUsageAvailable: tc.total > 0}))
+			phase, err := n.TopicPhaseForTest(t.Context())
+			require.NoError(t, err)
+			u := phase.Stages[claim.Kind]
+			require.NotNil(t, u)
+			require.EqualValues(t, i+1, u.Requests)
+			require.EqualValues(t, tc.partial, u.Partial)
+			require.EqualValues(t, tc.unknown, u.Unknown)
+		}
+	})
 	for _, mode := range []string{"unknown_usage", "failed_unknown_usage"} {
 		t.Run(mode, func(t *testing.T) {
 			x := newFinalizationFixture(t)
