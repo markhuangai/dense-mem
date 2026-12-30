@@ -17,7 +17,9 @@ RETURNS boolean LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
 DECLARE
     affected uuid[];
 BEGIN
-    IF current_setting('app.tx_mode', true) IS DISTINCT FROM 'system'
+    -- A transaction-wide snapshot could miss a hold committed before the locks.
+    IF current_setting('transaction_isolation') <> 'read committed'
+       OR current_setting('app.tx_mode', true) IS DISTINCT FROM 'system'
        OR current_setting('app.audit_retention', true) IS DISTINCT FROM 'on' THEN
         RETURN false;
     END IF;

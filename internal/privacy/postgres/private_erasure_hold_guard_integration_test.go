@@ -215,6 +215,54 @@ func (f *erasureLineageFixture) requestAndClaimA(t *testing.T, worker string) *d
 // the purge reports it as a legal hold, deletes nothing, and the retry after
 // release purges A's lineage while C keeps its own row.
 func TestPrivateErasureDestinationHoldBlocksPurge(t *testing.T) {
+	t.Run("retention_isolation", func(t *testing.T) {
+		f := newErasureLineageFixture(t, "retention-isolation")
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		held, eligible := uuid.New(), uuid.New()
+		require.NoError(t, f.adminDB.WithContext(ctx).Exec(`INSERT INTO audit_log
+			(id,team_id,memory_space_id,timestamp,operation,entity_type,entity_id,actor_role,correlation_id)
+			VALUES (?,?,?,now()-interval '40 days','DELETE','private_memory_erasure','held','system','hold'),
+			       (?,?,NULL,now()-interval '40 days','DELETE','team','eligible','system','hold')`,
+			held, f.team, f.a.MemorySpaceID, eligible, f.team).Error)
+		require.NoError(t, f.appDB.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+			require.NoError(t, conn.WithContext(ctx).Exec("SET default_transaction_isolation='repeatable read'").Error)
+			defer func() {
+				require.NoError(t, conn.WithContext(t.Context()).Exec("RESET default_transaction_isolation").Error)
+			}()
+			// Pin a stale snapshot, then commit a real hold on another connection.
+			require.NoError(t, f.rls.WithSystemTx(ctx, conn, func(tx *gorm.DB) error {
+				var level string
+				require.NoError(t, tx.Raw("SELECT current_setting('transaction_isolation')").Row().Scan(&level))
+				require.Equal(t, "repeatable read", level)
+				_, created, err := f.repo.PlaceLegalHold(ctx, f.a.MemorySpaceID, "retention_race")
+				require.NoError(t, err)
+				require.True(t, created)
+				require.NoError(t, tx.Exec("SELECT set_config('app.audit_retention','on',true)").Error)
+				result := tx.Exec("DELETE FROM audit_log WHERE id IN (?,?)", held, eligible)
+				require.NoError(t, result.Error)
+				require.Zero(t, result.RowsAffected)
+				return nil
+			}))
+			repo := auditpg.NewStore(conn, f.rls)
+			for _, wantHeld := range []bool{true, false} {
+				if !wantHeld {
+					_, released, err := f.repo.ReleaseLegalHold(ctx, f.a.MemorySpaceID)
+					require.NoError(t, err)
+					require.True(t, released)
+				}
+				_, err := repo.PruneAuditBatch(ctx, auditcontract.RetentionCursor{})
+				require.NoError(t, err)
+				var kept, other bool
+				require.NoError(t, f.adminDB.WithContext(ctx).Raw(`SELECT EXISTS(SELECT FROM audit_log WHERE id=?),
+					EXISTS(SELECT FROM audit_log WHERE id=?)`, held, eligible).Row().Scan(&kept, &other))
+				require.Equal(t, wantHeld, kept)
+				require.False(t, other)
+			}
+			return nil
+		}))
+	})
+
 	f := newErasureLineageFixture(t, "erasure-destination-hold")
 	ctx := context.Background()
 	_, _, err := f.repo.PlaceLegalHold(ctx, f.c.MemorySpaceID, "destination_lineage_hold")

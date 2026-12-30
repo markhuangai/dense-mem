@@ -11,6 +11,7 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/audit/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
 
 const auditBatchSize = 128
@@ -40,7 +41,7 @@ func (s *Store) PruneAuditBatch(ctx context.Context, after contract.RetentionCur
 	if s == nil || s.db == nil || s.rls == nil {
 		return b, errors.New("audit retention requires system transaction")
 	}
-	err := s.rls.WithSystemTx(ctx, s.db, func(tx *gorm.DB) error {
+	err := storagepostgres.WithSystemReadCommittedTx(ctx, s.db, func(tx *gorm.DB) error {
 		conn := tx.Statement.ConnPool
 		var acquired bool
 		if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('dense-mem.audit-retention',0)),
