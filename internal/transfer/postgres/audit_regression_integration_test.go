@@ -729,7 +729,10 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 						require.Equal(t, host == a, grant)
 						return nil
 					}))
+					// Audit retention can roll back, but Recall retirement cannot.
+					require.NoError(t, storage.RunDown(ctx, host.Admin))
 					require.ErrorIs(t, storage.RunDown(ctx, host.Admin), storage.ErrInvalidMigrationState)
+					require.NoError(t, storage.RunUp(ctx, host.Admin))
 					saved, err := host.Store.GetJob(ctx, job.ID)
 					require.NoError(t, err)
 					require.Equal(t, transfer.Completed, saved.Phase)
