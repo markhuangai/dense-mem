@@ -17,13 +17,13 @@ func StopAtIntegrityForTest(t testing.TB, db *gorm.DB) {
 	stopBeforeNextMigration(t, db, V3IntegrityVersion)
 }
 
-// StopBeforeDeletionForTest installs through Recall retirement. It accepts the
+// StopBeforeDeletionForTest installs through audit retention. It accepts the
 // same installer callback shape used by the disposable transfer fixtures.
 func StopBeforeDeletionForTest(t testing.TB) func(context.Context, *gorm.DB) error {
 	t.Helper()
 	return func(_ context.Context, db *gorm.DB) error {
 		t.Helper()
-		stopBeforeNextMigration(t, db, V3RecallRetirementVersion)
+		stopBeforeNextMigration(t, db, V3AuditRetentionVersion)
 		return nil
 	}
 }

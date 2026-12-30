@@ -15,12 +15,12 @@ import (
 )
 
 type storeStub struct {
+	contract.RetentionStore
 	entry       contract.Entry
 	appendErr   error
 	entries     []contract.Entry
 	listErr     error
 	count       int
-	countErr    error
 	appendCalls int
 }
 
@@ -30,12 +30,8 @@ func (s *storeStub) Append(_ context.Context, entry contract.Entry) error {
 	return s.appendErr
 }
 
-func (s *storeStub) List(context.Context, string, int, int) ([]contract.Entry, error) {
-	return s.entries, s.listErr
-}
-
-func (s *storeStub) Count(context.Context, string) (int, error) {
-	return s.count, s.countErr
+func (s *storeStub) List(context.Context, string, int, int) ([]contract.Entry, int, error) {
+	return s.entries, s.count, s.listErr
 }
 
 func TestAppendRedactsPayloadsWithoutMutatingTheCaller(t *testing.T) {
@@ -162,7 +158,7 @@ func TestEventHelpersCoverTheRemainingAuditOperations(t *testing.T) {
 	require.Equal(t, "missing owner", decodePayload(store.entry.Metadata)["violation_description"])
 }
 
-func TestListConvertsEntriesAndSeparatesCountFailure(t *testing.T) {
+func TestListConvertsEntriesAndPropagatesPageFailure(t *testing.T) {
 	store := &storeStub{
 		entries: []contract.Entry{{
 			ID:            "audit-1",
@@ -190,7 +186,7 @@ func TestListConvertsEntriesAndSeparatesCountFailure(t *testing.T) {
 	require.Equal(t, "before", entries[0].BeforePayload["name"])
 	require.Equal(t, "after", entries[0].AfterPayload["name"])
 
-	store.countErr = errors.New("count failed")
+	store.listErr = errors.New("failed to count audit log entries")
 	_, _, err = New(store).List(context.Background(), "team-1", 20, 0)
 	require.ErrorContains(t, err, "failed to count audit log entries")
 }

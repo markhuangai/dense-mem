@@ -360,7 +360,9 @@ revisions so expired work cannot win a race.
 
 Account for every attempt and retry. Unknown usage stays unknown. Per-call
 context limits protect correctness. Cumulative token spending and historical
-allowances never gate future work. Preserve accounting and audit history.
+allowances never gate future work. Preserve accounting, maintenance runs and
+replay receipts. Events in the local [audit log](#audit-retention) expire
+under the same policy as other administrative actions.
 
 Interleave assignment, vector backfill, consolidation, placement and
 equivalence. Validate a complete batch before independent per-Evidence
@@ -375,6 +377,25 @@ limits. Advance rejected pairs for their current revisions. Placement requires
 manager authorship or at least two active Evidence members. Track equivalence
 separately. Distinguish retry of failures from explicit bounded reassessment
 of eligible uncategorized Evidence. See [Topic verification](../internal/topics/postgres/README.md).
+
+## Audit retention
+
+Keep audit history append-only for callers. Only scheduled system retention
+may delete expired local events, including maintenance commands and erasure
+events. An independent finite policy limits the lifetime of operational
+identifiers and payloads without deleting accounting, Evidence, erasure
+proof, transfer archives or replay receipts. Team deletion alone does not
+remove audit events. When retention expires a team deletion event, the same
+transaction records the expiry time, sealed count and integrity digest on
+the protected team receipt. Startup rejects an unexplained missing event.
+
+Use the saved installation-wide window, default 30 elapsed days and range
+1–365. Recheck it under lock for every short batch. A missing setting uses
+the default. A corrupt or unreadable setting stops deletion. Respect holds
+on all affected copies, transfer fences and active erasure. A queued
+erasure alone cannot extend retention indefinitely. Revisit protected
+rows after release. Only committed deletion changes visibility. A resumed
+export returns surviving events and cannot detect an expired gap.
 
 ## Operator diagnostics
 

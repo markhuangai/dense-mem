@@ -26,6 +26,7 @@ import (
 	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/audit"
+	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
 	auditpg "github.com/markhuangai/dense-mem/internal/audit/postgres"
 	"github.com/markhuangai/dense-mem/internal/config"
 	conflictpg "github.com/markhuangai/dense-mem/internal/conflict/postgres"
@@ -174,8 +175,8 @@ func legacyWriterFixture(t *testing.T, humanB, keyArchive bool) *privateMigratio
  VALUES(?,?,?,1,'original_request',convert_to('{"legacy_request":"A exact supporting evidence"}','UTF8'),now()-interval '7 days',now()-interval '1 second')`, f.team, f.ingestA, f.ownerA).Error; err != nil {
 			return err
 		}
-		return tx.Exec(`INSERT INTO audit_log(id,team_id,operation,entity_type,entity_id,actor_profile_id,before_payload,after_payload,metadata,memory_space_id)
- VALUES(?,?,'PRIVATE_WRITE','memory',?,?,'{"content":"A private audit before"}','{"content":"A private audit after"}','{"context":"B mixed private context"}',?)`, f.auditID, f.team, f.ingestA.String(), f.ownerA, f.legacy).Error
+		return tx.Exec(`INSERT INTO audit_log(id,team_id,timestamp,operation,entity_type,entity_id,actor_profile_id,before_payload,after_payload,metadata,memory_space_id)
+ VALUES(?,?,now()-interval '2 days','PRIVATE_WRITE','memory',?,?,'{"content":"A private audit before"}','{"content":"A private audit after"}','{"context":"B mixed private context"}',?)`, f.auditID, f.team, f.ingestA.String(), f.ownerA, f.legacy).Error
 	}))
 	return f
 }
@@ -347,6 +348,11 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 	f := legacyPrivateMigrationFixture(t)
 	f.seedDependentRelationship(t)
 	ctx := context.Background()
+	expiredAudit := uuid.New()
+	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO audit_log(id,team_id,timestamp,operation,entity_type,entity_id,actor_profile_id,before_payload,after_payload,metadata,memory_space_id)
+ SELECT ?,team_id,now()-interval '45 days',operation,entity_type,entity_id,actor_profile_id,before_payload,after_payload,metadata,memory_space_id FROM audit_log WHERE id=?`, expiredAudit, f.auditID).Error
+	}))
 	f.seedSecuritySignal(t)
 	invocationSpaces := f.seedIndependentInvocations(t)
 	report, err := f.repo.InspectPrivateMemoryMigration(ctx)
@@ -361,7 +367,7 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 	for _, table := range report.Tables {
 		if table.Name == "audit_log" {
 			auditCovered = true
-			require.EqualValues(t, 1, table.PrivateRows)
+			require.EqualValues(t, 2, table.PrivateRows)
 		}
 	}
 	require.True(t, auditCovered, "preflight must account for private audit history")
@@ -481,9 +487,26 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 		require.NoError(t, err)
 		require.Zero(t, deleted, "purge must skip mixed source diagnostics while any copied lineage space is locked")
 	}()
+	checkAudit := func(purged bool) {
+		t.Helper()
+		_, err := auditpg.NewStore(app, f.rls).PruneAuditBatch(ctx, auditcontract.RetentionCursor{})
+		require.NoError(t, err)
+		require.NoError(t, f.rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
+			var missing, closed bool
+			if err := tx.Raw(`SELECT NOT EXISTS(SELECT FROM audit_log WHERE id=?),purged_at IS NOT NULL
+ FROM private_memory_migration_records WHERE team_id=? AND source_table='audit_log' AND destination_key=jsonb_build_array(?::uuid)`, expiredAudit, f.team, expiredAudit).Row().Scan(&missing, &closed); err != nil {
+				return err
+			}
+			require.Equal(t, purged, missing)
+			require.Equal(t, purged, closed)
+			return nil
+		}))
+	}
 	_, _, err = f.repo.RequestControlErasure(ctx, spaceA, strings.Repeat("1", 64), strings.Repeat("2", 64), "owner-erasure")
 	require.NoError(t, err)
 	require.NoError(t, f.repo.Prepare(ctx))
+	checkAudit(true) // A queued erasure alone does not prevent expiry.
+	require.NoError(t, storage.RunUp(ctx, f.db))
 	claim, err := f.repo.ClaimNext(ctx, "migration-test", 0)
 	require.NoError(t, err)
 	require.NotNil(t, claim)
@@ -555,6 +578,22 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 		return storage.VerifyV3Lineage(ctx, tx.Statement.ConnPool, domain.V3Upgrade)
 	}))
 	require.NoError(t, storage.RunUp(ctx, f.db))
+
+	// The original event was scrubbed during erasure. Its closed mapping
+	// alone cannot distinguish scheduled expiry from an incomplete restore.
+	require.NoError(t, f.db.Exec(`INSERT INTO app_config(key,value) VALUES('AUDIT_LOG_RETENTION_DAYS','1')
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value`).Error)
+	_, err = auditpg.NewStore(app, f.rls).PruneAuditBatch(ctx, auditcontract.RetentionCursor{})
+	require.NoError(t, err)
+	require.NoError(t, storage.RunUp(ctx, f.db))
+	var receipts int
+	require.NoError(t, f.db.Raw(`SELECT count(*) FROM migration_record_omissions o
+ WHERE team_id=? AND source_table='audit_log' AND destination_key IN (jsonb_build_array(?::uuid),jsonb_build_array(?::uuid))
+ AND NOT EXISTS(SELECT FROM audit_log a WHERE a.id=(o.destination_key->>0)::uuid)`, f.team, expiredAudit, f.auditID).Row().Scan(&receipts))
+	require.Equal(t, 2, receipts)
+	require.NoError(t, f.db.Exec(`DELETE FROM migration_record_omissions WHERE team_id=? AND source_table='audit_log'
+ AND destination_key=jsonb_build_array(?::uuid)`, f.team, f.auditID).Error)
+	require.ErrorContains(t, storage.RunUp(ctx, f.db), "team_deletions")
 }
 
 func TestPrivateMigrationDetectsStoppedStateDrift(t *testing.T) {

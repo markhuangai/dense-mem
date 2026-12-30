@@ -19,7 +19,8 @@ import (
 )
 
 const (
-	V3DeletionVersion         int64 = 20261229165910
+	V3AuditRetentionVersion   int64 = 20261229180059
+	V3DeletionVersion         int64 = 20261230121500
 	V3RecallRetirementVersion int64 = 20261229032116
 	V3OAuthRetirementVersion  int64 = 20261229031632
 	V3IntegrityVersion        int64 = 20261228010000
@@ -28,7 +29,7 @@ const (
 	v3Manifest                      = "v3.sha256"
 )
 
-//go:embed v2_checkpoint.txt v2_receipts.sql v3_retained.sql v2_private_mappings.sql v3_catalog.sql v3_catalog.sha256 v3_integrity.sha256 v3_oauth_retirement.sha256 v3_deletion.sha256 v3schema/*.sql
+//go:embed v2_checkpoint.txt v2_receipts.sql v3_retained.sql v2_private_mappings.sql v3_catalog.sql v3_catalog.sha256 v3_integrity.sha256 v3_oauth_retirement.sha256 v3_audit_retention.sha256 v3_deletion.sha256 v3schema/*.sql
 var reference embed.FS
 
 // Use numeric manifest versions and fixed descriptions in protected logs.
@@ -170,7 +171,7 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 				return nil, &sourceFailure{version, "v3 baseline checksum mismatch"}
 			}
 		default:
-			if version < V3DeletionVersion {
+			if version != V3AuditRetentionVersion && version < V3DeletionVersion {
 				return nil, errors.New("v3 manifest: reserved checkpoint range")
 			}
 			b.files[parts[1]] = &fstest.MapFile{Data: body, Mode: 0444}
@@ -190,7 +191,8 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 		case "ebbea330da9c50908480bde6055ea8b6ed49d538042c0569f5100f73b4518c30", // RC.6–8
 			"f5ffb32bd1db71f44ef9220b7c4b49db323f356e323bce8265d1caf4c48855d5", // integrity
 			"eee14519b36ee4c625f2adc60598278c5833dc50df855354f2103a248a15856f", // OAuth retirement
-			"dc64302e2fc9d81fd0ef08187f838ea6b025ffb3bb12a53d60babee51f169751": // Recall retirement
+			"dc64302e2fc9d81fd0ef08187f838ea6b025ffb3bb12a53d60babee51f169751", // Recall retirement
+			"842be8ac0a05b4cefbe7c6210d86b13f8b295bde7f518def4849d4f51bd7789c": // Audit retention
 			return b, nil
 		default:
 			return nil, errors.New("selected image manifest differs from the trusted installer")
@@ -204,6 +206,9 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 	}
 	if b.recallRetirement == "" {
 		return nil, &sourceFailure{V3RecallRetirementVersion, "missing manifest entry"}
+	}
+	if len(b.versions) < 5 || b.versions[4] != V3AuditRetentionVersion {
+		return nil, &sourceFailure{V3AuditRetentionVersion, "missing manifest entry"}
 	}
 	if b.deletion == "" {
 		return nil, &sourceFailure{V3DeletionVersion, "missing manifest entry"}

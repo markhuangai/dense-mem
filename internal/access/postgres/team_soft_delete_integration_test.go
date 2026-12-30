@@ -844,7 +844,12 @@ func TestTeamHardDeletePreservesAuditRowWhenMemorySpaceIsRemoved(t *testing.T) {
 		`, auditID, teamID, spaceID).Error
 	}))
 
-	require.NoError(t, deleteFixtureTeam(ctx, NewTeamRepository(appDB, rls), teamID))
+	// Model a deletion that has reached the installation's retention deadline.
+	event := deletionEvent(teamID)
+	event.Timestamp = time.Now().UTC().Add(-40 * 24 * time.Hour)
+	repo := NewTeamRepository(appDB, rls).WithTeamMemoryPurger(privacy.NewPrivateMemoryRepository(appDB, rls))
+	_, err := repo.DeleteLocal(ctx, teamID, event)
+	require.NoError(t, err)
 
 	var retainedTeamID string
 	var retainedSpaceID *string
@@ -860,6 +865,21 @@ func TestTeamHardDeletePreservesAuditRowWhenMemorySpaceIsRemoved(t *testing.T) {
 	assert.Nil(t, retainedSpaceID)
 	assert.Empty(t, beforePayload)
 	assert.JSONEq(t, `{"private_content_erased":true}`, string(metadata))
+
+	require.NoError(t, storage.RunUp(ctx, appDB))
+	_, err = auditpg.NewStore(appDB, rls).PruneAuditBatch(ctx, audit.RetentionCursor{})
+	require.NoError(t, err)
+	var retired bool
+	require.NoError(t, adminDB.Raw(`SELECT audit_expired_at IS NOT NULL AND expired_sealed_count=0
+ AND NOT EXISTS(SELECT FROM audit_log WHERE id=deletion_id)
+ AND EXISTS(SELECT FROM audit_log WHERE id=?)
+ FROM team_deletions WHERE team_id=?`, auditID, teamID).Row().Scan(&retired))
+	require.True(t, retired)
+	require.NoError(t, storage.RunUp(ctx, appDB))
+
+	// A restore missing both the event and its expiry proof must fail.
+	require.NoError(t, adminDB.Exec("UPDATE team_deletions SET audit_expired_at=NULL,expired_sealed_count=NULL WHERE team_id=?", teamID).Error)
+	require.ErrorContains(t, storage.RunUp(ctx, appDB), "team_deletions")
 }
 
 func TestTeamHardDeleteSerializesInvocationDiagnosticInsert(t *testing.T) {

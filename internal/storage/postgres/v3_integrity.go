@@ -45,10 +45,10 @@ func VerifyV3Authority(ctx context.Context, tx gorm.ConnPool, origin string) err
 	if err != nil {
 		return err
 	}
-	if a.origin != origin || len(versions) < 5 || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3DeletionVersion {
+	if a.origin != origin || len(versions) < 6 || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3AuditRetentionVersion || versions[5] != V3DeletionVersion {
 		return refused("v3 authority", "missing integrity history or incompatible origin")
 	}
-	for i := 5; i < len(versions); i++ {
+	for i := 6; i < len(versions); i++ {
 		if versions[i] <= versions[i-1] {
 			return refused("v3 authority", "invalid subsequent history")
 		}
@@ -283,14 +283,18 @@ func DeletionAuditProof(ctx context.Context, tx gorm.ConnPool, teamID string) (i
 }
 
 // VerifyDeletionReceipts checks the same proof before commit and at startup.
-// A detached space must have a deletion audit and a single, retired owner.
+// A detached space must have a deletion audit or proof of its expiry.
 // The one shared-space receipt distinguishes team deletion from individual erasure.
 func VerifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool) error {
 	var invalid bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
- SELECT FROM team_deletions d LEFT JOIN audit_log a ON a.id=d.deletion_id AND a.team_id=d.team_id
- WHERE a.id IS NULL OR a.operation<>'DELETE' OR a.entity_type<>'team' OR a.entity_id<>d.team_id::text
- OR a.actor_role IS DISTINCT FROM 'control'
+ SELECT FROM team_deletions d LEFT JOIN audit_log a ON a.id=d.deletion_id
+ WHERE (a.id IS NULL) <> (d.audit_expired_at IS NOT NULL)
+ OR (a.id IS NOT NULL AND (a.team_id IS DISTINCT FROM d.team_id OR a.operation<>'DELETE'
+     OR a.entity_type<>'team' OR a.entity_id IS DISTINCT FROM d.team_id::text OR a.actor_role IS DISTINCT FROM 'control'))
+ OR coalesce(d.expired_sealed_count,(a.metadata->>'retained_sealed_records')::bigint,0)<>
+    (SELECT count(*) FROM retained_team_records r WHERE r.team_id=d.team_id AND r.disposition='mixed')
+ OR coalesce(d.expired_proof_sha256,a.metadata->>'deletion_proof_sha256') IS DISTINCT FROM (`+deletionProofSQL+`)
  OR EXISTS(SELECT FROM teams t WHERE t.id=d.team_id AND t.deleted_at IS NULL)
  OR (SELECT count(*) FROM retired_memory_spaces r WHERE r.team_id=d.team_id AND owner_membership_id IS NULL)<>1)
  OR EXISTS (SELECT FROM retired_memory_spaces r
@@ -303,10 +307,6 @@ func VerifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool) error {
                     WHERE kept.team_id=live.team_id AND live.id=ANY(p.original_membership_ids)))))
  OR EXISTS(SELECT FROM memory_spaces s WHERE s.id=r.space_id))
  OR EXISTS (SELECT FROM retired_team_memberships m JOIN team_memberships u ON u.id=m.id)
- OR EXISTS(SELECT FROM team_deletions d JOIN audit_log event ON event.id=d.deletion_id
- WHERE coalesce((event.metadata->>'retained_sealed_records')::bigint,0)<>
- (SELECT count(*) FROM retained_team_records r WHERE r.team_id=d.team_id AND r.disposition='mixed')
- OR event.metadata->>'deletion_proof_sha256' IS DISTINCT FROM (`+deletionProofSQL+`))
  OR EXISTS(SELECT FROM private_memory_migration_records m JOIN team_deletions d USING(team_id)
  WHERE m.completed AND m.sealed AND m.purged_at IS NULL AND NOT EXISTS(
   SELECT FROM retained_team_records r WHERE r.team_id=m.team_id AND r.record_id=m.record_id)

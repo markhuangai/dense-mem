@@ -68,7 +68,15 @@ required through integrity publication.
 - `20261229032116` retires Recall feedback. All serving processes require
   this step. Read the [clearance procedure](#recall-feedback-clearance)
   before starting an upgrade, including a restart with a newer image.
-- `20261229165910` is the irreversible local deletion boundary. Stop writers
+- `20261229180059` installs the [audit retention](../../adr/architecture.md#audit-retention)
+  policy and trigger under a one-second lock timeout. No row rewrite or purge
+  occurs during migration. Settle transfers and preserve needed audit history
+  before upgrading. On **first server startup**, eligible events older than
+  30 days can be deleted before an operator opens Control. The local Down
+  step restores the preceding catalog only before the irreversible team
+  deletion upgrade. It cannot restore deleted events. Restore only
+  before reopening writes. Repair forward afterwards.
+- `20261230121500` is the irreversible local deletion boundary. Stop writers
   and verify a restored backup. On the original version, complete or cancel
   transfers and finish privacy operations with local approval, either host's
   preparation, ongoing removal or a pending peer decision. Resolve unfinished
@@ -78,7 +86,8 @@ required through integrity publication.
   indexes and log partitions, catalog scans and validation of Topic batches.
   Retiring holds drops live fields and adds a transaction-wide timestamp.
   No content backfill or sweep of previously deleted teams runs. Receipts
-  remain under forced RLS. Existing private holds expire automatically,
+  remain under forced RLS. Audit expiry preserves the deletion proof on the
+  team receipt without retaining the event payload. Existing private holds expire automatically,
   including imports. Queued erasure, retention and diagnostic expiry may run
   immediately on restart. Local transfer copy holds survive. Restore only
   before reopening writes. Repair forward after reopening.

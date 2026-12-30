@@ -108,7 +108,10 @@ func TestFeatureStoragePostgresRestrictedRuntimeReceipt(t *testing.T) {
 	})
 	require.ErrorContains(t, m.RunDown(ctx), "rollback target changed")
 	require.Equal(t, history, v3History(t, db, topicUpgradeTargetVersion))
+	require.NoError(t, postgres.RunDown(ctx, db))
 	require.ErrorIs(t, postgres.RunDown(ctx, db), postgres.ErrInvalidMigrationState)
+	require.NoError(t, RunUp(ctx, db, 0, logs))
+	require.NoError(t, postgres.RunDown(ctx, db))
 
 	// A subsequent statement can fail after admission. The protected log
 	// must identify the failed step without exposing its SQL or values.
@@ -118,7 +121,7 @@ func TestFeatureStoragePostgresRestrictedRuntimeReceipt(t *testing.T) {
 	err = RunUp(ctx, db, 0, failure.logger)
 	require.ErrorContains(t, err, "SQLSTATE 23505")
 	require.NotContains(t, err.Error(), "fixture_next")
-	assertV3Failure(t, failure, "apply_sql", "v3_migration", "v3_upgrade/20261229165910", "unknown")
+	assertV3Failure(t, failure, "apply_sql", "v3_migration", "v3_upgrade/20261230121500", "unknown")
 	require.Equal(t, before, v3History(t, db, postgres.V3DeletionVersion+1))
 	require.NoError(t, admin.Exec("DELETE FROM app_config WHERE key='fixture_next' AND value='reserved'").Error)
 	require.NoError(t, RunUp(ctx, db, 0, logs))

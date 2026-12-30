@@ -104,29 +104,6 @@ assert.equal((await controlRaw("/audit/export?limit=1001")).status, 422);
 const cancelled = new AbortController(); const download = controlRaw("/audit/export", { signal: cancelled.signal }); cancelled.abort(); await assert.rejects(download);
 assert.equal((await controlRaw("/audit/export")).status, 200);
 
-// Delete only the disposable foreign team. The export must still carry
-// the sanitized event and the deletion audit, without either payload.
-const retiredEvent = randomUUID();
-assert.match(second.id, /^[0-9a-f-]{36}$/);
-sql(`BEGIN; SELECT set_config('app.tx_mode','system',true);
- INSERT INTO audit_log(id,team_id,operation,entity_type,entity_id,actor_role,metadata)
- VALUES('${retiredEvent}','${second.id}','DELETE','team','${second.id}','control','{"content":"${canary}"}'); COMMIT;`);
-const conflicts = `/teams/${second.id}/evidence-conflicts`;
-assert.equal((await controlRaw(conflicts)).status, 200);
-assert.equal((await controlJSON(`/teams/${second.id}`, { method: "DELETE" })).status, "deleted");
-assert.equal((await controlRaw(conflicts)).status, 404);
-const retiredExport = await controlRaw(`/audit/export?team_id=${second.id}`);
-assert.equal(retiredExport.status, 200);
-const retiredRaw = await retiredExport.text();
-scan(retiredRaw);
-const retiredEvents = retiredRaw.trim().split("\n").map(JSON.parse).slice(0, -1);
-assert.ok(retiredEvents.some((event) => event.id === retiredEvent));
-assert.ok(retiredEvents.some((event) => event.id !== retiredEvent && event.entity_type === "team" && event.operation === "DELETE"));
-assert.ok(retiredEvents.every((event) => event.team_id === second.id && !Object.hasOwn(event, "metadata")));
-const afterDelete = await controlRaw("/diagnostics/bundle");
-assert.equal(afterDelete.status, 200);
-scan(await afterDelete.text());
-
 // The child restarts the server, so the parent must keep processing pooled socket closures.
 const erasure = await promisify(execFile)(process.execPath, [new URL("./private_memory_erasure_e2e.mjs", import.meta.url).pathname], { env: process.env, encoding: "utf8", timeout: 300000, maxBuffer: 8 << 20 });
 const { restart_to_stop_ms } = JSON.parse(erasure.stdout);
@@ -167,6 +144,51 @@ for (const endpoint of ["/audit/export", "/diagnostics/bundle"]) assert.equal((a
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "enterprise-exports-"));
 let disabledID = "";
 try {
+  // Use the second production process below as a startup sweep. The first
+  // process remains available to a collector with a saved team checkpoint.
+  const [bookmark, missed, survivor] = [randomUUID(), randomUUID(), randomUUID()];
+  assert.match(second.id, /^[0-9a-f-]{36}$/);
+  const retained = () => sql(`BEGIN; SELECT set_config('app.tx_mode','system',true); SELECT string_agg(id::text, ',' ORDER BY timestamp)
+    FROM audit_log WHERE id IN ('${bookmark}','${missed}','${survivor}'); COMMIT;`).split("\n")[2];
+  sql(`BEGIN; SELECT set_config('app.tx_mode','system',true);
+    INSERT INTO audit_log(id,team_id,timestamp,operation,entity_type,entity_id,actor_role,correlation_id)
+    VALUES ('${bookmark}','${second.id}',now()-interval '46 days','CREATE','team','${second.id}','system','retention'),
+           ('${missed}','${second.id}',now()-interval '45 days','UPDATE','team','${second.id}','system','retention'),
+           ('${survivor}','${second.id}',now()-interval '29 days','UPDATE','team','${second.id}','system','retention');
+    COMMIT;`);
+  assert.equal(retained(), [bookmark, missed, survivor].join(","));
+  async function auditPage(position, limit) {
+    const response = await controlRaw(`/audit/export?team_id=${second.id}&limit=${limit}&cursor=${encodeURIComponent(position)}`);
+    assert.equal(response.status, 200);
+    const raw = await response.text();
+    scan(raw);
+    const page = raw.trim().split("\n").map(JSON.parse);
+    const checkpoint = page.pop();
+    assert.equal(checkpoint.type, "checkpoint");
+    return { page, checkpoint };
+  }
+  async function teamPage() {
+    const response = await fetch(`${userURL}/ui/api/team/audit-log?limit=100`, {
+      headers: { Authorization: `Bearer ${foreign.api_key}` }, signal: AbortSignal.timeout(10000),
+    });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.data.length, result.pagination.total);
+    assert(result.data.every(event => event.team_id === second.id));
+    return result.data.map(event => event.id);
+  }
+  const beforeIDs = await teamPage();
+  assert([bookmark, missed, survivor].every(id => beforeIDs.includes(id)));
+  let saved = "";
+  let reached = false;
+  for (let attempt = 0; attempt < 100 && !reached; attempt++) {
+    const { page, checkpoint } = await auditPage(saved, 1);
+    saved = checkpoint.cursor;
+    reached = page[0]?.id === bookmark;
+    if (!reached && !checkpoint.more) await delay(100);
+  }
+  assert(reached, "collector did not reach the expiring bookmark");
+
   const disabledName = `${project.slice(0, 46)}-exports-disabled`;
   const environment = inspected.Config.Env.filter((entry) => !/^(OTLP_ENABLED|AUDIT_EXPORT_ENABLED|DIAGNOSTIC_BUNDLE_ENABLED)=/.test(entry));
   environment.push("OTLP_ENABLED=false", "AUDIT_EXPORT_ENABLED=false", "DIAGNOSTIC_BUNDLE_ENABLED=false");
@@ -178,6 +200,12 @@ try {
   for (let attempt = 0; attempt < 45; attempt++) { try { ready = (await fetch(`http://${disabledName}:8080/ready`, { signal: AbortSignal.timeout(2000) })).ok; } catch {} if (ready) break; await delay(1000); }
   assert.ok(ready, "disabled export instance did not become ready");
   for (const endpoint of ["audit/export", "diagnostics/bundle"]) assert.equal((await fetch(`http://${disabledName}:8090/control/api/${endpoint}`, { headers: { Authorization: `Bearer ${controlToken}` } })).status, 404);
+  for (let attempt = 0; attempt < 60 && retained() !== survivor; attempt++) await delay(250);
+  assert.equal(retained(), survivor, "startup must purge only the two expired rows with export disabled");
+  const afterIDs = await teamPage();
+  assert(afterIDs.includes(survivor) && !afterIDs.includes(bookmark) && !afterIDs.includes(missed));
+  const resumed = await auditPage(saved, 1000);
+  assert.deepEqual(resumed.page.map(event => event.id).filter(id => [bookmark, missed, survivor].includes(id)), [survivor]);
   const before = await controlRaw("/diagnostics/bundle"); const beforeRaw = await before.text(); scan(beforeRaw); const bundle = JSON.parse(beforeRaw);
   assert.equal(bundle.version, 1); assert.ok(bundle.config_presence.audit_export); assert.ok(bundle.exporters.traces.enabled); assert.ok(Buffer.byteLength(beforeRaw) <= (1 << 20));
   async function* collectorSnapshots() {
@@ -222,4 +250,28 @@ try {
   for (const entry of fs.readdirSync(temporary)) fs.unlinkSync(path.join(temporary, entry));
   fs.rmdirSync(temporary);
 }
+
+// Delete only the disposable foreign team. The export must still carry
+// the sanitized event and the deletion audit, without either payload.
+const retiredEvent = randomUUID();
+assert.match(second.id, /^[0-9a-f-]{36}$/);
+sql(`BEGIN; SELECT set_config('app.tx_mode','system',true);
+ INSERT INTO audit_log(id,team_id,operation,entity_type,entity_id,actor_role,metadata)
+ VALUES('${retiredEvent}','${second.id}','DELETE','team','${second.id}','control','{"content":"${canary}"}'); COMMIT;`);
+const conflicts = `/teams/${second.id}/evidence-conflicts`;
+assert.equal((await controlRaw(conflicts)).status, 200);
+assert.equal((await controlJSON(`/teams/${second.id}`, { method: "DELETE" })).status, "deleted");
+assert.equal((await controlRaw(conflicts)).status, 404);
+const retiredExport = await controlRaw(`/audit/export?team_id=${second.id}`);
+assert.equal(retiredExport.status, 200);
+const retiredRaw = await retiredExport.text();
+scan(retiredRaw);
+const retiredEvents = retiredRaw.trim().split("\n").map(JSON.parse).slice(0, -1);
+assert.ok(retiredEvents.some((event) => event.id === retiredEvent));
+assert.ok(retiredEvents.some((event) => event.id !== retiredEvent && event.entity_type === "team" && event.operation === "DELETE"));
+assert.ok(retiredEvents.every((event) => event.team_id === second.id && !Object.hasOwn(event, "metadata")));
+const afterDelete = await controlRaw("/diagnostics/bundle");
+assert.equal(afterDelete.status, 200);
+scan(await afterDelete.text());
+
 console.log(JSON.stringify({ status: "ok", collector_digest: "sha256:39923a8e431bd1f57be82411999d389fcfe40857492e4365456d97a4c1f74be6", static_control_auth: true, ordinary_manager_denied: true, prohibited_content_absent: true, historical_dream_classifications: true, instance_and_team_export: true, cursor_scope_bound: true, bounded_pages: true, cancellation: true, disabled_endpoints: true, collector_outage_nonblocking: true, private_erasure_and_hold_retirement: true }));

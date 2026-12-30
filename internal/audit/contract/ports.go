@@ -40,6 +40,6 @@ type Entry struct {
 // the application service.
 type Store interface {
 	Append(context.Context, Entry) error
-	List(context.Context, string, int, int) ([]Entry, error)
-	Count(context.Context, string) (int, error)
+	List(context.Context, string, int, int) ([]Entry, int, error)
+	RetentionStore
 }

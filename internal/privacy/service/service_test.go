@@ -1012,12 +1012,19 @@ func TestPrivateMemoryErasureLockTimeoutReleasesWithCode(t *testing.T) {
 type erasureEventSink struct {
 	mu      sync.Mutex
 	records []observability.LogRecord
+	renewed chan struct{}
 }
 
 func (s *erasureEventSink) WriteLog(_ context.Context, record observability.LogRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.records = append(s.records, record)
+	if record.Message == "private_memory_erasure_lease_renewed" {
+		select {
+		case s.renewed <- struct{}{}:
+		default:
+		}
+	}
 	return nil
 }
 
@@ -1030,20 +1037,19 @@ func TestPrivateMemoryErasureEventsReachConsoleAndSinkContentFree(t *testing.T) 
 	const secret = "synthetic-erasure-credential"
 	var console bytes.Buffer
 	root := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(secret), &console)
-	sink := &erasureEventSink{}
+	sink := &erasureEventSink{renewed: make(chan struct{}, 1)}
 	require.NoError(t, root.AttachSink(sink))
 	repo := &privateMemoryRepositoryStub{}
 	kind := domain.MemorySpacePrivate
 	repo.claim = &domain.PrivateMemoryErasureOperation{ID: uuid.New(), WorkerID: "worker-a", Fence: 3, AttemptCount: 1, SpaceKind: &kind}
-	renewed := make(chan struct{})
-	var once sync.Once
-	repo.renewFunc = func(context.Context) error {
-		once.Do(func() { close(renewed) })
-		return nil
-	}
 	repo.executeFunc = func(_ context.Context, observe privacycontract.ErasureProgressObserver) (*domain.PrivateMemoryErasureOperation, error) {
 		observe(privacycontract.ErasureProgress{Step: privacycontract.ErasureStepTablePurged, Phase: "lineage", Table: "evidence_fragments", Rows: 2})
-		<-renewed
+		// Ending execution can stop the heartbeat before it emits the record.
+		select {
+		case <-sink.renewed:
+		case <-time.After(5 * time.Second):
+			return nil, errors.New("renewal did not reach the log sink")
+		}
 		return nil, fmt.Errorf("private memory execute erasure %s: %w", secret, privacycontract.ErrPrivateMemoryLockTimeout)
 	}
 	svc := NewPrivateMemoryService(PrivateMemoryServiceConfig{Repository: repo, Logger: root, WorkerID: "worker-a", WorkerLease: 30 * time.Millisecond})

@@ -32,6 +32,8 @@ const (
 var ErrInvalidAppConfig = errors.New("invalid app config")
 
 type AppConfigService interface {
+	GetAuditLogSettings(context.Context) (*domain.AuditLogSettings, error)
+	UpdateAuditLogSettings(context.Context, string, string, string, string) (*domain.AuditLogSettings, error)
 	GetTopicMaintenanceSettings(context.Context) (*domain.TopicMaintenanceSettings, error)
 	UpdateTopicMaintenanceSettings(context.Context, map[string]string, string, string, string) (*domain.TopicMaintenanceSettings, error)
 	TopicMaintenanceRuntimeConfig(context.Context) (domain.TopicMaintenanceConfig, error)
@@ -677,6 +679,17 @@ type configSectionUpdate struct {
 	actorRole, clientIP, correlationID string
 }
 
+func invalidPriorSetting(section, value string) bool {
+	switch section {
+	case "recall", "prompt-cache":
+		return !canonicalRecallBool(value)
+	case auditLogSection:
+		_, valid := domain.AuditLogRetentionDays(value)
+		return !valid
+	}
+	return false
+}
+
 func updateConfigSection[T any](ctx context.Context, service *AppConfigServiceImpl, input configSectionUpdate,
 	project func(map[string]domain.AppConfigEntry) (T, error), payload func(*T) map[string]any,
 ) (*T, bool, error) {
@@ -692,7 +705,7 @@ func updateConfigSection[T any](ctx context.Context, service *AppConfigServiceIm
 			prior = make(map[string]string, len(input.values))
 			for key := range input.values {
 				prior[key] = before[key].Value
-				if (input.section == "recall" || input.section == "prompt-cache") && !canonicalRecallBool(prior[key]) {
+				if invalidPriorSetting(input.section, prior[key]) {
 					// A corrupt row is repairable. Do not put its arbitrary raw text in operator logs.
 					if _, present := before[key]; present {
 						prior[key] = "[invalid]"
@@ -751,7 +764,7 @@ func (s *AppConfigServiceImpl) logConfigUpdate(ctx context.Context, input config
 	supplied := input.values
 	if err != nil {
 		outcome, cause = "failed", err.Error()
-		if input.section == "recall" || input.section == "prompt-cache" {
+		if input.section == "recall" || input.section == "prompt-cache" || input.section == auditLogSection {
 			cause = input.section + " settings update failed"
 		}
 		// Rejected text can contain credentials unknown to the configured secret protector.

@@ -3,6 +3,13 @@
   "capability": "audit",
   "cases": [
     {
+      "id": "service/TestAuditRetention",
+      "package": "./internal/service",
+      "run": "^TestAuditRetention$",
+      "phase": "precheck",
+      "source": "internal/service/audit_retention_integration_test.go"
+    },
+    {
       "id": "service/TestAuditLogAppendOnlyTriggerBlocksDelete",
       "package": "./internal/service",
       "run": "^TestAuditLogAppendOnlyTriggerBlocksDelete$",

@@ -229,7 +229,7 @@ func (m *Migrator) runV3(ctx context.Context, maintenance, down bool) (err error
 			return err
 		}
 	}
-	if down && a.applied <= 5 {
+	if down && a.applied <= 6 {
 		return refused("entry", "cannot roll back across v3 entry, integrity, OAuth retirement, Recall retirement or team deletion")
 	}
 	locker, err := gooselock.NewPostgresSessionLocker()
@@ -353,7 +353,7 @@ func (l *admissionLock) SessionLock(ctx context.Context, conn *sql.Conn) (err er
 		return l.b.validate(a)
 	}
 	if l.down {
-		if a.applied <= 5 || l.b.versions[a.applied-1] != e.version {
+		if a.applied <= 6 || l.b.versions[a.applied-1] != e.version {
 			return refused("goose_db_version", "rollback target changed")
 		}
 	} else if a.applied < len(l.b.versions) && l.b.versions[a.applied] < e.version {
@@ -438,8 +438,8 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 		return verifyTransition(ctx, tx, a)
 	}
 	if version == V3DeletionVersion {
-		if a.applied != 4 {
-			return refused("v3_deletion", "Recall retirement required before team deletion")
+		if a.applied != 5 {
+			return refused("v3_deletion", "audit retention required before team deletion")
 		}
 		e.at("deletion", "v3_deletion")
 		if _, err = tx.ExecContext(ctx, body); err != nil {

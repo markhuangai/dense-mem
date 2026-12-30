@@ -44,14 +44,23 @@ DROP FUNCTION dense_mem_private_space_held(uuid,uuid);
 CREATE TABLE team_deletions (
  team_id uuid PRIMARY KEY, deletion_id uuid NOT NULL UNIQUE,
  deleted_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
- deleting_xid xid8 NOT NULL DEFAULT pg_current_xact_id()
+ deleting_xid xid8 NOT NULL DEFAULT pg_current_xact_id(),
+ audit_expired_at timestamptz, expired_sealed_count bigint, expired_proof_sha256 text,
+ CHECK ((audit_expired_at IS NULL AND expired_sealed_count IS NULL AND expired_proof_sha256 IS NULL)
+     OR (audit_expired_at IS NOT NULL AND expired_sealed_count IS NOT NULL AND expired_sealed_count>=0
+         AND (expired_proof_sha256 IS NULL OR expired_proof_sha256 ~ '^[0-9a-f]{64}$')))
 );
 ALTER TABLE team_deletions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE team_deletions FORCE ROW LEVEL SECURITY;
 CREATE POLICY receipt_read ON team_deletions FOR SELECT USING (current_setting('app.tx_mode',true) IN ('system','migration'));
+-- Only the audit expiry trigger can replace the expiring event with proof.
+CREATE POLICY receipt_audit_expiry ON team_deletions FOR UPDATE USING (
+ current_setting('app.tx_mode',true)='system' AND current_setting('app.audit_retention',true)='on'
+ AND pg_trigger_depth()=1 AND audit_expired_at IS NULL)
+ WITH CHECK (pg_trigger_depth()=1 AND audit_expired_at IS NOT NULL);
 CREATE POLICY receipt_insert ON team_deletions FOR INSERT WITH CHECK (
  current_setting('app.tx_mode',true)='system' AND team_id=nullif(current_setting('app.current_team_id',true),'')::uuid
- AND deleting_xid=pg_current_xact_id() AND EXISTS (SELECT FROM teams t WHERE t.id=team_deletions.team_id AND t.deleted_at IS NOT NULL));
+ AND audit_expired_at IS NULL AND deleting_xid=pg_current_xact_id() AND EXISTS (SELECT FROM teams t WHERE t.id=team_deletions.team_id AND t.deleted_at IS NOT NULL));
 
 CREATE FUNCTION dense_mem_deleting_team(t uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT current_setting('app.tx_mode',true)='system'
@@ -131,6 +140,29 @@ DROP POLICY omission_baseline ON migration_record_omissions;
 CREATE POLICY omission_import ON migration_record_omissions FOR INSERT WITH CHECK (
  dense_mem_transfer_staging_team(team_id) AND transfer_job_id=NULLIF(current_setting('app.transfer_job_id',true),'')::uuid
  AND EXISTS (SELECT FROM team_transfer_jobs j WHERE j.id=transfer_job_id AND j.team_id=migration_record_omissions.team_id AND j.direction='destination'));
+
+-- Record only actual removals. A scrubbed event may have lost its space
+-- link and its mapping may already be closed. Keep the original mapping
+-- space and match the immutable event key. Join once per retention batch.
+CREATE POLICY omission_expiry ON migration_record_omissions FOR INSERT WITH CHECK (
+ pg_trigger_depth()=1 AND current_setting('app.tx_mode',true)='system'
+ AND current_setting('app.audit_retention',true)='on'
+ AND source_table='audit_log' AND transfer_job_id IS NULL);
+CREATE FUNCTION public.dense_mem_record_audit_expiry() RETURNS trigger
+ LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
+BEGIN
+ INSERT INTO migration_record_omissions(record_id,team_id,source_table,destination_key,destination_space_id)
+ SELECT m.record_id,m.team_id,m.source_table,m.destination_key,m.destination_space_id
+ FROM expired_events e JOIN private_memory_migration_records m
+   ON m.team_id=e.team_id AND m.destination_key=jsonb_build_array(e.id)
+ WHERE m.completed AND m.source_table='audit_log'
+   AND (m.destination_space_id=e.memory_space_id OR (e.memory_space_id IS NULL AND m.purged_at IS NOT NULL));
+ RETURN NULL;
+END;
+$$;
+CREATE TRIGGER record_audit_expiry AFTER DELETE ON audit_log
+ REFERENCING OLD TABLE AS expired_events FOR EACH STATEMENT
+ EXECUTE FUNCTION dense_mem_record_audit_expiry();
 
 -- The following ledgers outlive the live identities. Keep the original
 -- immutable keys and verify them against live and retired identities.
@@ -466,10 +498,94 @@ BEGIN
     RAISE EXCEPTION 'session diagnostics are immutable except for expired retention or private erasure';
 END $$;
 
+-- Keep audit expiry and transfer protections after private hold retirement.
+CREATE OR REPLACE FUNCTION public.dense_mem_audit_retention_ready(event_id uuid, team uuid, space uuid)
+RETURNS boolean LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+DECLARE
+    affected uuid[];
+BEGIN
+    -- A transaction-wide snapshot could miss a hold committed before the locks.
+    IF current_setting('transaction_isolation') <> 'read committed'
+       OR current_setting('app.tx_mode', true) IS DISTINCT FROM 'system'
+       OR current_setting('app.audit_retention', true) IS DISTINCT FROM 'on' THEN
+        RETURN false;
+    END IF;
+
+    IF space IS NOT NULL AND team IS NULL THEN
+        SELECT team_id INTO team FROM memory_spaces WHERE id=space;
+        IF NOT FOUND THEN RETURN false; END IF;
+    END IF;
+    IF team IS NULL THEN RETURN true; END IF;
+    IF NOT pg_try_advisory_xact_lock_shared(hashtextextended(team::text,573)) THEN RETURN false; END IF;
+    IF NOT dense_mem_team_transfer_available(team) THEN RETURN false; END IF;
+    IF space IS NULL THEN RETURN true; END IF;
+
+    WITH roots(id) AS (
+        SELECT space
+        UNION
+        SELECT m.source_space_id FROM private_memory_migration_records m
+        WHERE m.team_id=team AND m.destination_space_id=space AND m.source_table='audit_log'
+          AND m.destination_key=jsonb_build_array(event_id) AND m.purged_at IS NULL
+    )
+    SELECT array_agg(DISTINCT lineage.space_id) INTO affected FROM roots
+    CROSS JOIN LATERAL dense_mem_private_lineage_spaces(roots.id) lineage;
+
+    -- Do not wait behind a hold, erasure or team removal. Live claims acquire
+    -- FOR UPDATE when switching out of queued, before taking the team lock.
+    PERFORM id FROM memory_spaces WHERE id=ANY(affected) ORDER BY id FOR KEY SHARE NOWAIT;
+    PERFORM id FROM private_memory_erasure_operations
+    WHERE team_id=team AND space_id=ANY(affected) AND status IN ('queued','processing')
+    ORDER BY id FOR KEY SHARE NOWAIT;
+
+    -- A fresh statement sees protections committed before the locks. Historical
+    -- scope membership and an unclaimed queue record alone are not holds.
+    RETURN EXISTS(SELECT FROM memory_spaces WHERE id=space AND team_id=team)
+       AND NOT EXISTS(SELECT FROM private_memory_erasure_operations
+                      WHERE team_id=team AND space_id=ANY(affected) AND status='processing')
+       AND NOT EXISTS(SELECT FROM team_transfer_copies
+                      WHERE team_id=team AND space_id=ANY(affected) AND (state='held' OR local_hold))
+       AND NOT EXISTS(
+          SELECT FROM team_transfer_privacy_operations op
+          WHERE op.phase<>'completed'
+            AND (op.space_id=ANY(affected) OR EXISTS(
+              SELECT FROM team_transfer_privacy_hold_spaces h
+              WHERE h.operation_id=op.id AND h.space_id=ANY(affected)))
+            AND (op.phase IN ('prepared','purging','pending_peer','held')
+              OR (op.body->>'local_copy_hold')::boolean
+              OR (op.body#>>'{peer_inventory,held}')::boolean));
+EXCEPTION WHEN lock_not_available THEN RETURN false;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.prevent_audit_log_mutation() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
+DECLARE
+    days text;
 BEGIN
+    IF TG_OP = 'DELETE' AND current_setting('app.tx_mode',true)='system'
+       AND current_setting('app.audit_retention',true)='on' THEN
+        PERFORM 1 FROM app_config WHERE key='update_time' FOR SHARE NOWAIT;
+        IF NOT FOUND THEN RAISE EXCEPTION 'audit retention policy unavailable'; END IF;
+        SELECT value INTO days FROM app_config WHERE key='AUDIT_LOG_RETENTION_DAYS';
+        IF NOT FOUND THEN days := '30'; END IF;
+        IF days !~ '^[1-9][0-9]{0,2}$' OR days::integer > 365 THEN
+            RAISE EXCEPTION 'invalid audit retention policy';
+        END IF;
+        IF OLD."timestamp" < now() - make_interval(hours => days::integer * 24)
+           AND public.dense_mem_audit_retention_ready(OLD.id, OLD.team_id, OLD.memory_space_id) THEN
+            IF OLD.operation='DELETE' AND OLD.entity_type='team' AND OLD.actor_role='control'
+               AND OLD.entity_id=OLD.team_id::text THEN
+                UPDATE public.team_deletions
+                   SET audit_expired_at=transaction_timestamp(),
+                       expired_sealed_count=coalesce((OLD.metadata->>'retained_sealed_records')::bigint,0),
+                       expired_proof_sha256=OLD.metadata->>'deletion_proof_sha256'
+                 WHERE team_id=OLD.team_id AND deletion_id=OLD.id AND audit_expired_at IS NULL;
+            END IF;
+            RETURN OLD;
+        END IF;
+        RETURN NULL;
+    END IF;
     IF TG_OP = 'UPDATE'
        AND current_setting('app.tx_mode', true) = 'migration'
 	   AND OLD.memory_space_id IS NULL

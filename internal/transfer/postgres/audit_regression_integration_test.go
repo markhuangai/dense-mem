@@ -544,7 +544,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 			a, b := a, b
 			current := inventory
 			legacy := upgrade && prefix == 0
-			if upgrade && prefix < storage.V3RecallRetirementVersion {
+			if upgrade && prefix < storage.V3AuditRetentionVersion {
 				// These serial subtests need the old sorted ordinals even when all
 				// three legacy sections are empty. Restore after both workers stop.
 				t.Cleanup(func() { inventory = current })
@@ -562,7 +562,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 						storage.StopAtIntegrityForTest(t, db)
 						return nil
 					}
-				case storage.V3RecallRetirementVersion:
+				case storage.V3AuditRetentionVersion:
 					install = storage.StopBeforeDeletionForTest(t)
 				}
 				peer := func() *transferDatabaseFixture {
@@ -647,7 +647,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 					}
 					history := journal()
 					reason := "finish transfer recovery"
-					if prefix == storage.V3RecallRetirementVersion {
+					if prefix == storage.V3AuditRetentionVersion {
 						reason = "complete or cancel transfers and finish privacy recovery"
 					}
 					require.ErrorContains(t, storage.RunUp(ctx, host.Admin), reason)
@@ -694,7 +694,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 				if legacy {
 					assertTransferRollbackRefused(t, a, released)
 				}
-				if prefix < storage.V3RecallRetirementVersion {
+				if prefix < storage.V3AuditRetentionVersion {
 					for _, host := range []*transferDatabaseFixture{a, b} {
 						require.ErrorContains(t, storage.RunUp(ctx, host.Admin), "finish transfer recovery and staging disposal")
 					}
@@ -763,6 +763,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 						}))
 					}
 					require.ErrorIs(t, storage.RunDown(ctx, host.Admin), storage.ErrInvalidMigrationState)
+					require.NoError(t, storage.RunUp(ctx, host.Admin))
 					saved, err := host.Store.GetJob(ctx, job.ID)
 					require.NoError(t, err)
 					require.Equal(t, transfer.Completed, saved.Phase)
@@ -794,7 +795,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 			}
 			t.Run("legacy", run(scenario, 0))
 			t.Run("integrity", run(scenario, storage.V3IntegrityVersion))
-			t.Run("before_deletion", run(scenario, storage.V3RecallRetirementVersion))
+			t.Run("before_deletion", run(scenario, storage.V3AuditRetentionVersion))
 		}) {
 			return
 		}

@@ -161,7 +161,9 @@ const retirementApplied = postgresRow(`
   ) AND EXISTS (
     SELECT FROM goose_db_version WHERE version_id = 20261229032116 AND is_applied
   ) AND EXISTS (
-    SELECT FROM goose_db_version WHERE version_id = 20261229165910 AND is_applied
+    SELECT FROM goose_db_version WHERE version_id = 20261229180059 AND is_applied
+  ) AND EXISTS (
+    SELECT FROM goose_db_version WHERE version_id = 20261230121500 AND is_applied
   ) AND EXISTS (
     SELECT FROM v2_compatibility_markers WHERE marker_kind = 'v3_integrity'
       AND status = 'compatible' AND version = 'dense-mem.v3.integrity.v1' AND metadata->>'origin' = 'v3_upgrade'

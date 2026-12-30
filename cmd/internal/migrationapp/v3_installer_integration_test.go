@@ -108,7 +108,12 @@ func TestV3Installer(t *testing.T) {
 	up, _, found = strings.Cut(string(ddl), "-- +goose Down")
 	require.True(t, found)
 	require.NoError(t, ref.Exec("SET LOCAL app.tx_mode='system';"+up).Error)
-	ddl, err = os.ReadFile(filepath.Join(storage.MigrationsDir(), "v2_9", "20261229165910_local_team_deletion.sql"))
+	auditDDL, err := os.ReadFile(filepath.Join(storage.MigrationsDir(), "v2_9", "20261229180059_audit_log_retention.sql"))
+	require.NoError(t, err)
+	auditUp, _, found := strings.Cut(string(auditDDL), "-- +goose Down")
+	require.True(t, found)
+	require.NoError(t, ref.Exec(auditUp).Error)
+	ddl, err = os.ReadFile(filepath.Join(storage.MigrationsDir(), "v2_9", "20261230121500_local_team_deletion.sql"))
 	require.NoError(t, err)
 	up, _, found = strings.Cut(string(ddl), "-- +goose Down")
 	require.True(t, found)
@@ -174,7 +179,7 @@ func TestV3Installer(t *testing.T) {
 				require.JSONEq(t, assertDefaults(t, ref, "", true), assertDefaults(t, db, "", true))
 				var versions []int64
 				require.NoError(t, db.Raw("SELECT version_id FROM goose_db_version ORDER BY id").Scan(&versions).Error)
-				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3OAuthRetirementVersion, storage.V3RecallRetirementVersion, storage.V3DeletionVersion}, versions)
+				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3OAuthRetirementVersion, storage.V3RecallRetirementVersion, storage.V3AuditRetentionVersion, storage.V3DeletionVersion}, versions)
 			} else {
 				checkReceipts(true)
 				require.Equal(t, history, v3History(t, db, 20261223120001))
@@ -201,6 +206,9 @@ func TestV3Installer(t *testing.T) {
 			require.NotEqual(t, "0", assigned)
 
 			if name == "fresh" {
+				s.setup(t, name, "ALTER POLICY audit_log_retention ON audit_log USING(true)")
+				s.refuse(t, name, db, "audit_log")
+				s.setup(t, name, "ALTER POLICY audit_log_retention ON audit_log USING(current_setting('app.tx_mode',true)='system' AND current_setting('app.audit_retention',true)='on')")
 				s.setup(t, name, scope+inherit)
 				s.refuse(t, name, db, "semantic_assessments")
 			} else {
@@ -346,16 +354,16 @@ func TestV3Installer(t *testing.T) {
 		}}
 		require.NoError(t, RunUp(t.Context(), db, time.Minute, hook))
 		require.Equal(t, 1, loads)
-		before := v3History(t, db, storage.V3RecallRetirementVersion)
+		before := v3History(t, db, storage.V3AuditRetentionVersion)
 		require.ErrorContains(t, RunUp(t.Context(), db, time.Minute, hook), "source")
 		require.Equal(t, 2, loads)
-		require.Equal(t, before, v3History(t, db, storage.V3RecallRetirementVersion))
+		require.Equal(t, before, v3History(t, db, storage.V3AuditRetentionVersion))
 		assertV3Failure(t, logger, "source", "v3_entry", "unverified", "not_started")
 		require.NoError(t, os.WriteFile(filepath.Join(root, "v2_9", "20261226010000_v3_retirement.sql"), []byte("invalid"), 0600))
 		logs := newProgressLog(t)
 		require.ErrorContains(t, RunUp(t.Context(), db, time.Minute, logs.logger), "source")
 		assertV3Failure(t, logs, "source", "v3_retirement", "unverified", "not_started")
-		require.Equal(t, before, v3History(t, db, storage.V3RecallRetirementVersion))
+		require.Equal(t, before, v3History(t, db, storage.V3AuditRetentionVersion))
 	})
 }
 
@@ -475,7 +483,7 @@ func installerCopy(t *testing.T) string {
 func extraMigration(t *testing.T) {
 	t.Helper()
 	root := installerCopy(t)
-	name := "v2_9/20261229165911_test_next.sql"
+	name := "v2_9/20261230121501_test_next.sql"
 	body := []byte(`-- +goose Up
 SET LOCAL app.tx_mode='system';
 INSERT INTO app_config(key,value) VALUES ('fixture_next', 'applied');
@@ -496,7 +504,7 @@ func assertNextMigration(t *testing.T, db *gorm.DB) {
 	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {
 		var ok bool
 		require.NoError(t, tx.Raw(`SELECT (SELECT count(*)=1 FROM app_config WHERE key='fixture_next' AND value='applied')
- AND (SELECT count(*)=1 FROM goose_db_version WHERE version_id=20261229165911 AND is_applied)`).Row().Scan(&ok))
+ AND (SELECT count(*)=1 FROM goose_db_version WHERE version_id=20261230121501 AND is_applied)`).Row().Scan(&ok))
 		require.True(t, ok)
 		return nil
 	}))

@@ -4,7 +4,7 @@
 | --- | --- |
 | [Business purpose](business-purpose.md) | What should a future client learn from earlier conversations? |
 | [Domain model](domain-model.md) | What is Evidence, who controls it and what can change? See [local team deletion](domain-model.md#local-team-deletion) for the ownership boundary. |
-| [Architecture](architecture.md) | How do requests, providers, authorization and storage work together? See [offline upgrades](architecture.md#offline-upgrades) for the v2.9.9 checkpoint, immutable SQL archive and v3 integrity migration. |
+| [Architecture](architecture.md) | How do requests, providers, authorization and storage work together? See [audit retention](architecture.md#audit-retention) and [offline upgrades](architecture.md#offline-upgrades) for the v2.9.9 checkpoint, immutable SQL archive and v3 integrity migration. |
 | [Coding principles](coding-principles.md) | Where does a rule belong and how much code does it need? |
 | [Testing principles](testing-principles.md) | What proves a change works and fails safely? |
 

@@ -37,6 +37,7 @@
     "repository/TestTopicConsolidationRecovery",
     "server/TestRecallRetirementIsolation",
     "server/TestServerLifecycleControlPortalRecovery",
+    "service/TestAuditRetention",
     "transfer/TestTransferErasureReviewRecovery",
     "transfer/TestTransferPublicationRecovery",
     "transfer/TestTransferRebuildRecovery"
