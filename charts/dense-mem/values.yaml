@@ -78,9 +78,6 @@ settings:
     disable_query_embedding: false
   telemetry:
     enabled: false
-    prometheus_url: ""
-    prometheus_job: ""
-    query_timeout_seconds: 5
   otlp:
     enabled: false
     trace_endpoint: ""

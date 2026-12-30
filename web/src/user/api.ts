@@ -124,7 +124,6 @@ export type RecallOptions = {
   topicLimit?: number;
   knownEvidenceIDs?: string[];
   knownAt?: string;
-  validAt?: string;
 };
 
 type RequestOptions = Pick<JsonRequestOptions, "method" | "body" | "headers" | "signal" | "cache" | "validateHeaders">;
@@ -174,6 +173,7 @@ export type OAuthConsentRequest = {
   connection_alias: string | null;
   requested_scopes: string[];
   expires_at: string;
+  sso_unavailable?: boolean;
   sso_providers: Array<{ id: string; name: string }>;
 };
 
@@ -496,12 +496,16 @@ export class UserApi {
   }
 
   async recall(query: string, limit = 10, options: RecallOptions = {}): Promise<RecallPayload> {
+    // Older saved JS options must not become a different, undated search.
+    if ("validAt" in options || "valid_at" in options) {
+      throw new ApiError(422, "Remove valid_at. Use known_at only for recorded time.", undefined,
+        "valid_at_retired", "correct_and_resubmit");
+    }
     const params = new URLSearchParams({ query, limit: String(limit) });
     for (const id of options.topicIDs ?? []) params.append("topic_ids", id);
     if (options.topicLimit !== undefined) params.set("topic_limit", String(options.topicLimit));
     for (const id of options.knownEvidenceIDs ?? []) params.append("known_evidence_ids", id);
     if (options.knownAt) params.set("known_at", options.knownAt);
-    if (options.validAt) params.set("valid_at", options.validAt);
     const payload = await this.request<Envelope<unknown>>(`/ui/api/recall?${params.toString()}`);
     if (!isRecallPayload(payload.data)) throw new ApiError(500, "Unexpected recall response format");
     return payload.data;

@@ -183,10 +183,23 @@ try {
   }
   const topicManager = (await control(`/teams/${teamID}/credentials`, { name: "Topic revision acceptance", role: "manager", scopes: ["read", "write"], rate_limit: 300 })).data;
   credentialTeams.set(topicManager.api_key, teamID);
-  for (const temporalField of ["valid_at", "known_at"]) {
-    const temporal = await mcp("recall_memory", { topic_ids: topicIDs, limit: 50, [temporalField]: new Date().toISOString() }, reader.api_key);
-    assert(temporal.results.some((item) => sourceIDs.includes(item.evidence_id)), "temporal Evidence must use current direct topic membership");
-    assert(temporal.related_topics.length > 0);
+  const known_at = new Date().toISOString();
+  const temporal = await mcp("recall_memory", { topic_ids: topicIDs, limit: 50, known_at }, reader.api_key);
+  assert(temporal.results.some(item => sourceIDs.includes(item.evidence_id)), "temporal Evidence must use current direct topic membership");
+  assert(temporal.related_topics.length > 0);
+  const dated = new URLSearchParams(browserParams);
+  dated.delete("known_evidence_ids");
+  dated.set("known_at", known_at);
+  assert((await browserRecall(dated, reader.api_key)).results.some(item => sourceIDs.includes(item.evidence_id)));
+  for (const dates of [{ valid_at: known_at }, { valid_at: null }, { valid_at: known_at, known_at }]) {
+    const rejected = await rpc("recall_memory", { topic_ids: topicIDs, ...dates }, reader.api_key);
+    assert.equal(rejected.error?.code, -32602);
+    assert.equal(rejected.error.data.issues[0].code, "valid_at_retired");
+    assert.equal(rejected.error.data.issues[0].path, "/valid_at");
+    const params = new URLSearchParams({ query: "Atlas", ...dates });
+    const response = await fetch(userURL + "/ui/api/recall?" + params, { headers: { Authorization: "Bearer " + reader.api_key } });
+    assert.equal(response.status, 422);
+    assert.match(await response.text(), /"reason_code":"valid_at_retired"/);
   }
   await control("/config/topic-maintenance", { items: [{ key: "TOPIC_MAINTENANCE_ENABLED", value: "false" }] }, "PATCH");
   try {

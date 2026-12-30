@@ -30,6 +30,8 @@ type RetrievalReplay interface {
 }
 
 type Capture struct {
+	Topics               *TopicReport
+	probeSecrets         atomic.Pointer[[]string]
 	RuntimeEvidence      map[string]*CallEvidence
 	ServerTimings        map[string]CallTiming
 	SupportFacts         map[string][]SupportFact
@@ -189,6 +191,22 @@ func NewRunnerCredentialProtector(configured ...string) *observability.Credentia
 	return observability.NewCredentialProtector(values...)
 }
 
+// The disposable manager and member are issued after runner startup. Keep
+// their encoded forms for terminal capture even when callers lose the context.
+func (c *Capture) withProbeCredential(ctx context.Context, key string) context.Context {
+	expanded := answerCaptureContext(observability.WithAuthenticationSecrets(context.Background(), key))
+	secrets := append(observability.AuthenticationSecretsFromContext(ctx), observability.AuthenticationSecretsFromContext(expanded)...)
+	c.probeSecrets.Store(&secrets)
+	return observability.WithAuthenticationSecrets(ctx, secrets...)
+}
+
+func (c *Capture) protectedContext(ctx context.Context) context.Context {
+	if secrets := c.probeSecrets.Load(); secrets != nil {
+		return observability.WithAuthenticationSecrets(ctx, append(observability.AuthenticationSecretsFromContext(ctx), (*secrets)...)...)
+	}
+	return ctx
+}
+
 func (c *Capture) Emit(kind string, payload any) error {
 	return c.EmitContext(context.Background(), kind, payload)
 }
@@ -276,7 +294,7 @@ func (c *Capture) emit(ctx context.Context, phase, kind string, payload any) err
 		c.failed.Store(true)
 		return errors.New("DEBUG benchmark console capture is required")
 	}
-	secrets := observability.AuthenticationSecretsFromContext(ctx)
+	secrets := observability.AuthenticationSecretsFromContext(c.protectedContext(ctx))
 	protectionFailure := func(check string, reason observability.CredentialProtectionUnavailableReason) error {
 		c.unavailable(ctx, CaptureFailure{Phase: phase, Kind: kind, Sequence: c.sequence + 1, Check: check, Reason: reason.Code(), Bytes: len(body), Protection: reason.CaptureReason(captureLimit)})
 		return errors.New("benchmark payload protection unavailable")
@@ -370,7 +388,7 @@ func (c *Capture) protectError(ctx context.Context, err error) string {
 	if c == nil || c.Protector == nil {
 		return "operation failed"
 	}
-	value, reason := observability.ProtectDiagnosticText(ctx, c.Protector, []byte(err.Error()), 1<<20)
+	value, reason := observability.ProtectDiagnosticText(c.protectedContext(ctx), c.Protector, []byte(err.Error()), 1<<20)
 	if reason != observability.CredentialProtectionAvailable {
 		return "error detail unavailable: " + reason.Code()
 	}

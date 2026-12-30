@@ -87,7 +87,7 @@ func scoringMemoryAttempts(ctx context.Context, client *HTTPClient, tool string,
 			return call, nil
 		}
 		plan := planScoringRetry(ctx, err, timing.Attempts)
-		attempts = append(attempts, TransportAttempt{Number: timing.Attempts, Correlation: opaqueReference(call.CorrelationID), ElapsedMS: call.ElapsedMS, Failed: err != nil, Retry: plan.reason == "scheduled", HTTPStatus: plan.status})
+		attempts = append(attempts, TransportAttempt{Timeout: client.Capture != nil && client.Capture.Topics != nil && (plan.status == 408 || plan.status == 504 || plan.status == 524 || plan.network == modelprovider.NetworkTimeout || errors.Is(err, context.DeadlineExceeded)), Number: timing.Attempts, Correlation: opaqueReference(call.CorrelationID), ElapsedMS: call.ElapsedMS, Failed: err != nil, Retry: plan.reason == "scheduled", HTTPStatus: plan.status})
 		event := map[string]any{
 			"question_id": questionID, "call_index": index, "tool": tool, "attempt": timing.Attempts,
 			"correlation_id": call.CorrelationID, "elapsed_ms": call.ElapsedMS, "error": call.Error,

@@ -100,6 +100,7 @@ type oauthConsentResponse struct {
 	RequestedScopes []string                          `json:"requested_scopes"`
 	ExpiresAt       string                            `json:"expires_at"`
 	CSRFToken       string                            `json:"csrf_token"`
+	SSOUnavailable  bool                              `json:"sso_unavailable,omitempty"`
 	SSOProviders    []oauthConsentSSOProviderResponse `json:"sso_providers"`
 }
 
@@ -117,10 +118,21 @@ func (h *oauthASHandler) loadConsent(c *echo.Context) error {
 	}
 	httpmw.AddAuthenticationSecrets(c, view.CSRFToken)
 	providers := []oauthConsentSSOProviderResponse{}
+	var ssoUnavailable bool
 	if h.browser != nil {
-		enabled, err := h.browser.ListOAuthSSOProviders(c.Request().Context())
+		ctx := c.Request().Context()
+		enabled, err := h.browser.ListOAuthSSOProviders(ctx)
 		if err != nil {
-			return h.consentFailure(c, request, "", err)
+			if ctx.Err() != nil {
+				return h.consentFailure(c, request, "", ctx.Err())
+			}
+			// The browser may still approve with an independently verified team key.
+			ssoUnavailable = true
+			enabled = nil
+			h.warn(c, "oauth consent SSO options unavailable",
+				httpcontract.String("stage", "oauth_consent_auth"),
+				httpcontract.String("reason_code", "provider_list_unavailable"),
+				httpcontract.String("auth_request_id", accessservice.HashSSOToken(request.requestID)))
 		}
 		for _, provider := range enabled {
 			if provider == nil {
@@ -143,6 +155,7 @@ func (h *oauthASHandler) loadConsent(c *echo.Context) error {
 		ExpiresAt:       view.ExpiresAt.UTC().Format(time.RFC3339),
 		CSRFToken:       view.CSRFToken,
 		SSOProviders:    providers,
+		SSOUnavailable:  ssoUnavailable,
 	}
 	if view.ConnectionAlias != "" {
 		alias := view.ConnectionAlias

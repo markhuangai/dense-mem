@@ -261,7 +261,6 @@ func runActiveServer(
 			logger.Warn("optional OTLP shutdown incomplete", observability.String("reason", "shutdown_deadline"))
 		}
 	}()
-	telemetryPrometheusService := telemetry.Prometheus
 	searchApplication := buildSearchProviders(cfg, searchRepo, searchContract, knowledgeStore, discoverabilityMetrics, logger, diagnosticProtector)
 	openaiProvider := searchApplication.EmbeddingProvider
 	retryEmbedder := searchApplication.RetryEmbedding
@@ -329,7 +328,6 @@ func runActiveServer(
 		DiagnosticProtector:         diagnosticProtector,
 		Audit:                       auditService,
 		AppConfig:                   appConfigService,
-		TelemetryPrometheus:         telemetryPrometheusService,
 	})
 	rememberSvc := applications.Remember
 	recallSvc := applications.Recall

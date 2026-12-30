@@ -258,24 +258,15 @@ func (s *OnboardingService) connection(ctx context.Context) (OnboardingSettings,
 		switch authority.Mode {
 		case domain.OAuthAuthorityDormant:
 			oauth = onboardingStep("oauth", false, "missing", OAuthAuthorityReasonPublicBaseURLMissing, "Configure the public base URL to enable built-in OAuth, or use a key.")
-		case domain.OAuthAuthorityBuiltin, domain.OAuthAuthorityExternal:
+		case domain.OAuthAuthorityBuiltin:
 			if !mountMatches || c.Resource == "" || base != authority.BaseURL {
 				oauth = onboardingStep("oauth", false, "unavailable", "oauth_resource_unverified", "Configure and verify the public base and mount before using OAuth.")
-			} else if authority.Mode == domain.OAuthAuthorityExternal {
-				metadata, err := s.EmployeeSSO.OAuthProtectedResourceMetadata(ctx)
-				if err != nil || len(metadata.AuthorizationServers) == 0 {
-					oauth = onboardingStep("oauth", false, "unavailable", "oauth_discovery_unavailable", "Ask the Control operator to check protected-resource metadata before using OAuth.")
-				} else {
-					c.AllowOAuth = true
-					oauth = onboardingStep("oauth", false, "configured", "external_authority_configured", "Use an access token from a configured issuer with the audience and scopes required by its Dense-Mem provider settings.")
-				}
 			} else {
 				c.AllowOAuth = true
 				oauth = onboardingStep("oauth", false, "configured", "builtin_authority_configured", "Authorize the exact resource and supply its access token. Confirm your real client scopes.")
 			}
 		case domain.OAuthAuthorityUnavailable:
-			switch authority.ReasonCode {
-			case OAuthAuthorityReasonProviderListUnavailable, OAuthAuthorityReasonExternalUnavailable, OAuthAuthorityReasonPublicBaseURLInvalid:
+			if authority.ReasonCode == OAuthAuthorityReasonPublicBaseURLInvalid {
 				oauth.Reason = authority.ReasonCode
 			}
 		}

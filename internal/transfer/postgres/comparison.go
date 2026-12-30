@@ -173,22 +173,10 @@ func (r *store) CompareSource(ctx context.Context, team uuid.UUID, challenge str
 			ExternalID string    `json:"external_id"`
 		}
 		sourceIdentities := make([]sourceIdentity, len(identities))
-		sourceIDs := make([]string, len(identities))
 		for index, raw := range identities {
 			if err := json.Unmarshal(raw, &sourceIdentities[index]); err != nil {
 				return err
 			}
-			sourceIDs[index] = sourceIdentities[index].ID.String()
-		}
-		memberships := []uuid.UUID{}
-		if len(sourceIDs) > 0 {
-			if err := tx.Raw("SELECT membership.actor_identity_id FROM team_memberships membership JOIN actor_identities actor ON actor.id=membership.actor_identity_id JOIN sso_providers provider ON provider.id=membership.sso_provider_id WHERE membership.team_id=? AND membership.actor_identity_id=ANY(?::uuid[]) AND membership.status='active' AND NOT membership.transfer_access_denied AND membership.sso_entitlement_status='active' AND actor.active AND provider.enabled AND provider.retired_at IS NULL", team, pq.Array(sourceIDs)).Scan(&memberships).Error; err != nil {
-				return err
-			}
-		}
-		incomingMemberships := map[uuid.UUID]bool{}
-		for _, id := range memberships {
-			incomingMemberships[id] = true
 		}
 		bindings := map[uuid.UUID]string{}
 		for _, item := range sourceIdentities {
@@ -200,7 +188,7 @@ func (r *store) CompareSource(ctx context.Context, team uuid.UUID, challenge str
 				}
 				bindings[item.ProviderID] = binding
 			}
-			result.Identities = append(result.Identities, transfer.IdentityComparison{IncomingMembership: incomingMemberships[item.ID], IdentityTag: comparisonTag(challenge, "sso_identities", "identity", item.ID.String()), SubjectTag: comparisonTag(challenge, binding, "subject", item.Subject), ExternalTag: comparisonTag(challenge, binding, "external", item.ExternalID), ProviderID: item.ProviderID, ProviderBinding: binding})
+			result.Identities = append(result.Identities, transfer.IdentityComparison{IdentityTag: comparisonTag(challenge, "sso_identities", "identity", item.ID.String()), SubjectTag: comparisonTag(challenge, binding, "subject", item.Subject), ExternalTag: comparisonTag(challenge, binding, "external", item.ExternalID), ProviderID: item.ProviderID, ProviderBinding: binding})
 		}
 		for _, raw := range groups {
 			var group struct {
@@ -299,22 +287,10 @@ func (r *store) CompareDestination(ctx context.Context, challenge string, page t
 		}
 		for index, identity := range page.Identities {
 			id, conflict := matches[index].ID, matches[index].Conflict
-			if identity.IncomingMembership && id != uuid.Nil {
-				if r.accessOwner == nil {
-					return transfer.ErrBlocked
-				}
-				ambiguous, err := r.accessOwner.TeamTransferOAuthAmbiguousTx(ctx, tx, id)
-				if err != nil {
-					return err
-				}
-				if ambiguous {
-					findings = append(findings, transfer.Finding{Code: "oauth_team_claim_required", Level: "blocked", Message: "An existing external OAuth user would gain a second team without a signed team selector.", Remedy: "Configure and verify the destination provider's team claim, then repeat review."})
-				}
-			}
 			if conflict {
 				findings = append(findings, transfer.Finding{Code: "identity_conflict", Level: "blocked", Message: "An existing identity has inconsistent provider, subject or external identity links.", Remedy: "Resolve the identity links locally and repeat compatibility review."})
 			}
-			if err := tx.Exec("INSERT INTO team_transfer_identity_mappings(pairing_id,source_fingerprint,identity_tag,subject_tag,external_tag,provider_binding,source_provider_id,destination_id,incoming_membership) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(pairing_id,source_fingerprint,identity_tag) DO UPDATE SET subject_tag=EXCLUDED.subject_tag,external_tag=EXCLUDED.external_tag,provider_binding=EXCLUDED.provider_binding,source_provider_id=EXCLUDED.source_provider_id,destination_id=EXCLUDED.destination_id,incoming_membership=EXCLUDED.incoming_membership", pairingID, page.Fingerprint, identity.IdentityTag, identity.SubjectTag, identity.ExternalTag, identity.ProviderBinding, identity.ProviderID, nullableUUID(id), identity.IncomingMembership).Error; err != nil {
+			if err := tx.Exec("INSERT INTO team_transfer_identity_mappings(pairing_id,source_fingerprint,identity_tag,subject_tag,external_tag,provider_binding,source_provider_id,destination_id) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(pairing_id,source_fingerprint,identity_tag) DO UPDATE SET subject_tag=EXCLUDED.subject_tag,external_tag=EXCLUDED.external_tag,provider_binding=EXCLUDED.provider_binding,source_provider_id=EXCLUDED.source_provider_id,destination_id=EXCLUDED.destination_id", pairingID, page.Fingerprint, identity.IdentityTag, identity.SubjectTag, identity.ExternalTag, identity.ProviderBinding, identity.ProviderID, nullableUUID(id)).Error; err != nil {
 				return err
 			}
 		}
@@ -362,7 +338,7 @@ func providerBindingTx(tx *gorm.DB, challenge string, id uuid.UUID) (string, err
 }
 
 func (r *store) recheckIdentityMappingsTx(tx *gorm.DB, pairing uuid.UUID, challenge, fingerprint string) error {
-	rows, err := tx.Raw("SELECT identity_tag,subject_tag,external_tag,provider_binding,source_provider_id,destination_id,incoming_membership FROM team_transfer_identity_mappings WHERE pairing_id=? AND source_fingerprint=? ORDER BY identity_tag", pairing, fingerprint).Rows()
+	rows, err := tx.Raw("SELECT identity_tag,subject_tag,external_tag,provider_binding,source_provider_id,destination_id FROM team_transfer_identity_mappings WHERE pairing_id=? AND source_fingerprint=? ORDER BY identity_tag", pairing, fingerprint).Rows()
 	if err != nil {
 		return err
 	}
@@ -373,7 +349,7 @@ func (r *store) recheckIdentityMappingsTx(tx *gorm.DB, pairing uuid.UUID, challe
 	values := []saved{}
 	for rows.Next() {
 		var value saved
-		if err := rows.Scan(&value.comparison.IdentityTag, &value.comparison.SubjectTag, &value.comparison.ExternalTag, &value.comparison.ProviderBinding, &value.comparison.ProviderID, &value.id, &value.comparison.IncomingMembership); err != nil {
+		if err := rows.Scan(&value.comparison.IdentityTag, &value.comparison.SubjectTag, &value.comparison.ExternalTag, &value.comparison.ProviderBinding, &value.comparison.ProviderID, &value.id); err != nil {
 			rows.Close()
 			return err
 		}
@@ -396,18 +372,6 @@ func (r *store) recheckIdentityMappingsTx(tx *gorm.DB, pairing uuid.UUID, challe
 		id, conflict := matches[index].ID, matches[index].Conflict
 		if conflict || id != value.id.UUID {
 			return transfer.ErrStale
-		}
-		if value.comparison.IncomingMembership && id != uuid.Nil {
-			if r.accessOwner == nil {
-				return transfer.ErrBlocked
-			}
-			ambiguous, err := r.accessOwner.TeamTransferOAuthAmbiguousTx(tx.Statement.Context, tx, id)
-			if err != nil {
-				return err
-			}
-			if ambiguous {
-				return transfer.ErrStale
-			}
 		}
 	}
 	return r.recheckGroupsTx(tx, pairing, challenge, fingerprint)

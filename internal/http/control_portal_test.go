@@ -6,7 +6,6 @@ import (
 	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/audit"
 	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
-	operations "github.com/markhuangai/dense-mem/internal/operations"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	settingsapp "github.com/markhuangai/dense-mem/internal/settings"
 	"net/http"
@@ -298,25 +297,6 @@ func (s *controlMetricsSvc) Snapshot(_ context.Context, filter domain.UsageMetri
 		return s.snapshot, nil
 	}
 	return &domain.UsageMetricsSnapshot{}, nil
-}
-
-type controlTelemetrySvc struct {
-	snapshot *operations.TelemetrySnapshot
-	filter   operations.TelemetryFilter
-	err      error
-	calls    int
-}
-
-func (s *controlTelemetrySvc) Snapshot(_ context.Context, filter operations.TelemetryFilter) (*operations.TelemetrySnapshot, error) {
-	s.calls++
-	s.filter = filter
-	if s.err != nil {
-		return nil, s.err
-	}
-	if s.snapshot != nil {
-		return s.snapshot, nil
-	}
-	return &operations.TelemetrySnapshot{Available: true}, nil
 }
 
 type controlSecuritySvc struct {
@@ -744,49 +724,6 @@ func TestControlPortalMetricsErrors(t *testing.T) {
 	e.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), `"status":"degraded"`)
-}
-
-func TestControlPortalServicesErrors(t *testing.T) {
-	_, _, server := testControlServer(t)
-	req := httptest.NewRequest(http.MethodGet, "/control/api/telemetry", nil)
-	req.Header.Set("Authorization", "Bearer secret")
-	rec := httptest.NewRecorder()
-	server.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
-
-	telemetry := &controlTelemetrySvc{}
-	e, err := NewControlPortalServerWithServices(&config.Config{
-		ControlHTTPAddr:    "127.0.0.1:8090",
-		ControlPortalToken: "secret",
-	}, &controlProfileSvc{}, &controlKeySvc{}, nil, ControlPortalServices{
-		Reader: telemetry,
-	}, HealthConfig{}, nil)
-	require.NoError(t, err)
-
-	req = httptest.NewRequest(http.MethodGet, "/control/api/telemetry?scope=bad", nil)
-	req.Header.Set("Authorization", "Bearer secret")
-	rec = httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
-
-	req = httptest.NewRequest(http.MethodGet, "/control/api/telemetry?team_id=bad", nil)
-	req.Header.Set("Authorization", "Bearer secret")
-	rec = httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-
-	req = httptest.NewRequest(http.MethodGet, "/control/api/telemetry?profile_id=bad", nil)
-	req.Header.Set("Authorization", "Bearer secret")
-	rec = httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-
-	telemetry.err = errors.New("telemetry backend failed")
-	req = httptest.NewRequest(http.MethodGet, "/control/api/telemetry", nil)
-	req.Header.Set("Authorization", "Bearer secret")
-	rec = httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
 func TestControlPortalSecurityFlows(t *testing.T) {

@@ -170,10 +170,15 @@ read-only at `/run/secrets/verifier_headers`.
 
 ## Telemetry and Grafana
 
-Set `telemetry.enabled` to `true` in `config.yaml`, with `prometheus_url` set to
-`http://prometheus:9090`, `prometheus_job` to `dense-mem` and a private
-`scrape_token`. Follow the [Grafana guide](grafana/README.md#start-grafana)
-to supply the same token to Prometheus and start the overlays.
+Set `telemetry.enabled` to `true` in `config.yaml` and supply a private
+`telemetry.scrape_token`. Follow the [Grafana guide](grafana/README.md#start-grafana)
+to give Prometheus the same token and start the overlays. Grafana reads
+Prometheus directly. Dense-Mem publishes protected metrics independently.
+
+Before upgrading to a build containing [#1190](https://github.com/markhuangai/dense-mem/issues/1190),
+remove `prometheus_url`, `prometheus_job` and `query_timeout_seconds` under
+`telemetry` from server YAML, even if blank or disabled. The old environment
+variables are ignored. Check your image version separately from the examples.
 
 Prometheus and Grafana bind to loopback at ports 9090 and 3000. The
 [Grafana guide](grafana/README.md) owns dashboard provisioning, exporters,
@@ -189,7 +194,7 @@ docker compose logs --no-color server
 curl -fsS http://127.0.0.1:8080/ready
 ```
 
-The server applies pending migrations before serving. Existing databases need
+Settle transfers and stop running instances before the [offline upgrade](../migrations/postgres/README.md). The server applies pending migrations before serving. Existing databases need
 the backup and compatibility checks in the
 [Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook).
 Before upgrading from separate SSO and MCP public URLs, verify a backup, drain
@@ -303,8 +308,8 @@ Set `PUBLIC_BASE_URL` to `https://memory.example/lab` in Control for employee
 sign-in and built-in OAuth. The callback is `/lab/ui/api/sso/callback` and
 the MCP endpoint is `/lab/mcp`. A different public path blocks SSO login
 and consent. Control shows a warning and the protected diagnostic names both
-settings. Team-key consent still works at a valid built-in issuer. An external
-protected-resource provider continues to own OAuth when enabled.
+settings. Team-key consent still works at a valid built-in issuer. Company providers authenticate the browser.
+Reconnect direct company-token clients through Dense-Mem.
 
 Remembered-key cookies use `/lab/ui`; shared SSO cookies use `/lab`. Their
 names have a deterministic mount suffix, and the OAuth browser binding retains

@@ -198,7 +198,7 @@ func (s *recallService) logHopSearch(ctx context.Context, h *hopRun, clue hopOpt
 }
 
 func (h *hopRun) filterDigest() string {
-	b, _ := json.Marshal([]any{h.request.ValidAt, h.request.KnownAt, h.request.MetadataFilter, h.request.TopicIDs, h.request.KnownEvidenceIDs})
+	b, _ := json.Marshal([]any{h.request.KnownAt, h.request.MetadataFilter, h.request.TopicIDs, h.request.KnownEvidenceIDs})
 	return hashHopText(string(b))
 }
 

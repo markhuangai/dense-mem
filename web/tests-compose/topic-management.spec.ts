@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext, type Page, type Route } from "@playwright/test";
 import type { SaveTopicEdits, TopicDefinition, TopicEdit, TopicPublication, TopicRecord, TopicRecordPage } from "../src/user/topic-types";
-import { confirmAction, expectPageContained, expectPortalAccessible, navigate } from "../tests-support/portal";
+import { trackRetiredTelemetry, confirmAction, expectPageContained, expectPortalAccessible, navigate } from "../tests-support/portal";
 
 const userURL = process.env.DENSE_MEM_USER_URL!;
 const controlURL = process.env.DENSE_MEM_CONTROL_URL!;
@@ -320,13 +320,16 @@ test("Control Overview keeps required metrics when telemetry is disabled", async
   await page.goto(`${controlURL}/`);
   await page.getByLabel("Control token", { exact: true }).fill(process.env.DENSE_MEM_CONTROL_TOKEN!);
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
-  const telemetry = page.waitForResponse((response) => {
+  const expectNoTelemetry = trackRetiredTelemetry(page);
+  const summary = page.waitForResponse((response) => {
     const url = new URL(response.url());
-    return url.pathname === "/control/api/telemetry" && url.searchParams.get("team_id") === teamID;
+    return url.pathname === "/control/api/metrics" && url.searchParams.get("team_id") === teamID
+      && url.searchParams.get("window_minutes") === "60";
   });
   await page.locator(".team-directory-card").filter({ hasText: process.env.DENSE_MEM_E2E_TEAM_NAME! }).click();
-  expect((await telemetry).status()).toBe(503);
-  await expect(page.getByText("Telemetry unavailable", { exact: true })).toBeVisible();
+  expect((await summary).status()).toBe(200);
+  await expect(page.getByRole("region", { name: "Team telemetry" })).toHaveCount(0);
+  expectNoTelemetry();
   await expect(page.getByRole("region", { name: "Top signals", exact: true }).locator(".metric-row")).toHaveCount(4);
   await expect(page.getByRole("region", { name: "Team activity", exact: true })).not.toContainText("metrics unavailable");
 });

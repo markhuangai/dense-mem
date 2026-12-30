@@ -993,7 +993,7 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 			if err := storage.RunLegacyUp(ctx, db); err != nil {
 				return err
 			}
-			return storage.InstallIntegrityFixture(ctx, db)
+			return storage.StopBeforeDeletionForTest(t)(ctx, db)
 		})
 	}
 	moveWithHistory := func(t *testing.T, a, b *privacyHost, team uuid.UUID) uuid.UUID {
@@ -1011,7 +1011,7 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 
 	t.Run("projected_history_missing_at_upgrade", func(t *testing.T) {
 		ctx := t.Context()
-		a, keys, _ := migratedPrivacyHostAt(t, storage.InstallIntegrityFixture)
+		a, keys, _ := migratedPrivacyHostAt(t, storage.StopBeforeDeletionForTest(t))
 		b := privacyHostFor(t, priorDestination(t))
 		team := keys[0].TeamID
 		job := moveWithHistory(t, a, b, team)
@@ -1085,7 +1085,7 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 
 	t.Run("prior_direct_archive_requests", func(t *testing.T) {
 		ctx := t.Context()
-		a, keys, _ := migratedPrivacyHostAt(t, storage.InstallIntegrityFixture)
+		a, keys, _ := migratedPrivacyHostAt(t, storage.StopBeforeDeletionForTest(t))
 		b := priorDestination(t)
 		team := keys[0].TeamID
 		job := confirmTransfer(t, a.transferDatabaseFixture, b, team)

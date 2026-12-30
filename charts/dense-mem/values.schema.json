@@ -557,27 +557,11 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "enabled",
-            "prometheus_url",
-            "prometheus_job",
-            "query_timeout_seconds"
+            "enabled"
           ],
           "properties": {
             "enabled": {
               "type": "boolean"
-            },
-            "prometheus_url": {
-              "$ref": "#/definitions/optionalURL"
-            },
-            "prometheus_job": {
-              "type": "string",
-              "maxLength": 253,
-              "pattern": "^([a-zA-Z0-9][a-zA-Z0-9_.:/-]*)?$"
-            },
-            "query_timeout_seconds": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 2147483647
             }
           }
         },

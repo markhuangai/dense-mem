@@ -1054,7 +1054,7 @@ func checkMixedArchive(t *testing.T, ctx context.Context, keyArchive bool) {
 		status = "processing"
 	}
 	staleID := uuid.New()
-	require.NoError(t, storage.InstallIntegrityFixture(ctx, f.db))
+	require.NoError(t, storage.StopBeforeDeletionForTest(t)(ctx, f.db))
 	// Exercise both a projection missing at upgrade and one lost later.
 	// The original Evidence and its ownership proof remain intact.
 	var missing uuid.UUID

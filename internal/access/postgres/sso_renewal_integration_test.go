@@ -222,8 +222,8 @@ func TestSSOProviderLookupPatchPreservesIndependentSettings(t *testing.T) {
 	second := *first
 	first.Name = "renamed"
 	second.EntitlementLookup = &domain.SSOEntitlementLookup{Mode: "zitadel_project_roles", ProjectID: "p2", OrganizationID: "o", CredentialAlias: "TEST"}
-	require.NoError(t, repo.UpdateProviderSettings(ctx, &second, true, false))
-	require.NoError(t, repo.UpdateProviderSettings(ctx, first, true, true))
+	require.NoError(t, repo.UpdateProviderSettings(ctx, &second, false))
+	require.NoError(t, repo.UpdateProviderSettings(ctx, first, true))
 	stored, err := repo.GetProvider(ctx, provider.ID)
 	require.NoError(t, err)
 	require.Equal(t, "p2", stored.EntitlementLookup.ProjectID)
@@ -355,8 +355,8 @@ func TestSSORenewalOwnersScopesAndConcurrentPatch(t *testing.T) {
 	left.Name = "renamed"
 	start := make(chan struct{})
 	done := make(chan error, 2)
-	go func() { <-start; done <- repo.UpdateProviderSettings(ctx, &left, true, true) }()
-	go func() { <-start; done <- repo.UpdateProviderSettings(ctx, &right, true, false) }()
+	go func() { <-start; done <- repo.UpdateProviderSettings(ctx, &left, true) }()
+	go func() { <-start; done <- repo.UpdateProviderSettings(ctx, &right, false) }()
 	close(start)
 	require.NoError(t, <-done)
 	require.NoError(t, <-done)

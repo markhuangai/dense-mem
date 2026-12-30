@@ -62,7 +62,7 @@ func (h *controlIdentityHandler) updateSSOProvider(c *echo.Context) error {
 		return httperr.New(httperr.VALIDATION_ERROR, "malformed JSON body")
 	}
 	providerUpdate := body.toDomain(providerID)
-	provider, err := h.sso.UpdateProviderConfig(c.Request().Context(), providerUpdate, body.ProtectedResource == nil, !body.EntitlementLookup.Present)
+	provider, err := h.sso.UpdateProviderConfig(c.Request().Context(), providerUpdate, !body.EntitlementLookup.Present)
 	if err != nil {
 		return controlSSOServiceError(err)
 	}
@@ -173,30 +173,25 @@ func (o *optionalSSOLookup) UnmarshalJSON(data []byte) error {
 }
 
 type controlSSOProviderRequest struct {
-	Name              string                             `json:"name"`
-	Kind              string                             `json:"kind"`
-	IssuerURL         string                             `json:"issuer_url"`
-	TenantID          string                             `json:"tenant_id"`
-	IdentityClaim     string                             `json:"identity_claim"`
-	ClientID          string                             `json:"client_id"`
-	ClientSecretEnv   string                             `json:"client_secret_env"`
-	Scopes            []string                           `json:"scopes"`
-	GroupClaims       []string                           `json:"group_claims"`
-	GroupsEndpoint    string                             `json:"groups_endpoint"`
-	EntitlementLookup optionalSSOLookup                  `json:"entitlement_lookup"`
-	GroupsScopes      []string                           `json:"groups_scopes"`
-	ProtectedResource *domain.SSOProtectedResourceConfig `json:"protected_resource"`
-	Enabled           *bool                              `json:"enabled"`
+	Name              string            `json:"name"`
+	Kind              string            `json:"kind"`
+	IssuerURL         string            `json:"issuer_url"`
+	TenantID          string            `json:"tenant_id"`
+	IdentityClaim     string            `json:"identity_claim"`
+	ClientID          string            `json:"client_id"`
+	ClientSecretEnv   string            `json:"client_secret_env"`
+	Scopes            []string          `json:"scopes"`
+	GroupClaims       []string          `json:"group_claims"`
+	GroupsEndpoint    string            `json:"groups_endpoint"`
+	EntitlementLookup optionalSSOLookup `json:"entitlement_lookup"`
+	GroupsScopes      []string          `json:"groups_scopes"`
+	Enabled           *bool             `json:"enabled"`
 }
 
 func (r controlSSOProviderRequest) toDomain(id uuid.UUID) domain.SSOProvider {
 	enabled := true
 	if r.Enabled != nil {
 		enabled = *r.Enabled
-	}
-	protectedResource := domain.SSOProtectedResourceConfig{}
-	if r.ProtectedResource != nil {
-		protectedResource = *r.ProtectedResource
 	}
 	return domain.SSOProvider{
 		ID:                id,
@@ -212,7 +207,6 @@ func (r controlSSOProviderRequest) toDomain(id uuid.UUID) domain.SSOProvider {
 		GroupsEndpoint:    r.GroupsEndpoint,
 		GroupsScopes:      append([]string(nil), r.GroupsScopes...),
 		EntitlementLookup: r.EntitlementLookup.Value,
-		ProtectedResource: protectedResource,
 		Enabled:           enabled,
 	}
 }
@@ -244,24 +238,23 @@ func (r controlSSOGroupMappingRequest) toDomain(providerID, mappingID uuid.UUID)
 }
 
 type controlSSOProviderResponse struct {
-	RenewalSource     string                            `json:"renewal_source"`
-	ID                uuid.UUID                         `json:"id"`
-	Name              string                            `json:"name"`
-	Kind              string                            `json:"kind"`
-	IssuerURL         string                            `json:"issuer_url"`
-	TenantID          string                            `json:"tenant_id"`
-	IdentityClaim     string                            `json:"identity_claim"`
-	ClientID          string                            `json:"client_id"`
-	ClientSecretEnv   string                            `json:"client_secret_env"`
-	Scopes            []string                          `json:"scopes"`
-	GroupClaims       []string                          `json:"group_claims"`
-	GroupsEndpoint    string                            `json:"groups_endpoint"`
-	EntitlementLookup *domain.SSOEntitlementLookup      `json:"entitlement_lookup"`
-	GroupsScopes      []string                          `json:"groups_scopes"`
-	ProtectedResource domain.SSOProtectedResourceConfig `json:"protected_resource"`
-	Enabled           bool                              `json:"enabled"`
-	CreatedAt         string                            `json:"created_at"`
-	UpdatedAt         string                            `json:"updated_at"`
+	RenewalSource     string                       `json:"renewal_source"`
+	ID                uuid.UUID                    `json:"id"`
+	Name              string                       `json:"name"`
+	Kind              string                       `json:"kind"`
+	IssuerURL         string                       `json:"issuer_url"`
+	TenantID          string                       `json:"tenant_id"`
+	IdentityClaim     string                       `json:"identity_claim"`
+	ClientID          string                       `json:"client_id"`
+	ClientSecretEnv   string                       `json:"client_secret_env"`
+	Scopes            []string                     `json:"scopes"`
+	GroupClaims       []string                     `json:"group_claims"`
+	GroupsEndpoint    string                       `json:"groups_endpoint"`
+	EntitlementLookup *domain.SSOEntitlementLookup `json:"entitlement_lookup"`
+	GroupsScopes      []string                     `json:"groups_scopes"`
+	Enabled           bool                         `json:"enabled"`
+	CreatedAt         string                       `json:"created_at"`
+	UpdatedAt         string                       `json:"updated_at"`
 }
 
 func toControlSSOProvider(provider *domain.SSOProvider) controlSSOProviderResponse {
@@ -283,22 +276,10 @@ func toControlSSOProvider(provider *domain.SSOProvider) controlSSOProviderRespon
 		GroupsEndpoint:    provider.GroupsEndpoint,
 		GroupsScopes:      append([]string{}, provider.GroupsScopes...),
 		EntitlementLookup: provider.EntitlementLookup,
-		ProtectedResource: controlSSOProtectedResourceConfig(provider.ProtectedResource),
 		Enabled:           provider.Enabled,
 		CreatedAt:         provider.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:         provider.UpdatedAt.Format(time.RFC3339),
 	}
-}
-
-func controlSSOProtectedResourceConfig(config domain.SSOProtectedResourceConfig) domain.SSOProtectedResourceConfig {
-	copyConfig := config
-	copyConfig.Audiences = append([]string{}, config.Audiences...)
-	copyConfig.Algorithms = append([]string{}, config.Algorithms...)
-	copyConfig.ScopeMappings = append([]domain.OAuthScopeMapping{}, config.ScopeMappings...)
-	for index := range copyConfig.ScopeMappings {
-		copyConfig.ScopeMappings[index].InternalScopes = append([]string{}, config.ScopeMappings[index].InternalScopes...)
-	}
-	return copyConfig
 }
 
 type controlSSOGroupMappingResponse struct {
@@ -467,7 +448,7 @@ func controlSSOServiceError(err error) error {
 		return httperr.New(httperr.VALIDATION_ERROR, configErr.Error())
 	}
 	message := err.Error()
-	if strings.HasPrefix(message, "sso ") || strings.HasPrefix(message, "OAuth ") || strings.Contains(message, "api key scopes") || strings.Contains(message, "api key role") {
+	if strings.HasPrefix(message, "sso ") || strings.Contains(message, "api key scopes") || strings.Contains(message, "api key role") {
 		return httperr.New(httperr.VALIDATION_ERROR, message)
 	}
 	return err

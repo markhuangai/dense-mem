@@ -882,21 +882,12 @@ func TestTeamTransferDirectoryAndOAuthCompatibility(t *testing.T) {
 		if err := tx.Exec("UPDATE sso_group_mappings SET origin='manual' WHERE id=?", mapping.ID).Error; err != nil {
 			return err
 		}
-		if err := tx.Exec("UPDATE sso_directory_connectors SET status='disabled' WHERE id=?", connector.ID).Error; err != nil {
-			return err
-		}
-		return tx.Exec(`UPDATE sso_providers SET protected_resource_config='{"enabled":true,"team_claim":""}'::jsonb WHERE id=?`, provider.ID).Error
+		return tx.Exec("UPDATE sso_directory_connectors SET status='disabled' WHERE id=?", connector.ID).Error
 	}))
 	review, err = b.Service.Preview(t.Context(), b.Actor, pairing.Request.ID, transfer.Selection{Choice: choice.Reference, DestinationName: "Renamed imported Research"})
 	require.NoError(t, err)
-	found = false
-	for _, finding := range review.Findings {
-		if finding.Code == "oauth_team_claim_required" {
-			found = true
-		}
-	}
-	require.True(t, found)
-	require.Equal(t, "blocked", review.Status)
+	// A second team is valid. Consent selects a membership explicitly.
+	require.NotEqual(t, "blocked", review.Status, review.Findings)
 	require.NoError(t, b.RLS.WithSystemTx(t.Context(), b.App, func(tx *gorm.DB) error {
 		var count int64
 		if err := tx.Raw("SELECT count(*) FROM team_transfer_jobs").Row().Scan(&count); err != nil {
@@ -1312,7 +1303,7 @@ func TestTeamTransferNewProvidersAndMappingsStayDisabled(t *testing.T) {
 			return err
 		}
 		var enabled, mappingEnabled, managed, unbound bool
-		if err := tx.Raw("SELECT provider.enabled,mapping.enabled,team.directory_managed,provider.client_secret_env='' AND provider.protected_resource_config='{}'::jsonb AND provider.entitlement_lookup IS NULL AND team.directory_connector_id IS NULL AND team.directory_group_id IS NULL FROM sso_providers provider JOIN sso_group_mappings mapping ON mapping.provider_id=provider.id JOIN teams team ON team.id=mapping.team_id WHERE provider.id=? AND team.id=?", provider.ID, team).Row().Scan(&enabled, &mappingEnabled, &managed, &unbound); err != nil {
+		if err := tx.Raw("SELECT provider.enabled,mapping.enabled,team.directory_managed,provider.client_secret_env='' AND provider.entitlement_lookup IS NULL AND team.directory_connector_id IS NULL AND team.directory_group_id IS NULL FROM sso_providers provider JOIN sso_group_mappings mapping ON mapping.provider_id=provider.id JOIN teams team ON team.id=mapping.team_id WHERE provider.id=? AND team.id=?", provider.ID, team).Row().Scan(&enabled, &mappingEnabled, &managed, &unbound); err != nil {
 			return err
 		}
 		require.False(t, enabled)

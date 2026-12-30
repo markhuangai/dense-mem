@@ -58,10 +58,11 @@ var (
 	// NOT NULL names differently during a strict pg_dump/psql round trip.
 	// Each object can have either exact rendering. A logical restore followed
 	// by later v2 migrations mixes restored tables with newly created ones.
-	checkpointCatalog = catalogDigests("v3_catalog.sha256")
-	integrityCatalog  = catalogDigests("v3_integrity.sha256")
-	deletionCatalog   = catalogDigests("v3_deletion.sha256")
-	dailyPartition    = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
+	checkpointCatalog      = catalogDigests("v3_catalog.sha256")
+	integrityCatalog       = catalogDigests("v3_integrity.sha256")
+	oauthRetirementCatalog = catalogDigests("v3_oauth_retirement.sha256")
+	deletionCatalog        = catalogDigests("v3_deletion.sha256")
+	dailyPartition         = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
 )
 
 func catalogDigests(file string) map[string][]string {
@@ -90,7 +91,7 @@ func (b *v3Bundle) inspect(ctx context.Context, db txBeginner) (admission, error
 
 func (b *v3Bundle) classify(ctx context.Context, tx *sql.Tx) (admission, error) {
 	a, err := b.readState(ctx, tx)
-	if err == nil && b.deletion != "" && !a.empty && a.applied < 3 {
+	if err == nil && b.deletion != "" && !a.empty && a.applied < 4 {
 		// Prepared handoffs and approvals may already bind a peer even when
 		// the local reply was lost. Finish recovery on the original version.
 		var busy bool
@@ -319,7 +320,7 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 		if !known && integrityCatalog[name] == nil && deletionCatalog[name] == nil {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(allowed, digest) && !slices.Contains(deletionCatalog[name], digest) && !slices.Contains(integrityCatalog[name], digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
+		if !slices.Contains(allowed, digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !slices.Contains(deletionCatalog[name], digest) && !slices.Contains(integrityCatalog[name], digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
 		observed[name] = digest
@@ -332,7 +333,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		if name == "operation_logs_pYYYYMMDD" && observed[name] == "" {
 			continue
 		}
-		if a.applied >= 3 {
+		if a.applied >= 4 {
 			if !(observed[name] == "" && hashes[0] == "-") && !slices.Contains(hashes, observed[name]) {
 				return refused(name, "local deletion catalog disagrees with journal")
 			}
@@ -340,11 +341,19 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 			return refused(name, "unrecorded local deletion schema")
 		}
 	}
-	if !(a.applied >= 3 && deletionCatalog["semantic_assessments"] != nil) && (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
+	if !(a.applied >= 4 && deletionCatalog["semantic_assessments"] != nil) && (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
 		return refused("semantic_assessments", "placement trigger and entry history disagree")
 	}
+	for name, hashes := range oauthRetirementCatalog {
+		if a.applied >= 4 && deletionCatalog[name] != nil {
+			continue
+		}
+		if slices.Contains(hashes, observed[name]) != (a.applied >= 3) {
+			return refused(name, "OAuth retirement and catalog disagree")
+		}
+	}
 	for name, hashes := range integrityCatalog {
-		if a.applied >= 3 && deletionCatalog[name] != nil {
+		if a.applied >= 4 && deletionCatalog[name] != nil {
 			continue
 		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 2) {
@@ -352,7 +361,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		}
 	}
 	for name := range checkpointCatalog {
-		if a.applied >= 3 && deletionCatalog[name] != nil {
+		if a.applied >= 4 && deletionCatalog[name] != nil {
 			continue
 		}
 		if name == "operation_logs_pYYYYMMDD" {
@@ -431,7 +440,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		return refused("initialization", "incomplete defaults or private history")
 	}
 	if a.applied >= 2 {
-		return verifyIntegrity(ctx, tx, a.origin, a.applied >= 3)
+		return verifyIntegrity(ctx, tx, a.origin, a.applied >= 4)
 	}
 	var marker bool
 	if err := tx.QueryRowContext(ctx, `SELECT count(*)=$1 AND count(*) FILTER(WHERE marker_kind=$2 AND version=$3 AND status='compatible'

@@ -95,6 +95,16 @@ if (scenario === "credential_memory_binding") {
   });
   assert(denied.status >= 401 && denied.status < 500, "revoked credential remained usable");
 } else if (scenario === "space_aware_recall") {
+  const expired = await createCredential(teamID, "expired historical reader", {
+    role: "member", scopes: ["read"], expires_at: new Date(Date.now() - 3600000).toISOString(),
+  });
+  const denied = await fetch(userURL + "/mcp", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + expired.apiKey, Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcID, method: "tools/call",
+      params: { name: "recall_memory", arguments: { query: "archive", known_at: "2020-01-01T00:00:00Z" } } }),
+  });
+  assert([401, 403].includes(denied.status), "historical Recall accepted an expired credential");
   const sharedNeedle = "memory space e2e mentions team shared evidence sentinel";
   const sharedSubmission = await mcpSuccess("remember", rememberInput(sharedNeedle, "memory space e2e", "mentions", "sentinel"), sharedWrite.apiKey);
   assert(sharedSubmission.processing_state === "completed", `shared Remember did not complete: ${JSON.stringify(sharedSubmission)}`);

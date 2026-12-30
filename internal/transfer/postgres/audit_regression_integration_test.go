@@ -384,6 +384,66 @@ func assertTransferRollbackRefused(t *testing.T, a *transferDatabaseFixture, job
 	require.True(t, preserved.Decision != "" && preserved.Decision == job.Decision)
 }
 
+// Seed two grants hidden by the old installation-wide provider. Only the
+// team still served here can have its rows changed after the handoff.
+func seedTransferOAuthHistory(t *testing.T, source *transferDatabaseFixture, moving *domain.Credential) func() {
+	t.Helper()
+	ctx := t.Context()
+	_, staying := source.team(t, "staying")
+	keys := []*domain.Credential{moving, staying}
+	require.NoError(t, source.RLS.WithSystemTx(ctx, source.App, func(tx *gorm.DB) error {
+		if err := tx.Exec(`INSERT INTO oauth_clients(client_id,registration_kind,redirect_uris)
+            VALUES('transfer-client','dcr',ARRAY['http://127.0.0.1/callback'])`).Error; err != nil {
+			return err
+		}
+		for _, key := range keys {
+			if err := tx.Exec(`INSERT INTO oauth_grants(id,client_id,auth_source,team_id,identity_id,membership_id,
+                owner_id,credential_id,credential_key_fingerprint,resource,scopes,expires_at)
+                VALUES(gen_random_uuid(),'transfer-client','team_key',?,?,?,?,?,?,'https://memory.example.test/mcp',ARRAY['read'],now()+interval '1 hour')`,
+				key.TeamID, key.ActorIdentityID, key.MembershipID, key.OwnerID, key.ID, accessservice.HashSSOToken(key.KeyHash)).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Exec(`INSERT INTO oauth_authorization_codes(code_hash,client_id,redirect_uri,code_challenge,code_challenge_method,
+                auth_source,team_id,identity_id,membership_id,owner_id,credential_id,credential_key_fingerprint,resource,scopes,expires_at)
+            SELECT id::text,client_id,'http://127.0.0.1/callback','challenge','S256',auth_source,team_id,identity_id,membership_id,
+                owner_id,credential_id,credential_key_fingerprint,resource,scopes,expires_at FROM oauth_grants WHERE client_id='transfer-client';
+            INSERT INTO oauth_access_tokens(token_hash,grant_id,expires_at)
+                SELECT id::text,id,expires_at FROM oauth_grants WHERE client_id='transfer-client';
+            INSERT INTO oauth_refresh_tokens(id,token_hash,grant_id,expires_at)
+                SELECT gen_random_uuid(),id::text,id,expires_at FROM oauth_grants WHERE client_id='transfer-client';
+            INSERT INTO sso_providers(name,kind,issuer_url,client_id,enabled,protected_resource_config)
+                VALUES('legacy','generic_oidc','https://issuer.example.test','browser',true,'{"enabled":true}')`).Error
+	}))
+	return func() {
+		t.Helper()
+		require.NoError(t, source.RLS.WithSystemReadOnlyRepeatableTx(ctx, source.App, func(tx *gorm.DB) error {
+			for _, key := range keys {
+				var released, revoked, accessRevoked, refreshRevoked, expired bool
+				var reason string
+				err := tx.Raw(`SELECT EXISTS(SELECT FROM team_transfer_fences f WHERE f.team_id=g.team_id AND f.direction='source' AND f.state='released'),
+                    g.revoked_at IS NOT NULL, a.revoked_at IS NOT NULL, r.revoked_at IS NOT NULL, c.expires_at<=now(), g.revoked_reason
+                    FROM oauth_grants g JOIN oauth_access_tokens a ON a.grant_id=g.id JOIN oauth_refresh_tokens r ON r.grant_id=g.id
+                    JOIN oauth_authorization_codes c ON c.code_hash=g.id::text AND c.used_at IS NULL
+                    WHERE g.team_id=? AND g.client_id='transfer-client'`, key.TeamID).Row().Scan(&released, &revoked, &accessRevoked, &refreshRevoked, &expired, &reason)
+				if err != nil {
+					return err
+				}
+				require.Equal(t, key == moving, released)
+				for _, changed := range []bool{revoked, accessRevoked, refreshRevoked, expired} {
+					require.Equal(t, key == staying, changed)
+				}
+				if key == staying {
+					require.Equal(t, "external_authority_retired", reason)
+				} else {
+					require.Empty(t, reason)
+				}
+			}
+			return nil
+		}))
+	}
+}
+
 func TestTeamTransferLostHandoffReplies(t *testing.T) {
 	// The rollback assertions exercise the v2 transfer and heading Down guards.
 	// Both peers must share that schema and its actual Goose history.
@@ -401,6 +461,10 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 			ctx := t.Context()
 			team, key := a.team(t, "lost-"+target)
 			evidence := a.remember(t, key, domain.MemorySpacePrivate, "One durable copy after a lost "+target+" response.")
+			var verifyHistory func()
+			if upgrade {
+				verifyHistory = seedTransferOAuthHistory(t, a, key)
+			}
 			job := confirmTransfer(t, a, b, team)
 			staged := stageTransferManually(t, a, b, job)
 			require.Equal(t, transfer.Preparing, staged.Phase)
@@ -437,7 +501,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 				for _, host := range []*transferDatabaseFixture{a, b} {
 					schema, err := host.Store.Schema(ctx)
 					require.NoError(t, err)
-					require.NoError(t, storage.InstallIntegrityFixture(ctx, host.Admin))
+					require.NoError(t, storage.InstallHandoffIntegrityFixture(ctx, host.Admin))
 					require.ErrorContains(t, storage.RunUp(ctx, host.Admin), "team_transfer_jobs")
 					next, err := host.Store.Schema(ctx)
 					require.NoError(t, err)
@@ -474,10 +538,35 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 			require.True(t, completed.Activated && completed.Decision == released.Decision && completed.PreparedReceipt == ready.PreparedReceipt)
 			assertTransferPublishedOnce(t, b, job.ID, team, evidence)
 			if upgrade {
+				// This later migration changes the schema. Operators finish the
+				// handoff on compatible hosts before applying it to either peer.
+				var upgraded string
 				for _, host := range []*transferDatabaseFixture{a, b} {
 					require.NoError(t, storage.RunUp(ctx, host.Admin))
 					require.NoError(t, storage.RunUp(ctx, host.App))
+					schema, err := host.Store.Schema(ctx)
+					require.NoError(t, err)
+					require.NotEqual(t, job.Review.Inventory.Schema, schema)
+					if upgraded == "" {
+						upgraded = schema
+					}
+					require.Equal(t, upgraded, schema)
+					saved, err := host.Store.GetJob(ctx, job.ID)
+					require.NoError(t, err)
+					require.Equal(t, transfer.Completed, saved.Phase)
+					require.Equal(t, released.Decision, saved.Decision)
+					require.Equal(t, ready.PreparedReceipt, saved.PreparedReceipt)
+					credential, err := accesspg.NewCredentialRepository(host.App, host.RLS, nil).GetActiveByID(ctx, key.ID)
+					require.NoError(t, err)
+					if host == a {
+						require.Nil(t, credential)
+					} else {
+						require.NotNil(t, credential)
+						require.Equal(t, team, credential.TeamID)
+					}
 				}
+				verifyHistory()
+				assertTransferPublishedOnce(t, b, job.ID, team, evidence)
 			}
 			if target == "acknowledge" {
 				assertTransferRollbackRefused(t, a, released)

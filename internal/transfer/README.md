@@ -59,9 +59,13 @@ Source-denied memberships retain their literal state and an additional denial
 flag, including when a matching B identity is active. New providers and their
 imported mappings remain disabled. Directory connectors stay local; imported
 teams become manually managed. A mapping that would replace an existing B
-directory binding is blocked, as is a new ambiguous external OAuth membership
-without a signed team claim. Authentication, sessions and OAuth consent are not
-transferred.
+directory binding is blocked. Authentication, sessions and OAuth consent
+stay local. A user with multiple memberships chooses a team at consent.
+
+Finish transfers on matching versions before upgrading either peer. Before
+release, you can instead abort at the source, explicitly reopen and reconcile.
+After release, complete activation at the destination. Repeat stale previews.
+The installer leaves fences, staging and signed receipts in place.
 
 Knowledge and Topics own search document planning and publication. Compatible
 vectors make no transfer embedding calls. A rebuild requires its separate

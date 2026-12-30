@@ -48,6 +48,11 @@ revision separately from the workflow source. It never waits for PR checks.
 The workflow verifies the source and both administrators. Live scoring defaults to OpenAI Decisions. Select `decision_provider=absent`
 to omit the Decision credential or `configured` to require effective reranking.
 See the [four input examples](../../tests/eval/README.md#run-an-evaluation).
+The optional [Topic comparison](../../tests/eval/README.md#compare-topic-automation)
+uses live Quick with one reader, configured Decisions, multi-hop and four
+workers. It adds a separately restored enabled job per dataset and an isolated
+write workload. The ordinary off path remains the default. Neither the
+comparison nor its partial results can produce a benchmark or promotion receipt.
 Both numeric uploads request 90 days of retention. Each disposable server must confirm the requested
 `multi_hop` setting (default `true`). With multi-hop on, live runs require
 `reader_mode=single`. Choose `scoring_set=full` (default) for all 1,000 questions

@@ -145,7 +145,6 @@ prepare_stack_helpers() {
   [[ -d "$source_dir" && "$source_dir" == /* ]] || fail "helper source directory must be an absolute directory"
 
   local oauth_token=""
-  local harness_image=""
   local grafana_password_file=""
   local provider_model provider_dimensions embedding_timeout_seconds
   provider_model="$(env_value AI_API_EMBEDDING_MODEL 2>/dev/null || true)"
@@ -170,94 +169,21 @@ NODE
       -out "${DENSE_MEM_CI_HELPER_DIR}/ca.pem" \
       -days 1 \
       -subj "/CN=dense-mem-ci-oauth" \
-      -addext "subjectAltName=DNS:oauth-provider-mock,DNS:oauth-compat-harness,DNS:entra-mock,DNS:server,DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1 ||
+      -addext "subjectAltName=DNS:oauth-provider-mock,DNS:entra-mock,DNS:server,DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1 ||
       fail "failed to create the OAuth fixture certificate"
     chmod 600 "${DENSE_MEM_CI_PRIVATE_DIR}/server.key"
     chmod 644 "${DENSE_MEM_CI_HELPER_DIR}/ca.pem"
     oauth_token="oauth-fixture-$(node -e 'process.stdout.write(require("node:crypto").randomBytes(24).toString("base64url"))')"
-    node - "${DENSE_MEM_CI_HELPER_DIR}/config.json" <<'NODE'
-const fs = require("node:fs");
-const destination = process.argv[2];
-const issuer = "https://oauth-provider-mock:9444";
-const profiles = [
-  {
-    name: "entra",
-    issuer: `${issuer}/entra`,
-    protected_resource: {
-      audiences: ["dense-mem-entra", "api://dense-mem-entra"],
-      jwks_source: "discovery",
-      jwks_uri: "",
-      algorithms: ["RS256"],
-      scope_claim: "scp",
-      scope_mappings: [
-        { external_scope: "memory.read", internal_scopes: ["read"] },
-        { external_scope: "memory.write", internal_scopes: ["write"] },
-      ],
-      team_claim: "tenant",
-    },
-  },
-  {
-    name: "pingone",
-    issuer: `${issuer}/pingone`,
-    protected_resource: {
-      audiences: ["urn:dense-mem:pingone"],
-      jwks_source: "static",
-      jwks_uri: `${issuer}/pingone/jwks`,
-      algorithms: ["PS256"],
-      scope_claim: "scope",
-      scope_mappings: [
-        { external_scope: "ping.read", internal_scopes: ["read"] },
-        { external_scope: "ping.write", internal_scopes: ["write"] },
-      ],
-      team_claim: "tenant",
-    },
-  },
-  {
-    name: "generic",
-    issuer: `${issuer}/generic/`,
-    protected_resource: {
-      audiences: ["https://dense-mem.example.test/mcp"],
-      jwks_source: "discovery",
-      jwks_uri: "",
-      algorithms: ["ES256"],
-      scope_claim: "permissions",
-      scope_mappings: [
-        { external_scope: "generic.read", internal_scopes: ["read"] },
-        { external_scope: "generic.write", internal_scopes: ["write"] },
-      ],
-      team_claim: "tenant",
-    },
-  },
-];
-fs.writeFileSync(destination, `${JSON.stringify({ profiles }, null, 2)}\n`, { mode: 0o644 });
-NODE
-    printf 'DENSE_MEM_E2E_OAUTH_FIXTURE_TOKEN=%s\nDENSE_MEM_E2E_OAUTH_INTERNAL_URL=https://oauth-provider-mock:9444\nDENSE_MEM_E2E_OAUTH_MOCK_URL=https://oauth-provider-mock:9444\nDENSE_MEM_E2E_OAUTH_ISSUER_BASE=https://oauth-provider-mock:9444\n' \
+    printf 'DENSE_MEM_E2E_OAUTH_FIXTURE_TOKEN=%s\nDENSE_MEM_E2E_OAUTH_INTERNAL_URL=https://oauth-provider-mock:9444\nDENSE_MEM_E2E_OAUTH_MOCK_URL=https://oauth-provider-mock:9444\n' \
       "$oauth_token" > "${DENSE_MEM_CI_HELPER_DIR}/runtime.env"
-    if has_helper "$helpers" oauth_compatibility; then
-      require_command docker
-      harness_image="${project}-oauth-compat-harness:built"
-      docker build --label "io.dense-mem.ci.contract=${CONTRACT_VERSION}" \
-        --label "io.dense-mem.ci.repository=${REPOSITORY}" \
-        --label "io.dense-mem.ci.run-id=${run_id}" \
-        --label "io.dense-mem.ci.run-attempt=${attempt}" \
-        --label "io.dense-mem.ci.phase=${phase}" \
-        --label "io.dense-mem.ci.scenario=${scenario}" \
-        --label "io.dense-mem.ci.image-digest=${DENSE_MEM_CI_IMAGE_DIGEST}" \
-        --label "io.dense-mem.ci.created-at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-        --label "com.docker.compose.project=${project}" \
-        --tag "$harness_image" \
-        --file "${source_dir}/cmd/oauth-compat-harness/Dockerfile" \
-        "$source_dir" >/dev/null || fail "failed to build the OAuth compatibility helper"
-      printf 'DENSE_MEM_E2E_OAUTH_HARNESS_URL=https://oauth-compat-harness:9445\n' >> "${DENSE_MEM_CI_HELPER_DIR}/runtime.env"
-    fi
     chmod 600 "${DENSE_MEM_CI_HELPER_DIR}/runtime.env"
   fi
 
   if [[ -n "$helpers" || "${DENSE_MEM_CI_HOSTED:-0}" == "1" || "$scenario" == "mcp_boundaries" || "$scenario" == "memory_space_isolation" ]]; then
     DENSE_MEM_CI_COMPOSE_OVERLAY_FILE="${DENSE_MEM_CI_HELPER_DIR}/compose.yml"
-    node - "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE" "$helpers" "$oauth_token" "$harness_image" "$provider_model" "$provider_dimensions" "$scenario" "$project" "$embedding_timeout_seconds" <<'NODE'
+    node - "$DENSE_MEM_CI_COMPOSE_OVERLAY_FILE" "$helpers" "$oauth_token" "$provider_model" "$provider_dimensions" "$scenario" "$project" "$embedding_timeout_seconds" <<'NODE'
 const fs = require("node:fs");
-const [destination, helpers, oauthToken, harnessImage, providerModel, providerDimensions, scenario, project, embeddingTimeoutSeconds] = process.argv.slice(2);
+const [destination, helpers, oauthToken, providerModel, providerDimensions, scenario, project, embeddingTimeoutSeconds] = process.argv.slice(2);
 const has = (name) => new Set(helpers.split(",").filter(Boolean)).has(name);
 const hosted = process.env.DENSE_MEM_CI_HOSTED === "1";
 const fixtureEmbeddingProvider = hosted || scenario === "identity_cleanup" || ["ontology_organization", "ontology_management", "ontology_upgrade"].includes(scenario) || has("synchronous_write") || scenario === "full";
@@ -377,6 +303,7 @@ if (fixtureEmbeddingProvider) {
     providerService.push(`      DENSE_MEM_E2E_PROVIDER_TIMEOUT_DELAY_MS: "${(Math.max(timeoutSeconds, 30) + 5) * 1000}"`);
   }
   if (scenario === "synchronous_write") providerService.push('      DENSE_MEM_E2E_GATEWAY_HEADERS: "1"');
+  if (scenario === "full") providerService.push('      DENSE_MEM_E2E_GRAFANA_USAGE: "1"');
   if (scenario === "onboarding") providerService.push('      DENSE_MEM_E2E_ONBOARDING_FIXTURE: "1"');
   helperServices.push(["synchronous-write-provider", providerService]);
 }
@@ -399,12 +326,6 @@ if (has("oauth") || has("oauth_compatibility")) {
   ]]);
 }
 if (has("oauth_compatibility")) {
-  helperServices.push(["oauth-compat-harness", [
-    `    image: ${JSON.stringify(harnessImage)}`,
-    "    command: [\"sh\", \"-ec\", \"while [ ! -f /e2e/harness-ready ]; do sleep 1; done; exec /app/oauth-compat-harness --listen=:9445 --public-base-url=https://oauth-compat-harness:9445 --config=/e2e/config.json --tls-cert=/e2e/ca.pem --tls-key=/e2e/server.key\"]",
-    "    environment:",
-    "      SSL_CERT_FILE: \"/e2e/ca.pem\"",
-  ]]);
   helperServices.push(["entra-mock", [
     "    command: [\"sh\", \"-c\", \"sleep infinity\"]",
     "    environment:",
@@ -532,16 +453,10 @@ start_stack_helpers() {
     [[ -n "$provider" ]] || fail "OAuth provider helper was not created"
     docker cp "${DENSE_MEM_CI_HELPER_DIR}/ca.pem" "${provider}:/e2e/ca.pem" >/dev/null
     docker cp "${DENSE_MEM_CI_PRIVATE_DIR}/server.key" "${provider}:/e2e/server.key" >/dev/null
-    docker cp "${DENSE_MEM_CI_HELPER_DIR}/config.json" "${provider}:/e2e/config.json" >/dev/null
     docker cp "${source_dir}/tests/uat/oauth_provider_mock.mjs" "${provider}:/e2e/oauth-provider-mock.mjs" >/dev/null
-    docker exec "$provider" chmod 644 /e2e/ca.pem /e2e/server.key /e2e/config.json /e2e/oauth-provider-mock.mjs >/dev/null
+    docker exec "$provider" chmod 644 /e2e/ca.pem /e2e/server.key /e2e/oauth-provider-mock.mjs >/dev/null
     docker exec -d "$provider" node /e2e/oauth-provider-mock.mjs >/dev/null
     if has_helper "$helpers" oauth_compatibility; then
-      local harness
-      harness="$(ci_compose ps -q oauth-compat-harness)"
-      [[ -n "$harness" ]] || fail "OAuth compatibility harness was not created"
-      docker exec --user root "$harness" sh -ec \
-        'chown densemem:densemem /e2e/ca.pem /e2e/server.key /e2e/config.json && touch /e2e/harness-ready'
       local entra
       entra="$(ci_compose ps -q entra-mock)"
       [[ -n "$entra" ]] || fail "Entra mock helper was not created"
@@ -669,7 +584,6 @@ const lines = [
   "  prometheus:", "    image: prom/prometheus:v3.12.0", "    networks: [ci]",
   "  oauth-provider-mock:", "    image: node:26-alpine", "    networks: [ci]",
   "  entra-mock:", "    image: node:26-alpine", "    networks: [ci]",
-  "  oauth-compat-harness:", "    image: alpine:3.24", "    networks: [ci]",
   "  synchronous-write-provider:", "    image: node:22-alpine", "    networks: [ci]",
   "volumes:", "  oauth-provider-files:", `    name: ${project}_oauth-provider-files`, "    external: true",
   "networks:", "  ci:", scenario === "team_transfer" ? "    internal: true" : "    external: true", `    name: ${project}_ci`, "",

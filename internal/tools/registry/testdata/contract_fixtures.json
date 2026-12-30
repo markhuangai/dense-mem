@@ -42,6 +42,14 @@
     }
   },
   {
+    "name": "retired recall date even when null",
+    "tool": "recall_memory",
+    "scopes": ["read"],
+    "valid": false,
+    "want_error": "Remove valid_at",
+    "input": {"query": "postgres authority", "valid_at": null}
+  },
+  {
     "name": "valid recall boundary limit",
     "tool": "recall_memory",
     "scopes": [
@@ -51,7 +59,6 @@
     "input": {
       "query": "postgres authority",
       "limit": 50,
-      "valid_at": null,
       "known_at": null,
       "known_evidence_ids": [
         "00000000-0000-4000-8000-000000000001"

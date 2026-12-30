@@ -4,37 +4,64 @@ package postgres
 
 import (
 	"context"
-	"github.com/pressly/goose/v3/lock"
+	"testing"
+
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
-// InstallIntegrityFixture replays the two original transactional steps so
-// interrupted handoff tests can recover at the pre-deletion schema boundary.
-func InstallIntegrityFixture(ctx context.Context, db *gorm.DB) error {
-	pool, err := db.DB()
-	if err != nil {
-		return err
+// StopAtIntegrityForTest interrupts the real installer after its second
+// ordinary step. No shortened manifest or alternate production path is used.
+func StopAtIntegrityForTest(t testing.TB, db *gorm.DB) {
+	t.Helper()
+	stopBeforeNextMigration(t, db, V3IntegrityVersion)
+}
+
+// StopBeforeDeletionForTest installs through OAuth retirement. It accepts the
+// same installer callback shape used by the disposable transfer fixtures.
+func StopBeforeDeletionForTest(t testing.TB) func(context.Context, *gorm.DB) error {
+	t.Helper()
+	return func(_ context.Context, db *gorm.DB) error {
+		t.Helper()
+		stopBeforeNextMigration(t, db, V3OAuthRetirementVersion)
+		return nil
 	}
-	b, err := loadV3(MigrationsDir())
-	if err != nil {
-		return err
+}
+
+func stopBeforeNextMigration(t testing.TB, db *gorm.DB, target int64) {
+	t.Helper()
+	m, err := NewMigrator(db)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err = m.WithLogger(migrationStop{cancel, target}).RunUp(ctx)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.Error(t, err)
+	var version int64
+	require.NoError(t, db.Raw("SELECT max(version_id) FROM goose_db_version WHERE is_applied").Row().Scan(&version))
+	require.Equal(t, target, version)
+}
+
+type migrationStop struct {
+	cancel context.CancelFunc
+	target int64
+}
+
+func (l migrationStop) Error(string, ...any) {}
+func (l migrationStop) Info(message string, fields ...any) {
+	if message != "postgres_v3_migration" {
+		return
 	}
-	b.deletion = ""
-	b.versions = b.versions[:2]
-	b.event = &installation{}
-	locker, err := lock.NewPostgresSessionLocker()
-	if err != nil {
-		return err
-	}
-	provider, err := b.provider(pool, &admissionLock{SessionLocker: locker, b: b}, false)
-	if err != nil {
-		return err
-	}
-	for _, version := range b.versions {
-		b.event.version = version
-		if _, err = provider.ApplyVersion(ctx, version, true); err != nil {
-			return err
+	var committed, target bool
+	for i := 0; i+1 < len(fields); i += 2 {
+		switch fields[i] {
+		case "stage":
+			committed = fields[i+1] == "committed"
+		case "migration_version":
+			target = fields[i+1] == l.target
 		}
 	}
-	return nil
+	if committed && target {
+		l.cancel()
+	}
 }

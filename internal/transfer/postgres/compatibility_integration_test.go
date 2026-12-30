@@ -147,7 +147,7 @@ func TestTeamTransferRetentionAndPublicationDrift(t *testing.T) {
 
 func TestTeamTransferPreservesExistingPrivacyHistory(t *testing.T) {
 	ctx := t.Context()
-	source := newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, storage.InstallIntegrityFixture)
+	source := newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, storage.StopBeforeDeletionForTest(t))
 	team, retained := source.team(t, "existing-privacy-history")
 	hold := uuid.New()
 	require.NoError(t, source.RLS.WithSystemTx(ctx, source.Admin, func(tx *gorm.DB) error {

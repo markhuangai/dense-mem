@@ -1,6 +1,5 @@
 import { expect, vi } from "vitest";
 import { ControlMetrics, Credential, GeneralConfig, OperationLog, OperationLogConfig, SecurityBan, SecuritySettings, SSOConfig, Team } from "./api";
-import type { TelemetrySnapshot } from "./telemetry/types";
 
 export const profileA: Team = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -62,35 +61,6 @@ export const metricsSnapshot: ControlMetrics = {
   ],
   routes: [
     { route: "/ui/api/evidence/:id", method: "GET", status_class: "2xx", requests: 39, errors: 0, avg_latency_ms: 16, max_latency_ms: 70 },
-  ],
-};
-
-export const telemetrySnapshot: TelemetrySnapshot = {
-  available: true,
-  status: "ready",
-  window: {
-    key: "1h",
-    from: "2026-05-02T12:00:00Z",
-    to: "2026-05-02T13:00:00Z",
-    step_seconds: 60,
-    retention_days: 30,
-  },
-  scope: { type: "system" },
-  cards: [
-    { id: "http_requests", label: "HTTP requests", unit: "requests", value: 42 },
-    { id: "verifier_tokens", label: "Verifier tokens", unit: "tokens", value: 1200 },
-  ],
-  series: [
-    {
-      id: "http_rps",
-      label: "HTTP requests",
-      unit: "rps",
-      status: "ready",
-      points: [
-        { timestamp: "2026-05-02T12:00:00Z", value: 0.5 },
-        { timestamp: "2026-05-02T13:00:00Z", value: 0.8 },
-      ],
-    },
   ],
 };
 
@@ -216,7 +186,6 @@ export function mockPortalFetch({
   bans = [],
   logs = operationLogsSnapshot,
   metrics = metricsSnapshot,
-  telemetry,
   rememberInvocation,
   rememberAttempts,
 }: {
@@ -226,7 +195,6 @@ export function mockPortalFetch({
   bans?: SecurityBan[];
   logs?: OperationLog[];
   metrics?: ControlMetrics | "error";
-  telemetry?: (url: URL, signal: AbortSignal | null | undefined) => Response | Promise<Response>;
   rememberInvocation?: { summary: Record<string, unknown>; detail: Record<string, unknown> };
   rememberAttempts?: Array<{ summary: Record<string, unknown>; detail: Record<string, unknown> }>;
 }) {
@@ -243,9 +211,6 @@ export function mockPortalFetch({
 
     if (url.endsWith("/session")) {
       return jsonResponse({ data: { authenticated: true } });
-    }
-    if (parsedUrl.pathname === "/control/api/telemetry" && method === "GET") {
-      return telemetry ? telemetry(parsedUrl, init?.signal) : jsonResponse({ data: telemetrySnapshot });
     }
     if (url.includes("/metrics") && method === "GET") {
       if (metrics === "error") {

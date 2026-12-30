@@ -95,6 +95,12 @@ func IsContractTool(tool Tool) bool {
 }
 
 func ValidateContractInput(tool Tool, args map[string]any, scopes []string) error {
+	if tool.Name == ToolRecallMemory {
+		if result := ValidateContractInputIssues(tool, args, scopes); len(result.Issues) > 0 {
+			return &ContractValidationFailure{Result: result}
+		}
+		return nil
+	}
 	if !ToolScopesSatisfied(tool, scopes) {
 		return fmt.Errorf("%s: missing required scope", tool.Name)
 	}
@@ -114,8 +120,6 @@ func ValidateContractInput(tool Tool, args map[string]any, scopes []string) erro
 		return validateInventoryInput(args)
 	case ToolRemember:
 		return validateRemember(args)
-	case ToolRecallMemory:
-		return validateRecall(args)
 	case ToolRetractEvidence:
 		return validateUniqueStringArray(args, "evidence_ids")
 	case ToolSubmitRecallSessionFeedback:

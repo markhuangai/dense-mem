@@ -294,10 +294,10 @@ for n in 6 7 8; do
     db="rc${n}_${origin}"
     if [[ $origin == v3_fresh ]]; then
       create_db "$db"
-      rows=4
+      rows=5
     else
       restore checkpoint "$db"
-      rows=177
+      rows=178
     fi
     upgrade "$tag" "$db"
     [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20261226010001 ]]
@@ -308,9 +308,9 @@ for n in 6 7 8; do
 done
 create_db fresh
 upgrade candidate fresh
-verify_origin fresh v3_fresh 4
+verify_origin fresh v3_fresh 5
 upgrade candidate fresh
-verify_origin fresh v3_fresh 4
+verify_origin fresh v3_fresh 5
 refuse v2.9.9 fresh 'newer than|missing migration|migration state is invalid'
 restore floor older
 refuse candidate older 'v3 preflight'
@@ -327,15 +327,15 @@ SQL
 refuse candidate legacy 'v3 publish'
 sql legacy -c 'DROP EVENT TRIGGER interrupt_installer; DROP FUNCTION rehearsal.interrupt(); DROP SCHEMA rehearsal'
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 177
+verify_origin legacy v3_upgrade 178
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 177
+verify_origin legacy v3_upgrade 178
 refuse v2.9.9 legacy 'newer than|missing migration|migration state is invalid'
 upgrade candidate rc
-verify_origin rc v3_upgrade 177
+verify_origin rc v3_upgrade 178
 restore checkpoint restored
 upgrade candidate restored
-verify_origin restored v3_upgrade 177
+verify_origin restored v3_upgrade 178
 # The stopped servers can straddle UTC midnight. Verify the default and
 # every dated child against the installation window before replacing dates.
 # If startup maintenance extended the horizon, compare both overlapping

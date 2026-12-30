@@ -29,7 +29,6 @@ const (
 	INVALID_UUID                        ErrorCode = "INVALID_UUID"
 	CONFLICT                            ErrorCode = "CONFLICT"
 	GONE                                ErrorCode = "GONE"
-	TEAM_REQUIRED                       ErrorCode = "team_required"
 	RATE_LIMITED                        ErrorCode = "RATE_LIMITED"
 	SERVICE_UNAVAILABLE                 ErrorCode = "SERVICE_UNAVAILABLE"
 	INTERNAL_ERROR                      ErrorCode = "INTERNAL_ERROR"
