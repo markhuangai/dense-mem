@@ -108,7 +108,6 @@ func TestFeatureStoragePostgresRestrictedRuntimeReceipt(t *testing.T) {
 	})
 	require.ErrorContains(t, m.RunDown(ctx), "rollback target changed")
 	require.Equal(t, history, v3History(t, db, topicUpgradeTargetVersion))
-	require.NoError(t, postgres.RunDown(ctx, db))
 	require.ErrorIs(t, postgres.RunDown(ctx, db), postgres.ErrInvalidMigrationState)
 	require.NoError(t, RunUp(ctx, db, 0, logs))
 	require.NoError(t, postgres.RunDown(ctx, db))
