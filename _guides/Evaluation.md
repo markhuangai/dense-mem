@@ -23,6 +23,7 @@ For each explicitly requested run or retry, start a fresh [manual dispatch](http
 | `image` | Required | One compatible Linux amd64 production image with verified source metadata. See [supported references](#image-boundary-and-tool-surface). |
 | `mode` | `live` | Use `fixtures` for synthetic checks with both readers, hopping off and no live providers. |
 | `scoring_set` | `full` | Choose `quick-100` for repeatable comparisons or `smoke-10` for a preflight. Fixtures require `full`. |
+| `topic_baseline` | `false` | Enable the [Topic comparison](#compare-topic-automation) on supported workflow revisions. |
 | `reader_mode` | `single` | `single+multiple` adds a multi-turn reader. Live scoring rejects it when `multi_hop=true`, even with `decision_provider=absent`. |
 | `decision_provider` | `default` | Use the configured provider and saved reranking preference, require reranking with `configured`, or omit the Decision credential with `absent`. |
 | `multi_hop` | `true` | Allow up to two additional server lookups per Recall. Choose `false` to disable them. |
@@ -30,7 +31,7 @@ For each explicitly requested run or retry, start a fresh [manual dispatch](http
 | `answer_workers` | Blank, meaning 4 | Use 4–10 per dataset. Values outside that range fail validation. |
 | `run_hotpotqa`, `run_musique`, `run_2wikimultihopqa`, `run_nq_rear`, `run_popqa` | Each `true` | Select each live dataset independently. Selecting none is rejected. |
 
-Each selected live dataset runs once. An incompatible seed leaves that dataset incomplete. Other verified datasets can finish. The workflow does not try another setup or compare past runs.
+In ordinary scoring, each selected live dataset runs once. An incompatible seed leaves that dataset incomplete. Other verified datasets can finish. The workflow does not try another setup or compare past runs.
 
 The `scoring_set` dropdown applies to every selected dataset. Check that
 the selected workflow branch exposes it. With `single`, the reader answers from the initial
@@ -65,6 +66,30 @@ Production defaults to off. Synthetic fixtures continue to exercise both readers
 实时评估默认使用 Decisions。选择 `absent` 可停用决策模型，选择 `configured` 时必须已启用重排。只有关闭多跳召回才能选择 `single+multiple`。此时，两种回答共享首次召回结果，每个问题分别计分。关闭多跳不会禁止多轮回答继续检索。
 生产环境默认关闭多跳。历史报告单独比较。
 
+## Compare Topic automation
+
+For a separately authorized comparison, use a workflow revision that exposes
+`topic_baseline`. Select live Quick 100, a single reader, configured Decisions,
+multi-hop and four workers. Verify the selected production image and runner
+revisions independently. A source change alone does not establish release
+availability.
+
+Each selected dataset gets two fresh copies of the same verified seed.
+Both require prepared headings and reject new heading work. One
+stays off. The other organizes the complete corpus and pauses background work
+before scoring with Topic reads enabled. If organization cannot settle in
+time, the comparison stays incomplete. Open the dataset’s
+`evaluation-topics-<dataset>-enabled` artifact and check `progress.json`
+for the last recorded coverage and usage. The write and repair examples
+run on a separate disposable database.
+
+Use `evaluation-topics-comparison` to compare matched questions. Check
+the number of measured results, retries, token reports and missing values.
+Costs appear only when reported. With Topics off, the direct-filter probe
+records the search as unavailable and excludes it from scored misses.
+Repetition is scored on examples with known matching meanings. See the [evaluation guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md)
+for the reporting procedure and retention limits.
+
 ## Image Boundary And Tool Surface
 
 The hosted runner uses a digest-pinned Dense-Mem production image. On either supported branch,
@@ -73,8 +98,7 @@ resolve to `ghcr.io/markhuangai/dense-mem-preview`, while release and prerelease
 tags resolve to `ghcr.io/markhuangai/dense-mem`. A full GHCR reference can specify a tag or digest in either package. Each dataset
 job boots its own pinned PostgreSQL seed in fresh writable storage. The runner
 verifies authenticated scope, source mappings, canonical Evidence, and search
-state before and after scoring. Topic organization stays disabled and drained during the
-run. Use the local Docker builder for fresh corpus imports.
+state before and after scoring. Ordinary scoring keeps Topic organization disabled and drained. Use the local Docker builder for fresh corpus imports.
 
 The [stable seed refresh workflow](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/refresh-evaluation-seeds.yml)
 takes effect on the first qualifying release after it reaches main. After image
@@ -210,6 +234,8 @@ incomplete.
 | --- | --- |
 | `evaluation-<dataset>-off` and `evaluation-comparison` | Full per-reader scores, timing and usage, plus combined results and any missing datasets. |
 | `evaluation-quick-<dataset>-off` and `evaluation-quick-comparison` | Fixed sample scores and selected question counts. |
+| `evaluation-topics-<dataset>-<arm>` | Open `scores.json` for the `off` or `enabled` job. For write and repair probes, open `evaluation-topics-topic_probes-probes`. |
+| `evaluation-topics-comparison` | Compare matched questions across both jobs and check for incomplete results. |
 | `evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison` | Preflight answers and heading verification. |
 | Actions summary | Per-policy counts, metrics, timings, and reasons for incomplete results from the same run. |
 | Dataset job output | The scoring step streams progress, per-question timings, HTTP status, retries and capture failures. |
@@ -335,6 +361,6 @@ Heading-capable scoring jobs keep the historical worker blocked. They check
 all eligible decisions, skips and vector links against the pinned image record
 before scoring and recheck the digest afterward. Missing or stale coverage
 blocks scoring. Check the dated version and the worker and seed digests before
-requesting a rebuild. Topic maintenance stays off.
+requesting a rebuild. Ordinary scoring keeps Topic maintenance off.
 
 Read verification time separately from Recall latency. Public documents usually carry titles. Check untitled notes separately before generalizing. Both readers share the first Recall, so their difference cannot measure the heading effect. A saved score without source membership cannot identify which passages moved into or out of the results.

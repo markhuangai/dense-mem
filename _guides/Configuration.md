@@ -70,7 +70,7 @@ Dots in the reference indicate nesting. For example, `ai.verifier.max_concurrenc
 | `session` | `ingest_enabled` |
 | `recall` | `expansion_enabled`, `disable_query_embedding` |
 | `memory` | `auto_write_confidence_threshold` |
-| `telemetry` | `enabled`, `prometheus_url`, `prometheus_job`, `query_timeout_seconds`, `scrape_token` |
+| `telemetry` | `enabled`, `scrape_token` |
 | `otlp` | `enabled`, `trace_endpoint`, `metric_endpoint`, `trace_headers_file`, `metric_headers_file` |
 | `exports` | `audit_enabled`, `diagnostic_bundle_enabled` |
 
@@ -244,7 +244,7 @@ postgres:
 
 Replace the example connection details. Percent-encode reserved password characters when assembling the URI. For example, `p@ss/word` becomes `p%40ss%2Fword`. Use the provider hostname matching its certificate. `verify-full` requires TLS and verifies the hostname and certificate chain against the provider CA bundle. See [pgx v5.13.0 TLS documentation](https://github.com/jackc/pgx/blob/v5.13.0/pgconn/doc.go#L15-L31).
 
-A full `postgres.dsn` takes precedence. `postgres.sslmode` applies when Dense-Mem builds the URI from component fields. See [configuration loading](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L856-L890).
+A full `postgres.dsn` takes precedence. `postgres.sslmode` applies when Dense-Mem builds the URI from component fields. See [configuration loading](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L838-L894).
 
 Mount the CA bundle at the readable `sslrootcert` path. The quickstart provisions a private database separately. Selecting an external DSN leaves that container unchanged.
 
@@ -337,7 +337,7 @@ ai:
 
 Recreate the server after editing `config.yaml`. An invalid boolean stops startup. Omission does not request a different vector size or truncate responses: a returned width mismatch fails the embedding operation with an `expected ... dimensions, got ...` diagnostic. Check the configured model and native width through the existing [operator diagnostics]({{ '/Telemetry/' | relative_url }}); equal widths alone do not make models compatible.
 
-Check your deployment revision for this option before using it. See [configuration loading](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L527-L530), [request serialization](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go#L183-L195), [response validation](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go#L299-L306).
+Check your deployment revision for this option before using it. See [configuration loading](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L518-L531), [request serialization](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go#L183-L195), [response validation](https://github.com/markhuangai/dense-mem/blob/main/internal/embedding/openai_provider.go#L299-L306).
 
 For an HTTPS model endpoint signed by an operator-trusted CA, add this override to the bundled server service. Verify the public CA certificate with its issuer, save that one certificate as PEM in `./certs/model-provider-ca.pem`, and make it readable by the container's `densemem` user. A CA private key is never needed.
 
@@ -650,7 +650,7 @@ During an authenticated MCP POST event stream, a quiet tool call sends an SSE co
 
 Set each proxy's idle timeout above the heartbeat interval and disable response buffering where necessary. Verify that comments pass through your proxy path. `sse.max_duration_seconds` and proxy overall request limits still apply.
 
-Check your deployment revision for POST keepalive support. See [startup defaults](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L517-L519), [production composition](https://github.com/markhuangai/dense-mem/blob/main/cmd/internal/serverapp/transport_composition.go), [POST transport](https://github.com/markhuangai/dense-mem/blob/main/internal/mcp/sdk_server.go#L221-L255), and [stream duration enforcement](https://github.com/markhuangai/dense-mem/blob/main/internal/sse/lifecycle.go#L156-L179).
+Check your deployment revision for POST keepalive support. See [startup defaults](https://github.com/markhuangai/dense-mem/blob/main/internal/config/config.go#L506-L519), [production composition](https://github.com/markhuangai/dense-mem/blob/main/cmd/internal/serverapp/transport_composition.go), [POST transport](https://github.com/markhuangai/dense-mem/blob/main/internal/mcp/sdk_server.go#L221-L255), and [stream duration enforcement](https://github.com/markhuangai/dense-mem/blob/main/internal/sse/lifecycle.go#L156-L179).
 
 Multiple instances require shared coordination. Redis failure cannot silently switch a distributed deployment to independent process counters. Deployment procedures are in [Public HTTPS And Redis]({{ '/Public-HTTPS-And-Redis/' | relative_url }}).
 
@@ -679,12 +679,11 @@ Use an absolute HTTPS URL, up to 2,048 bytes. HTTP is accepted only for loopback
 
 | Configuration | Authority | Discovery and built-in endpoints |
 | --- | --- | --- |
-| Provider list cannot be read | `unavailable` | HTTP 503 |
-| A valid enabled provider accepts OAuth JWTs on MCP | `external` | The resource advertises the configured external issuer with a valid public base. Built-in authorization endpoints return 404. |
-| External protected-resource configuration is unusable | `unavailable` | HTTP 503. Repair the provider configuration. |
-| No external authority and the runtime configuration cannot be read or has an invalid public base | `unavailable` | HTTP 503. Repair the saved settings. |
-| No external authority and the public base is empty | `dormant` | Built-in discovery returns 404. Direct API keys work at `/mcp`. |
-| No external authority and a valid public base | `builtin` | Dense-Mem serves discovery, consent and token endpoints. |
+| Runtime settings are unreadable or the base is invalid | `unavailable` | HTTP 503. Restore access or correct the base. |
+| Empty public base | `dormant` | Discovery returns 404. Direct API keys work at `/mcp`. |
+| Valid public base | `builtin` | Dense-Mem serves discovery, consent and token endpoints. |
+
+On [images with the single issuer change]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}), an unreadable login provider list leaves discovery and independent team-key consent available. Consent shows that employee sign-in is unavailable. A failed sign-in or required entitlement check denies the affected request. Remove `protected_resource` from provider create and update requests. Sending it returns 422 without changing the provider.
 
 Control reports the resolved mode, reason, public base and active grant count. To use employee SSO during built-in consent, configure an enabled login provider and register the employee callback with that provider. An issuer using a path prefix must publish both its prefixed endpoints and the advertised RFC well-known paths at the origin. With `app.user_portal_base_path` unconfigured (empty or `/`), the portal loads assets at the origin’s `/ui/`; ingress must serve or rewrite those assets. To mount the portal under the same prefix, set `app.user_portal_base_path` and recreate the server; see [path-prefix setup and discovery routing]({{ '/User-Portal-SSO/#knowledge-portal-behind-a-path-prefix' | relative_url }}). [Provider setup]({{ '/User-Portal-SSO/#provider-fields' | relative_url }}) · [OAuth operations]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }})
 
@@ -696,7 +695,7 @@ Before upgrading an installation with separate `SSO_PUBLIC_BASE_URL` and `MCP_PU
 | --- | --- |
 | Both empty | Saves an empty shared setting. Direct keys continue to work. |
 | Only MCP is valid | Preserves that issuer and its root and named grants. Employee sign-in uses the callback under that base. |
-| Only SSO is valid | Uses the SSO base and activates built-in MCP OAuth automatically when no external authority owns discovery. Users approve fresh connections. |
+| Only SSO is valid | Uses the SSO base and activates built-in MCP OAuth automatically. Users approve fresh connections. |
 | Both valid and equal after trailing-slash normalization | Preserves the complete address. |
 | Two different nonempty values or either populated value is invalid | Stops before changing the settings or grants. Repair the old settings and retry. |
 
@@ -730,9 +729,11 @@ Feedback behavior belongs to [Recall Feedback]({{ '/Recall-Feedback/' | relative
 | --- | --- |
 | `logging.level` | `trace`; accepts trace/debug/info/warn/warning/error/fatal. |
 | `telemetry.enabled` | `false`. |
-| `telemetry.prometheus_url`, `telemetry.prometheus_job` | Empty. |
-| `telemetry.query_timeout_seconds` | `5`. |
 | `telemetry.scrape_token` | Required when telemetry is enabled. |
+
+**Before upgrading** to a build containing [#1190](https://github.com/markhuangai/dense-mem/issues/1190), remove `prometheus_url`, `prometheus_job` and `query_timeout_seconds` from `telemetry` in server YAML and `settings.telemetry` in Helm values. Both reject these keys even when empty or telemetry is disabled. Check saved release overrides before upgrading. Follow the [chart upgrade guidance](https://github.com/markhuangai/dense-mem/blob/main/charts/dense-mem/README.md) to avoid reusing obsolete keys and to plan for a restart when the ConfigMap checksum changes.
+
+Those builds ignore `TELEMETRY_PROMETHEUS_URL`, `TELEMETRY_PROMETHEUS_JOB` and `TELEMETRY_QUERY_TIMEOUT_SECONDS`. Remove them from deployment environments. Keep the scrape token and any OTLP configuration. Confirm the version of your deployed image separately from the chart and [move monitoring queries to Grafana or Prometheus]({{ '/Telemetry/#observation-surfaces' | relative_url }}).
 
 `fatal` records severity without exiting. Edit these runtime settings under **Settings → Operation Logs**.
 

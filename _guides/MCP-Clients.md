@@ -49,7 +49,7 @@ Use the [Node SDK example](#nodejs-with-the-official-typescript-sdk) or the [Pyt
 ### Choose The Exact Resource
 
 - A default URL such as `https://memory.example.com/memory/mcp` and a named address such as `https://memory.example.com/memory/mcp/c/dense-mem-setup` share the public prefix. A path grants no access. When a host needs a separate connection, use the address under **Named connection** on builds that include [direct setup](https://github.com/markhuangai/dense-mem/issues/1193). Older builds may show only the alias pattern.
-- Built-in OAuth binds each approval to one team and the exact resource. A default token cannot authorize a named URL. With external OAuth, use the configured issuer, MCP audience and scopes. A named path does not create another audience. Check expiry and rotation. Never use a portal cookie, refresh token or Control token as the bearer.
+- Dense-Mem OAuth binds each approval to one team and the exact resource. A default token cannot authorize a named URL. Check expiry and rotation. Never use a portal cookie, refresh token or Control token as the bearer.
 - For copy-only addresses, keep the exact default spelling, including escaped hostnames and local loopback forms. Verify prefix stripping with the operator if the proxy removes the public path. These cases do not establish a named address or verified OAuth setup.
 - Without a public base, use a safe browser address only when Connect explicitly offers it for an API key. If setup fails, a warning may accompany a safe address from your signed-in session. Retry setup. If current settings withhold the address, ask the operator to verify the base and portal mount.
 
@@ -81,7 +81,7 @@ Replace the example URL with the exact public MCP URL from **Connect**, includin
 
 ## Browser Sign-In
 
-Use these steps when Dense-Mem owns MCP sign-in and the host supports Streamable HTTP and OAuth. Configure `PUBLIC_BASE_URL` for the public HTTPS address. If an external authorization server owns sign-in, follow its registration and login requirements. [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) · [Implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }})
+For a host supporting Streamable HTTP and OAuth, configure `PUBLIC_BASE_URL` for the public HTTPS address. After the [issuer upgrade]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}), disconnect clients using company tokens, rediscover the exact resource and approve a new connection with the minimum needed scopes. [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) · [Implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }})
 
 1. Enter your deployment’s complete URL, such as `https://memory.example.com/mcp`, and start the OAuth connection. Leave optional client ID and secret fields blank. The client supplies a URL identifying its metadata document or registers dynamically.
 2. On Dense-Mem’s consent page, enter the team API key (not the operator’s Control token) in **Team key** and select **Verify key**. Check the team in the preview. Alternatively, use configured company SSO and choose an eligible team. Keep the key out of the URL and OAuth client settings.
@@ -377,7 +377,7 @@ Use [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}) fo
 | Invalid parameters | Refresh schemas; remove retired graph fields and old trace handles. |
 | Timeout or lost response | Preserve request/key and follow [unchanged-request recovery]({{ '/Write-Pipeline/#replay-and-recovery' | relative_url }}). |
 | Browser works, MCP fails | Configure a bearer credential; browser cookies are deliberately separate. |
-| No browser sign-in; discovery returns `404` | Check the public base and authority mode in Control. A customer IdP handles the login when it owns MCP OAuth. See [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). |
+| No browser sign-in; discovery returns `404` | Check the public base and authority mode in Control. An empty public base leaves discovery dormant. See [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). |
 | Discovery returns `503` | An operator setting is invalid and discovery fails closed. Report it to the operator. |
 | `A server with this URL already exists` | Use a different `/mcp/c/<name>` URL for each connection. |
 | Consent denies the key or SSO team | Verify the key is active or ask your administrator to check the SSO group mapping for the intended team. |

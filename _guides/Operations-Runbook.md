@@ -109,15 +109,8 @@ If this installation originally ran v0.1.0 or v0.1.1, its seven original Goose r
 
 #### V3 integrity migration
 
-The installer on `main` and in `v2.9.10-rc.6` through `v2.9.10-rc.8` contains
-only the entry and retirement scripts. The proposed [integrity migration and
-startup checks]({{ '/PostgreSQL-Cluster-Safe-Schema/#migrations-and-proof' | relative_url }})
-are pending merge to `main` and have not been released.
+The [integrity step]({{ '/PostgreSQL-Cluster-Safe-Schema/#migrations-and-proof' | relative_url }}) follows entry on `main`. Check the image digest and its `migrations/postgres/v3.sha256` for `20261228010000_v3_integrity.sql`. For images also containing `20261229031632_retire_external_mcp_oauth.sql`, follow the [MCP reconnect procedure](#mcp-oauth-connections) before stopping the service.
 
-For a future release, confirm the selected image digest and look for
-`20261228010000_v3_integrity.sql` in its `migrations/postgres/v3.sha256`
-before scheduling the maintenance window. The following instructions apply
-only to images containing that step.
 
 The operator must stop all instances, workers and schema changes, verify a
 restorable backup, and run one installer on the writable primary. A database
@@ -380,7 +373,23 @@ Erasure includes raw intake, extraction checkpoints, retained memory, dependent 
 
 ## MCP OAuth Connections
 
-Release v2.9.2 introduces these controls; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+### Upgrading from direct company tokens
+
+These instructions apply to images containing `20261229031632_retire_external_mcp_oauth.sql`. Verify the image manifest first. The original OAuth controls shipped in v2.9.2. See [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+
+1. Before downtime check private `GET /control/api/oauth/status` and `GET /control/api/sso/providers` for external authority or enabled MCP token validation. Count unreadable settings as potentially affected. Identify clients with their owners. Hidden grants can exist even if the UI lists none.
+2. Settle [team transfers](#interrupted-transfer), verify a restorable backup and stop all instances and workers. Run the normal installer once. There is no extra opt-in.
+3. Check protected logs for `postgres_v3_oauth_reconnect_required` and correlate by `migration_execution_id` with successful completion. Enabled external settings, including mixed, invalid or unreadable active configurations, invalidate pending requests, unused codes and live grant families for both sign-in methods across the installation. This prevents dormant grants from becoming usable. Disabled, retired or readable login-only providers alone preserve grants. Audit, prior consent and fenced source history remain.
+4. Confirm the new journal entry and cold restart. Verify discovery advertises the Dense-Mem base and direct company tokens fail with `401`. Reconnect affected clients through [browser consent]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}) or a team key. Check the exact URL, selected team and minimum grants. No tokens or scopes are converted.
+5. On failure keep traffic closed and verify the committed journal before retrying. After commit, restore a verified backup only before reopening and reconcile both peers. Otherwise repair forward.
+
+```mermaid
+flowchart LR
+  Old[Before upgrade] --> Company[Company token] --> MCP[MCP]
+  New[After upgrade] --> Consent[Team key or mapped employee login] --> DM[Dense-Mem token] --> MCP
+```
+
+### Private Control checks
 
 | Control portal location | Purpose |
 | --- | --- |
@@ -393,7 +402,7 @@ Release v2.9.2 introduces these controls; see [implementation status]({{ '/Docum
 | `GET /control/api/oauth/grants` | Active grants; optional `team_id`, `limit`, and `offset`. |
 | `DELETE /control/api/oauth/grants/{grantId}` | Revoke a grant and its tokens. |
 
-Mode meanings and repairs are in [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). An `unavailable` mode returns `503` from discovery until an operator corrects the invalid provider or base URL. To diagnose a connection, compare its recorded resource with the complete URL in the client and check the current key or membership for the recorded team.
+Mode meanings and repairs are in [Configuration]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}). An `unavailable` mode returns `503` from discovery until an operator corrects the public base or restores access to runtime settings. To diagnose a connection, compare its recorded resource with the complete URL in the client and check the current key or membership for the recorded team.
 
 ### Leaked OAuth Token Or Key
 
@@ -440,6 +449,8 @@ Host security policy, administrative rights, public URLs, model configuration an
 Each team must fit within 512 MiB of serialized data and 500,000 rows. A host allows 2 GiB of staging across jobs, including other teams authorized through the same pairing and retained encrypted transfer copies. Preflight checks capacity and compatibility before the pause. Transfer speed and rebuild time depend on the deployment, ingress limits and provider capacity. Review the displayed estimate and any unknowns before confirming.
 
 ### Interrupted Transfer
+
+Settle moves before changing either peer’s schema. Keep both hosts on matching versions. Before release, finish or abort at the source, explicitly reopen and reconcile. After release, complete activation on the destination. Repeat stale previews. Upgrading does not automatically reopen a team or discard staging.
 
 | Observation | Recovery |
 | --- | --- |
