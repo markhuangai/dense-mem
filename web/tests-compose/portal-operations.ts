@@ -84,7 +84,7 @@ test("two operators change independent settings and review literal model prices"
   const headers = bearer(controlToken);
   const url = (section: string) => `${controlUrl}/control/api/config/${section}`;
   const original = new Map<string, {key:string;value:string}[]>();
-  for (const section of ["operation-logs", "telemetry-pricing"]) {
+  for (const section of ["operation-logs", "audit-logs", "telemetry-pricing"]) {
     const response = await request.get(url(section), {headers});
     expect(response.ok()).toBe(true);
     original.set(section, (await response.json()).data.items.map(({key,value}:{key:string;value:string}) => ({key,value})));
@@ -123,6 +123,22 @@ test("two operators change independent settings and review literal model prices"
     await page.getByRole("button", { name: "Close details panel" }).click();
     await expect(page.locator(".contextual-sheet")).toBeHidden();
     await navigate(page,"Service settings");
+    await page.getByRole("button", {name: /^Audit log retention/}).click();
+    const auditDays = page.getByLabel("Audit retention days");
+    await expect(page.getByText("Effective · 30 days")).toBeVisible();
+    await auditDays.fill("0");
+    await expect(page.getByRole("button", {name:"Review changes"})).toBeDisabled();
+    await auditDays.fill("90");
+    expect(await commit(page)).toEqual([{key:"AUDIT_LOG_RETENTION_DAYS",value:"90"}]);
+    await page.reload();
+    await expect(auditDays).toHaveValue("90");
+    const operation = await request.get(url("operation-logs"), {headers});
+    expect((await operation.json()).data.effective.retention_days).toBe(30);
+    await auditDays.clear();
+    expect(await commit(page)).toEqual([{key:"AUDIT_LOG_RETENTION_DAYS",value:""}]);
+    await expect(auditDays).toHaveValue("30");
+    await page.getByRole("button", { name: "Close details panel" }).click();
+    await expect(page.locator(".contextual-sheet")).toBeHidden();
     await page.getByRole("button",{name:/^Model pricing/}).click();
     const add = page.getByRole("button",{name:"Add model"});
     const review = page.getByRole("button",{name:"Review changes"});

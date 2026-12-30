@@ -68,6 +68,13 @@ required through integrity publication.
 - `20261229032116` retires Recall feedback. All serving processes require
   this step. Read the [clearance procedure](#recall-feedback-clearance)
   before starting an upgrade, including a restart with a newer image.
+- `20261229180059` installs the [audit retention](../../adr/architecture.md#audit-retention)
+  policy and trigger under a one-second lock timeout. No row rewrite or purge
+  occurs during migration. Settle transfers and preserve needed audit history
+  before upgrading. On **first server startup**, eligible events older than
+  30 days can be deleted before an operator opens Control. The local Down
+  step restores the preceding catalog, never deleted events. Restore only
+  before reopening writes. Repair forward afterwards.
 - `20260917010001` and `20261226010000` are separate control-retirement
   versions. Ordinary startup leaves all eight detached tables in place unless
   the matching retirement is already recorded. The explicit

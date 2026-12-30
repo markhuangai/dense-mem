@@ -253,13 +253,9 @@ func (s *Service) List(ctx context.Context, teamID string, limit, offset int) ([
 	if s == nil || s.store == nil {
 		return nil, 0, errors.New("failed to query audit log: audit: store is required")
 	}
-	entries, err := s.store.List(ctx, teamID, limit, offset)
+	entries, total, err := s.store.List(ctx, teamID, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to query audit log: %w", err)
-	}
-	total, err := s.store.Count(ctx, teamID)
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to count audit log entries: %w", err)
 	}
 	result := make([]accessservice.AuditLogEntry, 0, len(entries))
 	for _, entry := range entries {

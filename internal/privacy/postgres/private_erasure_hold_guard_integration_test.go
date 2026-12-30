@@ -15,6 +15,8 @@ import (
 	"gorm.io/gorm"
 
 	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
+	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
+	auditpg "github.com/markhuangai/dense-mem/internal/audit/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
@@ -213,6 +215,54 @@ func (f *erasureLineageFixture) requestAndClaimA(t *testing.T, worker string) *d
 // the purge reports it as a legal hold, deletes nothing, and the retry after
 // release purges A's lineage while C keeps its own row.
 func TestPrivateErasureDestinationHoldBlocksPurge(t *testing.T) {
+	t.Run("retention_isolation", func(t *testing.T) {
+		f := newErasureLineageFixture(t, "retention-isolation")
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		held, eligible := uuid.New(), uuid.New()
+		require.NoError(t, f.adminDB.WithContext(ctx).Exec(`INSERT INTO audit_log
+			(id,team_id,memory_space_id,timestamp,operation,entity_type,entity_id,actor_role,correlation_id)
+			VALUES (?,?,?,now()-interval '40 days','DELETE','private_memory_erasure','held','system','hold'),
+			       (?,?,NULL,now()-interval '40 days','DELETE','team','eligible','system','hold')`,
+			held, f.team, f.a.MemorySpaceID, eligible, f.team).Error)
+		require.NoError(t, f.appDB.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+			require.NoError(t, conn.WithContext(ctx).Exec("SET default_transaction_isolation='repeatable read'").Error)
+			defer func() {
+				require.NoError(t, conn.WithContext(t.Context()).Exec("RESET default_transaction_isolation").Error)
+			}()
+			// Pin a stale snapshot, then commit a real hold on another connection.
+			require.NoError(t, f.rls.WithSystemTx(ctx, conn, func(tx *gorm.DB) error {
+				var level string
+				require.NoError(t, tx.Raw("SELECT current_setting('transaction_isolation')").Row().Scan(&level))
+				require.Equal(t, "repeatable read", level)
+				_, created, err := f.repo.PlaceLegalHold(ctx, f.a.MemorySpaceID, "retention_race")
+				require.NoError(t, err)
+				require.True(t, created)
+				require.NoError(t, tx.Exec("SELECT set_config('app.audit_retention','on',true)").Error)
+				result := tx.Exec("DELETE FROM audit_log WHERE id IN (?,?)", held, eligible)
+				require.NoError(t, result.Error)
+				require.Zero(t, result.RowsAffected)
+				return nil
+			}))
+			repo := auditpg.NewStore(conn, f.rls)
+			for _, wantHeld := range []bool{true, false} {
+				if !wantHeld {
+					_, released, err := f.repo.ReleaseLegalHold(ctx, f.a.MemorySpaceID)
+					require.NoError(t, err)
+					require.True(t, released)
+				}
+				_, err := repo.PruneAuditBatch(ctx, auditcontract.RetentionCursor{})
+				require.NoError(t, err)
+				var kept, other bool
+				require.NoError(t, f.adminDB.WithContext(ctx).Raw(`SELECT EXISTS(SELECT FROM audit_log WHERE id=?),
+					EXISTS(SELECT FROM audit_log WHERE id=?)`, held, eligible).Row().Scan(&kept, &other))
+				require.Equal(t, wantHeld, kept)
+				require.False(t, other)
+			}
+			return nil
+		}))
+	})
+
 	f := newErasureLineageFixture(t, "erasure-destination-hold")
 	ctx := context.Background()
 	_, _, err := f.repo.PlaceLegalHold(ctx, f.c.MemorySpaceID, "destination_lineage_hold")
@@ -220,7 +270,48 @@ func TestPrivateErasureDestinationHoldBlocksPurge(t *testing.T) {
 	require.False(t, f.held(t, f.a.MemorySpaceID), "the hold must not be visible through the target's lineage")
 	require.True(t, f.held(t, f.b.MemorySpaceID), "the hold must be visible through the copied row's space")
 
-	claim := f.requestAndClaimA(t, "destination-hold-worker")
+	queued, created, err := f.repo.RequestControlErasure(ctx, f.a.MemorySpaceID, privacycontract.Hash("lineage-erasure", f.a.ID.String()), privacycontract.Hash("lineage-erasure-request", f.a.ID.String()), "lineage_test")
+	require.NoError(t, err)
+	require.True(t, created)
+	event := uuid.New()
+	require.NoError(t, f.adminDB.Exec(`INSERT INTO audit_log(id,team_id,memory_space_id,timestamp,operation,entity_type,entity_id)
+ VALUES(?,?,?,now()-interval '40 days','DELETE','private_memory_erasure','claim')`, event, f.team, f.a.MemorySpaceID).Error)
+	repo := auditpg.NewStore(f.appDB, f.rls)
+	sweep := func(kept bool) {
+		t.Helper()
+		_, err := repo.PruneAuditBatch(ctx, auditcontract.RetentionCursor{})
+		require.NoError(t, err)
+		var exists bool
+		require.NoError(t, f.adminDB.Raw("SELECT EXISTS(SELECT FROM audit_log WHERE id=?)", event).Row().Scan(&exists))
+		require.Equal(t, kept, exists)
+	}
+	// Retention wins first. ClaimNext must skip the locked operation.
+	require.NoError(t, f.rls.WithSystemTx(ctx, f.appDB, func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT set_config('app.audit_retention','on',true)").Error; err != nil {
+			return err
+		}
+		var ready bool
+		if err := tx.Raw("SELECT dense_mem_audit_retention_ready(?,?,?)", event, f.team, f.a.MemorySpaceID).Row().Scan(&ready); err != nil {
+			return err
+		}
+		require.True(t, ready)
+		skipped, err := f.repo.ClaimNext(ctx, "competing-claim", time.Minute)
+		require.NoError(t, err)
+		require.Nil(t, skipped)
+		return nil
+	}))
+	// Claim wins before ExecuteClaim acquires the lineage locks.
+	require.NoError(t, f.rls.WithSystemTx(ctx, f.appDB, func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT id FROM private_memory_erasure_operations WHERE id=? FOR UPDATE", queued.ID).Error; err != nil {
+			return err
+		}
+		sweep(true)
+		return nil
+	}))
+	claim, err := f.repo.ClaimNext(ctx, "destination-hold-worker", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, claim)
+	sweep(true)
 	recorder := &erasureProgressRecorder{}
 	_, err = f.repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, recorder.observe)
 	require.ErrorIs(t, err, ErrPrivateMemoryLegalHold)
@@ -236,6 +327,7 @@ func TestPrivateErasureDestinationHoldBlocksPurge(t *testing.T) {
 
 	_, _, err = f.repo.ReleaseLegalHold(ctx, f.c.MemorySpaceID)
 	require.NoError(t, err)
+	sweep(false)
 	generationB := privateSpaceGeneration(t, f.adminDB, f.b.MemorySpaceID)
 	f.repo.SetNow(func() time.Time { return *retrying.NextAttemptAt })
 	claim, err = f.repo.ClaimNext(ctx, "destination-hold-worker", time.Minute)

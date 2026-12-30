@@ -39,6 +39,15 @@ func (f *recallControlFixture) UpdatePromptCacheSettings(_ context.Context, v, r
 	return &domain.PromptCacheSettings{}, f.updateErr
 }
 
+func (f *recallControlFixture) GetAuditLogSettings(context.Context) (*domain.AuditLogSettings, error) {
+	return &domain.AuditLogSettings{}, f.getErr
+}
+func (f *recallControlFixture) UpdateAuditLogSettings(_ context.Context, v, role, _, _ string) (*domain.AuditLogSettings, error) {
+	f.written = append(f.written, v)
+	f.roles = append(f.roles, role)
+	return &domain.AuditLogSettings{}, f.updateErr
+}
+
 func TestControlRecallRequiresControlAuthenticationAndExactCanonicalBody(t *testing.T) {
 	fixture := &recallControlFixture{}
 	sessions := &tokenSessionHTTPRepository{controlIdentityHTTPRepository: newControlIdentityHTTPRepository(), sessions: make(map[string]struct {
@@ -128,6 +137,26 @@ func TestControlRecallRequiresControlAuthenticationAndExactCanonicalBody(t *test
 	require.Equal(t, http.StatusOK, request("PATCH", cachePatch, "", session, csrf).Code)
 	require.Equal(t, []string{"false", "true", "false"}, fixture.written)
 	require.Equal(t, "control", fixture.roles[2])
+	endpoint = "http://control.example/control/api/config/audit-logs"
+	const reset = `{"items":[{"key":"AUDIT_LOG_RETENTION_DAYS","value":""}]}`
+	for _, bad := range []string{
+		strings.Replace(reset, `"value":""`, `"value":null`, 1),
+		strings.Replace(reset, `,"value":""`, "", 1),
+		strings.Replace(reset, `"value"`, `"Value"`, 1),
+		strings.Replace(reset, `"value"`, `"value":"90","value"`, 1),
+		strings.Replace(reset, `"key"`, `"unknown":"private-canary","key"`, 1),
+		strings.Replace(reset, "AUDIT_LOG", "OPERATION_LOG", 1),
+		reset + " {}",
+	} {
+		r := request("PATCH", bad, "control-fixture", nil, "")
+		require.Equal(t, http.StatusUnprocessableEntity, r.Code, bad)
+		require.NotContains(t, r.Body.String(), "private-canary")
+	}
+	require.Equal(t, http.StatusUnauthorized, request("GET", "", "ordinary-team-fixture", nil, "").Code)
+	require.Equal(t, http.StatusUnauthorized, request("PATCH", reset, "", session, "bad").Code)
+	require.Equal(t, http.StatusOK, request("GET", "", "", session, "").Code)
+	require.Equal(t, http.StatusOK, request("PATCH", reset, "", session, csrf).Code)
+	require.Equal(t, []string{"false", "true", "false", ""}, fixture.written)
 	endpoint = "http://control.example/control/api/config/recall"
 	fixture.getErr = errors.New("synthetic-db-detail")
 	fixture.updateErr = fixture.getErr

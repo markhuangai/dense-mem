@@ -478,6 +478,7 @@ func runActiveServer(
 	oauthGrantActivity.Start(lifecycle.Context())
 	lifecycle.add(managedRuntimeWorker{name: "oauth grant activity", shutdown: oauthGrantActivity.Close, shutdownTimeout: writerShutdownTimeout})
 	oauthAS := accessApplication.OAuthAS
+	lifecycle.start("audit retention", func(ctx context.Context) { auditService.RunRetention(ctx, rootLogger) })
 	lifecycle.start("oauth retention", func(ctx context.Context) {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()

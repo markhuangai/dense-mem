@@ -21,6 +21,8 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/markhuangai/dense-mem/internal/assessor"
+	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
+	auditpg "github.com/markhuangai/dense-mem/internal/audit/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
@@ -311,6 +313,11 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 	f := legacyPrivateMigrationFixture(t)
 	f.seedDependentRelationship(t)
 	ctx := context.Background()
+	expiredAudit := uuid.New()
+	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO audit_log(id,team_id,timestamp,operation,entity_type,entity_id,actor_profile_id,before_payload,after_payload,metadata,memory_space_id)
+ SELECT ?,team_id,now()-interval '45 days',operation,entity_type,entity_id,actor_profile_id,before_payload,after_payload,metadata,memory_space_id FROM audit_log WHERE id=?`, expiredAudit, f.auditID).Error
+	}))
 	// A signal is identified by both its security event and its index.
 	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
 		return tx.Exec(`WITH event AS (
@@ -333,7 +340,7 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 	for _, table := range report.Tables {
 		if table.Name == "audit_log" {
 			auditCovered = true
-			require.EqualValues(t, 1, table.PrivateRows)
+			require.EqualValues(t, 2, table.PrivateRows)
 		}
 	}
 	require.True(t, auditCovered, "preflight must account for private audit history")
@@ -468,6 +475,22 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 	deleted, err := knowledgepostgres.NewStore(app, f.rls).PurgeExpiredRememberAttemptDiagnostics(ctx, 100)
 	require.NoError(t, err)
 	require.Zero(t, deleted, "a hold on B also protects retained mixed source diagnostics")
+	checkAudit := func(purged bool) {
+		t.Helper()
+		_, err := auditpg.NewStore(app, f.rls).PruneAuditBatch(ctx, auditcontract.RetentionCursor{})
+		require.NoError(t, err)
+		require.NoError(t, f.rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
+			var missing, closed bool
+			if err := tx.Raw(`SELECT NOT EXISTS(SELECT FROM audit_log WHERE id=?),purged_at IS NOT NULL
+ FROM private_memory_migration_records WHERE team_id=? AND source_table='audit_log' AND destination_key=jsonb_build_array(?::uuid)`, expiredAudit, f.team, expiredAudit).Row().Scan(&missing, &closed); err != nil {
+				return err
+			}
+			require.Equal(t, purged, missing)
+			require.Equal(t, purged, closed)
+			return nil
+		}))
+	}
+	checkAudit(false)
 	_, _, err = f.repo.RequestControlErasure(ctx, spaceA, strings.Repeat("1", 64), strings.Repeat("2", 64), "owner-erasure")
 	require.ErrorIs(t, err, ErrPrivateMemoryLegalHold)
 	_, _, err = f.repo.ReleaseLegalHold(ctx, spaceB)
@@ -482,6 +505,8 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 	require.Nil(t, claim, "a copied-record hold must leave the erasure queued without consuming attempts")
 	_, _, err = f.repo.ReleaseLegalHold(ctx, spaceB)
 	require.NoError(t, err)
+	checkAudit(true) // released hold, erasure still queued
+	require.NoError(t, storage.RunUp(ctx, f.db))
 	claim, err = f.repo.ClaimNext(ctx, "migration-test", 0)
 	require.NoError(t, err)
 	require.NotNil(t, claim)

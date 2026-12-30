@@ -17,6 +17,8 @@ import (
 	"gorm.io/gorm"
 
 	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
+	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
+	auditpg "github.com/markhuangai/dense-mem/internal/audit/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	privacypg "github.com/markhuangai/dense-mem/internal/privacy/postgres"
@@ -818,6 +820,20 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 					require.NoError(t, err)
 					require.True(t, placed)
 					waitPrivacyReview(t, a, b, job, id, host == a, host == b)
+					// Destination is active. A hold reported by either host must delay
+					// disposal, but membership in a finished check is not itself a hold.
+					event := uuid.New()
+					require.NoError(t, b.Admin.Exec(`INSERT INTO audit_log(id,team_id,memory_space_id,timestamp,operation,entity_type,entity_id)
+ VALUES(?,?,?,now()-interval '40 days','UPDATE','memory','copy-hold')`, event, team, holder.MemorySpaceID).Error)
+					sweep := func() bool {
+						t.Helper()
+						_, err := auditpg.NewStore(b.App, b.RLS).PruneAuditBatch(t.Context(), auditcontract.RetentionCursor{})
+						require.NoError(t, err)
+						var kept bool
+						require.NoError(t, b.Admin.Raw("SELECT EXISTS(SELECT FROM audit_log WHERE id=?)", event).Row().Scan(&kept))
+						return kept
+					}
+					require.True(t, sweep())
 					for _, peer := range hosts {
 						review := peer.review(t, id)
 						require.True(t, review.Held)
@@ -831,6 +847,12 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 					require.NoError(t, err)
 					require.True(t, released)
 					waitPrivacyReview(t, a, b, job, id, false, false)
+					// The privacy workers also take the team lock during reconciliation.
+					deadline := time.Now().Add(5 * time.Second)
+					for sweep() {
+						require.True(t, time.Now().Before(deadline), "released hold still blocks audit retention")
+						time.Sleep(20 * time.Millisecond)
+					}
 				}) {
 					return
 				}

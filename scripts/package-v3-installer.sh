@@ -33,5 +33,6 @@ test -f v2_9/20261226010001_v3_entry.sql
 test -f v2_9/20261228010000_v3_integrity.sql
 test -f v2_9/20261229031632_retire_external_mcp_oauth.sql
 test -f v2_9/20261229032116_retire_recall_feedback.sql
+test -f v2_9/20261229180059_audit_log_retention.sql
 sha256sum -c v3.sha256
 chmod -R a+rX .

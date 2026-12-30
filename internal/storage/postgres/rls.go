@@ -81,6 +81,16 @@ func (r *RLS) WithTeamProfileTx(ctx context.Context, db *gorm.DB, teamID string,
 // transaction (is_local=true) so they cannot bleed into subsequent queries on a
 // pooled connection.
 func (r *RLS) WithSystemTx(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
+	return withSystemTx(ctx, db, fn)
+}
+
+// WithSystemReadCommittedTx lets a system worker observe protections committed
+// between transaction setup and its acquisition of the relevant row locks.
+func WithSystemReadCommittedTx(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
+	return withSystemTx(ctx, db, fn, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+}
+
+func withSystemTx(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error, opts ...*sql.TxOptions) error {
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		setupCtx, setup := observability.StartReadStage(ctx, "", observability.ReadStageTransactionSetup)
 		setupTx := tx
@@ -93,7 +103,7 @@ func (r *RLS) WithSystemTx(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB
 			return setupErr
 		}
 		return fn(tx)
-	})
+	}, opts...)
 }
 
 // WithSystemModeInTx temporarily clears the profile scope on the caller's

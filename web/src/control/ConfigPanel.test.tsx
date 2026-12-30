@@ -169,3 +169,35 @@ it("validates actual pricing rows including zero, duplicate, invalid component a
     expect(priceError(JSON.stringify(invalid))).toBeTruthy();
   }
 });
+
+it("repairs an invalid audit setting with an explicit default and warns before saving", async () => {
+  const key = "AUDIT_LOG_RETENTION_DAYS";
+  const patches: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    expect(String(url)).toBe("/control/api/config/audit-logs");
+    if (init?.method === "PATCH") patches.push(JSON.parse(String(init.body)).items);
+    const value = patches.length ? "30" : "";
+    return jsonResponse({data: {update_time: "", invalid_stored_value: !value, items: [{key, value, effective_value: value}]}});
+  }));
+  render(<ConfigPanel api={new ControlApi("control-token")} tab="audit-logs" />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Cleanup is paused");
+  const days = screen.getByLabelText("Audit retention days");
+  const review = screen.getByRole("button", {name: "Review changes"});
+  expect(review).toBeEnabled();
+  for (const bad of ["0", "366", "1.5", "01", "abc"]) {
+    await userEvent.clear(days);
+    await userEvent.type(days, bad);
+    expect(review).toBeDisabled();
+  }
+  await userEvent.clear(days);
+  await userEvent.click(review);
+  const dialog = await screen.findByRole("dialog", {name: "Review changes"});
+  expect(dialog).toHaveTextContent("Default · 30 days");
+  expect(dialog).toHaveTextContent("permanently deletes");
+  expect(dialog).not.toHaveTextContent("storage threshold");
+  await userEvent.click(within(dialog).getByRole("button", {name: "Save config"}));
+  await screen.findByText("Changes saved");
+  expect(patches).toEqual([[{key, value: ""}]]);
+  expect(days).toHaveValue("30");
+  expect(screen.queryByRole("alert")).toBeNull();
+});

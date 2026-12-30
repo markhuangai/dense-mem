@@ -191,6 +191,8 @@ func NewControlPortalServerWithServices(
 		api.PATCH("/config/general", settings.updateGeneralConfig)
 		api.GET("/config/sso", settings.getSSOConfig)
 		api.PATCH("/config/sso", settings.updateSSOConfig)
+		api.GET("/config/audit-logs", settings.getAuditLogConfig)
+		api.PATCH("/config/audit-logs", settings.updateAuditLogConfig, httpmw.BindAndValidateStrict[controlAuditLogRequest](auditLogBodyKey))
 		api.GET("/config/operation-logs", settings.getOperationLogConfig)
 		api.PATCH("/config/operation-logs", settings.updateOperationLogConfig)
 		api.GET("/config/prompt-cache", settings.getPromptCache)

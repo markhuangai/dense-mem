@@ -21,6 +21,8 @@ import (
 
 	"github.com/google/uuid"
 	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
+	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
+	auditpg "github.com/markhuangai/dense-mem/internal/audit/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledgecontract "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
@@ -352,7 +354,7 @@ func TestTeamTransferTwoHostPublication(t *testing.T) {
 	sharedID := a.remember(t, key, domain.MemorySpaceTeamShared, "Exact shared Evidence with immutable provenance.")
 	sourceEvent := uuid.New()
 	require.NoError(t, a.RLS.WithSystemTx(t.Context(), a.App, func(tx *gorm.DB) error {
-		return tx.Exec("INSERT INTO audit_log(id,team_id,operation,entity_type,entity_id,memory_space_id,before_payload,metadata) VALUES(?,?,'remember','evidence',?,?,?::jsonb,?::jsonb)", sourceEvent, team, privateID, key.MemorySpaceID, `{"content":"historical-private-payload-canary"}`, `{"credential":"historical-auth-canary"}`).Error
+		return tx.Exec("INSERT INTO audit_log(id,team_id,timestamp,operation,entity_type,entity_id,memory_space_id,before_payload,metadata) VALUES(?,?,now()-interval '40 days','remember','evidence',?,?,?::jsonb,?::jsonb)", sourceEvent, team, privateID, key.MemorySpaceID, `{"content":"historical-private-payload-canary"}`, `{"credential":"historical-auth-canary"}`).Error
 	}))
 	job := confirmTransfer(t, a, b, team)
 	startTransferWorker(t, b.Service)
@@ -364,6 +366,16 @@ func TestTeamTransferTwoHostPublication(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, pausedTeam)
 	require.Equal(t, "archived", pausedTeam.Status)
+	verifySourceAudit := func() {
+		t.Helper()
+		result, err := auditpg.NewStore(a.App, a.RLS).PruneAuditBatch(t.Context(), auditcontract.RetentionCursor{})
+		require.NoError(t, err)
+		require.Positive(t, result.Scanned)
+		var kept bool
+		require.NoError(t, a.Admin.Raw("SELECT EXISTS(SELECT FROM audit_log WHERE id=?)", sourceEvent).Row().Scan(&kept))
+		require.True(t, kept)
+	}
+	verifySourceAudit()
 	startTransferWorker(t, a.Service)
 	ready := waitTransferPhase(t, b, job.ID, transfer.AwaitingHandoff)
 	require.Nil(t, ready.RebuildReview)
@@ -374,6 +386,7 @@ func TestTeamTransferTwoHostPublication(t *testing.T) {
 	completed := waitTransferPhase(t, b, job.ID, transfer.Completed)
 	require.True(t, completed.Activated)
 	waitTransferPhase(t, a, job.ID, transfer.Completed)
+	verifySourceAudit()
 	history, err := b.Service.History(t.Context(), b.Actor, job.ID, 100, 0)
 	require.NoError(t, err)
 	foundHistory := false
