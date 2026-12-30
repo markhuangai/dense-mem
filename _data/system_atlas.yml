@@ -1226,7 +1226,7 @@ explorer:
             hint.
           readingRefs:
             - {kind: guide, slug: recall-ranking, anchor: eligibility, label: 'Which results qualify?'}
-            - {kind: guide, slug: recall-ranking, anchor: trace-and-feedback, label: Trace and feedback}
+            - {kind: guide, slug: recall-ranking, anchor: trace-and-feedback, label: Trace a result}
             - {kind: flow, slug: give-feedback}
             - {kind: tool, name: recall_memory}
             - {kind: source, ref: 'internal/recall/retrieval.go:109'}
@@ -1287,7 +1287,7 @@ explorer:
             - {kind: guide, slug: using-dense-mem, anchor: cite-a-selected-result, label: Cite a selected result}
             - {kind: flow, slug: give-feedback}
             - {kind: guide, slug: recall-feedback}
-            - {kind: tool, name: submit_recall_session_feedback}
+            - {kind: tool, name: trace_memory}
   variants:
     - id: unknown-boundary
       label: Unknown boundary

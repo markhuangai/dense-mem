@@ -69,7 +69,7 @@ Per-space results use equal-weight RRF with constant 60. Equal scores prefer pri
 
 ## Change And Measurement
 
-There is no public ranking mode, RRF toggle, or mutable ranking-contract API. Policy changes require code review and the applicable deterministic evaluation. Observational feedback does not automatically train ranking or alter weights.
+There is no public ranking mode, RRF toggle, or mutable ranking-contract API. Policy changes require code review and the applicable deterministic evaluation.
 
 Measure candidate recall against an exact scoped oracle when changing approximation. Full-precision reranking cannot recover a useful row absent from the candidate pool. Compare quality, latency, resource use, and explicit degradations under identical seed/suite and provider identities; see [Evaluation]({{ '/Evaluation/' | relative_url }}).
 

@@ -41,7 +41,6 @@ Move reports using the retired `GET /control/api/telemetry` to the monitoring sy
 | Embeddings | `densemem_embedding_requests_total`, `densemem_embedding_errors_total`, `densemem_embedding_duration_seconds`, `densemem_embedding_tokens_total`. |
 | Remember | `densemem_remember_acknowledgements_total`, `densemem_remember_acknowledgement_duration_seconds`. |
 | Recall | `densemem_recall_requests_total`, `densemem_recall_duration_seconds`, `densemem_recall_results`. |
-| Feedback | `densemem_recall_feedback_total`, `densemem_recall_feedback_quality_score`. |
 | Assessment | `densemem_assessor_requests_total`, `densemem_assessor_duration_seconds`, `densemem_assessor_tokens_total`, `densemem_assessor_validation_failures_total`, `densemem_assessor_validation_field_failures_total`. |
 | Topic maintenance | `densemem_topic_maintenance_batches_total` by `stage` and `outcome` (`ok`, `failed`, `interrupted`), `densemem_topic_maintenance_slow_lock_wait_seconds` by `lock`. |
 | Usage/cost | `densemem_ai_operation_tokens_total`, `densemem_ai_operation_cost_usd_total`, `densemem_ai_operation_items_total`, `densemem_ai_operation_unpriced_total`. |
@@ -67,7 +66,7 @@ The basic MCP timing and tracing described here were introduced in [application 
 
 Once a multi-hop request enters the policy, the [Recall request metrics](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/recall.go#L128-L140) count one call through its final access check, not a call per lookup. A denial at that check records an error and zero results. Use the separate [initial-search timing](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/recall.go#L182-L190) to measure the first search.
 
-Use Recall feedback to investigate quality concerns. Compare matched Recall@1/5/10 and supporting-text recovery before accepting an apparent speedup. A fast empty result can hide lost context.
+Compare matched Recall@1/5/10 and supporting-text recovery before accepting an apparent speedup. A fast empty result can hide lost context.
 
 ## Operation Logs And Protected Captures
 
@@ -101,7 +100,7 @@ flowchart TB
 
 Admitted exact fields/text can remain in bounded protected diagnostics. Initial security rejection is content-free. Configured operational credentials and authentication material are protected in supported serialized forms; field names or secret-like user phrases alone do not trigger masking. Public errors, audit, metrics, and exports retain separate exposure contracts.
 
-Remember body captures expire after seven days, subject to applicable holds and erasure. Unavailable, expired, or truncated captures are incomplete evidence. A captured response write does not prove caller delivery. Operation-log retention is configured separately in [Configuration]({{ '/Configuration/#telemetry-and-logging' | relative_url }}).
+Remember body captures expire after seven days. Erasure can remove them sooner. The local team deletion upgrade retires private legal holds, so workers can purge previously protected expired captures as soon as they restart. Unavailable, expired, or truncated captures are incomplete evidence. A captured response write does not prove caller delivery. Operation-log retention is configured separately in [Configuration]({{ '/Configuration/#telemetry-and-logging' | relative_url }}).
 
 Topic maintenance diagnostics join trusted team/actor, correlation, operation, run, batch, assessment, and provider-exchange identities. Complete protected DEBUG chunks are stdout-only and independent of optional telemetry. Preserve the full operation window and validate manifest hashes and chunk counts; missing required chunks cannot establish a diagnosis. Successful publication observations occur after transaction/audit success. Rejected assessment receipts can include bounded server-owned validation identifiers; absence does not imply success.
 
@@ -244,7 +243,7 @@ Set `MIGRATION_EXECUTION_ID` to the observed execution ID. WARN-level filtering 
 | Observation | What to check |
 | --- | --- |
 | Zero embedding errors | Confirm there were embedding requests in that window. Zero errors can be a valid result. |
-| No feedback or cost value | Check for recorded feedback, missing provider usage and unpriced operations. Treat incomplete cost as unknown. |
+| No cost value | Check for missing provider usage and unpriced operations. Treat incomplete cost as unknown. |
 | Scrape health is zero | Prometheus can answer queries but failed to scrape Dense-Mem. Check the target, network and scrape token. |
 | Grafana reports a datasource error | Check Grafana's connection to Prometheus and its permissions. Query failure says nothing about traffic volume. |
 | Canonical ledger collection failed | Treat lifecycle values as stale until collection recovers. |

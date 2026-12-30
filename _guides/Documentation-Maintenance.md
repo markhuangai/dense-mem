@@ -80,7 +80,7 @@ If the sync fails, inspect the run and source commit. Make the fix through a doc
 | Credential administration and owner erasure requests | [Portals And API Keys]({{ '/Portals-And-API-Keys/' | relative_url }}). |
 | IdP setup, entitlement mapping and directory provisioning | [User Portal SSO]({{ '/User-Portal-SSO/' | relative_url }}). |
 | Evidence replacement/retraction and conflict inspection/decisions | [Conflicts And Corrections]({{ '/Conflicts-And-Corrections/' | relative_url }}). |
-| Voluntary observational judgments | [Recall Feedback]({{ '/Recall-Feedback/' | relative_url }}). |
+| Recall feedback retirement | [Recall Feedback]({{ '/Recall-Feedback/' | relative_url }}). |
 | Setting names, defaults and configuration source | [Configuration]({{ '/Configuration/' | relative_url }}). |
 | Ingress and distributed-coordination deployment | [Public HTTPS And Redis]({{ '/Public-HTTPS-And-Redis/' | relative_url }}). |
 | Startup, incidents, maintenance, backup and recovery procedures | [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}). |

@@ -166,30 +166,14 @@ retracted:
   use: "The result lists the exact owned IDs whose current Recall eligibility changed."
   value: ["00000000-0000-4000-8000-000000000001"]
   contract: ["retract_evidence", "result", "retracted_evidence_ids"]
-feedback-id:
-  path: "recalls[0].recall_event_id"
+recall-request-id:
+  path: "recall_id"
   type: "string"
-  from: "Host · copied from recall_id"
-  to: "Feedback event lookup"
-  use: "The host sends the Recall event ID after observing the outcome. Dense-Mem can link the feedback to the original result set."
+  from: "Recall result"
+  to: "Host request history"
+  use: "Match a response to the Recall call that produced it. Each returned passage has its own Evidence ID."
   value: "20000000-0000-4000-8000-000000000003"
-  contract: ["submit_recall_session_feedback", "request", "recalls[].recall_event_id"]
-feedback-used:
-  path: "recalls[0].used"
-  type: "boolean"
-  from: "Host · observed answer behavior"
-  to: "Feedback record and operator review"
-  use: "True records that the host actually used the recalled material. This is an observation attached to the event."
-  value: true
-  contract: ["submit_recall_session_feedback", "request", "recalls[].used"]
-feedback-count:
-  path: "recorded_count"
-  type: "integer"
-  from: "Feedback result"
-  to: "Host · confirms what recorded"
-  use: "A batch can partially succeed. The count tells the host how many observations were recorded."
-  value: 1
-  contract: ["submit_recall_session_feedback", "result", "recorded_count"]
+  contract: ["recall_memory", "result", "recall_id"]
 portal-query:
   path: "GET /ui/api/recall · query"
   type: "query parameter"
@@ -453,7 +437,7 @@ diagnostic-expiration:
   type: "timestamp"
   from: "Remember · diagnostic retention policy"
   to: "Remember diagnostic purger"
-  use: "The stored deadline makes a protected diagnostic eligible for a later purge pass. Legal holds can retain a covered diagnostic."
+  use: "The stored deadline makes a protected diagnostic eligible for a later purge pass."
   value: "2026-11-25T14:00:00Z"
 last-used:
   path: "last_used_at"

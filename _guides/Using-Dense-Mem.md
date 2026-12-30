@@ -165,4 +165,4 @@ Procedures belong to [Conflicts And Corrections]({{ '/Conflicts-And-Corrections/
 
 A disconnect or timeout can lose the receipt after a commit. Preserve the original request and key; do not switch keys to make uncertainty disappear. Follow [Memory Write Pipeline]({{ '/Write-Pipeline/#replay-and-recovery' | relative_url }}).
 
-[Recall feedback]({{ '/Recall-Feedback/' | relative_url }}) is voluntary and observational. Submit only what actually happened after using a recall.
+Older clients that submit ratings should follow the [Recall feedback retirement guide]({{ '/Recall-Feedback/' | relative_url }}).

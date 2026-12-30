@@ -23,7 +23,6 @@ Examples below are tool argument/result objects except where explicitly shown as
 | `recall_memory` | Read | Eligible Evidence, current topic hints, conflicts, and degradations. |
 | `list_evidence` | Read to the selected authenticated space | Bounded current Evidence page with exact short previews. [Pagination and fields]({{ '/Using-Dense-Mem/#browse-a-collection' | relative_url }}). |
 | `trace_memory` | Read visibility to the Evidence target | Bounded provenance and lifecycle. |
-| `submit_recall_session_feedback` | Write; feedback enabled | Recorded count or explicit partial failure. |
 
 Tools can be hidden when unavailable. Refresh discovery after upgrading. The hosted runner uses the production MCP tools for [Evaluation]({{ '/Evaluation/#image-boundary-and-tool-surface' | relative_url }}). Released v2.9.2 does not include `list_evidence` and still lists `export_memory_pack`, which the reviewed source removes. Verify the deployed image revision and authenticated `tools/list`; see [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
@@ -349,8 +348,7 @@ This behavior is described by the [registry schema](https://github.com/markhuang
   "topics_truncated": false,
   "conflicts": [],
   "search_states": {"evidence": "current"},
-  "degradations": [],
-  "suggested_actions": []
+  "degradations": []
 }
 ```
 
@@ -401,24 +399,7 @@ Supply 1–50 owned Evidence IDs, a nonempty reason of at most 1000 characters, 
 
 ## submit_recall_session_feedback
 
-### Request
-
-```json
-{
-  "recalls": [{
-    "recall_event_id": "<returned_recall_id>",
-    "used": true,
-    "answer_supported": true,
-    "quality": "high",
-    "missing_context": false,
-    "irrelevant": false
-  }]
-}
-```
-
-Submit 1–20 judgments. Required fields are shown; `quality` is `high`, `medium`, or `low`. Optional comments are bounded at 1000 characters. `irrelevant_result_refs` accepts at most 100 `{type, id, rank}` references with type `evidence` or `topic`.
-
-The result reports `recorded` and `recorded_count`. Partial failure additionally identifies `failed_index` and the next action. Earlier items were recorded: do not resend that prefix. See [Recall Feedback]({{ '/Recall-Feedback/' | relative_url }}).
+This tool was retired in [#1214](https://github.com/markhuangai/dense-mem/pull/1214). Refresh authenticated tool discovery and remove calls from clients upgrading from older releases. See [Recall feedback retirement]({{ '/Recall-Feedback/' | relative_url }}).
 
 ## Errors And Client Actions
 

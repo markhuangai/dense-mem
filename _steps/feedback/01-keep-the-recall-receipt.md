@@ -2,13 +2,13 @@
 workflow: "feedback"
 order: 1
 anchor: "keep-the-recall-receipt"
-title: "Keep the recall receipt"
+title: "Identify the search"
 chapter: "Recall"
-figure: "Record recall feedback"
-caption: "Recall supplies the event identity for a subsequent judgment."
+figure: "Verify a Recall result"
+caption: "The host receives one recall_id for the search."
 guide: "/Recall-Feedback/#flow"
-question: "Inspect this step"
-details: ["The stored observation can describe whether the host used the result and whether it supported the answer. Source and context identity matter for interpreting the observation."]
+question: "Which ID describes the whole search?"
+details: ["A single response can contain several passages. Each has a separate evidence_id."]
 ---
 
-When a host actually uses Recall, retain its returned ID with the result it evaluated.
+Keep `recall_id` with the response if your host needs to correlate the search with an answer.

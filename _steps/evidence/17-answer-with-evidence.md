@@ -10,7 +10,7 @@ scene: "answer"
 fallback: "The host combines the rule and its exception in the answer."
 caption: "The assistant can cite E1 for duration and E3 for the exception. E2 answers a separate question."
 question: "What if the policy changes later?"
-details: ["An authorized owner can submit a new retention policy with the old Evidence ID in `supersedes_evidence_ids` and a fresh operation key. The old Evidence drops out of current Recall. Trace retains the link to its replacement. Stale assignments lose current eligibility.","After using a result, the host can submit voluntary feedback against its recall_id."]
+details: ["An authorized owner can submit a new retention policy with the old Evidence ID in `supersedes_evidence_ids` and a fresh operation key. The old Evidence drops out of current Recall. Trace retains the link to its replacement. Stale assignments lose current eligibility.","To verify a cited passage, send its evidence_id to trace_memory."]
 refs: ["internal/tools/registry/contract_examples.go:71","internal/tools/registry/contract_examples.go:94","internal/knowledge/postgres/evidence_lifecycle_repository.go:227","adr/domain-model.md:30"]
 guide: "/Using-Dense-Mem/"
 ---

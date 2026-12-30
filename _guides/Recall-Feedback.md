@@ -1,60 +1,34 @@
 ---
-title: "Recall Feedback"
+title: "Recall feedback retirement"
 permalink: "/Recall-Feedback/"
 legacy_source: "Recall-Feedback.md"
 workflows: ["feedback"]
 ---
 
-# Recall Feedback
+# Recall feedback retirement
 
-Recall feedback records what happened after a host used memory. It is voluntary and observational: it does not change Evidence, topic membership, conflict decisions, or live ranking.
+[Application change #1214](https://github.com/markhuangai/dense-mem/pull/1214) retired Recall ratings. Check authenticated `tools/list` on your installation to see which tools it offers. Update strict clients before deploying a release with this change.
 
 ## Flow
 
-```mermaid
-%%{init: {"flowchart": {"curve": "linear"}}}%%
-flowchart TB
-  Recall["Recall result and recall_id"] --> Use["Host uses or declines the results"]
-  Use --> Judge["Truthful quality judgment"]
-  Judge --> Submit["Submit feedback when enabled"]
-  Submit --> Event[("Bounded PostgreSQL feedback event")]
-  Event --> Operator["Authorized investigation"]
-  Event --> Offline["Reviewed offline evaluation cases"]
-```
+A search for the rehearsal location can return several passages. Use `recall_id` to correlate the response with the search. Use the `evidence_id` of the passage that names the room to [trace its source]({{ '/Technical-Reference/#trace_memory' | relative_url }}).
 
 ## Submission
 
-Use the returned `recall_id` as `recall_event_id`. Record actual use, answer support, and quality. Optional comments and irrelevant references can identify returned Evidence or Topics; they cannot invent new sources or ask the server to correct memory.
-
-Complete arguments and bounds are in [Technical Reference]({{ '/Technical-Reference/#submit_recall_session_feedback' | relative_url }}). The tool requires write scope and effective feedback enablement. Ordinary recall does not require submitting feedback.
+Remove calls to `submit_recall_session_feedback` and stop expecting `suggested_actions` in [Recall results]({{ '/Technical-Reference/#recall_memory' | relative_url }}). Refresh tool discovery after upgrading. No follow-up submission is required.
 
 ## Partial Failure
 
-```mermaid
-%%{init: {"flowchart": {"curve": "linear"}}}%%
-flowchart LR
-  Batch["Ordered feedback batch"] --> Prefix["Items before failed_index recorded"]
-  Batch --> Failed["Failed item and unprocessed suffix"]
-  Prefix --> Keep["Do not resend recorded prefix"]
-  Failed --> Action["Follow next_action and remediation"]
-```
-
-Inspect `recorded_count`, `partial_success`, `failed_index`, and the returned action. For correct-and-resubmit, repair the failed item and include later unprocessed items. For retry-same-request, resend the failed and later unprocessed items unchanged. Do not fabricate feedback to fill a missing receipt.
+Stop replaying queued ratings when the tool is retired. If a source lookup returns incomplete history, respect the reported omissions. Cite only the passages you can verify.
 
 ## Stored Investigation Record
 
-| Material | Meaning |
-| --- | --- |
-| Recall identity and actor/space context | Authorizes association and protects private-generation boundaries. |
-| Query and tool arguments | Bounded investigation data outside metric labels. |
-| Result references | Content-free Evidence/Topic IDs and ranks, plus equivalent-source references where captured. |
-| Contract/search/ranking identities | Context for reproducibility and degradation. |
-| Host judgment | Use, support, quality, missing-context, irrelevant flags, comment, and judged references. |
-
-A captured snapshot and a `feedback_only` event are different states. Authorized operator readers resolve references under current access; erased/sealed private generations cannot be revived through old feedback.
+The upgrade permanently removes eligible feedback, including unexpired queries, comments and ranking details. It retains historical ownership mappings and completed privacy receipts. Retiring feedback leaves the underlying Evidence in place.
 
 ## Offline Use And Retention
 
-Review and redact retained examples before turning them into versioned evaluation cases. Compare baseline and candidate with frozen identities; feedback never automatically trains a model or changes weights.
+Verify an offline restore and stop writers before upgrading. Account for retained transfer copies and backups on both hosts. Resolve transfer copy holds and complete affected erasures and staging cleanup first.
 
-[Configuration]({{ '/Configuration/#recall-feedback' | relative_url }}) owns enablement/retention. [Telemetry]({{ '/Telemetry/' | relative_url }}) owns aggregate metrics and exposure rules. Queries/comments can contain sensitive information and stay within their authorized diagnostic boundary.
+Installers that include local team deletion automatically retire private legal holds, even when feedback exists. Earlier installers can require release before feedback removal. Transfer copy holds remain effective in either case.
+
+When the upgrade includes both changes, the [OAuth issuer transition]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}) commits first. If feedback removal fails, that transition remains in effect. Resolve the reported blocker and resume from the verified checkpoint. Follow the [migration guide](https://github.com/markhuangai/dense-mem/blob/main/migrations/postgres/README.md#recall-feedback-clearance) for your target version.
