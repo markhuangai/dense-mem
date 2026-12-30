@@ -146,9 +146,8 @@ func TestOntologyEvidenceOnlyResetRebuildsExistingEvidence(t *testing.T) {
 	var oldRecords int
 	require.NoError(t, f.admin.Raw(`SELECT count(*) FROM ontology_record_revisions`).Row().Scan(&oldRecords))
 	require.Positive(t, oldRecords)
-	migrator, err := storage.NewLegacyMigrator(f.admin)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUp(ctx))
+
+	require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 	require.Equal(t, beforeHistory, history("topic_maintenance_"))
 	var retired, completed, communityBatches int
 	require.NoError(t, f.admin.Raw(`SELECT count(*) FILTER(WHERE batch_id=?::uuid AND status='lost' AND failure_code='retired_contract' AND completed_at IS NOT NULL),
@@ -221,7 +220,7 @@ func TestOntologyEvidenceOnlyResetRebuildsExistingEvidence(t *testing.T) {
 	var rebuilt int
 	require.NoError(t, f.admin.Raw(`SELECT count(*) FROM topic_record_revisions`).Row().Scan(&rebuilt))
 	require.Positive(t, rebuilt)
-	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 	var afterRestart int
 	require.NoError(t, f.admin.Raw(`SELECT count(*) FROM topic_record_revisions`).Row().Scan(&afterRestart))
 	require.Equal(t, rebuilt, afterRestart)
@@ -323,9 +322,8 @@ func TestOntologyMaintenanceBudgetRetirementHistoryAndRequeue(t *testing.T) {
 	require.ErrorIs(t, err, goose.ErrAlreadyApplied)
 	_, err = x.provider.ApplyVersion(ctx, budgetRetirementVersion, false)
 	require.ErrorContains(t, err, "recover by rolling forward")
-	current, err := storage.NewLegacyMigrator(f.admin)
-	require.NoError(t, err)
-	require.NoError(t, current.RunUp(ctx))
+
+	require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 	restarted := NewStore(f.app, f.rls)
 	status, err := restarted.MaintenanceStatus(ctx, time.Now())
 	require.NoError(t, err)
@@ -374,9 +372,8 @@ func TestOntologyMaintenanceBudgetRetirementExpiredWindowActivatesImmediately(t 
 	require.NoError(t, f.admin.Raw(`SELECT to_jsonb(row)::text FROM ontology_maintenance_windows AS row WHERE window_id=?::uuid`, legacyID).Row().Scan(&historical))
 	_, err = migrator.ApplyVersion(ctx, budgetRetirementVersion, true)
 	require.NoError(t, err)
-	current, err := storage.NewLegacyMigrator(f.admin)
-	require.NoError(t, err)
-	require.NoError(t, current.RunUp(ctx))
+
+	require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 	config := maintenanceSettings(t, f)
 	anchor := legacyEnd.Add(-6 * time.Hour)
 	_, err = config.UpdateTopicMaintenanceSettings(ctx, map[string]string{

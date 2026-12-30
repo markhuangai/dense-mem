@@ -24,13 +24,6 @@
       "source": "internal/knowledge/postgres/remember_diagnostic_hold_rollback_integration_test.go"
     },
     {
-      "id": "postgres/TestPrivateMemoryAuditBackfillAssociatesMatchingCredentialRows",
-      "package": "./internal/storage/postgres",
-      "run": "^TestPrivateMemoryAuditBackfillAssociatesMatchingCredentialRows$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/private_memory_audit_migration_integration_test.go"
-    },
-    {
       "id": "repository/TestPrivateMemoryCredentialErasureIsHeldIdempotentAndExact",
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryCredentialErasureIsHeldIdempotentAndExact$",

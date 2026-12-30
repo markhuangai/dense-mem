@@ -287,51 +287,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestEvidenceConflictMigrationEnforcesLedgerAndRollbackBoundary",
-      "run": "^TestEvidenceConflictMigrationEnforcesLedgerAndRollbackBoundary$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestEvidenceFirstRememberPrimitivesMigrationEnforcesDurableContract",
-      "run": "^TestEvidenceFirstRememberPrimitivesMigrationEnforcesDurableContract$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestEvidenceOccurrenceMigrationBackfillPrefersCurrentSourceRevision",
-      "run": "^TestEvidenceOccurrenceMigrationBackfillPrefersCurrentSourceRevision$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestEvidenceOccurrenceMigrationBackfillsAliasesAndOccurrencesInBatches",
-      "run": "^TestEvidenceOccurrenceMigrationBackfillsAliasesAndOccurrencesInBatches$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestEvidenceOccurrenceMigrationKeepsIndependentSourceLineagesSeparate",
-      "run": "^TestEvidenceOccurrenceMigrationKeepsIndependentSourceLineagesSeparate$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestEvidenceSecurityScanPolicyMigrationPreservesEventHistory",
-      "run": "^TestEvidenceSecurityScanPolicyMigrationPreservesEventHistory$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestIdentityBridgeBackfillsStableIDsAndLegacyGovernance",
-      "run": "^TestIdentityBridgeBackfillsStableIDsAndLegacyGovernance$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestIdentityBridgeKeepsSSOActorTeamNeutralAcrossMemberships",
-      "run": "^TestIdentityBridgeKeepsSSOActorTeamNeutralAcrossMemberships$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestIdentityBridgePreservesGovernanceAliasesAndSSOExternalLinks",
-      "run": "^TestIdentityBridgePreservesGovernanceAliasesAndSSOExternalLinks$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestIdentityCleanupComposeSeed",
       "run": "^TestIdentityCleanupComposeSeed$",
       "phase": "scenario",
@@ -366,11 +321,6 @@
       "run": "^TestIdentityCleanupUpgradesPopulatedPreBridgeDatabase$",
       "phase": "scenario",
       "scenario": "identity_cleanup"
-    },
-    {
-      "id": "postgres/TestMemorySpaceBackfillPreservesAppendOnlyGuards",
-      "run": "^TestMemorySpaceBackfillPreservesAppendOnlyGuards$",
-      "phase": "precheck"
     },
     {
       "id": "postgres/TestMemorySpacePrivateInitializerCanUpsertUnderForceRLS",
@@ -408,11 +358,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestOAuthProtectedResourceMigrationDefaultsDormantAndRetainsSystemRLS",
-      "run": "^TestOAuthProtectedResourceMigrationDefaultsDormantAndRetainsSystemRLS$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestOpenSuccess",
       "run": "^TestOpenSuccess$",
       "phase": "precheck"
@@ -420,16 +365,6 @@
     {
       "id": "postgres/TestOpenWithClient",
       "run": "^TestOpenWithClient$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestOrganizationDirectoryIdentityMigrationSeedsConfigAndBackfillsLegacyAzureIdentity",
-      "run": "^TestOrganizationDirectoryIdentityMigrationSeedsConfigAndBackfillsLegacyAzureIdentity$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestOrganizationDirectoryIdentityMigrationUsesSystemRLSMode",
-      "run": "^TestOrganizationDirectoryIdentityMigrationUsesSystemRLSMode$",
       "phase": "precheck"
     },
     {
@@ -483,41 +418,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestRememberAttemptDiagnosticsMigrationCopiesRetainedLegacyBytesAndHidesHashSummaries",
-      "run": "^TestRememberAttemptDiagnosticsMigrationCopiesRetainedLegacyBytesAndHidesHashSummaries$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestSynchronousWriteFoundationAppendOnlyRowsAndGuardedDown",
-      "run": "^TestSynchronousWriteFoundationAppendOnlyRowsAndGuardedDown$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestSynchronousWriteFoundationConstrainsReplayAndAssessmentLineage",
-      "run": "^TestSynchronousWriteFoundationConstrainsReplayAndAssessmentLineage$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestSynchronousWriteFoundationRLSIsolatesProfileWritesWithinTeam",
-      "run": "^TestSynchronousWriteFoundationRLSIsolatesProfileWritesWithinTeam$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestSynchronousWriteFoundationStoresAdditiveLineage",
-      "run": "^TestSynchronousWriteFoundationStoresAdditiveLineage$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestTelemetryPricingMigrationsCreateRatesAndMarkerUniqueness",
-      "run": "^TestTelemetryPricingMigrationsCreateRatesAndMarkerUniqueness$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestTransitionalSchemaCleanupPreservesSemanticOwnersAndInstallsDirectForeignKeys",
-      "run": "^TestTransitionalSchemaCleanupPreservesSemanticOwnersAndInstallsDirectForeignKeys$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestWithSystemTx",
       "run": "^TestWithSystemTx$",
       "phase": "precheck"
@@ -530,11 +430,6 @@
     {
       "id": "repository/TestRememberAttemptDiagnosticHoldTransactionRollback",
       "run": "^TestRememberAttemptDiagnosticHoldTransactionRollback$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestPrivateMemoryAuditBackfillAssociatesMatchingCredentialRows",
-      "run": "^TestPrivateMemoryAuditBackfillAssociatesMatchingCredentialRows$",
       "phase": "precheck"
     },
     {
@@ -1000,11 +895,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestRetireEvidenceDiscoveryMigrationPreservesHistoryAndGraph",
-      "run": "^TestRetireEvidenceDiscoveryMigrationPreservesHistoryAndGraph$",
-      "phase": "precheck"
-    },
-    {
       "id": "http/TestConcurrencyLimiter_Contract_Redis",
       "run": "^TestConcurrencyLimiter_Contract_Redis$",
       "phase": "precheck"
@@ -1052,16 +942,6 @@
     {
       "id": "postgres/TestOperationLogPoolMakesProgressWhileApplicationPoolIsHeld",
       "run": "^TestOperationLogPoolMakesProgressWhileApplicationPoolIsHeld$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestTelemetryModelPriceMigrationPreservesExistingRates",
-      "run": "^TestTelemetryModelPriceMigrationPreservesExistingRates$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestUsageCredentialBucketMigrationUpAndDown",
-      "run": "^TestUsageCredentialBucketMigrationUpAndDown$",
       "phase": "precheck"
     },
     {

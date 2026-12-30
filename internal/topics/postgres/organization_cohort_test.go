@@ -276,9 +276,8 @@ func testHistoricalCohortOverride(t *testing.T, testCase evalharness.Organizatio
 	t.Helper()
 	ctx := t.Context()
 	f := newHistoricalOntologyFixture(t)
-	migrator, err := storage.NewLegacyMigrator(f.admin)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUpThroughEvidenceOnly(ctx))
+
+	require.NoError(t, storage.RunV2Fixture(t.Context(), f.admin, "evidence"))
 	var handles []topic.SourceHandle
 	var dependencies []topic.SourceDependency
 	for _, source := range testCase.Sources {
@@ -293,7 +292,7 @@ func testHistoricalCohortOverride(t *testing.T, testCase evalharness.Organizatio
 	}
 	original := seedHistoricalRecords(t, f, "historic-cohort-"+testCase.ID, records...)
 	before := f.canonicalSnapshot(t)
-	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 	retained, err := f.store.GetRecord(f.actor(0, "manager"), f.team, override.ID, 1)
 	require.NoError(t, err)
 	require.Equal(t, original[override.ID], retained.Record)

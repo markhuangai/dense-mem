@@ -1,4 +1,4 @@
-//go:build integration || staging_rehearsal
+//go:build integration
 
 package migrationapp
 
@@ -15,8 +15,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// RunLegacyPrivateMemoryMigration drives historical fixtures only.
-func RunLegacyPrivateMemoryMigration(ctx context.Context, db *gorm.DB, expectedFingerprint string, logger infoLogger) error {
+// runLegacyPrivateMemoryMigration drives historical fixtures only.
+func runLegacyPrivateMemoryMigration(ctx context.Context, db *gorm.DB, expectedFingerprint string, logger infoLogger) error {
 	m, err := postgres.NewLegacyMigrator(db)
 	if err != nil {
 		return err

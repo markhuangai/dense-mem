@@ -51,7 +51,7 @@ func TestRunUpAutomaticallyRecoversStoppedOntology(t *testing.T) {
 				require.Equal(t, "budget_deferred", sourceStatus)
 			}
 			if interrupted == "after_migration" {
-				require.NoError(t, storage.RunLegacyUp(ctx, db))
+				require.NoError(t, storage.RunV2Checkpoint(ctx, db))
 			}
 			migrator, err := storage.NewLegacyMigrator(db)
 			require.NoError(t, err)

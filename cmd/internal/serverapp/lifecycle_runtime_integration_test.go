@@ -399,6 +399,12 @@ func (w *lifecycleProbeWorker) release() {
 
 func withLifecyclePostgres(t *testing.T, fn func(*testing.T)) {
 	t.Helper()
+	startLifecyclePostgres(t)
+	fn(t)
+}
+
+func startLifecyclePostgres(t *testing.T) *testcontainerspostgres.PostgresContainer {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	containerOptions := []testcontainers.ContainerCustomizer{
@@ -433,7 +439,7 @@ func withLifecyclePostgres(t *testing.T, fn func(*testing.T)) {
 	dsn, err := lifecyclePostgresDSN(ctx, container)
 	require.NoError(t, err)
 	t.Setenv("POSTGRES_DSN", dsn)
-	fn(t)
+	return container
 }
 
 func lifecyclePostgresDSN(ctx context.Context, container *testcontainerspostgres.PostgresContainer) (string, error) {

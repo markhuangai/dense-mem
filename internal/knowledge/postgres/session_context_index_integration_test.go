@@ -189,7 +189,7 @@ func assertSessionContextPlan(t *testing.T, node map[string]any) {
 }
 
 func TestSessionContextIndexMigrationRetainsIntakeAndRepairsInterruptedBuild(t *testing.T) {
-	admin, app, rls, cleanup := setupLedgerRepositoryDBWithInstaller(t, storage.RunLegacyUp)
+	admin, app, rls, cleanup := setupLedgerRepositoryDBWithInstaller(t, storage.RunV2Checkpoint)
 	t.Cleanup(cleanup)
 	team := createLedgerTeam(t, admin, rls, "session-context-migration")
 	owner := createLedgerProfile(t, admin, rls, team, "owner")

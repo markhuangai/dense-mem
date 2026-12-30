@@ -25,6 +25,18 @@ test('the exact v2 archive replaces the entire deployed set and preserves histor
   const inventory = readFileSync(join(archive, 'inventory'), 'utf8').trim().split('\n');
   assert.equal(inventory.length, 174);
   assert.equal(execFileSync('git', ['-C', env.DENSE_MEM_V2_ARCHIVE_REPO, 'rev-parse', pin + '^{commit}'], { env, encoding: 'utf8' }).trim(), pin);
+  const release = join(archive, 'release');
+  assert.ok(!existsSync(release));
+  const build = spawnSync('bash', [archiveScript, archive, '--build-fixture'], {
+    cwd: source, encoding: 'utf8',
+    env: { ...env, GOPROXY: 'off', GOMODCACHE: join(archive, 'empty-cache'), GOWORK: 'off', GOTOOLCHAIN: 'local' },
+  });
+  assert.equal(build.status, 1, build.stderr);
+  assert.equal(build.stderr.trim(), `v2.9.9 fixture build ${pin} stopped, offline module unavailable, preload the release module cache`);
+  assert.ok(!existsSync(join(release, 'fixture')));
+  assert.deepEqual(readFileSync(join(release, 'inventory')), readFileSync(join(archive, 'inventory')));
+  assert.deepEqual(readFileSync(join(release, 'go.mod')),
+    execFileSync('git', ['-C', env.DENSE_MEM_V2_ARCHIVE_REPO, 'show', pin + ':go.mod'], { env }));
   cpSync(pinned, migrations, { recursive: true });
   git('add', '.');
   const v2 = commit('shipped v2.9.9');
