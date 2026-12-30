@@ -269,7 +269,7 @@ func (s *Store) CompleteCommunityItem(ctx context.Context, claim topic.Maintenan
 
 func (s *Store) completeCommunity(ctx context.Context, claim topic.MaintenanceClaim, input topic.CommunityInput, outcome topic.CommunityOutcome, failure string, now time.Time, finalize bool) error {
 	// Only the transaction context carries the claim, for lock-wait reports.
-	return s.withMaintenanceSystem(topic.WithMaintenanceClaim(ctx, claim), func(tx *gorm.DB) error {
+	return s.withMaintenanceTeam(topic.WithMaintenanceClaim(ctx, claim), claim.TeamID, func(tx *gorm.DB) error {
 		fence, err := sharedScope(ctx, tx, claim.TeamID)
 		if err != nil {
 			return err

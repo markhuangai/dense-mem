@@ -71,7 +71,7 @@ func (r *Store) ListEvidenceConflicts(ctx context.Context, input EvidenceConflic
 		}
 	}
 	result := &EvidenceConflictListResult{Items: []EvidenceConflictCaseRecord{}}
-	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
+	err := r.withActiveTeam(ctx, input.TeamID, func(tx *gorm.DB) error {
 		where := "WHERE team_id = ?::uuid"
 		args := []any{input.TeamID}
 		if input.Status != "" {
@@ -140,7 +140,7 @@ func (r *Store) GetEvidenceConflict(ctx context.Context, input EvidenceConflictG
 		return nil, ErrEvidenceConflictInvalidCommand
 	}
 	result := &EvidenceConflictGetResult{}
-	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
+	err := r.withActiveTeam(ctx, input.TeamID, func(tx *gorm.DB) error {
 		item, err := conflictread.LoadCurrentEvidenceConflictCase(ctx, tx, input.TeamID, input.ConflictID)
 		if err != nil {
 			return err

@@ -96,6 +96,9 @@ func (s *Service) List(ctx context.Context, teamID string, options ListOptions) 
 		cursor = decoded
 	}
 	page, err := s.store.ListEvidenceConflicts(ctx, repository.EvidenceConflictListInput{TeamID: teamID, Status: status, Limit: limit, Cursor: cursor})
+	if errors.Is(err, repository.ErrEvidenceConflictNotFound) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}

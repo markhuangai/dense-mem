@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"gorm.io/gorm"
 )
@@ -27,6 +28,49 @@ func (s *Store) withMaintenanceSystem(ctx context.Context, fn func(*gorm.DB) err
 		return fmt.Errorf("%w: database and RLS required", topic.ErrAccounting)
 	}
 	return s.rls.WithSystemTx(s.lockWaitContext(ctx), s.db, fn)
+}
+
+// Lock the team before a worker locks the batch or its leased inputs. A
+// provider may finish after deletion has invalidated the original claim.
+func (s *Store) withMaintenanceTeam(ctx context.Context, team string, fn func(*gorm.DB) error) error {
+	return s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+		locked, err := storage.LockSystemWriteTeams(tx, []string{team}, storage.TeamWriteOptions{})
+		if err != nil {
+			return err
+		}
+		if len(locked) == 0 {
+			return topic.ErrLeaseLost
+		}
+		return fn(tx)
+	})
+}
+
+// Discovery takes no batch locks. Skip teams undergoing deletion and recheck
+// status and lease in the actual recovery/expiry statement.
+func lockRunningBatchTeams(tx *gorm.DB, now time.Time, expired bool) (pq.StringArray, error) {
+	eligible := recoverableAssignments
+	if expired {
+		eligible = " FROM topic_maintenance_batches AS batch WHERE batch.status='running' AND batch.lease_until<=?"
+	}
+	var locked pq.StringArray
+	var after *string
+	for {
+		var page []string
+		if err := tx.Raw(`SELECT DISTINCT batch.team_id`+eligible+`
+		 AND (?::uuid IS NULL OR batch.team_id>?) ORDER BY batch.team_id LIMIT ?`,
+			now, after, after, topic.MaintenancePageSize).Scan(&page).Error; err != nil {
+			return nil, err
+		}
+		teams, err := storage.LockSystemWriteTeams(tx, page, storage.TeamWriteOptions{SkipLocked: true, IncludeInactive: expired})
+		if err != nil {
+			return nil, err
+		}
+		locked = append(locked, teams...)
+		if len(page) < topic.MaintenancePageSize {
+			return locked, nil
+		}
+		after = &page[len(page)-1]
+	}
 }
 
 func (s *Store) readMaintenanceSystem(ctx context.Context, fn func(*gorm.DB) error) error {
@@ -287,6 +331,28 @@ func (s *Store) expireOverdueMaintenanceBatches(ctx context.Context, now time.Ti
 	logger := topic.RecoveryLogger(ctx)
 	var work, sources []expiredDisposition
 	err := s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+		teams, err := lockRunningBatchTeams(tx, now, true)
+		if err != nil {
+			return err
+		}
+		// Deletion already discarded the inputs and marked the batch lost.
+		// Keep the original reporting deadline even when its team no longer
+		// exists. A dispatched final slot can exhaust a run with no open attempt.
+		var detached []string
+		if err := tx.Raw(`SELECT batch.batch_id::text FROM topic_maintenance_batches batch
+		 WHERE batch.shared_space_id IS NULL AND batch.status='lost' AND batch.lease_until<=?
+		 AND (EXISTS(SELECT FROM topic_maintenance_attempts a WHERE a.batch_id=batch.batch_id AND a.reconciled_at IS NULL)
+		   OR EXISTS(SELECT FROM topic_maintenance_runs run WHERE run.run_id=batch.run_id AND run.max_batches>0
+		     AND run.status IN ('pending','running') AND `+dispatchedLoss+`))
+		 ORDER BY batch.batch_id`, now).Scan(&detached).Error; err != nil {
+			return err
+		}
+		if err := reconcileLostAttempts(tx, detached); err != nil {
+			return err
+		}
+		if len(teams) == 0 {
+			return closeExhaustedRuns(tx, detached)
+		}
 		// Count reserved subjects before releaseUnstarted restores their previous batch.
 		var expired []struct {
 			ID    string
@@ -294,12 +360,12 @@ func (s *Store) expireOverdueMaintenanceBatches(ctx context.Context, now time.Ti
 		}
 		if err := tx.Raw(`WITH expired AS (
 			SELECT batch_id FROM topic_maintenance_batches
-			WHERE status='running' AND lease_until<=?
+			WHERE status='running' AND lease_until<=? AND team_id=ANY(?::uuid[])
 			ORDER BY batch_id FOR UPDATE SKIP LOCKED
 		)
 		UPDATE topic_maintenance_batches AS batch SET status='lost',failure_code='lease_lost'
 		FROM expired WHERE batch.batch_id=expired.batch_id RETURNING batch.batch_id::text AS id,
-        jsonb_array_length(batch.sources)+(SELECT count(*) FROM topic_maintenance_work w WHERE w.batch_id=batch.batch_id AND w.state='active') AS items`, now).Scan(&expired).Error; err != nil {
+        jsonb_array_length(batch.sources)+(SELECT count(*) FROM topic_maintenance_work w WHERE w.batch_id=batch.batch_id AND w.state='active') AS items`, now, teams).Scan(&expired).Error; err != nil {
 			return err
 		}
 		expiredIDs, sizes := make([]string, len(expired)), make([]int64, len(expired))
@@ -307,7 +373,7 @@ func (s *Store) expireOverdueMaintenanceBatches(ctx context.Context, now time.Ti
 			expiredIDs[i], sizes[i] = b.ID, b.Items
 		}
 		if len(expiredIDs) == 0 {
-			return nil
+			return closeExhaustedRuns(tx, detached)
 		}
 		// Snapshot the prior hold before releaseUnstarted restores or deletes it.
 		if logger != nil {
@@ -367,7 +433,7 @@ func (s *Store) expireOverdueMaintenanceBatches(ctx context.Context, now time.Ti
 		if err := recordBatchCounts(tx, expiredIDs, sizes); err != nil {
 			return err
 		}
-		return closeExhaustedRuns(tx, expiredIDs)
+		return closeExhaustedRuns(tx, append(expiredIDs, detached...))
 	})
 	if err == nil && logger != nil {
 		for _, d := range append(work, sources...) {
@@ -618,6 +684,10 @@ func (s *Store) ClaimMaintenanceTurn(ctx context.Context, windowID string, now t
 			for i, item := range preview.candidates {
 				teamIDs[i], spaceIDs[i], generations[i] = item.TeamID, item.SpaceID, item.Generation
 			}
+			locked, err := storage.LockSystemWriteTeams(tx, teamIDs, storage.TeamWriteOptions{SkipLocked: true})
+			if err != nil {
+				return err
+			}
 			err = tx.Raw(`WITH preselected AS (
 				SELECT team_id,shared_space_id,space_generation
 				FROM unnest(?::uuid[],?::uuid[],?::bigint[]) AS p(team_id,shared_space_id,space_generation)
@@ -627,10 +697,10 @@ func (s *Store) ClaimMaintenanceTurn(ctx context.Context, windowID string, now t
 			JOIN preselected USING(team_id,shared_space_id,space_generation)
 			JOIN teams AS team ON team.id=state.team_id AND team.status='active' AND team.deleted_at IS NULL
 			JOIN memory_spaces AS space ON space.team_id=state.team_id AND space.id=state.shared_space_id AND space.generation=state.space_generation AND space.lifecycle_state='active'
-			WHERE (state.lease_until IS NULL OR state.lease_until<=?)
+			WHERE state.team_id=ANY(?::uuid[]) AND (state.lease_until IS NULL OR state.lease_until<=?)
 			AND (SELECT count(*) FROM topic_maintenance_batches AS active_batch WHERE active_batch.team_id=state.team_id AND active_batch.shared_space_id=state.shared_space_id AND active_batch.space_generation=state.space_generation AND active_batch.status='running' AND active_batch.lease_until>?) < COALESCE((?::jsonb->>state.team_id::text)::int,?)
 			ORDER BY state.last_turn,state.team_id LIMIT 1 FOR UPDATE OF state SKIP LOCKED`,
-				pq.Array(teamIDs), pq.Array(spaceIDs), pq.Array(generations),
+				pq.Array(teamIDs), pq.Array(spaceIDs), pq.Array(generations), locked,
 				now, now, limits, window.Policy.TeamConcurrency("")).Row().Scan(&candidate.TeamID, &candidate.SpaceID, &candidate.Generation, &candidate.Stage)
 			if errors.Is(err, sql.ErrNoRows) {
 				if len(preview.candidates) == 16 && attempt == 0 {
@@ -708,6 +778,10 @@ func maintenanceTeamLimits(policy domain.TopicMaintenanceConfig) (string, error)
 
 func (s *Store) ReleaseMaintenanceTurn(ctx context.Context, turn topic.MaintenanceTurn) error {
 	return s.withMaintenanceSystem(ctx, func(tx *gorm.DB) error {
+		locked, err := storage.LockSystemWriteTeams(tx, []string{turn.TeamID}, storage.TeamWriteOptions{})
+		if err != nil || len(locked) == 0 {
+			return err
+		}
 		return releaseMaintenanceTurnTx(tx, turn)
 	})
 }

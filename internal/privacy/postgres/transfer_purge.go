@@ -116,6 +116,29 @@ func (r *Store) PurgeTransferPrivacyStagingTx(ctx context.Context, tx *gorm.DB, 
 }
 
 func disposeTransferPrivacyCopiesTx(ctx context.Context, tx *gorm.DB, scope privacycontract.TransferPrivacyScope, canonicalRows int64) (*privacycontract.TransferPrivacyPurgeResult, error) {
+	deleted, err := deletedTeamTx(tx, scope.TeamID)
+	if err != nil {
+		return nil, err
+	}
+	if deleted {
+		var blocked bool
+		if err := tx.Raw(`WITH affected AS (
+ SELECT space_id FROM team_transfer_privacy_hold_spaces WHERE operation_id=$1
+ )
+ SELECT EXISTS(SELECT FROM team_transfer_copies c JOIN affected USING(space_id)
+ WHERE c.team_id=$2 AND (c.local_hold OR c.state='held'))
+ OR EXISTS(SELECT FROM team_transfer_privacy_operations p JOIN team_transfer_jobs j ON j.id=p.job_id
+ WHERE j.team_id=$2 AND p.id<>$1 AND p.phase<>'completed'
+ AND (coalesce((p.body->>'local_copy_hold')::boolean,false) OR p.phase IN ('prepared','purging','pending_peer'))
+ AND (p.space_id IN (SELECT space_id FROM affected)
+ OR EXISTS(SELECT FROM team_transfer_privacy_hold_spaces h JOIN affected USING(space_id) WHERE h.operation_id=p.id)
+ OR (p.job_id=$3 AND p.kind='staging_disposal' AND EXISTS(SELECT FROM team_transfer_privacy_targets WHERE operation_id=$1 AND origin='local' AND kind='copy'))))`, scope.ID, scope.TeamID, scope.JobID).Row().Scan(&blocked); err != nil {
+			return nil, err
+		}
+		if blocked {
+			return nil, ErrPrivateMemoryOperationConflict
+		}
+	}
 	if err := ensureTransferHoldSetClearTx(tx, scope.ID, scope.JobID); err != nil {
 		return nil, err
 	}
@@ -210,10 +233,9 @@ func disposeTransferPrivacyCopiesTx(ctx context.Context, tx *gorm.DB, scope priv
 
 func ensureTransferHoldSetClearTx(tx *gorm.DB, intent, job uuid.UUID) error {
 	var held bool
-	if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM team_transfer_privacy_hold_spaces affected WHERE affected.operation_id=?
-		AND dense_mem_private_space_held(affected.space_id)) OR EXISTS(SELECT 1 FROM team_transfer_copies copy
+	if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM team_transfer_copies copy
 		JOIN team_transfer_privacy_hold_spaces affected ON affected.space_id=copy.space_id
-		WHERE affected.operation_id=? AND copy.job_id=? AND (copy.state='held' OR copy.local_hold))`, intent, intent, job).Row().Scan(&held); err != nil {
+		WHERE affected.operation_id=? AND copy.job_id=? AND (copy.state='held' OR copy.local_hold))`, intent, job).Row().Scan(&held); err != nil {
 		return err
 	}
 	if !held {
@@ -224,7 +246,7 @@ func ensureTransferHoldSetClearTx(tx *gorm.DB, intent, job uuid.UUID) error {
 		}
 	}
 	if held {
-		return ErrPrivateMemoryLegalHold
+		return ErrPrivateMemoryOperationConflict
 	}
 	return nil
 }

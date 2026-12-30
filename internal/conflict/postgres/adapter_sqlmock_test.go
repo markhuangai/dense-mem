@@ -26,6 +26,7 @@ func TestGetEvidenceConflictHydratesEventsAndCursorWithSQLMock(t *testing.T) {
 	conflictID := uuid.NewString()
 	updatedAt := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
 
+	expectActiveTeamLock(mock, teamID)
 	mock.ExpectQuery("SELECT team_id::text, conflict_id::text, space_id::text").
 		WillReturnRows(sqlmock.NewRows([]string{
 			"team_id", "conflict_id", "space_id", "space_generation", "status", "version", "preferred_position_id",

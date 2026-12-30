@@ -237,6 +237,14 @@ func (r *store) ReceivePrivacyState(ctx context.Context, job transfer.Job, state
 	if r.privacyOwner == nil {
 		return nil, transfer.ErrBlocked
 	}
+	var stagedIdentity *transfer.PrivateIdentity
+	if scope.Kind == privacycontract.TransferErasure && job.Direction == "destination" && !job.Activated && job.Phase == transfer.Aborted {
+		var err error
+		stagedIdentity, err = r.Identity(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		if err := r.privacyOwner.LockTransferPrivacyTx(ctx, tx, scope); err != nil {
 			return err
@@ -253,6 +261,22 @@ func (r *store) ReceivePrivacyState(ctx context.Context, job transfer.Job, state
 				if scope.SpaceID == nil {
 					return transfer.ErrDenied
 				}
+				if stagedIdentity != nil {
+					fields, err := stagedSourceFieldsTx(tx, stagedIdentity, job.ID, "memory_spaces", *scope.SpaceID)
+					if err != nil || string(fields["migration_archive"]) != "false" {
+						return transfer.ErrDenied
+					}
+				} else {
+					var valid bool
+					if err := tx.Raw(`SELECT EXISTS(SELECT FROM memory_spaces WHERE team_id=$1 AND id=$2 AND NOT migration_archive AND owner_membership_id=$3)
+   OR EXISTS(SELECT FROM retired_memory_spaces WHERE team_id=$1 AND space_id=$2 AND NOT migration_archive AND owner_membership_id=$3)`,
+						scope.TeamID, *scope.SpaceID, scope.OwnerMembershipID).Row().Scan(&valid); err != nil {
+						return err
+					}
+					if !valid {
+						return transfer.ErrDenied
+					}
+				}
 				// The team privacy lock serializes admission across peer requests and local erasure creation.
 				var pending bool
 				if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM team_transfer_privacy_operations
@@ -265,7 +289,8 @@ func (r *store) ReceivePrivacyState(ctx context.Context, job transfer.Job, state
 				}
 				var covered bool
 				if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM team_transfer_copies WHERE job_id=? AND space_id=?
-					AND owner_membership_id IS NOT DISTINCT FROM ?::uuid AND state<>'disposed')`, job.ID, *scope.SpaceID, scope.OwnerMembershipID).Row().Scan(&covered); err != nil {
+					AND owner_membership_id IS NOT DISTINCT FROM ?::uuid
+    AND (state<>'disposed' OR (team_id=? AND disposal_receipt LIKE 'local-deletion:%')))`, job.ID, *scope.SpaceID, scope.OwnerMembershipID, job.Review.Inventory.TeamID).Row().Scan(&covered); err != nil {
 					return err
 				}
 				if !covered && !(job.Direction == "destination" && !job.Activated && job.Phase == transfer.Aborted) {

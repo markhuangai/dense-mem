@@ -17,7 +17,6 @@ import (
 	"github.com/google/uuid"
 	knowledgecontract "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/observability"
-	privacypostgres "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
 )
 
@@ -317,14 +316,10 @@ func TestRememberInvocationDiagnosticsScopesBodiesAndPurgesExpiredRows(t *testin
 		Classification: "execution", Outcome: "cancelled", RequestBody: []byte(`{"held":true}`), RequestCaptureState: "captured",
 		CreatedAt: old, CompletedAt: old.Add(time.Minute), ExpiresAt: old.Add(24 * time.Hour),
 	}))
-	privateRepo := privacypostgres.NewPrivateMemoryRepository(appDB, rls)
-	_, _, err = privateRepo.PlaceLegalHold(ctx, privateSpace.ID, "retention_case")
-	require.NoError(t, err)
 	heldDetail, err := repo.GetRememberInvocationDiagnostic(ctx, teamA, heldID)
 	require.NoError(t, err)
-	require.True(t, heldDetail.RetainedByLegalHold)
-	require.Equal(t, []byte(`{"held":true}`), heldDetail.RequestBody)
-	require.Equal(t, "captured", heldDetail.RequestCaptureState)
+	require.Empty(t, heldDetail.RequestBody)
+	require.Equal(t, "expired", heldDetail.RequestCaptureState)
 	require.NoError(t, repo.RecordRememberInvocationDiagnostic(ctx, knowledgecontract.RememberInvocationDiagnosticInput{
 		TeamID: teamA, OwnerProfileID: ownerA, InvocationID: expiredID, Classification: "execution", Outcome: "cancelled",
 		CreatedAt: old, CompletedAt: old.Add(time.Minute), ExpiresAt: old.Add(24 * time.Hour),
@@ -335,7 +330,7 @@ func TestRememberInvocationDiagnosticsScopesBodiesAndPurgesExpiredRows(t *testin
 	}))
 	lateHeldDetail, err := repo.GetRememberInvocationDiagnostic(ctx, teamA, lateHeldID)
 	require.NoError(t, err)
-	require.True(t, lateHeldDetail.RetainedByLegalHold)
+	require.Empty(t, lateHeldDetail.RequestBody)
 	expiredReadID := "00000000-0000-4000-8000-000000000804"
 	require.NoError(t, repo.RecordRememberInvocationDiagnostic(ctx, knowledgecontract.RememberInvocationDiagnosticInput{
 		TeamID: teamA, OwnerProfileID: ownerA, InvocationID: expiredReadID, Classification: "execution", Outcome: "failed",
@@ -352,22 +347,7 @@ func TestRememberInvocationDiagnosticsScopesBodiesAndPurgesExpiredRows(t *testin
 	_, err = repo.GetRememberInvocationDiagnostic(ctx, teamA, expiredID)
 	require.ErrorIs(t, err, ErrRememberInvocationDiagnosticNotFound)
 	_, err = repo.GetRememberInvocationDiagnostic(ctx, teamA, heldID)
-	require.NoError(t, err)
-	_, err = repo.GetRememberInvocationDiagnostic(ctx, teamA, lateHeldID)
-	require.NoError(t, err)
-	_, _, err = privateRepo.ReleaseLegalHold(ctx, privateSpace.ID)
-	require.NoError(t, err)
-	heldAfterRelease, err := repo.GetRememberInvocationDiagnostic(ctx, teamA, heldID)
-	require.NoError(t, err)
-	require.False(t, heldAfterRelease.RetainedByLegalHold)
-	require.True(t, heldAfterRelease.ExpiresAt.Before(time.Now().UTC()))
-	lateHeldAfterRelease, err := repo.GetRememberInvocationDiagnostic(ctx, teamA, lateHeldID)
-	require.NoError(t, err)
-	require.False(t, lateHeldAfterRelease.RetainedByLegalHold)
-	require.True(t, lateHeldAfterRelease.ExpiresAt.Before(time.Now().UTC()))
-	deleted, err = repo.PurgeExpiredRememberAttemptDiagnostics(ctx, 100)
-	require.NoError(t, err)
-	require.GreaterOrEqual(t, deleted, 2)
+	require.ErrorIs(t, err, ErrRememberInvocationDiagnosticNotFound)
 	_, err = repo.GetRememberInvocationDiagnostic(ctx, teamA, lateHeldID)
 	require.ErrorIs(t, err, ErrRememberInvocationDiagnosticNotFound)
 }

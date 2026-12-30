@@ -498,17 +498,16 @@ func TestOAuthASLifecycleRevocationUnderForcedRLS(t *testing.T) {
 	requireOAuthASFamilyActive(t, ctx, adminDB, rls, controlGrant.ID)
 	requireOAuthASFamilyActive(t, ctx, adminDB, rls, otherGrant.ID)
 
-	require.NoError(t, teams.SoftDelete(ctx, other))
-	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, otherGrant.ID, domain.OAuthRevokedTeamDeleted)
+	require.NoError(t, deleteFixtureTeam(ctx, teams, other))
+	require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, "SELECT count(*) FROM oauth_grants WHERE team_id=$1", other))
 	requireOAuthASFamilyActive(t, ctx, adminDB, rls, controlGrant.ID)
 	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: otherGrant.ID, ClientID: clientID, TeamID: other, Reason: domain.OAuthRevokedTeamDeleted})
 
-	require.NoError(t, teams.SoftDelete(ctx, team))
-	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, controlGrant.ID, domain.OAuthRevokedTeamDeleted)
+	require.NoError(t, deleteFixtureTeam(ctx, teams, team))
+	require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, "SELECT count(*) FROM oauth_grants WHERE team_id=$1", team))
 	// Only the still-active grant is reported; already-revoked families are not repeated.
 	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: controlGrant.ID, ClientID: clientID, TeamID: team, Reason: domain.OAuthRevokedTeamDeleted})
-	// Earlier lifecycle reasons are retained; revocation never rewrites history.
-	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, rotateGrant.ID, domain.OAuthRevokedKeyRotated)
+
 }
 
 func TestOAuthASTeamHardDeleteRemovesOAuthRowsUnderForcedRLS(t *testing.T) {
@@ -521,7 +520,7 @@ func TestOAuthASTeamHardDeleteRemovesOAuthRowsUnderForcedRLS(t *testing.T) {
 	otherTeamID := createLedgerTeam(t, adminDB, rls, "oauth-hard-delete-other-team")
 	subject := oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, createLedgerProfile(t, adminDB, rls, teamID, "oauth-hard-delete-key"))
 	otherSubject := oauthASTeamKeySubject(t, ctx, adminDB, rls, otherTeamID, createLedgerProfile(t, adminDB, rls, otherTeamID, "oauth-hard-delete-other-key"))
-	grant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, subject)
+	grant, issued := issueOAuthASTestGrant(t, ctx, repo, clientID, subject)
 	otherGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, otherSubject)
 	now := time.Now().UTC()
 	pendingCode := createOAuthASTestCode(t, ctx, repo, clientID, subject, now)
@@ -531,7 +530,26 @@ func TestOAuthASTeamHardDeleteRemovesOAuthRowsUnderForcedRLS(t *testing.T) {
 	require.NoError(t, repo.CreateAuthRequest(ctx, lockedRequest))
 
 	reported := &oauthASRevocationRecorder{}
-	require.NoError(t, NewTeamRepository(appDB, rls).WithOAuthGrantRevocationObserver(reported).HardDelete(ctx, team))
+	at := now.Add(time.Minute).Truncate(time.Microsecond)
+	results := deleteDuringWrites(t, adminDB, NewTeamRepository(appDB, rls).WithOAuthGrantRevocationObserver(reported), team, "%FROM teams%FOR SHARE%", func(ctx context.Context) error {
+		return repo.TouchGrantsLastUsed(ctx, []domain.OAuthGrantActivity{
+			{GrantID: grant.ID, At: at}, {GrantID: otherGrant.ID, At: at}, {GrantID: uuid.New(), At: at},
+		})
+	}, func(ctx context.Context) error {
+		_, err := repo.RedeemAuthorizationCode(ctx, pendingCode.CodeHash, now, acceptOAuthASCode, newOAuthASTestIssue(uuid.New(), now))
+		return err
+	}, func(ctx context.Context) error {
+		_, err := repo.RotateRefreshToken(ctx, issued.RefreshToken.TokenHash, now, acceptOAuthASRefresh, newOAuthASTestIssue(uuid.Nil, now))
+		return err
+	}, func(ctx context.Context) error {
+		_, err := repo.RevokeGrant(ctx, grant.ID, domain.OAuthRevokedTeamDeleted, now)
+		return err
+	})
+	require.NoError(t, results[0])
+	require.ErrorIs(t, results[1], domain.ErrOAuthRecordNotFound)
+	require.ErrorIs(t, results[2], domain.ErrOAuthRecordNotFound)
+	require.NoError(t, results[3])
+	require.EqualValues(t, 1, countOAuthASRows(t, ctx, adminDB, rls, "SELECT count(*) FROM oauth_grants WHERE id=$1 AND last_used_at=$2", otherGrant.ID, at))
 	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: grant.ID, ClientID: clientID, TeamID: team, Reason: domain.OAuthRevokedTeamDeleted})
 
 	require.Zero(t, countOAuthASRows(t, ctx, adminDB, rls, `SELECT count(*) FROM oauth_grants WHERE team_id = $1`, team))

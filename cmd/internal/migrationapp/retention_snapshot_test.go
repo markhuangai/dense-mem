@@ -85,7 +85,7 @@ func RetentionSnapshot(t *testing.T, ctx context.Context, db *gorm.DB) Retention
 		if err := tx.Raw(`SELECT coalesce((report->>'ownership_mapping_count')::bigint,0),
 			coalesce(jsonb_array_length(report->'ownership_mappings'),0),
 			coalesce((report->>'ownership_mappings_truncated')::boolean,false),
-			(SELECT count(*) FROM private_memory_legal_holds WHERE released_at IS NULL)
+			(SELECT count(*) FROM private_memory_legal_holds h WHERE released_at IS NULL AND NOT (to_jsonb(h) ->> 'retired_at' IS NOT NULL))
 			FROM private_memory_migration_state WHERE singleton`).Row().Scan(&out.Writers, &out.Shown, &out.Truncated, &out.ActiveHolds); err != nil {
 			return err
 		}

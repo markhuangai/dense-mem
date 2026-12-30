@@ -60,6 +60,7 @@ var (
 	// by later v2 migrations mixes restored tables with newly created ones.
 	checkpointCatalog = catalogDigests("v3_catalog.sha256")
 	integrityCatalog  = catalogDigests("v3_integrity.sha256")
+	deletionCatalog   = catalogDigests("v3_deletion.sha256")
 	dailyPartition    = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
 )
 
@@ -89,6 +90,20 @@ func (b *v3Bundle) inspect(ctx context.Context, db txBeginner) (admission, error
 
 func (b *v3Bundle) classify(ctx context.Context, tx *sql.Tx) (admission, error) {
 	a, err := b.readState(ctx, tx)
+	if err == nil && b.deletion != "" && !a.empty && a.applied < 3 {
+		// Prepared handoffs and approvals may already bind a peer even when
+		// the local reply was lost. Finish recovery on the original version.
+		var busy bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM team_transfer_jobs WHERE phase NOT IN ('completed','aborted'))
+          OR EXISTS(SELECT FROM team_transfer_privacy_operations WHERE phase<>'completed'
+            AND (phase IN ('prepared','purging','pending_peer') OR (body->>'local_approved')::boolean
+                  OR COALESCE(body->>'peer_prepared','')<>''
+             OR (kind='erasure' AND NOT EXISTS(SELECT FROM memory_spaces s
+                 WHERE s.id=team_transfer_privacy_operations.space_id AND NOT s.migration_archive))))`).Scan(&busy)
+		if err == nil && busy {
+			err = refused("team_transfer_jobs", "complete or cancel transfers and finish privacy recovery on the prior version")
+		}
+	}
 	if err == nil && b.historical && a.applied >= 2 {
 		err = VerifyV3Lineage(ctx, tx, a.origin)
 		if err == nil && a.origin == domain.V3Upgrade {
@@ -296,12 +311,15 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 		}
 		if dailyPartition.MatchString(name) {
 			name = "operation_logs_pYYYYMMDD"
+			if previous := observed[name]; previous != "" && previous != digest {
+				return nil, refused(name, "inconsistent partition schema")
+			}
 		}
 		allowed, known := checkpointCatalog[name]
-		if !known && integrityCatalog[name] == nil {
+		if !known && integrityCatalog[name] == nil && deletionCatalog[name] == nil {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
+		if !slices.Contains(allowed, digest) && !slices.Contains(deletionCatalog[name], digest) && !slices.Contains(integrityCatalog[name], digest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
 		observed[name] = digest
@@ -310,15 +328,33 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 }
 
 func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string, a admission) error {
-	if (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
+	for name, hashes := range deletionCatalog {
+		if name == "operation_logs_pYYYYMMDD" && observed[name] == "" {
+			continue
+		}
+		if a.applied >= 3 {
+			if !(observed[name] == "" && hashes[0] == "-") && !slices.Contains(hashes, observed[name]) {
+				return refused(name, "local deletion catalog disagrees with journal")
+			}
+		} else if observed[name] != "" && slices.Contains(hashes, observed[name]) {
+			return refused(name, "unrecorded local deletion schema")
+		}
+	}
+	if !(a.applied >= 3 && deletionCatalog["semantic_assessments"] != nil) && (observed["semantic_assessments"] == v3AssessmentsDigest) != (a.applied > 0) {
 		return refused("semantic_assessments", "placement trigger and entry history disagree")
 	}
 	for name, hashes := range integrityCatalog {
+		if a.applied >= 3 && deletionCatalog[name] != nil {
+			continue
+		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 2) {
 			return refused(name, "integrity migration and catalog disagree")
 		}
 	}
 	for name := range checkpointCatalog {
+		if a.applied >= 3 && deletionCatalog[name] != nil {
+			continue
+		}
 		if name == "operation_logs_pYYYYMMDD" {
 			continue
 		}
@@ -395,7 +431,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		return refused("initialization", "incomplete defaults or private history")
 	}
 	if a.applied >= 2 {
-		return verifyIntegrity(ctx, tx, a.origin)
+		return verifyIntegrity(ctx, tx, a.origin, a.applied >= 3)
 	}
 	var marker bool
 	if err := tx.QueryRowContext(ctx, `SELECT count(*)=$1 AND count(*) FILTER(WHERE marker_kind=$2 AND version=$3 AND status='compatible'
@@ -442,12 +478,21 @@ func VerifyV3Lineage(ctx context.Context, tx gorm.ConnPool, origin string) error
 	if err := tx.QueryRowContext(ctx, "SELECT report FROM private_memory_migration_state WHERE singleton").Scan(&report); err != nil {
 		return err
 	}
-	return verifyPrivateMappings(ctx, tx, origin, report)
+	var deleted bool
+	if err := tx.QueryRowContext(ctx, "SELECT to_regclass('public.team_deletions') IS NOT NULL").Scan(&deleted); err != nil {
+		return err
+	}
+	if deleted {
+		if err := VerifyDeletionReceipts(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return verifyPrivateMappings(ctx, tx, origin, report, deleted)
 }
 
 // Activation publishes an imported team's mappings, inventory and fence in
 // one transaction. Purging changes the mappings in place, never their count.
-func verifyPrivateMappings(ctx context.Context, tx gorm.ConnPool, origin string, report []byte) error {
+func verifyPrivateMappings(ctx context.Context, tx gorm.ConnPool, origin string, report []byte, deleted bool) error {
 	var invalid bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
    SELECT FROM team_transfer_jobs j
@@ -474,7 +519,7 @@ func verifyPrivateMappings(ctx context.Context, tx gorm.ConnPool, origin string,
 	// source. Verify attribution against the same owner aliases as the converter.
 	// Sealing advances the space generation before purge. Erasure deletes the
 	// targeted records and rebases surviving mappings and records together.
-	rows, err := tx.QueryContext(ctx, privateMappingQuery, string(report))
+	rows, err := tx.QueryContext(ctx, historicalIdentityQuery(privateMappingQuery, deleted), string(report))
 	if err != nil {
 		return err
 	}

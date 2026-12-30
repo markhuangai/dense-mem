@@ -43,12 +43,12 @@ describe("RememberAttemptsPanel", () => {
     expect(await screen.findByRole("region", { name: "Remember attempt details" })).toBeInTheDocument();
   });
 
-  it("explains legal-hold retention and shows a held call capture after normal expiry", async () => {
+  it("shows the diagnostic expiry without a legal hold override", async () => {
     const invocation = {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "held-call", canonical_attempt_id: "attempt-1",
       request_hash: "hash-1", correlation_id: "corr-1", classification: "execution", outcome: "failed",
       phase: "assessment", protected_cause: "provider unavailable", delivery_stage: "write_observed", retryable: true,
-      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: true,
+      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const api = {
       listRememberAttemptDiagnostics: vi.fn().mockResolvedValue({ data: [summary("attempt-1")], pagination: { limit: 50, offset: 0, total: 1 } }),
@@ -57,17 +57,17 @@ describe("RememberAttemptsPanel", () => {
     } as unknown as ControlApi;
 
     render(<RememberAttemptsPanel api={api} team={team()} />);
-    expect(await screen.findByText(/Captured diagnostic bodies are retained for up to seven days unless placed under legal hold\./)).toBeInTheDocument();
+    expect(await screen.findByText(/Captured diagnostic bodies are retained for up to seven days\./)).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("tab", { name: "Calls (1)" }));
-    expect(screen.getByText(/Call diagnostics expire after seven days unless placed under legal hold; durable attempts remain in the Attempts view\./)).toBeInTheDocument();
+    expect(screen.getByText(/Call diagnostics expire after seven days; durable attempts remain in the Attempts view\./)).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("button", { name: "Inspect Remember call held-call" }));
     const detail = await screen.findByRole("region", { name: "Remember call details" });
-    expect(within(detail).getByText("Legal hold")).toBeInTheDocument();
+    expect(within(detail).queryByText("Legal hold")).not.toBeInTheDocument();
     expect(within(detail).getByText("held request body")).toBeInTheDocument();
   });
 
   it.each(["calls", "attempts"] as const)("keeps successful %s metadata visible and hides all captured bodies", async (view) => {
-    const invocation = { team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "successful-call", request_hash: "hash", correlation_id: "corr", classification: "execution", outcome: "completed", retryable: false, duration_ms: 1, phase: "commit", delivery_stage: "unknown_receipt", created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false, request_capture_state: "captured", request_body: "successful request canary", caller_response_capture_state: "captured", caller_response: "successful response canary", provider_exchanges: [{ component: "assessor", sequence_no: 1, request_body: "successful AI request canary", response_body: "successful AI response canary", outcome: "captured" }] };
+    const invocation = { team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "successful-call", request_hash: "hash", correlation_id: "corr", classification: "execution", outcome: "completed", retryable: false, duration_ms: 1, phase: "commit", delivery_stage: "unknown_receipt", created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", request_capture_state: "captured", request_body: "successful request canary", caller_response_capture_state: "captured", caller_response: "successful response canary", provider_exchanges: [{ component: "assessor", sequence_no: 1, request_body: "successful AI request canary", response_body: "successful AI response canary", outcome: "captured" }] };
     const detail = { ...baseDetail("successful-attempt"), diagnostics: { original_request: { request_body: "successful request canary", capture_state: "captured" }, provider_exchanges: [{ request_body: "successful AI request canary", response_body: "successful AI response canary", capture_state: "captured" }], caller_response: { response_body: "successful response canary", capture_state: "captured" } } };
     const api = { listRememberInvocationDiagnostics: vi.fn().mockResolvedValue({ data: [invocation], pagination: { total: 1 } }), getRememberInvocationDiagnostic: vi.fn().mockResolvedValue(invocation), listRememberAttemptDiagnostics: vi.fn().mockResolvedValue({ data: [summary("successful-attempt")], pagination: { total: 1 } }), getRememberAttemptDiagnostic: vi.fn().mockResolvedValue(detail) } as unknown as ControlApi;
     render(<RememberAttemptsPanel api={api} team={team()} initialView={view} />);
@@ -84,7 +84,7 @@ describe("RememberAttemptsPanel", () => {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "invocation-1", canonical_attempt_id: "attempt-1",
       request_hash: "hash-1", correlation_id: "corr-1", classification: "replay", outcome: "replayed",
       phase: "replay", protected_cause: "provider unavailable", delivery_stage: "write_observed", retryable: true,
-      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false,
+      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const listRememberInvocationDiagnostics = vi.fn().mockResolvedValue({ data: [invocation], pagination: { limit: 50, offset: 0, total: 1 } });
     const getRememberInvocationDiagnostic = vi.fn().mockResolvedValue({ ...invocation, request_capture_state: "captured", provider_exchanges: [], caller_response_capture_state: "not_delivered" });
@@ -110,7 +110,7 @@ describe("RememberAttemptsPanel", () => {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "refresh-call", canonical_attempt_id: "",
       request_hash: "hash-1", correlation_id: "corr-1", classification: "execution", outcome: "completed",
       phase: "commit", protected_cause: "", delivery_stage: "write_observed", retryable: false,
-      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false,
+      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const listRememberInvocationDiagnostics = vi.fn()
       .mockResolvedValueOnce({ data: [invocation], pagination: { limit: 50, offset: 0, total: 1 } })
@@ -133,7 +133,7 @@ describe("RememberAttemptsPanel", () => {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "no-logs-call", canonical_attempt_id: "",
       request_hash: "hash-1", correlation_id: "corr-1", classification: "execution", outcome: "completed",
       phase: "commit", protected_cause: "", delivery_stage: "write_observed", retryable: false,
-      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false,
+      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const api = {
       listRememberInvocationDiagnostics: vi.fn().mockResolvedValue({ data: [invocation], pagination: { limit: 50, offset: 0, total: 1 } }),
@@ -150,7 +150,7 @@ describe("RememberAttemptsPanel", () => {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "calls-only", canonical_attempt_id: "attempt-1",
       request_hash: "hash-1", correlation_id: "corr-1", classification: "execution", outcome: "completed",
       phase: "commit", protected_cause: "", delivery_stage: "write_observed", retryable: false,
-      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false,
+      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const listRememberInvocationDiagnostics = vi.fn().mockResolvedValue({ data: [invocation], pagination: { limit: 50, offset: 0, total: 1 } });
     const listRememberAttemptDiagnostics = vi.fn().mockResolvedValue({ data: [], pagination: { limit: 50, offset: 0, total: 0 } });
@@ -175,7 +175,7 @@ describe("RememberAttemptsPanel", () => {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "call-a", canonical_attempt_id: "",
       request_hash: "hash-a", correlation_id: "corr-a", classification: "execution", outcome: "failed",
       phase: "assessment", protected_cause: "old-cause", delivery_stage: "write_observed", retryable: true,
-      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false,
+      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const second = { ...first, invocation_id: "call-b", correlation_id: "corr-b", protected_cause: "new-cause" } as const;
     const listRememberInvocationDiagnostics = vi.fn().mockResolvedValue({ data: [first, second], pagination: { limit: 50, offset: 0, total: 2 } });
@@ -202,7 +202,7 @@ describe("RememberAttemptsPanel", () => {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "call-1", canonical_attempt_id: "",
       request_hash: "hash-1", correlation_id: "corr-1", classification: "execution", outcome: "completed",
       phase: "commit", protected_cause: "", delivery_stage: "unknown_receipt", retryable: false,
-      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false,
+      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const api = {
       listRememberInvocationDiagnostics: vi.fn().mockResolvedValue({ data: [invocation], pagination: { limit: 50, offset: 0, total: 1 } }),
@@ -229,7 +229,7 @@ describe("RememberAttemptsPanel", () => {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "call-1", canonical_attempt_id: "",
       request_hash: "hash-1", correlation_id: "corr-1", classification: "execution", outcome: "completed",
       phase: "commit", protected_cause: "", delivery_stage: "unknown_receipt", retryable: false,
-      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false,
+      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const listRememberInvocationDiagnostics = vi.fn()
       .mockReturnValueOnce(initialList)
@@ -255,7 +255,7 @@ describe("RememberAttemptsPanel", () => {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "call-1", canonical_attempt_id: "",
       request_hash: "hash-1", correlation_id: "corr-1", classification: "execution", outcome: "completed",
       phase: "commit", protected_cause: "", delivery_stage: "write_observed", retryable: false,
-      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false,
+      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const listRememberInvocationDiagnostics = vi.fn().mockImplementation(({ team_id }: { team_id: string }) => Promise.resolve({
       data: [{ ...invocation, team_id, invocation_id: `${team_id}-call` }], pagination: { limit: 50, offset: 0, total: 1 },
@@ -281,7 +281,7 @@ describe("RememberAttemptsPanel", () => {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "call-1", canonical_attempt_id: "attempt-51",
       request_hash: "hash-1", correlation_id: "corr-1", classification: "replay", outcome: "replayed",
       phase: "replay", protected_cause: "", delivery_stage: "write_observed", retryable: false,
-      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false,
+      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const listRememberAttemptDiagnostics = vi.fn().mockResolvedValue({ data: [summary("attempt-1"), summary("attempt-2")], pagination: { limit: 50, offset: 0, total: 51 } });
     const getRememberAttemptDiagnostic = vi.fn().mockImplementation((_teamID: string, attemptID: string) => Promise.resolve(detailFor(attemptID)));
@@ -306,7 +306,7 @@ describe("RememberAttemptsPanel", () => {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "truncated-call", canonical_attempt_id: "",
       request_hash: "hash-1", correlation_id: "corr-1", classification: "execution", outcome: "failed",
       phase: "assessment", protected_cause: "", delivery_stage: "write_observed", retryable: true,
-      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false,
+      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const api = {
       listRememberInvocationDiagnostics: vi.fn().mockResolvedValue({ data: [invocation], pagination: { limit: 50, offset: 0, total: 1 } }),
@@ -326,7 +326,7 @@ describe("RememberAttemptsPanel", () => {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "degraded-call", canonical_attempt_id: "",
       request_hash: "hash-1", correlation_id: "corr-1", classification: "execution", outcome: "failed",
       phase: "assessment", protected_cause: "", delivery_stage: "unknown_receipt", retryable: true,
-      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false,
+      duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const api = {
       listRememberInvocationDiagnostics: vi.fn().mockResolvedValue({ data: [invocation], pagination: { limit: 50, offset: 0, total: 1 } }),
@@ -349,7 +349,7 @@ describe("RememberAttemptsPanel", () => {
     const teamOneInvocation = {
       team_id: "team-1", owner_profile_id: "owner-1", invocation_id: "team-one-invocation", request_hash: "hash-1",
       correlation_id: "corr-1", classification: "execution", outcome: "failed", phase: "assessment", delivery_stage: "unknown_receipt",
-      retryable: true, duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z", retained_by_legal_hold: false,
+      retryable: true, duration_ms: 3, created_at: "2026-08-18T01:00:00Z", expires_at: "2026-08-25T01:00:00Z",
     } as const;
     const teamTwoInvocation = {
       ...teamOneInvocation, team_id: "team-2", invocation_id: "team-two-invocation", correlation_id: "corr-2", retryable: false,
@@ -407,9 +407,9 @@ describe("RememberAttemptsPanel", () => {
       },
       events: [{ sequence_no: 1, phase: "assessment", event_kind: "assessment_failed", outcome: "failed", metadata: { markup: "<script>bad()</script>", assessor_validation: { failure_class: "malformed_exhausted", turns: [{ attempt: 3, stage: "response_contract", fields: ["evidence_security_results"], field_families: ["evidence_security_results"], error_count: 1, truncated: false }] } }, created_at: "2026-08-18T01:00:01Z" }],
       diagnostics: {
-        original_request: { diagnostic_id: "request-1", sequence_no: 1, kind: "original_request", component: "remember", request_body: `{"name":"remember","arguments":{"evidence":[]}}`, outcome: "captured", capture_state: "captured", captured_at: "2026-08-18T01:00:01Z", expires_at: "2026-08-25T01:00:01Z", retained_by_legal_hold: false },
-        provider_exchanges: [{ diagnostic_id: "provider-1", sequence_no: 2, kind: "provider_exchange", component: "assessor", request_body: `{"model":"test"}`, response_body: `{"error":"unavailable"}`, outcome: "captured", capture_state: "captured", captured_at: "2026-08-18T01:00:01Z", expires_at: "2026-08-25T01:00:01Z", retained_by_legal_hold: false }],
-        caller_response: { diagnostic_id: "response-1", sequence_no: 3, kind: "caller_response", component: "mcp", response_body: `{"isError":true}`, outcome: "captured", capture_state: "captured", captured_at: "2026-08-18T01:00:01Z", expires_at: "2026-08-25T01:00:01Z", retained_by_legal_hold: false },
+        original_request: { diagnostic_id: "request-1", sequence_no: 1, kind: "original_request", component: "remember", request_body: `{"name":"remember","arguments":{"evidence":[]}}`, outcome: "captured", capture_state: "captured", captured_at: "2026-08-18T01:00:01Z", expires_at: "2026-08-25T01:00:01Z" },
+        provider_exchanges: [{ diagnostic_id: "provider-1", sequence_no: 2, kind: "provider_exchange", component: "assessor", request_body: `{"model":"test"}`, response_body: `{"error":"unavailable"}`, outcome: "captured", capture_state: "captured", captured_at: "2026-08-18T01:00:01Z", expires_at: "2026-08-25T01:00:01Z" }],
+        caller_response: { diagnostic_id: "response-1", sequence_no: 3, kind: "caller_response", component: "mcp", response_body: `{"isError":true}`, outcome: "captured", capture_state: "captured", captured_at: "2026-08-18T01:00:01Z", expires_at: "2026-08-25T01:00:01Z" },
       },
     });
     const api = { listRememberAttemptDiagnostics, getRememberAttemptDiagnostic } as unknown as ControlApi;
@@ -441,7 +441,7 @@ describe("RememberAttemptsPanel", () => {
       failed_phase: "assessment",
       error_code: "provider_unavailable",
       diagnostics: {
-        original_request: { diagnostic_id: "request-1", sequence_no: 1, kind: "original_request", component: "remember", request_body: body, outcome: "captured", capture_state: "captured", captured_at: "2026-08-18T01:00:01Z", expires_at: "2026-08-25T01:00:01Z", retained_by_legal_hold: false },
+        original_request: { diagnostic_id: "request-1", sequence_no: 1, kind: "original_request", component: "remember", request_body: body, outcome: "captured", capture_state: "captured", captured_at: "2026-08-18T01:00:01Z", expires_at: "2026-08-25T01:00:01Z" },
         provider_exchanges: [],
       },
     });
@@ -480,13 +480,13 @@ describe("RememberAttemptsPanel", () => {
       outcome: "failed",
       error_code: "provider_unavailable",
       diagnostics: {
-        original_request: { diagnostic_id: "expired", sequence_no: 1, kind: "original_request", component: "remember", outcome: "captured", capture_state: "expired", captured_at: "2026-08-01T00:00:00Z", expires_at: "2026-08-08T00:00:00Z", retained_by_legal_hold: false },
+        original_request: { diagnostic_id: "expired", sequence_no: 1, kind: "original_request", component: "remember", outcome: "captured", capture_state: "expired", captured_at: "2026-08-01T00:00:00Z", expires_at: "2026-08-08T00:00:00Z" },
         provider_exchanges: [
-          { diagnostic_id: "not-called", sequence_no: 2, kind: "provider_exchange", component: "assessor", outcome: "provider_not_called", capture_state: "provider_not_called", captured_at: "2026-08-01T00:00:00Z", expires_at: "2026-08-08T00:00:00Z", retained_by_legal_hold: false },
-          { diagnostic_id: "no-response", sequence_no: 3, kind: "provider_exchange", component: "embedding", outcome: "no_response", capture_state: "no_response", captured_at: "2026-08-01T00:00:00Z", expires_at: "2026-08-08T00:00:00Z", retained_by_legal_hold: false },
-          { diagnostic_id: "interrupted", sequence_no: 4, kind: "provider_exchange", component: "assessor", outcome: "response_read_failed", capture_state: "interrupted", captured_at: "2026-08-01T00:00:00Z", expires_at: "2026-08-08T00:00:00Z", retained_by_legal_hold: false },
+          { diagnostic_id: "not-called", sequence_no: 2, kind: "provider_exchange", component: "assessor", outcome: "provider_not_called", capture_state: "provider_not_called", captured_at: "2026-08-01T00:00:00Z", expires_at: "2026-08-08T00:00:00Z" },
+          { diagnostic_id: "no-response", sequence_no: 3, kind: "provider_exchange", component: "embedding", outcome: "no_response", capture_state: "no_response", captured_at: "2026-08-01T00:00:00Z", expires_at: "2026-08-08T00:00:00Z" },
+          { diagnostic_id: "interrupted", sequence_no: 4, kind: "provider_exchange", component: "assessor", outcome: "response_read_failed", capture_state: "interrupted", captured_at: "2026-08-01T00:00:00Z", expires_at: "2026-08-08T00:00:00Z" },
         ],
-        caller_response: { diagnostic_id: "caller", sequence_no: 5, kind: "caller_response", component: "mcp", outcome: "not_delivered", capture_state: "not_delivered", captured_at: "2026-08-01T00:00:00Z", expires_at: "2026-08-08T00:00:00Z", retained_by_legal_hold: false },
+        caller_response: { diagnostic_id: "caller", sequence_no: 5, kind: "caller_response", component: "mcp", outcome: "not_delivered", capture_state: "not_delivered", captured_at: "2026-08-01T00:00:00Z", expires_at: "2026-08-08T00:00:00Z" },
       },
     });
     const api = { listRememberAttemptDiagnostics, getRememberAttemptDiagnostic } as unknown as ControlApi;

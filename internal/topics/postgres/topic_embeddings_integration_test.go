@@ -22,7 +22,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
+	audit "github.com/markhuangai/dense-mem/internal/audit/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	searchmaintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
 	searchpostgres "github.com/markhuangai/dense-mem/internal/search/postgres"
@@ -42,7 +45,72 @@ func (s expiredVectorPublication) CompleteTopicEmbeddingBatch(ctx context.Contex
 	return s.Store.CompleteTopicEmbeddingBatch(expired, turn, batch, result)
 }
 
+func checkDeletedVectorUsage(t *testing.T) {
+	for _, mode := range []string{"late", "expired", "released"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newOrganizationFixture(t)
+			ctx := topic.WithTopicEmbeddingStage(t.Context())
+			_, err := searchpostgres.NewStore(f.admin, f.rls).EnsureActiveSearchContract(ctx, searchmaintenance.EnsureActiveSearchContractInput{Model: "fixture-embedding", Dimensions: 3})
+			require.NoError(t, err)
+			revalidationPublish(t, f, topic.Change{Record: testTopic("pending-vector")})
+			window := maintenanceWindow(t, f, maintenanceSettings(t, f))
+			turn, err := f.store.ClaimMaintenanceTurn(ctx, window.ID, time.Now(), 3*time.Minute)
+			require.NoError(t, err)
+			require.NotNil(t, turn)
+			batch, err := f.store.ReadTopicEmbeddingBatch(ctx, *turn)
+			require.NoError(t, err)
+			require.NotNil(t, batch)
+			require.Len(t, batch.Topics, 1)
+			ok, err := f.store.ClaimTopicEmbeddings(ctx, *turn, window.ID, time.Now(), batch)
+			require.NoError(t, err)
+			require.True(t, ok)
+			claim := *batch.Claim
+			// The first exchange had no usage report. Only its serial retry
+			// can still deliver one when deletion commits.
+			require.NoError(t, f.store.AdmitVectorExchange(ctx, claim))
+			require.NoError(t, f.store.AdmitVectorExchange(ctx, claim))
+			if mode == "released" {
+				require.NoError(t, f.admin.Exec(`WITH pairing AS (
+ INSERT INTO team_transfer_pairings(id,direction,body,expires_at) VALUES(gen_random_uuid(),'source','{}',now()) RETURNING id
+ ), job AS (
+ INSERT INTO team_transfer_jobs(id,team_id,pairing_id,direction,phase,expires_at,body)
+ SELECT gen_random_uuid(),?,id,'source','completed',now(),'{}' FROM pairing RETURNING id,team_id)
+ INSERT INTO team_transfer_fences(team_id,job_id,direction,state) SELECT team_id,id,'source','released' FROM job`, f.team).Error)
+			}
+			repo := accesspg.NewTeamRepository(f.app, f.rls).WithTeamMemoryPurger(privacy.NewPrivateMemoryRepository(f.app, f.rls))
+			_, err = repo.DeleteLocal(ctx, uuid.MustParse(f.team), audit.Entry{ID: uuid.NewString(), ProfileID: &f.team, EntityID: f.team,
+				Timestamp: time.Now().UTC(), ActorRole: "control", Operation: "DELETE", EntityType: "team", Metadata: []byte("{}"), CorrelationID: uuid.NewString()})
+			require.NoError(t, err)
+			stale := claim
+			stale.LeaseToken = uuid.NewString()
+			require.ErrorIs(t, f.store.RecordVectorUsage(ctx, stale, 100), topic.ErrLeaseLost)
+			if mode == "expired" {
+				require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_batches SET lease_until=now()-interval '1 second' WHERE batch_id=?", claim.ID).Error)
+			}
+			var expected int64
+			if mode == "late" {
+				require.NoError(t, f.store.RecordVectorUsage(ctx, claim, 17))
+				expected = 17
+			}
+			require.ErrorIs(t, f.store.RecordVectorUsage(ctx, claim, 17), topic.ErrLeaseLost)
+			require.ErrorIs(t, f.store.AdmitVectorExchange(ctx, claim), topic.ErrLeaseLost)
+			item := batch.Topics[0]
+			result := semantic.Result{Fence: batch.Fence, Model: batch.Fence.Model,
+				Embeddings: []semantic.Embedding{{DocumentHash: fmt.Sprintf("%s@%d", item.ID, item.Version), Vector: []float32{1, 0, 0}}}}
+			_, err = f.store.CompleteTopicEmbeddingBatch(ctx, *turn, *batch, result)
+			require.ErrorIs(t, err, topic.ErrLeaseLost)
+			var valid bool
+			require.NoError(t, f.admin.Raw(`SELECT status='lost' AND shared_space_id IS NULL AND vector_input=$1
+ AND vector_calls=2 AND vector_reports=CASE WHEN $1>0 THEN 1 ELSE 0 END
+ AND vector_exchanges=CASE WHEN $2 THEN '[{"pending":true}]'::jsonb ELSE '[]'::jsonb END
+ FROM topic_maintenance_batches WHERE batch_id=$3`, expected, mode == "expired", claim.ID).Row().Scan(&valid))
+			require.True(t, valid)
+		})
+	}
+}
+
 func TestTopicEmbeddingBackfillRevisionAndScopeFences(t *testing.T) {
+	t.Run("deleted team usage", checkDeletedVectorUsage)
 	t.Run("vector accounting", checkVectorAccounting)
 	t.Run("full vector reservation with a competing team", checkVectorReservation)
 	t.Run("publication timeout does not replay successful HTTP", func(t *testing.T) {

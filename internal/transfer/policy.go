@@ -94,7 +94,7 @@ func RetentionFindings(source, destination int) []Finding {
 		return []Finding{{Code: "unsafe_retention", Level: "blocked", Message: "B's private-memory retention would erase this team's content sooner than A's policy.", Remedy: "Configure a retention policy that preserves the incoming private history, then repeat compatibility review."}}
 	}
 	if destination != source {
-		return []Finding{{Code: "retention_difference", Level: "warning", Message: "B has a different private-memory retention period. Original ages and legal holds will remain intact.", Remedy: "Accept the disclosed retention difference or change B's policy before continuing."}}
+		return []Finding{{Code: "retention_difference", Level: "warning", Message: "B has a different private-memory retention period. Original retention ages will remain intact.", Remedy: "Accept the disclosed retention difference or change B's policy before continuing."}}
 	}
 	return []Finding{}
 }

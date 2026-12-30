@@ -141,6 +141,7 @@ func newTransferDatabaseWithInstaller(t *testing.T, model string, dimensions int
 	require.NoError(t, admin.Exec("CREATE ROLE "+role+" LOGIN PASSWORD 'transfer_app_fixture_password' NOSUPERUSER NOBYPASSRLS").Error)
 	require.NoError(t, admin.Exec("GRANT USAGE ON SCHEMA public TO "+role).Error)
 	require.NoError(t, admin.Exec("GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO "+role).Error)
+	require.NoError(t, admin.Exec("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT,INSERT,UPDATE,DELETE ON TABLES TO "+role).Error)
 	require.NoError(t, admin.Exec("GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO "+role).Error)
 	require.NoError(t, admin.Exec("GRANT EXECUTE ON FUNCTION dense_mem_active_space_generation(UUID,UUID),dense_mem_lock_memory_space(UUID,UUID) TO "+role).Error)
 	parsed, err := url.Parse(dsn)
@@ -740,7 +741,7 @@ func stageTransferManually(t *testing.T, a, b *transferDatabaseFixture, job *tra
 	return staged
 }
 
-func downloadTransferManually(t *testing.T, a, b *transferDatabaseFixture, job *transfer.Job) *transfer.Job {
+func beginTransferDownload(t *testing.T, a, b *transferDatabaseFixture, job *transfer.Job) *transfer.Job {
 	t.Helper()
 	ctx := t.Context()
 	pairing, err := a.Store.GetPairing(ctx, job.PairingID)
@@ -768,8 +769,15 @@ func downloadTransferManually(t *testing.T, a, b *transferDatabaseFixture, job *
 	require.NotNil(t, claim)
 	require.NoError(t, b.Store.SavePeerState(ctx, *claim, *source))
 	require.NoError(t, b.Store.FinishAttempt(ctx, *claim, nil, "", false))
+	return source
+}
+
+func downloadTransferManually(t *testing.T, a, b *transferDatabaseFixture, job *transfer.Job) *transfer.Job {
+	t.Helper()
+	ctx := t.Context()
+	source := beginTransferDownload(t, a, b, job)
 	for range 1000 {
-		claim, err = b.Store.Claim(ctx, "manual-destination", time.Minute)
+		claim, err := b.Store.Claim(ctx, "manual-destination", time.Minute)
 		require.NoError(t, err)
 		require.NotNil(t, claim)
 		switch claim.Phase {

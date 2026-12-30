@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
+
 	"fmt"
 	"time"
 
@@ -27,6 +27,7 @@ type teamRepository struct {
 	db               *gorm.DB
 	rls              storagepostgres.RLSHelper
 	oauthRevocations storagepostgres.OAuthGrantRevocationObserver
+	memory           TeamMemoryPurger
 }
 
 // WithOAuthGrantRevocationObserver reports built-in OAuth grants revoked or
@@ -279,178 +280,6 @@ func (r *teamRepository) Update(ctx context.Context, team *domain.Team) error {
 		}
 		return fmt.Errorf("failed to update team: %w", err)
 	}
-
-	return nil
-}
-
-// SoftDelete tombstones a team and revokes its active team credentials.
-func (r *teamRepository) SoftDelete(ctx context.Context, id uuid.UUID) error {
-	now := time.Now().UTC()
-
-	// Soft-delete is an UPDATE; must satisfy profiles_self_access (id = app.current_profile_id).
-	var revokedGrants []domain.OAuthGrantRevocation
-	err := r.rls.WithTeamTx(ctx, r.db, id.String(), func(tx *gorm.DB) error {
-		var lockedID string
-		if err := tx.Raw(`
-			SELECT id::text
-			FROM teams
-			WHERE id = $1 AND deleted_at IS NULL
-			FOR UPDATE
-		`, id).Row().Scan(&lockedID); errors.Is(err, sql.ErrNoRows) {
-			return accesscontract.ErrTeamNotFound
-		} else if err != nil {
-			return err
-		}
-		if lockedID == "" {
-			return accesscontract.ErrTeamNotFound
-		}
-		if err := tx.Exec(`
-			UPDATE teams
-			SET status = 'deleted', deleted_at = $1, updated_at = $1
-			WHERE id = $2 AND deleted_at IS NULL
-		`, now, id).Error; err != nil {
-			return err
-		}
-		if err := tx.Exec(`
-			UPDATE credentials
-			SET status = 'revoked', revoked_at = COALESCE(revoked_at, $1), updated_at = $1
-			WHERE team_id = $2 AND status = 'active'
-		`, now, id).Error; err != nil {
-			return err
-		}
-		var err error
-		revokedGrants, err = storagepostgres.RevokeOAuthGrantFamiliesInTeamTx(tx, storagepostgres.OAuthGrantSelector{TeamID: &id}, domain.OAuthRevokedTeamDeleted, now)
-		if err != nil {
-			return err
-		}
-		if err := tx.Exec(`
-			UPDATE team_memberships
-			SET status = 'revoked', updated_at = $1
-			WHERE team_id = $2 AND status = 'active'
-		`, now, id).Error; err != nil {
-			return err
-		}
-		return tx.Exec(`
-			UPDATE actor_identities
-			SET active = false, updated_at = $1
-			WHERE team_id = $2 AND active = true
-		`, now, id).Error
-	})
-
-	if err != nil {
-		return fmt.Errorf("failed to soft delete team: %w", err)
-	}
-	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, revokedGrants)
-
-	return nil
-}
-
-// HardDelete removes a team row and its Postgres-owned child rows.
-// audit_log is intentionally not deleted: it is append-only and no longer has
-// live FKs to teams/api_keys, so historical audit entries remain immutable.
-func (r *teamRepository) HardDelete(ctx context.Context, id uuid.UUID) error {
-	var removedGrants []domain.OAuthGrantRevocation
-	err := r.rls.WithTeamTx(ctx, r.db, id.String(), func(tx *gorm.DB) error {
-		// Serialize all team-scoped diagnostic inserts, including global records
-		// that cannot take a memory-space lock, before purging their rows.
-		var lockedID string
-		if err := tx.WithContext(ctx).Raw(`
-			SELECT id::text
-			FROM teams
-			WHERE id = $1
-			FOR UPDATE
-		`, id).Row().Scan(&lockedID); errors.Is(err, sql.ErrNoRows) {
-			return gorm.ErrRecordNotFound
-		} else if err != nil {
-			return err
-		}
-		if err := tx.Exec(`
-			DELETE FROM ownership_aliases
-			WHERE team_id = $1
-		`, id).Error; err != nil {
-			return err
-		}
-		// oauth_* rows are system-only under forced RLS and reference the
-		// credentials, memberships, and identities deleted below.
-		if err := tx.Exec("SELECT set_config('app.tx_mode', 'system', true)").Error; err != nil {
-			return err
-		}
-		var err error
-		if removedGrants, err = deleteOAuthTeamRowsTx(tx, id); err != nil {
-			return err
-		}
-		if err := tx.Exec("SELECT set_config('app.tx_mode', 'team', true)").Error; err != nil {
-			return err
-		}
-		if err := tx.Exec(`DELETE FROM credentials WHERE team_id = $1`, id).Error; err != nil {
-			return err
-		}
-		// The catalog is system-owned and has no team-mode DELETE policy. Remove
-		// it before its owner memberships while retaining RESTRICT protection for
-		// any semantic/search rows that still reference a space.
-		if err := tx.Exec("SELECT set_config('app.tx_mode', 'system', true)").Error; err != nil {
-			return err
-		}
-		// Lock spaces before purging diagnostics so in-flight Remember inserts cannot commit after the purge.
-		spaceRows, err := tx.WithContext(ctx).Raw(`
-			SELECT id
-			FROM memory_spaces
-			WHERE team_id = $1
-			ORDER BY id
-			FOR UPDATE
-		`, id).Rows()
-		if err != nil {
-			return err
-		}
-		for spaceRows.Next() {
-			var spaceID uuid.UUID
-			if err := spaceRows.Scan(&spaceID); err != nil {
-				_ = spaceRows.Close()
-				return err
-			}
-		}
-		if err := spaceRows.Err(); err != nil {
-			_ = spaceRows.Close()
-			return err
-		}
-		if err := spaceRows.Close(); err != nil {
-			return err
-		}
-		// Invocation diagnostics have no foreign key to memory_spaces, so purge them before deleting the catalog.
-		if err := tx.Exec("SELECT set_config('app.remember_attempt_diagnostic_purge', 'true', true)").Error; err != nil {
-			return err
-		}
-		if err := tx.Exec(`DELETE FROM remember_invocation_diagnostics WHERE team_id = $1`, id).Error; err != nil {
-			return err
-		}
-		if err := tx.Exec("SELECT set_config('app.remember_attempt_diagnostic_purge', 'false', true)").Error; err != nil {
-			return err
-		}
-		// Dream diagnostics are team-shared control projections rather than
-		// private-memory rows; erase them under the same team deletion fence.
-
-		if err := tx.Exec(`DELETE FROM memory_spaces WHERE team_id = $1`, id).Error; err != nil {
-			return err
-		}
-		if err := tx.Exec("SELECT set_config('app.tx_mode', 'team', true)").Error; err != nil {
-			return err
-		}
-		if err := tx.Exec(`DELETE FROM team_memberships WHERE team_id = $1`, id).Error; err != nil {
-			return err
-		}
-		if err := tx.Exec(`DELETE FROM actor_identities WHERE team_id = $1`, id).Error; err != nil {
-			return err
-		}
-		return tx.Exec(`
-			DELETE FROM teams
-			WHERE id = $1 AND deleted_at IS NULL
-		`, id).Error
-	})
-
-	if err != nil {
-		return fmt.Errorf("failed to hard delete team: %w", err)
-	}
-	storagepostgres.NotifyOAuthGrantsRevoked(ctx, r.oauthRevocations, removedGrants)
 
 	return nil
 }

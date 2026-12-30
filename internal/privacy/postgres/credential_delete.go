@@ -32,7 +32,6 @@ func QueueCredentialPrivateErasureTx(ctx context.Context, tx *gorm.DB, teamID, c
 			ReasonCode:           "credential_deleted",
 			TargetCredentialID:   &credentialID,
 			RetireSpace:          true,
-			QueueWhileHeld:       true,
 			IdempotencyScopeHash: privacycontract.Hash("team-credential-delete", teamID.String(), credentialID.String()),
 			RequestHash:          privacycontract.Hash("retire-credential", teamID.String(), credentialID.String()),
 		})

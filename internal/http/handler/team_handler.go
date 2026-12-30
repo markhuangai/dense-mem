@@ -23,7 +23,7 @@ type TeamServiceInterface interface {
 	List(ctx context.Context, limit, offset int) ([]*domain.Team, error)
 	Count(ctx context.Context) (int64, error)
 	Update(ctx context.Context, id uuid.UUID, req accessservice.UpdateTeamRequest, actorKeyID *string, actorRole, clientIP, correlationID string) (*domain.Team, error)
-	Delete(ctx context.Context, id uuid.UUID, actorKeyID *string, actorRole, clientIP, correlationID string) error
+	Delete(ctx context.Context, id uuid.UUID, actorKeyID *string, actorRole, clientIP, correlationID string) (int64, error)
 }
 
 // TeamHandler handles HTTP requests for team operations.
@@ -122,38 +122,9 @@ func (h *TeamHandler) Patch(c *echo.Context) error {
 	return response.SuccessOK(c, toTeamResponse(team))
 }
 
-// Delete handles DELETE /ui/api/team.
-// Returns 200 with { "status": "deleted" }.
-func (h *TeamHandler) Delete(c *echo.Context) error {
-	ctx := c.Request().Context()
-	principal := middleware.GetPrincipal(ctx)
-
-	teamIDStr := authenticatedTeamID(c)
-	if teamIDStr == "" {
-		return httperr.New(httperr.PROFILE_ID_REQUIRED, "team ID is required")
-	}
-
-	// Validate UUID format
-	teamID, err := uuid.Parse(teamIDStr)
-	if err != nil {
-		return httperr.New(httperr.INVALID_UUID, "invalid team ID format")
-	}
-
-	// Get actor metadata from principal
-	actorKeyID := principalCredentialID(principal)
-	actorRole := "standard"
-	if principal != nil {
-		actorRole = principal.Role
-	}
-
-	// Delete team
-	err = h.svc.Delete(ctx, teamID, actorKeyID, actorRole, c.RealIP(), middleware.GetCorrelationID(ctx))
-	if err != nil {
-		return err
-	}
-
-	// Return 200 with status deleted
-	return response.SuccessOK(c, map[string]string{"status": "deleted"})
+// Keep a deterministic denial for existing portal clients.
+func (h *TeamHandler) Delete(_ *echo.Context) error {
+	return httperr.New(httperr.FORBIDDEN, "Only Control administrators can delete teams.")
 }
 
 func authenticatedTeamID(c *echo.Context) string {

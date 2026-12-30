@@ -21,8 +21,6 @@ import (
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
 
-const privateHoldBlocksDeletion = "private memory legal hold blocks deletion"
-
 // erasureProgressRecorder collects the progress an erasure reports from
 // inside its transaction. pauseAt, when set, blocks the transaction at the
 // first event with that step until resume closes.
@@ -127,14 +125,7 @@ func privateSpaceGeneration(t *testing.T, db *gorm.DB, spaceID uuid.UUID) int64 
 	return generation
 }
 
-// erasureLineageFixture builds a lineage in which a hold is reachable only
-// through a space the erasure deletes from, not through the target:
-//
-//	A (target) ── mapping, original owner A ──> row copied into B
-//	B          ── mapping, original owner B ──> row copied into C
-//
-// lineage(A) = {A, B, S}; lineage(B) = {A, B, C, S}. A hold on C therefore
-// blocks deleting A's copied row in B but is invisible to held(A). The
+// A has a copy in B. B has a distinct copy in C. Only A’s lineage is erased.
 // mapping records stand in for what the private-memory migration writes.
 type erasureLineageFixture struct {
 	adminDB, appDB         *gorm.DB
@@ -186,15 +177,6 @@ func newErasureLineageFixture(t *testing.T, name string) *erasureLineageFixture 
 	return f
 }
 
-func (f *erasureLineageFixture) held(t *testing.T, spaceID uuid.UUID) bool {
-	t.Helper()
-	var held bool
-	require.NoError(t, f.rls.WithSystemTx(context.Background(), f.appDB, func(tx *gorm.DB) error {
-		return tx.Raw(`SELECT dense_mem_private_space_held(?)`, spaceID).Row().Scan(&held)
-	}))
-	return held
-}
-
 func (f *erasureLineageFixture) requestAndClaimA(t *testing.T, worker string) *domain.PrivateMemoryErasureOperation {
 	t.Helper()
 	ctx := context.Background()
@@ -208,56 +190,23 @@ func (f *erasureLineageFixture) requestAndClaimA(t *testing.T, worker string) *d
 	return claim
 }
 
-// TestPrivateErasureDestinationHoldBlocksPurge covers a hold reachable only
-// through another space the erasure deletes from. The per-space check before
-// the purge reports it as a legal hold, deletes nothing, and the retry after
-// release purges A's lineage while C keeps its own row.
+// Historical selector. Exercise copied-row erasure without a hold exception.
 func TestPrivateErasureDestinationHoldBlocksPurge(t *testing.T) {
 	f := newErasureLineageFixture(t, "erasure-destination-hold")
 	ctx := context.Background()
-	_, _, err := f.repo.PlaceLegalHold(ctx, f.c.MemorySpaceID, "destination_lineage_hold")
-	require.NoError(t, err)
-	require.False(t, f.held(t, f.a.MemorySpaceID), "the hold must not be visible through the target's lineage")
-	require.True(t, f.held(t, f.b.MemorySpaceID), "the hold must be visible through the copied row's space")
-
 	claim := f.requestAndClaimA(t, "destination-hold-worker")
 	recorder := &erasureProgressRecorder{}
-	_, err = f.repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, recorder.observe)
-	require.ErrorIs(t, err, ErrPrivateMemoryLegalHold)
-	require.Empty(t, recorder.steps(privacycontract.ErasureStepTablePurged), "a blocked erasure must not delete anything")
-	for _, row := range []uuid.UUID{f.ingestA, f.copiedB, f.rowC} {
-		require.True(t, privateIngestExists(t, f.adminDB, f.rls, row))
-	}
-	require.NoError(t, f.repo.ReleaseClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, "legal_hold"))
-	retrying, err := f.repo.GetOperation(ctx, claim.ID)
-	require.NoError(t, err)
-	require.Equal(t, "legal_hold", retrying.LastErrorCode)
-	require.NotNil(t, retrying.NextAttemptAt)
-
-	_, _, err = f.repo.ReleaseLegalHold(ctx, f.c.MemorySpaceID)
-	require.NoError(t, err)
 	generationB := privateSpaceGeneration(t, f.adminDB, f.b.MemorySpaceID)
-	f.repo.SetNow(func() time.Time { return *retrying.NextAttemptAt })
-	claim, err = f.repo.ClaimNext(ctx, "destination-hold-worker", time.Minute)
-	require.NoError(t, err)
-	require.NotNil(t, claim)
-	recorder = &erasureProgressRecorder{}
 	completed, err := f.repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, recorder.observe)
 	require.NoError(t, err)
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
-	holdChecks := recorder.steps(privacycontract.ErasureStepHoldCheck)
-	require.Len(t, holdChecks, 1)
-	require.Equal(t, 1, holdChecks[0].DestinationCount, "only B is checked besides the target")
 	require.False(t, privateIngestExists(t, f.adminDB, f.rls, f.ingestA))
 	require.False(t, privateIngestExists(t, f.adminDB, f.rls, f.copiedB))
 	require.True(t, privateIngestExists(t, f.adminDB, f.rls, f.rowC), "C's row is outside A's lineage")
 	require.Equal(t, generationB+1, privateSpaceGeneration(t, f.adminDB, f.b.MemorySpaceID))
 }
 
-// TestPrivateErasureHoldPlacedMidRunSerializes pauses an erasure after its
-// hold check. Holds placed then on the target and on a space reachable only
-// through a destination wait for the erasure's locks and land after it
-// commits, so no hold is placed between the check and the deletes.
+// A concurrent erasure cannot claim the target or a copied destination mid-purge.
 func TestPrivateErasureHoldPlacedMidRunSerializes(t *testing.T) {
 	f := newErasureLineageFixture(t, "erasure-mid-run-hold")
 	ctx := context.Background()
@@ -270,19 +219,22 @@ func TestPrivateErasureHoldPlacedMidRunSerializes(t *testing.T) {
 		executed <- err
 	}()
 	awaitSignal(t, recorder.paused, "the erasure did not reach its first purge")
-	require.Len(t, recorder.steps(privacycontract.ErasureStepHoldCheck), 1)
-
+	renewCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	require.NoError(t, f.repo.RenewClaim(renewCtx, claim.ID, claim.WorkerID, claim.Fence, time.Minute))
 	holds := make(chan error, 2)
-	for _, space := range []uuid.UUID{f.a.MemorySpaceID, f.c.MemorySpaceID} {
+	for _, space := range []uuid.UUID{f.a.MemorySpaceID, f.b.MemorySpaceID} {
 		go func() {
-			_, _, err := f.repo.PlaceLegalHold(ctx, space, "mid_run_hold")
-			holds <- err
+			holds <- f.rls.WithSystemTx(ctx, f.appDB, func(tx *gorm.DB) error {
+				_, err := lockPrivateMemoryLineageTx(ctx, tx, f.team, space, nil, time.Second)
+				return err
+			})
 		}()
 	}
 	waitForLockWaiters(t, f.adminDB, []string{"advisory"}, 2)
 	select {
 	case err := <-holds:
-		t.Fatalf("a hold was placed while the erasure held its locks: %v", err)
+		t.Fatalf("competing erasure passed the lineage lock: %v", err)
 	default:
 	}
 	recorder.release()
@@ -295,14 +247,9 @@ func TestPrivateErasureHoldPlacedMidRunSerializes(t *testing.T) {
 	require.Equal(t, domain.PrivateMemoryErasureCompleted, operation.Status)
 	require.False(t, privateIngestExists(t, f.adminDB, f.rls, f.copiedB))
 	require.True(t, privateIngestExists(t, f.adminDB, f.rls, f.rowC))
-	require.True(t, f.held(t, f.a.MemorySpaceID))
-	require.True(t, f.held(t, f.c.MemorySpaceID))
 }
 
-// TestPrivateErasureHoldGuardSkipCannotBeForged deletes a held row with every
-// incomplete or mismatched form of the erasure markers. Only a system
-// transaction naming a processing operation of the same team for the row's
-// own space may skip the guard, so every attempt here is blocked.
+// A caller cannot create a team purge by setting a local marker.
 func TestPrivateErasureHoldGuardSkipCannotBeForged(t *testing.T) {
 	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()
@@ -348,30 +295,24 @@ func TestPrivateErasureHoldGuardSkipCannotBeForged(t *testing.T) {
 		}
 	}
 	require.NotEqual(t, uuid.Nil, queuedID)
-	_, _, err = repo.PlaceLegalHold(ctx, held.MemorySpaceID, "forged_skip_hold")
-	require.NoError(t, err)
 
 	deleteHeldRow := func(tx *gorm.DB, space, operation string) (int64, error) {
-		if err := tx.Exec(`SELECT set_config('app.private_erasure_space_id', ?, true), set_config('app.private_erasure_operation_id', ?, true)`, space, operation).Error; err != nil {
+		if err := tx.Exec("SELECT set_config('app.team_deletion_id',?,true),set_config('app.private_erasure_operation_id',?,true)", space, operation).Error; err != nil {
 			return 0, err
 		}
 		result := tx.Exec(`DELETE FROM knowledge_ingests WHERE ingest_id = ?`, heldRow)
 		return result.RowsAffected, result.Error
 	}
 	heldSpace := held.MemorySpaceID.String()
-	// The DELETE policy admits a system delete only when the space marker
-	// names the row's space; those attempts reach the trigger, which must
-	// block them. The others are stopped by RLS before the trigger runs.
 	for _, attempt := range []struct {
 		name, space, operation string
-		reachesTrigger         bool
 	}{
-		{"no markers", "", "", false},
-		{"processing operation for another space marker", processing.MemorySpaceID.String(), processingOperation.ID.String(), false},
-		{"space marker without operation", heldSpace, "", true},
-		{"unknown operation", heldSpace, uuid.NewString(), true},
-		{"queued operation", heldSpace, queuedID.String(), true},
-		{"another team's processing operation", heldSpace, foreignOperation.ID.String(), true},
+		{"no markers", "", ""},
+		{"processing operation for another space marker", processing.MemorySpaceID.String(), processingOperation.ID.String()},
+		{"space marker without operation", heldSpace, ""},
+		{"unknown operation", heldSpace, uuid.NewString()},
+		{"queued operation", heldSpace, queuedID.String()},
+		{"another team's processing operation", heldSpace, foreignOperation.ID.String()},
 	} {
 		t.Run("system "+attempt.name, func(t *testing.T) {
 			var deleted int64
@@ -380,10 +321,6 @@ func TestPrivateErasureHoldGuardSkipCannotBeForged(t *testing.T) {
 				deleted, err = deleteHeldRow(tx, attempt.space, attempt.operation)
 				return err
 			})
-			if attempt.reachesTrigger {
-				require.ErrorContains(t, err, privateHoldBlocksDeletion)
-				return
-			}
 			require.NoError(t, err)
 			require.Zero(t, deleted)
 		})
@@ -405,13 +342,11 @@ func TestPrivateErasureHoldGuardSkipCannotBeForged(t *testing.T) {
 				deleted, err = deleteHeldRow(tx, heldSpace, processingOperation.ID.String())
 				return err
 			})
-			if err != nil {
-				require.ErrorContains(t, err, privateHoldBlocksDeletion)
-			}
+			require.NoError(t, err)
 			require.Zero(t, deleted)
 		})
 	}
-	require.True(t, privateIngestExists(t, adminDB, rls, heldRow), "no forged marker may delete held content")
+	require.True(t, privateIngestExists(t, adminDB, rls, heldRow), "no fabricated deletion receipt may authorize erasure")
 }
 
 // TestPrivateErasureSameTeamWorkersBothComplete runs two erasures of one team

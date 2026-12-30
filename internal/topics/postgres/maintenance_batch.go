@@ -13,6 +13,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"gorm.io/gorm"
 )
@@ -134,6 +135,14 @@ func (s *Store) admitMaintenanceBatch(ctx context.Context, turn topic.Maintenanc
 // run or team rows. A refusal because either row is unavailable is recorded
 // in ctx for the turn's preparation event.
 func admitMaintenanceBatchTx(ctx context.Context, tx *gorm.DB, turn topic.MaintenanceTurn, claim *topic.MaintenanceClaim, community *topic.CommunityInput, now time.Time) (bool, error) {
+	locked, err := storage.LockSystemWriteTeams(tx, []string{turn.TeamID}, storage.TeamWriteOptions{SkipLocked: true})
+	if err != nil {
+		return false, err
+	}
+	if len(locked) == 0 {
+		topic.RecordMaintenanceRefusal(ctx, maintenanceBatchKind(claim, community), topic.MaintenanceTeamLocked)
+		return false, nil
+	}
 	paused, err := maintenanceState(tx)
 	if err != nil {
 		return false, err
@@ -429,7 +438,7 @@ func collectMaintenanceRevisions(tx *gorm.DB, fence scope, claim *topic.Maintena
 func (s *Store) CompleteMaintenanceBatch(ctx context.Context, claim topic.MaintenanceClaim, result topic.OrganizationResult, failure string, now time.Time) error {
 	started, phase := time.Now(), "batch_fence"
 	// Only the transaction context carries the claim, for lock-wait reports.
-	err := s.withMaintenanceSystem(topic.WithMaintenanceClaim(ctx, claim), func(tx *gorm.DB) error {
+	err := s.withMaintenanceTeam(topic.WithMaintenanceClaim(ctx, claim), claim.TeamID, func(tx *gorm.DB) error {
 		if err := completeMaintenanceBatch(tx, claim, result, failure, now, &phase); err != nil {
 			return err
 		}

@@ -631,8 +631,8 @@ export class ControlApi {
     return this.requestEnvelope<Team>(`/teams/${teamId}`, { method: "PATCH", body: input });
   }
 
-  deleteTeam(teamId: string): Promise<{ status: string }> {
-    return this.requestEnvelope<{ status: string }>(`/teams/${teamId}`, { method: "DELETE" });
+  deleteTeam(teamId: string): Promise<{ status: string; degradation?: string; retained_sealed_records?: number }> {
+    return this.requestEnvelope<{ status: string; degradation?: string }>(`/teams/${teamId}`, { method: "DELETE" });
   }
 
   listTeamCredentials(teamId: string, signal?: AbortSignal): Promise<Page<Credential>> {

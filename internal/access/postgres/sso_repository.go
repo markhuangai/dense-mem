@@ -357,6 +357,11 @@ func disableDirectoryProvisioningForProviderTx(tx *gorm.DB, providerID uuid.UUID
 }
 
 func lockDirectoryConnectorForProviderTx(tx *gorm.DB, providerID uuid.UUID) error {
+	// Deletion takes the provider before the team. A manual mapping may
+	// have no connector row to serialize its update with deletion.
+	if err := tx.Exec("SELECT id FROM sso_providers WHERE id=? FOR SHARE", providerID).Error; err != nil {
+		return err
+	}
 	// The selected rows are intentionally discarded; the FOR UPDATE locks serialize mapping changes with reconciliation.
 	rows, err := tx.Raw(`
 		SELECT id
@@ -1039,7 +1044,12 @@ func (r *sSORepository) CreateSession(ctx context.Context, session domain.SSOSes
 		if err := guardSSOCheckTx(ctx, tx); err != nil {
 			return err
 		}
-
+		if err := setActiveSSOTeamMutationScope(ctx, tx, session.TeamID.String()); err != nil {
+			if errors.Is(err, ErrTeamInactive) {
+				return gorm.ErrRecordNotFound
+			}
+			return err
+		}
 		result := tx.Exec(`
 			INSERT INTO sso_sessions (session_hash, identity_id, provider_id, membership_id, team_id, csrf_hash, expires_at, created_at, last_seen_at)
 			SELECT $1, $2, $3, membership.id, $5, $6, $7, $8, $8
@@ -1102,6 +1112,12 @@ func (r *sSORepository) GetSession(ctx context.Context, sessionHash string) (*do
 func (r *sSORepository) UpdateSessionTeam(ctx context.Context, sessionHash string, teamID uuid.UUID) error {
 	now := time.Now().UTC()
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := setActiveSSOTeamMutationScope(ctx, tx, teamID.String()); err != nil {
+			if errors.Is(err, ErrTeamInactive) {
+				return gorm.ErrRecordNotFound
+			}
+			return err
+		}
 		res := tx.Exec(`
 			UPDATE sso_sessions session
 			SET membership_id = membership.id,
@@ -1131,13 +1147,38 @@ func (r *sSORepository) UpdateSessionTeam(ctx context.Context, sessionHash strin
 }
 
 func (r *sSORepository) DeleteSession(ctx context.Context, sessionHash string) error {
-	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
-		return tx.Exec(`DELETE FROM sso_sessions WHERE session_hash = $1`, sessionHash).Error
-	})
-	if err != nil {
-		return fmt.Errorf("failed to delete sso session: %w", err)
+	// A concurrent team switch can move the session between lookup and
+	// deletion. Re-read it in a new transaction without holding the old team.
+	for {
+		var retry bool
+		err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+			var team string
+			err := tx.Raw("SELECT team_id::text FROM sso_sessions WHERE session_hash=$1", sessionHash).Row().Scan(&team)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			teams, err := storagepostgres.LockSystemWriteTeams(tx, []string{team}, storagepostgres.TeamWriteOptions{IncludeInactive: true})
+			if err != nil {
+				return err
+			}
+			if len(teams) == 0 {
+				retry = true
+				return nil
+			}
+			result := tx.Exec(`DELETE FROM sso_sessions WHERE session_hash=$1 AND team_id=$2`, sessionHash, team)
+			retry = result.RowsAffected == 0
+			return result.Error
+		})
+		if err != nil {
+			return fmt.Errorf("failed to delete sso session: %w", err)
+		}
+		if !retry {
+			return nil
+		}
 	}
-	return nil
 }
 
 func (r *sSORepository) DeleteExpiredSessions(ctx context.Context, now time.Time) error {

@@ -191,11 +191,10 @@ func (s schemaCluster) verifyHoldPages(t *testing.T) {
 			require.EqualValues(t, (n+999)/1000, pages)
 			require.EqualValues(t, n, keys)
 			if n == 1 {
-				// The active destination keeps its hold, but only the local
-				// hold belongs in the host's original conversion inventory.
+				// Both receipts survive. Only local IDs belong to the original inventory.
 				var intact bool
-				require.NoError(t, tx.Raw(`SELECT count(*)=2 AND count(*) FILTER(WHERE reason_code='imported' AND released_at IS NULL)=1
-              AND count(*) FILTER(WHERE reason_code='fixture-hold' AND id::text=(
+				require.NoError(t, tx.Raw(`SELECT count(*)=2 AND bool_and(retired_at IS NOT NULL)
+AND count(*) FILTER(WHERE id::text=(
                 SELECT metadata#>>'{ids,0,2}' FROM v2_compatibility_markers WHERE marker_kind='v3_hold_page'))=1
               FROM private_memory_legal_holds`).Row().Scan(&intact))
 				require.True(t, intact)

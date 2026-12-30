@@ -22,13 +22,11 @@ import (
 
 var (
 	ErrPrivateMemoryNotFound          = privacycontract.ErrPrivateMemoryNotFound
-	ErrPrivateMemoryLegalHold         = privacycontract.ErrPrivateMemoryLegalHold
 	ErrPrivateMemoryIdempotency       = privacycontract.ErrPrivateMemoryIdempotency
 	ErrPrivateMemoryOperationConflict = privacycontract.ErrPrivateMemoryOperationConflict
 	ErrPrivateMemoryManifest          = privacycontract.ErrPrivateMemoryManifest
 	ErrPrivateMemoryClaimLost         = privacycontract.ErrPrivateMemoryClaimLost
 	ErrPrivateMemoryRetentionDisabled = privacycontract.ErrPrivateMemoryRetentionDisabled
-	ErrPrivateMemoryHoldConflict      = privacycontract.ErrPrivateMemoryHoldConflict
 	ErrPrivateMemoryInternal          = privacycontract.ErrPrivateMemoryInternal
 	ErrPrivateMemoryLockTimeout       = privacycontract.ErrPrivateMemoryLockTimeout
 )
@@ -89,6 +87,7 @@ var privateMemoryErasureManifest = []string{
 var privateMemoryCatalogExclusions = []string{
 	"private_memory_erasure_operations",
 	"private_memory_legal_holds",
+	"retired_memory_spaces",
 	"team_transfer_copies",
 	"team_transfer_privacy_operations",
 	"team_transfer_privacy_targets",
@@ -366,6 +365,9 @@ func (r *PrivateMemoryRepositoryImpl) RequestProfileErasure(ctx context.Context,
 	var operation *domain.PrivateMemoryErasureOperation
 	created := false
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := lockPrivacyTeam(tx, input.TeamID); err != nil {
+			return err
+		}
 		if err := lockPrivateMemoryIdempotencyScopeTx(ctx, tx, input.IdempotencyScopeHash); err != nil {
 			return err
 		}
@@ -404,6 +406,9 @@ func (r *PrivateMemoryRepositoryImpl) RequestCredentialErasure(ctx context.Conte
 	var operation *domain.PrivateMemoryErasureOperation
 	created := false
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := lockPrivacyTeam(tx, input.TeamID); err != nil {
+			return err
+		}
 		if err := lockPrivateMemoryIdempotencyScopeTx(ctx, tx, input.IdempotencyScopeHash); err != nil {
 			return err
 		}
@@ -449,6 +454,9 @@ func (r *PrivateMemoryRepositoryImpl) RequestControlErasure(ctx context.Context,
 			operation = existing
 			return err
 		}
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(team_id::text,573)) FROM memory_spaces WHERE id=?", spaceID).Error; err != nil {
+			return err
+		}
 		space, err := privateMemorySpaceByIDTx(ctx, tx, spaceID)
 		if err != nil {
 			return err
@@ -483,6 +491,11 @@ func (r *PrivateMemoryRepositoryImpl) DisableSSOCredential(ctx context.Context, 
 			return err
 		}
 
+		// Replays read an immutable receipt and must not wait on the
+		// running worker. Only a new request needs the team privacy lock.
+		if err := lockPrivacyTeam(tx, input.TeamID); err != nil {
+			return err
+		}
 		var memorySpaceID sql.NullString
 		var actorIdentityID uuid.UUID
 		err = tx.WithContext(ctx).Raw(`
@@ -553,7 +566,6 @@ func (r *PrivateMemoryRepositoryImpl) DisableSSOCredential(ctx context.Context, 
 				ReasonCode:           input.ReasonCode,
 				TargetCredentialID:   &credentialID,
 				RetireSpace:          true,
-				QueueWhileHeld:       true,
 				IdempotencyScopeHash: input.IdempotencyScopeHash,
 				RequestHash:          input.RequestHash,
 			})
@@ -650,7 +662,6 @@ type queuePrivateMemoryInput struct {
 	TargetCredentialID   *uuid.UUID
 	LegacySourceSpaceID  *uuid.UUID
 	RetireSpace          bool
-	QueueWhileHeld       bool
 	IdempotencyScopeHash string
 	RequestHash          string
 }
@@ -661,11 +672,6 @@ func queuePrivateMemorySpaceTx(ctx context.Context, tx *gorm.DB, space *domain.M
 	}
 	if err := tx.Exec("SELECT set_config('app.private_memory_requested_space_id',?,true),set_config('app.private_memory_action','request',true)", space.ID.String()).Error; err != nil {
 		return nil, err
-	}
-	if !input.QueueWhileHeld {
-		if err := ensureNoPrivateMemoryLegalHoldTx(ctx, tx, space.ID); err != nil {
-			return nil, err
-		}
 	}
 	activeOperation, err := scanPrivateMemoryOperation(tx.WithContext(ctx).Raw(privateMemoryOperationSelect+`
 		WHERE operation.space_id = $1 AND operation.status IN ('queued', 'processing')
@@ -832,7 +838,7 @@ func privateMemorySpaceForProfileTx(ctx context.Context, tx *gorm.DB, teamID, ow
 		SELECT id, team_id, kind, owner_membership_id,
 		       generation, lifecycle_state, private_content_at, sealed_at, retired_at, created_at, updated_at
 		FROM memory_spaces
-		WHERE team_id = $1 AND kind = 'private' AND lifecycle_state <> 'retired'
+		WHERE team_id = $1 AND kind = 'private' AND NOT migration_archive AND lifecycle_state <> 'retired'
           AND owner_membership_id = (SELECT id FROM team_memberships WHERE team_id = $1 AND actor_identity_id = $2)
 		FOR UPDATE
 	`, teamID, ownerID).Row()
@@ -858,7 +864,7 @@ func privateMemorySpaceForCredentialTx(ctx context.Context, tx *gorm.DB, teamID,
 		WHERE credential.id = $1
 		  AND credential.team_id = $2
 		  AND credential.kind = 'api_key'
-		  AND space.kind = 'private' AND space.lifecycle_state <> 'retired'
+		  AND space.kind = 'private' AND NOT space.migration_archive AND space.lifecycle_state <> 'retired'
 		  %s
 		FOR UPDATE OF space
 	`, statusPredicate), credentialID, teamID).Row()

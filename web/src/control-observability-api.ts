@@ -56,7 +56,6 @@ export type RememberInvocationDiagnosticSummary = {
   created_at: string;
   completed_at?: string;
   expires_at: string;
-  retained_by_legal_hold: boolean;
 };
 
 export type RememberInvocationDiagnosticExchange = {
@@ -146,7 +145,6 @@ export type RememberDiagnosticExchange = {
   capture_state: string;
   captured_at: string;
   expires_at: string;
-  retained_by_legal_hold: boolean;
 };
 
 export type RememberAttemptDiagnostics = {

@@ -313,7 +313,7 @@ export function RememberAttemptsPanel({ api, team, onOpenLogs, initialView = "at
             </div>
           )}
         />
-        <p className="panel-intro">Durable processing history. A call can replay an existing attempt or end without creating one. Captured diagnostic bodies are retained for up to seven days unless placed under legal hold.</p>
+        <p className="panel-intro">Durable processing history. A call can replay an existing attempt or end without creating one. Captured diagnostic bodies are retained for up to seven days.</p>
         {error && <div className="banner error" role="alert">{error}</div>}
         <div className="filter-bar submission-toolbar">
           <Label>
@@ -420,7 +420,7 @@ function RememberCallsView({
             </div>
           )}
         />
-        <p className="panel-intro">Admitted Remember invocations, including executions, replays, conflicts, and cancellations. Call diagnostics expire after seven days unless placed under legal hold; durable attempts remain in the Attempts view.</p>
+        <p className="panel-intro">Admitted Remember invocations, including executions, replays, conflicts, and cancellations. Call diagnostics expire after seven days; durable attempts remain in the Attempts view.</p>
         {error && <div className="banner error" role="alert">{error}</div>}
         {loading && items.length === 0 ? <LoadingState label="Loading Remember calls" /> : items.length === 0 ? <div className="table-placeholder">No Remember calls</div> : (
           <div className="table-wrap">
@@ -464,7 +464,7 @@ function RememberInvocationDetailView({ detail, onOpenLogs }: { detail: Remember
         <Fact label="Delivery" value={deliveryStage ? `${deliveryStage} (Caller receipt unknown)` : "Unknown (Caller receipt unknown)"} />
         <Fact label="Correlation" value={detail.correlation_id || "Not recorded"} code={Boolean(detail.correlation_id)} />
         <Fact label="Request hash" value={detail.request_hash || "Not recorded"} code={Boolean(detail.request_hash)} />
-        <Fact label="Capture expiry" value={detail.retained_by_legal_hold ? "Legal hold" : formatDate(detail.expires_at)} />
+        <Fact label="Capture expiry" value={formatDate(detail.expires_at)} />
       </div>
       <section className="remember-diagnostics" aria-label="Remember call captures">
         {detail.enrichment_unavailable && <div className="banner warning" role="status">Related operation-log context is unavailable; cause and delivery details may be incomplete.</div>}
@@ -474,7 +474,7 @@ function RememberInvocationDetailView({ detail, onOpenLogs }: { detail: Remember
         {(["failed", "cancelled", "conflict"].includes(detail.outcome) || Boolean(detail.error_code)) && <><h3>Original request</h3>
         {detail.request_capture_state === "expired" ? <DiagnosticUnavailable message="This request capture expired and its body is no longer available." /> : detail.request_body ? <><DiagnosticBody label="Request body" content={detail.request_body} />{detail.request_capture_state === "truncated" && <DiagnosticUnavailable message={TRUNCATED_CAPTURE_MESSAGE} />}</> : <DiagnosticUnavailable message={`Request capture is ${detail.request_capture_state || "unavailable"}.`} />}
         <h3>AI provider exchanges</h3>
-        {detail.provider_exchanges.length === 0 ? <DiagnosticUnavailable message="No provider exchange was captured for this call." /> : detail.provider_exchanges.map((exchange) => <DiagnosticExchange exchange={{ ...exchange, diagnostic_id: exchange.diagnostic_id || `${exchange.sequence_no}:${exchange.component}`, captured_at: exchange.captured_at || detail.created_at, expires_at: exchange.expires_at || detail.expires_at, retained_by_legal_hold: detail.retained_by_legal_hold } as RememberDiagnosticExchange} key={`${exchange.sequence_no}:${exchange.diagnostic_id || exchange.component}`} />)}
+        {detail.provider_exchanges.length === 0 ? <DiagnosticUnavailable message="No provider exchange was captured for this call." /> : detail.provider_exchanges.map((exchange) => <DiagnosticExchange exchange={{ ...exchange, diagnostic_id: exchange.diagnostic_id || `${exchange.sequence_no}:${exchange.component}`, captured_at: exchange.captured_at || detail.created_at, expires_at: exchange.expires_at || detail.expires_at } as RememberDiagnosticExchange} key={`${exchange.sequence_no}:${exchange.diagnostic_id || exchange.component}`} />)}
         <h3>Caller response</h3>
         {detail.caller_response ? <><DiagnosticBody label="Captured response (Caller receipt unknown)" content={detail.caller_response} />{detail.caller_response_capture_state === "truncated" && <DiagnosticUnavailable message={TRUNCATED_CAPTURE_MESSAGE} />}</> : <DiagnosticUnavailable message={`Caller response capture is ${deliveryState || "unknown"}; receipt is not inferred.`} />}</>}
       </section>
@@ -601,7 +601,7 @@ function DiagnosticExchange({ exchange, requestOnly = false, responseOnly = fals
         {exchange.model && <span>{exchange.model}</span>}
         {exchange.status_code ? <span>HTTP {exchange.status_code}</span> : null}
         <span>{outcomeLabel(state)}</span>
-        <span>{exchange.retained_by_legal_hold ? "Legal hold" : `Expires ${formatDate(exchange.expires_at)}`}</span>
+        <span>{`Expires ${formatDate(exchange.expires_at)}`}</span>
       </div>
       {state === "expired" ? <DiagnosticUnavailable message="This capture expired after seven days and its body is no longer available." /> : (
         <>

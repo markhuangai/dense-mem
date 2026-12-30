@@ -135,6 +135,7 @@ func runActiveServer(
 	telemetryLifecycleRepo := operationspostgres.NewTelemetryLifecycleRepository(pgDB.GetDB(), rlsHelper)
 	recallFeedbackEventRepo := recallpostgres.NewFeedbackStore(pgDB.GetDB(), rlsHelper)
 	privateMemoryRepo := privacy.NewStore(pgDB.GetDB(), rlsHelper)
+	teamRepo.WithTeamMemoryPurger(privateMemoryRepo)
 	knowledgeStore := knowledgepostgres.NewStore(pgDB.GetDB(), rlsHelper)
 	conflictStore := conflictpostgres.NewStore(pgDB.GetDB(), rlsHelper)
 	traceStore := buildTraceStore(pgDB.GetDB(), rlsHelper)

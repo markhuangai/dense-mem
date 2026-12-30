@@ -48,8 +48,7 @@ func TestRememberDiagnosticRecovery(t *testing.T) {
 	require.NoError(t, repo(db).RecordRememberFailure(ctx, RememberFailureRecordInput{Attempt: attempt, Diagnostics: items}))
 	invocation := knowledge.RememberInvocationDiagnosticInput{TeamID: team, OwnerProfileID: owner, InvocationID: attempt.AttemptID, CanonicalAttemptID: attempt.AttemptID, SpaceID: attempt.SpaceID, SpaceGeneration: attempt.SpaceGeneration, UsesAttemptCapture: true, Outcome: "failed", Retryable: true}
 	require.NoError(t, repo(db).RecordRememberInvocationDiagnostic(ctx, invocation))
-	// Synchronizing the hold runs after commit. A retry must preserve both records.
-	testfixture.AfterInterruptions(t, db, func(d *gorm.DB) error { return repo(d).synchronizeRememberAttemptDiagnosticHold(ctx, attempt.SpaceID) })
+	testfixture.AfterInterruptions(t, db, func(d *gorm.DB) error { _, err := repo(d).PurgeExpiredRememberAttemptDiagnostics(ctx, 100); return err })
 	stored := testfixture.RetriedResult(t, db, func(d *gorm.DB) (*RememberAttempt, error) {
 		return repo(d).LoadRememberAttempt(ctx, RememberAttemptLookupInput{TeamID: team, OwnerProfileID: owner, SpaceID: attempt.SpaceID, SpaceGeneration: attempt.SpaceGeneration, IdempotencyKey: attempt.IdempotencyKey})
 	})

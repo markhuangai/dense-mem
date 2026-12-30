@@ -145,3 +145,13 @@ on import. A routine recheck leaves transfer approval valid, while changes to
 decisions or vectors still require review. For an already transferred
 team, earlier originals without this proof remain excluded from automatic
 heading work. Source and destination timestamps cannot establish consent.
+
+## Local team deletion
+
+The [ownership rule](../../adr/domain-model.md#local-team-deletion) applies on
+one installation. Keep the former legal-hold section empty to preserve wire
+positions. Refuse incoming records in that section. Deletion receipts belong
+only to the local host. Keep signed handoff history. Check each affected
+local copy and space before disposal, including staging and rebuild data.
+Overlapping holds and frozen decisions block deletion. Invalidate affected
+mutable reviews. Leave unrelated SSO copies and their holds untouched.

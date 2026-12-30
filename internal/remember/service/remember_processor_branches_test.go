@@ -155,7 +155,6 @@ func TestRememberFailureRecoveryErrorsAndCodes(t *testing.T) {
 	var nilLoggerProcessor *rememberSynchronousProcessor
 	input := RememberProcessRequest{TeamID: "team", OwnerProfileID: "owner"}
 	nilLoggerProcessor.logRememberFailureRecordError(context.Background(), input, "attempt", "assessment", "provider_unavailable", "corr", errors.New("x"))
-	nilLoggerProcessor.logRememberFailureRetentionDegraded(input, "attempt", "assessment", errors.New("retention failed"))
 	nilLoggerProcessor.logRememberIdempotencyLockCleanupFailure(input, "attempt", errors.New("cleanup failed"))
 }
 
@@ -168,12 +167,11 @@ func TestRememberFailureRecoveryLoggingCapturesFailureKinds(t *testing.T) {
 	processor.logRememberFailureRecordError(context.Background(), input, "attempt", "assessment", "provider_unavailable", "corr", context.DeadlineExceeded)
 	processor.logRememberFailureRecordError(context.Background(), input, "attempt", "assessment", "provider_unavailable", "corr", context.Canceled)
 	processor.logRememberFailureRecordError(context.Background(), input, "attempt", "assessment", "provider_unavailable", "corr", errors.New("x"))
-	processor.logRememberFailureRetentionDegraded(input, "attempt", "assessment", errors.New("retention failed"))
 	processor.logRememberIdempotencyLockCleanupFailure(input, "attempt", errors.New("cleanup failed"))
 	require.Equal(t, []string{
 		"remember_failure_record_failed", "remember_failure_record_failed", "remember_failure_record_failed",
 	}, logger.errors)
-	require.Equal(t, []string{"remember_failure_retention_degraded", "remember_idempotency_lock_cleanup_failed"}, logger.warns)
+	require.Equal(t, []string{"remember_idempotency_lock_cleanup_failed"}, logger.warns)
 	require.Equal(t, "corr", rememberProcessCorrelationID(input.Metadata))
 	require.Empty(t, rememberProcessCorrelationID(map[string]any{"actor": "wrong"}))
 	require.Empty(t, rememberProcessCorrelationID(nil))
@@ -961,8 +959,8 @@ func TestRememberInvocationDiagnosticsDoesNotCaptureStatuslessCallerResponse(t *
 	require.Empty(t, ledger.invocation.CallerResponse)
 }
 
-func TestRememberInvocationLoggingDistinguishesRetentionDegradation(t *testing.T) {
-	ledger := &rememberFailureLedgerStub{invocationErr: knowledgecontract.ErrRememberFailureRetentionDegraded}
+func TestRememberInvocationLoggingReportsUnavailableStorage(t *testing.T) {
+	ledger := &rememberFailureLedgerStub{invocationErr: errors.New("storage unavailable")}
 	logger := &rememberProcessorLogCapture{}
 	processor := &rememberSynchronousProcessor{ledger: ledger, logger: logger}
 	processor.recordRememberInvocation(context.Background(), RememberProcessRequest{
@@ -970,7 +968,7 @@ func TestRememberInvocationLoggingDistinguishesRetentionDegradation(t *testing.T
 		RequestHash: "sha256:retention", InvocationStartedAt: time.Now().UTC(), OriginalRequest: []byte(`{"evidence":[]}`),
 	}, "33333333-3333-4333-8333-333333333333", "execution", "", "commit", errors.New("remember failed"), nil, nil)
 
-	require.Equal(t, []string{"remember_invocation_retention_degraded"}, logger.warns)
+	require.Equal(t, []string{"remember_invocation_diagnostic_unavailable"}, logger.warns)
 }
 
 func processorEmbeddingFence(model string) semanticwrite.Fence {

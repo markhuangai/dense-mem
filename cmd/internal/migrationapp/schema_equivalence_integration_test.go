@@ -219,7 +219,7 @@ func TestPostgresSchemaEquivalence(t *testing.T) {
 			checkStartup(t, upgraded)
 			_, restart := s.dump(t, name, "--data-only")
 			require.Empty(t, schemaDiff(t, after, restart))
-			fixture.verify(t, upgraded)
+			fixture.verify(t, upgraded, false)
 			require.Equal(t, snap, preservedData(t, upgraded, spans))
 		})
 	}

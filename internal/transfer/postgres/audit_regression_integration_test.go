@@ -437,7 +437,8 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 				for _, host := range []*transferDatabaseFixture{a, b} {
 					schema, err := host.Store.Schema(ctx)
 					require.NoError(t, err)
-					require.NoError(t, storage.RunUp(ctx, host.Admin))
+					require.NoError(t, storage.InstallIntegrityFixture(ctx, host.Admin))
+					require.ErrorContains(t, storage.RunUp(ctx, host.Admin), "team_transfer_jobs")
 					next, err := host.Store.Schema(ctx)
 					require.NoError(t, err)
 					require.Equal(t, schema, next)
@@ -474,6 +475,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 			assertTransferPublishedOnce(t, b, job.ID, team, evidence)
 			if upgrade {
 				for _, host := range []*transferDatabaseFixture{a, b} {
+					require.NoError(t, storage.RunUp(ctx, host.Admin))
 					require.NoError(t, storage.RunUp(ctx, host.App))
 				}
 			}

@@ -67,6 +67,18 @@ func (s *Store) withScope(ctx context.Context, teamID string, readOnly bool, fn 
 		run = s.rls.WithTeamReadOnlyRepeatableTx
 	}
 	return run(ctx, s.db, teamID, func(tx *gorm.DB) error {
+		if !readOnly {
+			// Keep the existing team RLS scope while fencing publication.
+			if err := tx.Exec("SELECT pg_advisory_xact_lock_shared(28130002)").Error; err != nil {
+				return err
+			}
+			if err := storage.EnsureActiveTeamForMutation(ctx, tx, teamID); err != nil {
+				return err
+			}
+			if err := tx.Exec("SELECT pg_advisory_xact_lock_shared(hashtextextended(?::text,2813))", teamID).Error; err != nil {
+				return err
+			}
+		}
 		fence, err := sharedScope(ctx, tx, teamID)
 		if err != nil {
 			return err

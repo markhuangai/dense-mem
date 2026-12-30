@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"gorm.io/gorm"
 
 	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
@@ -93,7 +94,7 @@ func (r *directoryIdentityRepository) applyDirectoryReconcilePlan(ctx context.Co
 			if err := tx.Exec(`
 				UPDATE teams
 				SET status = 'active', updated_at = $1
-				WHERE id = ANY($2::uuid[])
+				WHERE id = ANY($2::uuid[]) AND deleted_at IS NULL
 				  AND directory_managed = true
 				  AND directory_connector_id = $3
 			`, now, pq.Array(directoryUUIDStrings(plan.RestoreDirectoryTeamIDs)), plan.ConnectorID).Error; err != nil {
@@ -103,6 +104,13 @@ func (r *directoryIdentityRepository) applyDirectoryReconcilePlan(ctx context.Co
 		for _, action := range plan.Bindings {
 			if action.GroupID == uuid.Nil || action.TeamID == uuid.Nil || action.GroupExternalID == "" {
 				return fmt.Errorf("directory binding action is incomplete")
+			}
+			if !action.CreateTeam {
+				if current, err := storagepostgres.LockTeamInSystemTx(tx, action.TeamID.String(), false); errors.Is(err, sql.ErrNoRows) || err == nil && !current {
+					return ErrDirectoryReconcileStale
+				} else if err != nil {
+					return err
+				}
 			}
 			if action.CreateTeam {
 				if err := tx.Exec(`
@@ -173,7 +181,7 @@ func (r *directoryIdentityRepository) applyDirectoryReconcilePlan(ctx context.Co
 			if err := tx.Exec(`
 				UPDATE teams
 				SET status = 'archived', updated_at = $1
-				WHERE id = ANY($2::uuid[])
+				WHERE id = ANY($2::uuid[]) AND deleted_at IS NULL
 				  AND directory_managed = true
 				  AND directory_connector_id = $3
 			`, now, pq.Array(directoryUUIDStrings(plan.ArchiveDirectoryTeamIDs)), plan.ConnectorID).Error; err != nil {

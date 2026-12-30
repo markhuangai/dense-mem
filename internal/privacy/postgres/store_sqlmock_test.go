@@ -110,9 +110,9 @@ func TestStoreListOperationsBindsPaginationAndScansRows(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestStoreListSpacesScansNullableOwnersAndActiveHold(t *testing.T) {
+func TestStoreListSpacesScansNullableOwners(t *testing.T) {
 	db, mock := newPrivacySQLMockDB(t)
-	spaceID, teamID, ownerID, holdID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	spaceID, teamID, ownerID := uuid.New(), uuid.New(), uuid.New()
 	createdAt := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
 	privateContentAt := createdAt.Add(-time.Hour)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT space.id, space.team_id, space.kind, space.owner_membership_id")).
@@ -120,11 +120,9 @@ func TestStoreListSpacesScansNullableOwnersAndActiveHold(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "team_id", "kind", "owner_membership_id",
 			"generation", "lifecycle_state", "private_content_at", "sealed_at", "retired_at", "created_at", "updated_at",
-			"hold_id", "hold_reason", "hold_actor", "hold_placed",
 		}).AddRow(
 			spaceID, teamID, string(domain.MemorySpacePrivate), ownerID,
 			int64(3), string(domain.MemorySpaceActive), privateContentAt, nil, nil, createdAt, createdAt.Add(time.Minute),
-			holdID.String(), "retention_review", "control", createdAt.Add(2*time.Minute),
 		))
 
 	store := privacypostgres.NewStore(db, passthroughRLS{})
@@ -135,9 +133,6 @@ func TestStoreListSpacesScansNullableOwnersAndActiveHold(t *testing.T) {
 	require.Equal(t, spaceID, spaces[0].Space.ID)
 	require.Equal(t, teamID, spaces[0].Space.TeamID)
 	require.Equal(t, ownerID, *spaces[0].Space.OwnerMembershipID)
-	require.NotNil(t, spaces[0].ActiveHold)
-	require.Equal(t, holdID, spaces[0].ActiveHold.ID)
-	require.Equal(t, "retention_review", spaces[0].ActiveHold.ReasonCode)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

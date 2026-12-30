@@ -158,9 +158,6 @@ func TestPrivateMemorySSOCredentialDeleteRetiresOnlyCredentialPrivateSpace(t *te
 
 	repo := NewPrivateMemoryRepository(appDB, rls)
 	require.NoError(t, repo.Prepare(ctx))
-	_, createdHold, err := repo.PlaceLegalHold(ctx, target.MemorySpaceID, "credential_delete_hold")
-	require.NoError(t, err)
-	require.True(t, createdHold)
 	request := PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: target.ID,
 		IdempotencyScopeHash: privacycontract.Hash("sso-delete", ownerID.String(), "isolated-key"),
@@ -176,12 +173,6 @@ func TestPrivateMemorySSOCredentialDeleteRetiresOnlyCredentialPrivateSpace(t *te
 		return tx.Raw(`SELECT status FROM credentials WHERE id = ?`, target.ID).Row().Scan(&disabledStatus)
 	}))
 	require.Equal(t, "disabled", disabledStatus)
-	claimWhileHeld, err := repo.ClaimNext(ctx, "sso-delete-held-worker", time.Minute)
-	require.NoError(t, err)
-	require.Nil(t, claimWhileHeld)
-	_, releasedHold, err := repo.ReleaseLegalHold(ctx, target.MemorySpaceID)
-	require.NoError(t, err)
-	require.True(t, releasedHold)
 
 	lockAcquired := make(chan error, 1)
 	releaseLock := make(chan struct{})

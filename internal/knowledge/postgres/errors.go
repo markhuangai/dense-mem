@@ -11,7 +11,6 @@ var (
 	ErrTeamInactive                           = knowledgecontract.ErrTeamInactive
 	ErrRememberReplay                         = knowledgecontract.ErrRememberReplay
 	ErrRememberAttemptNotFound                = knowledgecontract.ErrRememberAttemptNotFound
-	ErrRememberFailureRetentionDegraded       = knowledgecontract.ErrRememberFailureRetentionDegraded
 	ErrRememberDuplicateCandidateStale        = knowledgecontract.ErrRememberDuplicateCandidateStale
 	ErrSemanticOwnerMismatch                  = knowledgecontract.ErrSemanticOwnerMismatch
 	ErrSemanticIdempotencyConflict            = knowledgecontract.ErrSemanticIdempotencyConflict

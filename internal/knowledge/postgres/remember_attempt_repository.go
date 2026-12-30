@@ -313,11 +313,7 @@ func (r *Store) RecordRememberFailure(ctx context.Context, input RememberFailure
 	}); err != nil {
 		return err
 	}
-	if strings.TrimSpace(input.Attempt.SpaceID) != "" {
-		if err := r.synchronizeRememberAttemptDiagnosticHold(ctx, input.Attempt.SpaceID); err != nil {
-			return fmt.Errorf("%w: %v", ErrRememberFailureRetentionDegraded, err)
-		}
-	}
+
 	return nil
 }
 
@@ -455,7 +451,7 @@ func (r *Store) ListRememberAttemptDiagnostics(
 		teamID := filter.TeamID
 		if err := tx.WithContext(ctx).Raw(`
 			SELECT count(*)
-			FROM remember_attempts AS attempt
+			FROM remember_attempts AS attempt JOIN teams AS team ON team.id=attempt.team_id AND team.deleted_at IS NULL
 			WHERE (NULLIF(?, '')::uuid IS NULL OR attempt.team_id = NULLIF(?, '')::uuid)
 			  AND (? = '' OR attempt.outcome = ?)
 		`, teamID, teamID, filter.Outcome, filter.Outcome).Scan(&page.Total).Error; err != nil {
@@ -472,7 +468,7 @@ func (r *Store) ListRememberAttemptDiagnostics(
 			       attempt.document_count, attempt.assessor_turns, attempt.duration_ms,
 			       attempt.created_at, attempt.completed_at
 			FROM remember_attempts AS attempt
-			JOIN teams AS team ON team.id = attempt.team_id
+			JOIN teams AS team ON team.id = attempt.team_id AND team.deleted_at IS NULL
 			WHERE (NULLIF(?, '')::uuid IS NULL OR attempt.team_id = NULLIF(?, '')::uuid)
 			  AND (? = '' OR attempt.outcome = ?)
 			ORDER BY attempt.created_at DESC, attempt.attempt_id DESC
@@ -518,7 +514,7 @@ func (r *Store) GetRememberAttemptDiagnostic(ctx context.Context, teamID, attemp
 			       attempt.document_count, attempt.assessor_turns, attempt.duration_ms,
 			       attempt.created_at, attempt.completed_at, attempt.public_result
 			FROM remember_attempts AS attempt
-			JOIN teams AS team ON team.id = attempt.team_id
+			JOIN teams AS team ON team.id = attempt.team_id AND team.deleted_at IS NULL
 			WHERE attempt.team_id = ?::uuid AND attempt.attempt_id = ?::uuid
 		`, teamID, attemptID).Rows()
 		if err != nil {
@@ -562,14 +558,13 @@ func (r *Store) GetRememberAttemptDiagnostic(ctx context.Context, teamID, attemp
 func loadRememberAttemptDiagnostics(ctx context.Context, tx *gorm.DB, teamID, attemptID string) ([]RememberAttemptDiagnosticRecordItem, error) {
 	rows, err := tx.WithContext(ctx).Raw(`
 		SELECT diagnostic_id::text, sequence_no, kind, component, model,
-		       CASE WHEN expires_at > clock_timestamp() OR dense_mem_private_space_held(space_id) THEN request_bytes ELSE ''::bytea END,
-		       CASE WHEN expires_at > clock_timestamp() OR dense_mem_private_space_held(space_id) THEN response_bytes ELSE ''::bytea END,
-		       CASE WHEN expires_at > clock_timestamp() OR dense_mem_private_space_held(space_id) THEN request_content_type ELSE '' END,
-		       CASE WHEN expires_at > clock_timestamp() OR dense_mem_private_space_held(space_id) THEN response_content_type ELSE '' END,
+		       CASE WHEN expires_at > clock_timestamp() THEN request_bytes ELSE ''::bytea END,
+		       CASE WHEN expires_at > clock_timestamp() THEN response_bytes ELSE ''::bytea END,
+		       CASE WHEN expires_at > clock_timestamp() THEN request_content_type ELSE '' END,
+		       CASE WHEN expires_at > clock_timestamp() THEN response_content_type ELSE '' END,
 		       status_code, outcome,
-		       CASE WHEN expires_at > clock_timestamp() OR dense_mem_private_space_held(space_id) THEN capture_state ELSE 'expired' END,
-		       captured_at, expires_at,
-		       dense_mem_private_space_held(space_id)
+		       CASE WHEN expires_at > clock_timestamp() THEN capture_state ELSE 'expired' END,
+		       captured_at, expires_at
 		FROM remember_attempt_diagnostics
 		WHERE team_id = ?::uuid AND attempt_id = ?::uuid
 		ORDER BY sequence_no ASC
@@ -584,7 +579,7 @@ func loadRememberAttemptDiagnostics(ctx context.Context, tx *gorm.DB, teamID, at
 		if err := rows.Scan(
 			&item.DiagnosticID, &item.SequenceNo, &item.Kind, &item.Component, &item.Model,
 			&item.RequestBody, &item.ResponseBody, &item.RequestContentType, &item.ResponseContentType,
-			&item.StatusCode, &item.Outcome, &item.CaptureState, &item.CapturedAt, &item.ExpiresAt, &item.RetainedByLegalHold,
+			&item.StatusCode, &item.Outcome, &item.CaptureState, &item.CapturedAt, &item.ExpiresAt,
 		); err != nil {
 			return nil, err
 		}

@@ -40,25 +40,24 @@ type RememberInvocationDiagnosticPage struct {
 }
 
 type RememberInvocationDiagnosticSummary struct {
-	TeamID              string     `json:"team_id"`
-	OwnerProfileID      string     `json:"owner_profile_id"`
-	InvocationID        string     `json:"invocation_id"`
-	CanonicalAttemptID  string     `json:"canonical_attempt_id,omitempty"`
-	RequestHash         string     `json:"request_hash"`
-	CorrelationID       string     `json:"correlation_id"`
-	Classification      string     `json:"classification"`
-	Outcome             string     `json:"outcome"`
-	Phase               string     `json:"phase"`
-	ProtectedCause      string     `json:"protected_cause,omitempty"`
-	DeliveryStage       string     `json:"delivery_stage"`
-	FailedPhase         string     `json:"failed_phase,omitempty"`
-	ErrorCode           string     `json:"error_code,omitempty"`
-	Retryable           bool       `json:"retryable"`
-	DurationMS          int64      `json:"duration_ms"`
-	CreatedAt           time.Time  `json:"created_at"`
-	CompletedAt         *time.Time `json:"completed_at,omitempty"`
-	ExpiresAt           time.Time  `json:"expires_at"`
-	RetainedByLegalHold bool       `json:"retained_by_legal_hold"`
+	TeamID             string     `json:"team_id"`
+	OwnerProfileID     string     `json:"owner_profile_id"`
+	InvocationID       string     `json:"invocation_id"`
+	CanonicalAttemptID string     `json:"canonical_attempt_id,omitempty"`
+	RequestHash        string     `json:"request_hash"`
+	CorrelationID      string     `json:"correlation_id"`
+	Classification     string     `json:"classification"`
+	Outcome            string     `json:"outcome"`
+	Phase              string     `json:"phase"`
+	ProtectedCause     string     `json:"protected_cause,omitempty"`
+	DeliveryStage      string     `json:"delivery_stage"`
+	FailedPhase        string     `json:"failed_phase,omitempty"`
+	ErrorCode          string     `json:"error_code,omitempty"`
+	Retryable          bool       `json:"retryable"`
+	DurationMS         int64      `json:"duration_ms"`
+	CreatedAt          time.Time  `json:"created_at"`
+	CompletedAt        *time.Time `json:"completed_at,omitempty"`
+	ExpiresAt          time.Time  `json:"expires_at"`
 }
 
 type RememberInvocationDiagnosticExchange struct {
@@ -203,7 +202,6 @@ func rememberInvocationDiagnosticSummary(record knowledgecontract.RememberInvoca
 		Phase: record.FailedPhase, DeliveryStage: "unknown_receipt",
 		ErrorCode: record.ErrorCode, Retryable: record.Retryable, DurationMS: record.Duration.Milliseconds(),
 		CreatedAt: record.CreatedAt.UTC(), CompletedAt: completedAt, ExpiresAt: record.ExpiresAt.UTC(),
-		RetainedByLegalHold: record.RetainedByLegalHold,
 	}
 }
 

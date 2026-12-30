@@ -28,7 +28,6 @@ var (
 	ErrRememberReplay                         = errors.New("remember result already committed")
 	ErrRememberIdempotencyBusy                = errors.New("remember idempotency key is busy")
 	ErrRememberAttemptNotFound                = errors.New("remember attempt not found")
-	ErrRememberFailureRetentionDegraded       = errors.New("remember failure retention synchronization degraded")
 	ErrRememberDuplicateCandidateStale        = errors.New("remember duplicate candidate is stale")
 	ErrRememberExactReferenceStale            = errors.New("remember exact reference stale")
 	ErrSemanticOwnerMismatch                  = errors.New("semantic owner mismatch")

@@ -91,10 +91,6 @@ type privateMemoryRepositoryStub struct {
 	ownerCredentialID *uuid.UUID
 	operations        []domain.PrivateMemoryErasureOperation
 	spaces            []domain.PrivateMemorySpaceMetadata
-	hold              *domain.PrivateMemoryLegalHold
-	holdChanged       bool
-	holdSpaceID       uuid.UUID
-	holdReason        string
 	retentionInput    privacycontract.PrivateMemoryRetentionRequest
 	retentionRun      *domain.PrivateMemoryRetentionRun
 	retentionRuns     []domain.PrivateMemoryRetentionRun
@@ -176,17 +172,6 @@ func (r *privateMemoryRepositoryStub) ListOperations(context.Context, int, int) 
 
 func (r *privateMemoryRepositoryStub) ListSpaces(context.Context, int, int) ([]domain.PrivateMemorySpaceMetadata, error) {
 	return r.spaces, r.requestErr
-}
-
-func (r *privateMemoryRepositoryStub) PlaceLegalHold(_ context.Context, spaceID uuid.UUID, reason string) (*domain.PrivateMemoryLegalHold, bool, error) {
-	r.holdSpaceID = spaceID
-	r.holdReason = reason
-	return r.hold, r.holdChanged, r.requestErr
-}
-
-func (r *privateMemoryRepositoryStub) ReleaseLegalHold(_ context.Context, spaceID uuid.UUID) (*domain.PrivateMemoryLegalHold, bool, error) {
-	r.holdSpaceID = spaceID
-	return r.hold, r.holdChanged, r.requestErr
 }
 
 func (r *privateMemoryRepositoryStub) RunRetention(_ context.Context, input privacycontract.PrivateMemoryRetentionRequest) (*domain.PrivateMemoryRetentionRun, bool, error) {
@@ -464,7 +449,7 @@ func TestPrivateMemoryServiceIdempotencyScopesBindTargets(t *testing.T) {
 	require.NotEqual(t, firstControlScope, repo.controlScopeHash)
 }
 
-func TestPrivateMemoryServiceDelegatesAuthorizedReadsHoldsAndRetention(t *testing.T) {
+func TestPrivateMemoryServiceDelegatesAuthorizedReadsAndRetention(t *testing.T) {
 	ctx := context.Background()
 	teamID := uuid.New()
 	identityID := uuid.New()
@@ -472,13 +457,11 @@ func TestPrivateMemoryServiceDelegatesAuthorizedReadsHoldsAndRetention(t *testin
 	operationID := uuid.New()
 	spaceID := uuid.New()
 	operation := &domain.PrivateMemoryErasureOperation{ID: operationID}
-	hold := &domain.PrivateMemoryLegalHold{ID: uuid.New(), SpaceID: spaceID}
 	run := &domain.PrivateMemoryRetentionRun{ID: uuid.New()}
 	repo := &privateMemoryRepositoryStub{
-		operation:  operation,
-		operations: []domain.PrivateMemoryErasureOperation{*operation},
-		spaces:     []domain.PrivateMemorySpaceMetadata{{Space: domain.MemorySpace{ID: spaceID}}},
-		hold:       hold, holdChanged: true,
+		operation:    operation,
+		operations:   []domain.PrivateMemoryErasureOperation{*operation},
+		spaces:       []domain.PrivateMemorySpaceMetadata{{Space: domain.MemorySpace{ID: spaceID}}},
 		retentionRun: run, retentionRuns: []domain.PrivateMemoryRetentionRun{*run},
 	}
 	runtime := &privateMemoryRuntimeConfigStub{config: domain.PrivateMemoryRuntimeConfig{RetentionDays: 30}}
@@ -502,18 +485,6 @@ func TestPrivateMemoryServiceDelegatesAuthorizedReadsHoldsAndRetention(t *testin
 	spaces, err := svc.ListSpaces(ctx, 20, 5)
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
-
-	_, _, err = svc.PlaceLegalHold(ctx, spaceID, "Bad Reason")
-	require.ErrorIs(t, err, ErrPrivateMemoryInvalidReason)
-	placed, created, err := svc.PlaceLegalHold(ctx, spaceID, " legal_hold ")
-	require.NoError(t, err)
-	require.True(t, created)
-	require.Same(t, hold, placed)
-	require.Equal(t, "legal_hold", repo.holdReason)
-	released, changed, err := svc.ReleaseLegalHold(ctx, spaceID)
-	require.NoError(t, err)
-	require.True(t, changed)
-	require.Same(t, hold, released)
 
 	command := PrivateMemoryCommand{AcknowledgeIrreversible: true, IdempotencyKey: "retention-1"}
 	_, err = svc.RunRetention(ctx, PrivateMemoryCommand{}, domain.PrivateMemoryActorControl)
@@ -567,14 +538,14 @@ func TestPrivateMemoryServiceWorkerAndAutomaticRetentionPolicy(t *testing.T) {
 	repo.execute = completed
 	require.True(t, processed())
 
-	repo.executeErr = privacycontract.ErrPrivateMemoryLegalHold
+	repo.executeErr = privacycontract.ErrPrivateMemoryLockTimeout
 	repo.releaseErr = errors.New("release failed")
 	require.False(t, processed())
 	require.Equal(t, 1, repo.releases)
 	require.Equal(t, claimed.ID, repo.releaseID)
 	require.Equal(t, "worker-a", repo.releaseWorker)
 	require.Equal(t, int64(7), repo.releaseFence)
-	require.Equal(t, "legal_hold", repo.releaseCode)
+	require.Equal(t, "lock_timeout", repo.releaseCode)
 
 	repo.executeErr = privacycontract.ErrPrivateMemoryClaimLost
 	repo.releaseErr = nil
@@ -606,7 +577,6 @@ func TestPrivateMemoryServiceWorkerAndAutomaticRetentionPolicy(t *testing.T) {
 	NewPrivateMemoryService(PrivateMemoryServiceConfig{}).Start(ctx)
 
 	for err, expected := range map[error]string{
-		privacycontract.ErrPrivateMemoryLegalHold:                                                     "legal_hold",
 		privacycontract.ErrPrivateMemoryManifest:                                                      "manifest_mismatch",
 		privacycontract.ErrPrivateMemoryClaimLost:                                                     "claim_lost",
 		privacycontract.ErrPrivateMemoryLockTimeout:                                                   "lock_timeout",
@@ -975,7 +945,6 @@ func TestPrivateMemoryErasureProgressLogFields(t *testing.T) {
 	repo := &privateMemoryRepositoryStub{}
 	svc := newHeartbeatTestService(repo, logger, time.Hour)
 	repo.executeFunc = func(_ context.Context, observe privacycontract.ErasureProgressObserver) (*domain.PrivateMemoryErasureOperation, error) {
-		observe(privacycontract.ErasureProgress{Step: privacycontract.ErasureStepHoldCheck, DestinationCount: 2, Elapsed: 5 * time.Millisecond})
 		observe(privacycontract.ErasureProgress{Step: privacycontract.ErasureStepTablePurged, Phase: "lineage", Table: "evidence_fragments", Rows: 3, Elapsed: 40 * time.Millisecond})
 		observe(privacycontract.ErasureProgress{Step: privacycontract.ErasureStepTablePurged, Phase: "manifest", Table: "knowledge_ingests", Elapsed: 10 * time.Millisecond})
 		observe(privacycontract.ErasureProgress{Step: privacycontract.ErasureStepTablePurged, Phase: "manifest", Table: "remember_attempt_events", Elapsed: 1500 * time.Millisecond})
@@ -984,13 +953,6 @@ func TestPrivateMemoryErasureProgressLogFields(t *testing.T) {
 	}
 	_, completed := svc.processOne(context.Background())
 	require.True(t, completed)
-
-	hold := logger.find("private_memory_erasure_hold_check")
-	require.Len(t, hold, 1)
-	require.Equal(t, "info", hold[0].level)
-	require.Equal(t, 2, hold[0].attrs["destination_count"])
-	require.Equal(t, 5, hold[0].attrs["elapsed_ms"])
-	requireRunAttrs(t, hold[0], repo.claim.ID)
 
 	purged := logger.find("private_memory_erasure_table_purged")
 	require.Len(t, purged, 2, "an empty fast table is not logged")
@@ -1080,7 +1042,6 @@ func TestPrivateMemoryErasureEventsReachConsoleAndSinkContentFree(t *testing.T) 
 		return nil
 	}
 	repo.executeFunc = func(_ context.Context, observe privacycontract.ErasureProgressObserver) (*domain.PrivateMemoryErasureOperation, error) {
-		observe(privacycontract.ErasureProgress{Step: privacycontract.ErasureStepHoldCheck, DestinationCount: 1})
 		observe(privacycontract.ErasureProgress{Step: privacycontract.ErasureStepTablePurged, Phase: "lineage", Table: "evidence_fragments", Rows: 2})
 		<-renewed
 		return nil, fmt.Errorf("private memory execute erasure %s: %w", secret, privacycontract.ErrPrivateMemoryLockTimeout)
@@ -1098,7 +1059,6 @@ func TestPrivateMemoryErasureEventsReachConsoleAndSinkContentFree(t *testing.T) 
 		persisted[record.Message] = record
 	}
 	for message, severity := range map[string]string{
-		"private_memory_erasure_hold_check":    "INFO",
 		"private_memory_erasure_table_purged":  "INFO",
 		"private_memory_erasure_lease_renewed": "INFO",
 		"private_memory_erasure_lock_timeout":  "WARN",

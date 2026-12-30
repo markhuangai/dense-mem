@@ -3,7 +3,15 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
+	"github.com/markhuangai/dense-mem/internal/audit"
+	auditpg "github.com/markhuangai/dense-mem/internal/audit/postgres"
+	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +67,30 @@ func TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam(t *testing
 	require.NoError(t, err)
 	require.NoError(t, directoryRepo.ReplaceDirectoryGroupMembers(ctx, connector.ID, group.ID, []uuid.UUID{user.ID}))
 
+	t.Run("manual_assignment_without_binding", func(t *testing.T) {
+		team := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "manual-scim"))
+		credential := createLedgerProfile(t, adminDB, rls, team.String(), "protected")
+		mapping := &domain.SSOGroupMapping{TeamID: team, ProviderID: provider.ID, GroupID: group.ExternalID, GroupName: group.DisplayName, Enabled: true, Scopes: []string{"read"}, Role: "member"}
+		require.NoError(t, ssoRepo.CreateMapping(ctx, mapping))
+		repo := NewTeamRepository(appDB, rls)
+		require.ErrorIs(t, deleteFixtureTeam(ctx, repo, team), accesscontract.ErrTeamProvisioned)
+		require.NoError(t, rls.WithSystemTx(ctx, appDB, func(tx *gorm.DB) error {
+			var intact bool
+			err := tx.Raw(`SELECT EXISTS(SELECT FROM teams WHERE id=$1 AND deleted_at IS NULL)
+ AND EXISTS(SELECT FROM credentials WHERE team_id=$1 AND id=$2)
+ AND EXISTS(SELECT FROM sso_group_mappings WHERE team_id=$1 AND id=$3 AND enabled AND retired_at IS NULL)
+ AND NOT EXISTS(SELECT FROM sso_directory_group_bindings WHERE team_id=$1)
+ AND NOT EXISTS(SELECT FROM team_deletions WHERE team_id=$1)`, team, credential, mapping.ID).Row().Scan(&intact)
+			require.NoError(t, err)
+			require.True(t, intact)
+			return nil
+		}))
+		require.NoError(t, ssoRepo.DeleteMapping(ctx, provider.ID, mapping.ID))
+		mapping.ID = uuid.New()
+		mapping.GroupID = "unmanaged-group"
+		require.NoError(t, ssoRepo.CreateMapping(ctx, mapping))
+		require.NoError(t, deleteFixtureTeam(ctx, repo, team))
+	})
 	teamID := uuid.New()
 	createPlan := domain.DirectoryReconcilePlan{
 		ConnectorID:          connector.ID,
@@ -85,6 +117,17 @@ func TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam(t *testing
 	}
 	require.NoError(t, directoryRepo.ApplyDirectoryReconcilePlan(ctx, createPlan))
 
+	var captured bytes.Buffer
+	teams := NewTeamRepository(appDB, rls).WithTeamMemoryPurger(privacy.NewPrivateMemoryRepository(appDB, rls))
+	service := accessservice.NewTeamServiceWithLogger(teams, audit.New(auditpg.NewStore(appDB, rls)), nil, slog.New(slog.NewJSONHandler(&captured, nil)))
+	correlation := uuid.NewString()
+	_, deleteErr := service.Delete(requestctx.WithAuthenticationVerified(ctx), teamID, nil, "control", "127.0.0.1", correlation)
+	require.Error(t, deleteErr)
+	for _, field := range []string{"team_deletion", teamID.String(), correlation, "actor_role", "control", "eligibility", "blocked", "directory_provisioned", "duration_ms", "next_action", "Remove the directory assignment"} {
+		require.Contains(t, captured.String(), field)
+	}
+	require.NotContains(t, captured.String(), user.DisplayName)
+	require.NotContains(t, captured.String(), group.ExternalID)
 	directoryAuthority, err := ssoRepo.DirectoryAuthorityActive(ctx, provider.ID)
 	require.NoError(t, err)
 	require.True(t, directoryAuthority)
@@ -218,6 +261,40 @@ func TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam(t *testing
 		require.Equal(t, string(domain.DirectoryBindingAdopted), origin)
 		return nil
 	}))
+
+	t.Run("reprovision_after_deletion", func(t *testing.T) {
+		directory := accessservice.NewDirectoryIdentityService(directoryRepo, accessservice.DirectoryIdentityConfig{})
+		finance := domain.DirectoryGroup{ExternalID: "finance-managers", DisplayName: "FinanceManager", Active: true}
+		provision := func() (uuid.UUID, uuid.UUID) {
+			t.Helper()
+			g, err := directory.UpsertGroupWithMembers(ctx, connector.ID, finance, []uuid.UUID{user.ID})
+			require.NoError(t, err)
+			var team uuid.UUID
+			require.NoError(t, adminDB.Raw(`SELECT b.team_id FROM sso_directory_group_bindings b JOIN teams t ON t.id=b.team_id
+ WHERE b.connector_id=? AND b.group_id=? AND t.name='Finance' AND t.deleted_at IS NULL`, connector.ID, g.ID).Row().Scan(&team))
+			ok, err := ssoRepo.DirectoryMembershipEntitled(ctx, provider.ID, user.IdentityID, team, finance.ExternalID)
+			require.NoError(t, err)
+			require.True(t, ok)
+			return g.ID, team
+		}
+		groupID, old := provision()
+		require.NoError(t, directory.DeactivateGroup(ctx, connector.ID, groupID))
+		before, err := directoryRepo.DirectoryConnectorSnapshot(ctx, connector.ID)
+		require.NoError(t, err)
+		stale := domain.DirectoryReconcilePlan{ConnectorID: connector.ID, ProviderID: provider.ID,
+			ReconcileVersion: before.Connector.ReconcileVersion, ArchiveDirectoryTeamIDs: []uuid.UUID{old},
+			DisableDirectoryGroupIDs: []string{finance.ExternalID}}
+		require.NoError(t, deleteFixtureTeam(ctx, teams, old))
+		require.ErrorIs(t, directoryRepo.ApplyDirectoryReconcilePlan(ctx, stale), ErrDirectoryReconcileStale)
+		after, err := directoryRepo.DirectoryConnectorSnapshot(ctx, connector.ID)
+		require.NoError(t, err)
+		require.NotEqual(t, uuid.Nil, after.RetiredIDs[old])
+		_, fresh := provision()
+		require.NotEqual(t, old, fresh)
+		ok, err := ssoRepo.DirectoryMembershipEntitled(ctx, provider.ID, user.IdentityID, old, finance.ExternalID)
+		require.NoError(t, err)
+		require.False(t, ok)
+	})
 }
 
 func TestDirectoryCredentialsAndProviderRetirementRevokeOAuthAccess(t *testing.T) {

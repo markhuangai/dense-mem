@@ -22,7 +22,7 @@ func (r *credentialRepository) DeleteForTeamWithAudit(ctx context.Context, teamI
 		return 0, err
 	}
 	if rows > 0 {
-		if err := r.deactivateActorIfUnused(ctx, now, id); err != nil {
+		if err := r.deactivateActorIfUnused(ctx, now, teamID, id); err != nil {
 			return 0, fmt.Errorf("failed to reconcile deleted api credential actor: %w", err)
 		}
 	}

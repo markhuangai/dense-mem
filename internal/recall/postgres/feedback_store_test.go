@@ -33,8 +33,18 @@ func feedbackQueryRows(values ...[]driver.Value) *sqlmock.Rows {
 	return rows
 }
 
+func expectFeedbackTeamLock(mock sqlmock.Sqlmock) {
+	mock.ExpectExec("SELECT pg_advisory_xact_lock_shared").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("SELECT set_config").WithArgs(recallTeam).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT deleted_at IS NULL FROM teams .* FOR SHARE").WithArgs(recallTeam).
+		WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(true))
+	mock.ExpectExec("SELECT set_config").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("SELECT pg_advisory_xact_lock_shared").WithArgs(recallTeam).WillReturnResult(sqlmock.NewResult(0, 1))
+}
+
 func TestFeedbackStoreSnapshotBindsIdentityAndOrderedReferences(t *testing.T) {
 	db, mock := newRecallSQLMockDB(t)
+	expectFeedbackTeamLock(mock)
 	team, profile, key, space := uuid.MustParse(recallTeam), uuid.MustParse(recallID1), uuid.MustParse(recallID2), uuid.MustParse(recallSpace)
 	event := domain.RecallFeedbackEvent{
 		RecallID: " rec_test ", CreatedAt: recallTime, UpdatedAt: recallTime,
@@ -84,6 +94,7 @@ func TestFeedbackStoreWriteFailuresRemainTyped(t *testing.T) {
 
 func TestFeedbackStoreFeedbackPreservesNullableJudgmentsAndFence(t *testing.T) {
 	db, mock := newRecallSQLMockDB(t)
+	expectFeedbackTeamLock(mock)
 	team, space := uuid.MustParse(recallTeam), uuid.MustParse(recallSpace)
 	used, unsupported := true, false
 	mock.ExpectExec(`(?s)UPDATE recall_feedback_events.*WHERE recall_id = \$1 AND team_id = \$13 AND space_id = \$14 AND space_generation = \$15`).WithArgs(
@@ -207,7 +218,9 @@ func TestFeedbackStoreGetAndPrune(t *testing.T) {
 	}
 	for _, fails := range []bool{false, true} {
 		mock.ExpectBegin()
-		exec := mock.ExpectExec(`DELETE FROM recall_feedback_events WHERE created_at < \$1`).WithArgs(recallTime)
+		mock.ExpectQuery("SELECT DISTINCT team_id FROM recall_feedback_events").WithArgs(recallTime, nil, 64).
+			WillReturnRows(sqlmock.NewRows([]string{"team_id"}))
+		exec := mock.ExpectExec(`DELETE FROM recall_feedback_events WHERE created_at < \$1`).WithArgs(recallTime, nil, true)
 		if fails {
 			exec.WillReturnError(errRecallDB)
 			mock.ExpectRollback()

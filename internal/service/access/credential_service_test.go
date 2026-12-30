@@ -153,9 +153,9 @@ func (m *MockTeamService) Update(ctx context.Context, id uuid.UUID, req UpdateTe
 	return args.Get(0).(*domain.Team), args.Error(1)
 }
 
-func (m *MockTeamService) Delete(ctx context.Context, id uuid.UUID, actorKeyID *string, actorRole, clientIP, correlationID string) error {
+func (m *MockTeamService) Delete(ctx context.Context, id uuid.UUID, actorKeyID *string, actorRole, clientIP, correlationID string) (int64, error) {
 	args := m.Called(ctx, id, actorKeyID, actorRole, clientIP, correlationID)
-	return args.Error(0)
+	return 0, args.Error(0)
 }
 
 func (m *MockTeamService) GetByID(ctx context.Context, id uuid.UUID) (*domain.Team, error) {

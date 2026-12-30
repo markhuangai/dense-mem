@@ -23,7 +23,7 @@ func TestV3Manifest(t *testing.T) {
 	source := func(t *testing.T, contents string) fstest.MapFS {
 		t.Helper()
 		files := fstest.MapFS{v3Manifest: {Data: []byte(contents)}}
-		for _, line := range lines[:3] {
+		for _, line := range lines[:4] {
 			_, name, ok := strings.Cut(strings.TrimSpace(line), "  ")
 			require.True(t, ok)
 			body, err := fs.ReadFile(root, name)
@@ -32,11 +32,11 @@ func TestV3Manifest(t *testing.T) {
 		}
 		return files
 	}
-	entries := lines[0] + lines[1] + lines[2]
+	entries := lines[0] + lines[1] + lines[2] + lines[3]
 	installed := source(t, entries)
 	bundle, err := readV3(installed)
 	require.NoError(t, err)
-	require.Equal(t, []int64{V3EntryVersion, V3IntegrityVersion}, bundle.versions)
+	require.Equal(t, []int64{V3EntryVersion, V3IntegrityVersion, V3DeletionVersion}, bundle.versions)
 	require.Empty(t, bundle.files)
 	require.Contains(t, bundle.entry, "CREATE TABLE public.teams")
 	require.NotContains(t, bundle.entry, "-- v3schema SHA256")
@@ -50,7 +50,7 @@ func TestV3Manifest(t *testing.T) {
 		"traversal":         strings.Replace(entries, "v2_9/", "../", 1),
 		"archived":          strings.Replace(entries, "20261226010000", "20261223120001", 1),
 		"checksum":          "x" + entries[1:],
-		"absent":            entries + "bad  v3_0/20261228010001_next.sql\n",
+		"absent":            entries + "bad  v3_0/20261229165911_next.sql\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := readV3(source(t, contents))
@@ -102,7 +102,8 @@ func TestV3SourceFailurePrecedesDatabaseAccess(t *testing.T) {
 		{lines[1], "v3_retirement version 20261226010000"},
 		{lines[0], "v3_entry version 20261226010001"},
 		{lines[0] + lines[1], "v3_integrity version 20261228010000"},
-		{lines[0] + lines[1] + lines[2] + "bad  v3_0/20261228010001_private_canary.sql\n", "v3_migration version 20261228010001"},
+		{lines[0] + lines[1] + lines[2], "v3_deletion version 20261229165910"},
+		{lines[0] + lines[1] + lines[2] + lines[3] + "bad  v3_0/20261229165911_private_canary.sql\n", "v3_migration version 20261229165911"},
 	} {
 		require.NoError(t, os.WriteFile(file, []byte(tc.manifest), 0600))
 		err := m.RunUp(t.Context())

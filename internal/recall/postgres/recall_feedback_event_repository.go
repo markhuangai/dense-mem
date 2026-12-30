@@ -31,6 +31,23 @@ func NewFeedbackStore(db *gorm.DB, rls postgres.RLSHelper) *FeedbackStore {
 	return &FeedbackStore{db: db, rls: rls}
 }
 
+// The request can finish after deletion has committed. The generation of
+// an unaffected human space is unchanged, so it cannot fence these writes.
+func (r *FeedbackStore) writeEvent(ctx context.Context, event domain.RecallFeedbackEvent, fn func(*gorm.DB) error) error {
+	return r.withSystemTx(ctx, func(tx *gorm.DB) error {
+		if event.TeamID != nil {
+			teams, err := postgres.LockSystemWriteTeams(tx, []string{event.TeamID.String()}, postgres.TeamWriteOptions{})
+			if err != nil {
+				return err
+			}
+			if len(teams) == 0 {
+				return ErrRecallFeedbackEventNotFound
+			}
+		}
+		return fn(tx)
+	})
+}
+
 func (r *FeedbackStore) RecordSnapshot(ctx context.Context, event domain.RecallFeedbackEvent) error {
 	event = normalizeRecallFeedbackEvent(event)
 	event.SnapshotMetadata = maps.Clone(event.SnapshotMetadata)
@@ -48,7 +65,7 @@ func (r *FeedbackStore) RecordSnapshot(ctx context.Context, event domain.RecallF
 	if err != nil {
 		return err
 	}
-	err = r.withSystemTx(ctx, func(tx *gorm.DB) error {
+	err = r.writeEvent(ctx, event, func(tx *gorm.DB) error {
 		result := tx.Exec(`
 				INSERT INTO recall_feedback_events (
 					recall_id, created_at, updated_at, team_id, profile_id, key_id,
@@ -152,7 +169,7 @@ func (r *FeedbackStore) RecordFeedback(ctx context.Context, event domain.RecallF
 	if err != nil {
 		return err
 	}
-	err = r.withSystemTx(ctx, func(tx *gorm.DB) error {
+	err = r.writeEvent(ctx, event, func(tx *gorm.DB) error {
 		result := tx.Exec(`
 			UPDATE recall_feedback_events SET
 				updated_at = $2,
@@ -261,6 +278,7 @@ func (r *FeedbackStore) Get(ctx context.Context, recallID string) (*domain.Recal
 			SELECT `+recallFeedbackEventColumns()+`
 			FROM recall_feedback_events `+recallOutcomeJoins+`
 			WHERE recall_id = ?
+ AND NOT EXISTS (SELECT FROM teams t WHERE t.id=recall_feedback_events.team_id AND t.deleted_at IS NOT NULL)
 			  AND (space_id IS NULL OR `+activeSemanticSpaceGenerationSQL("recall_feedback_events")+`)
 			LIMIT 1
 		`, recallID).Rows()
@@ -285,13 +303,32 @@ func (r *FeedbackStore) Get(ctx context.Context, recallID string) (*domain.Recal
 }
 
 func (r *FeedbackStore) PruneBefore(ctx context.Context, cutoff time.Time) error {
-	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
-		return tx.Exec("DELETE FROM recall_feedback_events WHERE created_at < ?", cutoff.UTC()).Error
-	})
-	if err != nil {
-		return fmt.Errorf("failed to prune recall feedback events: %w", err)
+	const pageSize = 64
+	var after *string
+	for {
+		var candidates []string
+		err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
+			if err := tx.Raw(`SELECT DISTINCT team_id FROM recall_feedback_events
+ WHERE created_at < $1 AND team_id IS NOT NULL AND ($2::uuid IS NULL OR team_id > $2)
+ ORDER BY team_id LIMIT $3`, cutoff.UTC(), after, pageSize).Scan(&candidates).Error; err != nil {
+				return err
+			}
+			locked, err := postgres.LockSystemWriteTeams(tx, candidates, postgres.TeamWriteOptions{IncludeInactive: true, SkipLocked: true})
+			if err != nil {
+				return err
+			}
+			return tx.Exec(`DELETE FROM recall_feedback_events WHERE created_at < $1
+ AND (team_id = ANY($2::uuid[]) OR ($3 AND team_id IS NULL))`, cutoff.UTC(), locked, after == nil).Error
+		})
+		if err != nil {
+			return fmt.Errorf("failed to prune recall feedback events: %w", err)
+		}
+		if len(candidates) < pageSize {
+			return nil
+		}
+		// Advance past locked teams too. The next retention run revisits them.
+		after = &candidates[len(candidates)-1]
 	}
-	return nil
 }
 
 func (r *FeedbackStore) withSystemTx(ctx context.Context, fn func(tx *gorm.DB) error) error {
@@ -362,7 +399,7 @@ func normalizeRecallFeedbackEventFilter(filter domain.RecallFeedbackEventFilter)
 }
 
 func recallFeedbackEventWhere(filter domain.RecallFeedbackEventFilter) (string, []any) {
-	clauses := []string{"WHERE (space_id IS NULL OR " + activeSemanticSpaceGenerationSQL("recall_feedback_events") + ")"}
+	clauses := []string{"WHERE NOT EXISTS (SELECT FROM teams t WHERE t.id=recall_feedback_events.team_id AND t.deleted_at IS NOT NULL) AND (space_id IS NULL OR " + activeSemanticSpaceGenerationSQL("recall_feedback_events") + ")"}
 	args := []any{}
 	if filter.TeamID != nil {
 		clauses = append(clauses, "team_id = ?")

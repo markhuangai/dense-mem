@@ -12,6 +12,29 @@ async function control(request: APIRequestContext, path: string, data?: unknown,
   return (await response.json()).data;
 }
 
+test("Only Control can confirm permanent local team deletion", async ({ page, request }) => {
+  const name = `Delete ${randomUUID()}`;
+  const team = await control(request, "/teams", { name });
+  const manager = await control(request, `/teams/${team.id}/credentials`, { name: "Delete manager", role: "manager", scopes: ["read", "write"], rate_limit: 300 });
+  const headers = { Authorization: `Bearer ${manager.api_key}` };
+  expect((await request.delete(`${userURL}/ui/api/team`, { headers })).status()).toBe(403);
+  await page.goto(`${controlURL}/?section=teams&team_id=${team.id}&team_tab=settings`);
+  await page.getByLabel("Control token").fill(token);
+  await page.getByRole("button", { name: "Unlock" }).click();
+  const remove = page.getByRole("button", {name: "Delete", exact: true});
+  await remove.click();
+  await expect(page.getByText(/permanently erases shared memory/)).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  const surviving = await request.get(`${userURL}/ui/api/team`, { headers });
+  expect(surviving.status()).toBe(200);
+  expect((await surviving.json()).data).toMatchObject({ id: team.id, name });
+  await remove.click();
+  const result = page.waitForResponse(r => r.url().endsWith(`/control/api/teams/${team.id}`) && r.request().method() === "DELETE");
+  await page.getByRole("button", { name: "Delete team", exact: true }).click();
+  expect((await result).status()).toBe(200);
+  expect((await request.get(`${userURL}/ui/api/team`, { headers })).status()).toBe(401);
+});
+
 for (const portal of ["Control", "Knowledge"] as const) {
   test(`${portal} refresh discards confirmed team edits and retains cancelled edits`, async ({ page, request }) => {
     const originalName = `Refresh ${portal} ${randomUUID()}`;

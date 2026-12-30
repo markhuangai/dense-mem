@@ -143,13 +143,16 @@ func preservedData(t *testing.T, db *gorm.DB, spans bool) map[string]string {
 		for _, table := range strings.Fields(tables) {
 			var rows string
 			defaults := "{}"
+			projection := "to_jsonb(row_value)"
 			switch table {
+			case "private_memory_legal_holds":
+				projection = "(to_jsonb(row_value)-'reason_code'-'actor_class'-'retired_at')"
 			case "team_memberships":
 				defaults = `{"transfer_access_denied":false}`
 			case "evidence_lifecycle_events":
 				defaults = `{"replacement_source_item_id":null}`
 			}
-			if err := tx.Raw(`SELECT coalesce(jsonb_agg(v ORDER BY v::text)::text,'[]') FROM (SELECT ?::jsonb || to_jsonb(row_value) v FROM `+table+` row_value) q`, defaults).Row().Scan(&rows); err != nil {
+			if err := tx.Raw(`SELECT coalesce(jsonb_agg(v ORDER BY v::text)::text,'[]') FROM (SELECT ?::jsonb || `+projection+` v FROM `+table+` row_value) q`, defaults).Row().Scan(&rows); err != nil {
 				return err
 			}
 			require.NotEqual(t, "[]", rows, table)
@@ -204,7 +207,7 @@ func assertDefaultsAndReceipts(t *testing.T, db *gorm.DB, baseURL string, gooseR
 	}))
 }
 
-func (f schemaData) verify(t *testing.T, db *gorm.DB) {
+func (f schemaData) verify(t *testing.T, db *gorm.DB, holdsRetired bool) {
 	t.Helper()
 	ctx, rls := t.Context(), storage.NewRLS()
 	require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
@@ -224,8 +227,18 @@ func (f schemaData) verify(t *testing.T, db *gorm.DB) {
 	require.NoError(t, err)
 	require.NotNil(t, op)
 	require.Equal(t, f.b.MemorySpaceID, *op.SpaceID)
-	_, _, err = p.RequestControlErasure(ctx, f.a.MemorySpaceID, strings.Repeat("3", 64), strings.Repeat("4", 64), "held")
-	require.ErrorIs(t, err, privacy.ErrPrivateMemoryLegalHold)
+	require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+		query := "SELECT released_at IS NULL AND reason_code='fixture-hold' AND actor_class='control' FROM private_memory_legal_holds WHERE space_id=?"
+		if holdsRetired {
+			query = "SELECT retired_at IS NOT NULL FROM private_memory_legal_holds WHERE space_id=?"
+		}
+		var verified bool
+		if err := tx.Raw(query, f.a.MemorySpaceID).Row().Scan(&verified); err != nil {
+			return err
+		}
+		require.True(t, verified)
+		return nil
+	}))
 	repo := ledger.NewStore(db, rls)
 	reader := recall.NewRetrieval(recallpg.NewStore(db, rls, search.NewStore(db, rls), recallpg.LoadRecallEvidenceConflictRecords))
 	for _, key := range []*domain.Credential{f.a, f.b, f.c} {

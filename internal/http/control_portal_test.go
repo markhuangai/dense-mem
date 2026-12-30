@@ -3,6 +3,9 @@ package http
 import (
 	"context"
 	"errors"
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
+	"github.com/markhuangai/dense-mem/internal/audit"
+	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
 	operations "github.com/markhuangai/dense-mem/internal/operations"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	settingsapp "github.com/markhuangai/dense-mem/internal/settings"
@@ -95,12 +98,12 @@ func (s *controlProfileSvc) Update(_ context.Context, id uuid.UUID, req accessse
 	return nil, nil
 }
 
-func (s *controlProfileSvc) Delete(_ context.Context, id uuid.UUID, _ *string, _ string, _ string, _ string) error {
+func (s *controlProfileSvc) Delete(_ context.Context, id uuid.UUID, _ *string, _ string, _ string, _ string) (int64, error) {
 	if s.deleteErr != nil {
-		return s.deleteErr
+		return 0, s.deleteErr
 	}
 	s.deleted = id
-	return nil
+	return 0, nil
 }
 
 type controlKeySvc struct {
@@ -421,6 +424,49 @@ func (s *controlSecuritySvc) DeleteSecurityBan(_ context.Context, ip, _, _, _ st
 	}
 	s.deletedIP = ip
 	return nil
+}
+
+type deletionBoundary struct {
+	accessservice.TeamStore
+	failure error
+}
+
+func (d *deletionBoundary) DeleteLocal(context.Context, uuid.UUID, auditcontract.Entry) (int64, error) {
+	return 2, d.failure
+}
+func (d *deletionBoundary) PurgeTeamState(context.Context, string) error {
+	return context.DeadlineExceeded
+}
+
+type preparedAuditStore struct{ auditcontract.Store }
+
+func TestControlTeamDeletionResponses(t *testing.T) {
+	boundary := new(deletionBoundary)
+	service := accessservice.NewTeamService(boundary, audit.New(preparedAuditStore{}), boundary)
+	server, err := NewControlPortalServer(&config.Config{ControlHTTPAddr: "127.0.0.1:8090", ControlPortalToken: "secret"}, service, &controlKeySvc{}, nil)
+	require.NoError(t, err)
+	request := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, "/control/api/teams/"+uuid.NewString(), nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, req)
+		return rec
+	}
+	for code, cause := range map[string]error{
+		"directory_provisioned":    accesscontract.ErrTeamProvisioned,
+		"transfer_in_progress":     accesscontract.ErrTeamTransferBusy,
+		"transfer_copy_held":       accesscontract.ErrTeamCopyHeld,
+		"private_lineage_conflict": accesscontract.ErrTeamOwnership,
+	} {
+		boundary.failure = cause
+		rec := request()
+		require.Equal(t, http.StatusConflict, rec.Code)
+		require.Contains(t, rec.Body.String(), `"reason_code":"`+code+`"`)
+	}
+	boundary.failure = nil
+	rec := request()
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"data":{"status":"deleted","retained_sealed_records":2,"degradation":"coordination_cleanup_failed"}}`, rec.Body.String())
 }
 
 func TestControlPortalRejectsUnsafeConfig(t *testing.T) {

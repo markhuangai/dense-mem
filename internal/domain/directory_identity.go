@@ -136,6 +136,7 @@ type DirectoryTeam struct {
 }
 
 type DirectoryConnectorSnapshot struct {
+	RetiredIDs     map[uuid.UUID]uuid.UUID
 	Connector      DirectoryConnector
 	Groups         []DirectoryGroup
 	Users          []DirectoryUser

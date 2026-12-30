@@ -9,6 +9,7 @@ import (
 	privacypostgres "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	assignment "github.com/markhuangai/dense-mem/internal/topics/assignment"
 	assignmentpg "github.com/markhuangai/dense-mem/internal/topics/postgres"
+	"strings"
 	"testing"
 	"time"
 
@@ -316,30 +317,17 @@ func TestRememberPolicyDiagnosticLegalHoldReleaseAndErasure(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "expired", beforeHold.Diagnostics[0].CaptureState)
 
-	_, created, err := privateRepo.PlaceLegalHold(ctx, credential.MemorySpaceID, "remember-primitives-hold")
-	require.NoError(t, err)
-	require.True(t, created)
-	held, err := repo.GetRememberAttemptDiagnostic(ctx, teamID, heldAttemptID)
-	require.NoError(t, err)
-	require.True(t, held.Diagnostics[0].RetainedByLegalHold)
-	require.Equal(t, []byte(`{"held":true}`), held.Diagnostics[0].ResponseBody)
-	deleted, err := repo.PurgeExpiredRememberAttemptDiagnostics(ctx, 100)
-	require.NoError(t, err)
-	require.Zero(t, deleted)
 	var profileVisible int64
 	require.NoError(t, rls.WithTeamProfileReadOnlyRepeatableTx(ctx, appDB, teamID, credential.ID.String(), func(tx *gorm.DB) error {
 		return tx.Raw(`SELECT count(*) FROM remember_attempt_diagnostics WHERE team_id = ?::uuid`, teamID).Row().Scan(&profileVisible)
 	}))
 	require.Zero(t, profileVisible)
 
-	_, released, err := privateRepo.ReleaseLegalHold(ctx, credential.MemorySpaceID)
-	require.NoError(t, err)
-	require.True(t, released)
 	releasedDetail, err := repo.GetRememberAttemptDiagnostic(ctx, teamID, heldAttemptID)
 	require.NoError(t, err)
 	require.Equal(t, "expired", releasedDetail.Diagnostics[0].CaptureState)
 	require.Empty(t, releasedDetail.Diagnostics[0].ResponseBody)
-	deleted, err = repo.PurgeExpiredRememberAttemptDiagnostics(ctx, 100)
+	deleted, err := repo.PurgeExpiredRememberAttemptDiagnostics(ctx, 100)
 	require.NoError(t, err)
 	require.Equal(t, 1, deleted)
 
@@ -397,8 +385,6 @@ func TestRememberAttemptDiagnosticHoldSkipsNoopUpdates(t *testing.T) {
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
 	credential := createOwnedCredential(t, credentialRepo, teamUUID, ownerIdentityID, "remember-primitives-diagnostic-hold-noop")
 	repo := NewStore(appDB, rls)
-	privateRepo := privacypostgres.NewPrivateMemoryRepository(appDB, rls)
-	require.NoError(t, privateRepo.Prepare(ctx))
 
 	attemptID, diagnosticID := uuid.NewString(), uuid.NewString()
 	require.NoError(t, repo.RecordRememberFailure(ctx, RememberFailureRecordInput{
@@ -424,22 +410,15 @@ func TestRememberAttemptDiagnosticHoldSkipsNoopUpdates(t *testing.T) {
 	}
 
 	freeBefore := tuple()
-	require.NoError(t, repo.synchronizeRememberAttemptDiagnosticHold(ctx, credential.MemorySpaceID.String()))
-	require.Equal(t, freeBefore, tuple(), "repeating a released hold must not update diagnostics")
-
-	_, created, err := privateRepo.PlaceLegalHold(ctx, credential.MemorySpaceID, "remember-primitives-diagnostic-hold-noop")
-	require.NoError(t, err)
-	require.True(t, created)
-	heldBefore := tuple()
-	require.NoError(t, repo.synchronizeRememberAttemptDiagnosticHold(ctx, credential.MemorySpaceID.String()))
-	require.Equal(t, heldBefore, tuple(), "repeating an active hold must not update diagnostics")
-
-	_, released, err := privateRepo.ReleaseLegalHold(ctx, credential.MemorySpaceID)
-	require.NoError(t, err)
-	require.True(t, released)
-	releasedBefore := tuple()
-	require.NoError(t, repo.synchronizeRememberAttemptDiagnosticHold(ctx, credential.MemorySpaceID.String()))
-	require.Equal(t, releasedBefore, tuple(), "repeating a released hold must not update diagnostics")
+	for range 2 {
+		deleted, err := repo.PurgeExpiredRememberAttemptDiagnostics(ctx, 100)
+		require.NoError(t, err)
+		require.Zero(t, deleted)
+		require.Equal(t, freeBefore, tuple())
+	}
+	var columns int
+	require.NoError(t, adminDB.Raw("SELECT count(*) FROM information_schema.columns WHERE table_name='remember_attempt_diagnostics' AND column_name='retained_by_legal_hold'").Row().Scan(&columns))
+	require.Zero(t, columns)
 }
 
 func TestRememberAttemptDiagnosticHoldAndPurgeSerializeOnPrivateSpace(t *testing.T) {
@@ -459,8 +438,6 @@ func TestRememberAttemptDiagnosticHoldAndPurgeSerializeOnPrivateSpace(t *testing
 	ownerIdentityID := createLedgerSSOIdentity(t, adminDB, rls, teamUUID)
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
 	credential := createOwnedCredential(t, credentialRepo, teamUUID, ownerIdentityID, "remember-primitives-diagnostic-hold-purge-race")
-	privateRepo := privacypostgres.NewPrivateMemoryRepository(appDB, rls)
-	require.NoError(t, privateRepo.Prepare(ctx))
 
 	input := evidenceOnlyRememberInput(teamUUID.String(), credential.ID.String(), "remember-primitives-diagnostic-hold-purge-race")
 	input.SpaceID = credential.MemorySpaceID.String()
@@ -491,71 +468,12 @@ func TestRememberAttemptDiagnosticHoldAndPurgeSerializeOnPrivateSpace(t *testing
 		`, teamUUID.String(), legacyArtifactID, input.IngestID, credential.ID.String(), legacyBody, len(legacyBody), sha256Hex(string(legacyBody)), old, old.Add(7*24*time.Hour)).Error
 	}))
 
-	const barrierKey int64 = 8070317317001
-	const barrierFunction = "dense_mem_test_remember_hold_purge_barrier"
-	const barrierTrigger = "dense_mem_test_remember_hold_purge_barrier_trigger"
-	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
-		return tx.Exec(`
-			CREATE OR REPLACE FUNCTION ` + barrierFunction + `()
-			RETURNS trigger LANGUAGE plpgsql AS $function$
-			BEGIN
-				PERFORM pg_advisory_xact_lock(8070317317001::bigint);
-				RETURN NEW;
-			END
-			$function$;
-			DROP TRIGGER IF EXISTS ` + barrierTrigger + ` ON private_memory_legal_holds;
-			CREATE TRIGGER ` + barrierTrigger + ` BEFORE INSERT ON private_memory_legal_holds
-			FOR EACH ROW EXECUTE FUNCTION ` + barrierFunction + `();
-		`).Error
-	}))
-	defer func() {
-		_ = rls.WithSystemTx(context.Background(), adminDB, func(tx *gorm.DB) error {
-			return tx.Exec(`DROP TRIGGER IF EXISTS ` + barrierTrigger + ` ON private_memory_legal_holds; DROP FUNCTION IF EXISTS ` + barrierFunction + `();`).Error
-		})
-	}()
-
-	barrierConn, err := adminSQL.Conn(ctx)
+	locker, err := adminSQL.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	defer barrierConn.Close()
-	_, err = barrierConn.ExecContext(ctx, "SELECT pg_advisory_lock($1::bigint)", barrierKey)
-	require.NoError(t, err)
-
-	type holdOutcome struct {
-		hold    *domain.PrivateMemoryLegalHold
-		created bool
-		err     error
-	}
-	holdDone := make(chan holdOutcome, 1)
-	go func() {
-		hold, created, err := privateRepo.PlaceLegalHold(ctx, credential.MemorySpaceID, "race_hold")
-		holdDone <- holdOutcome{hold: hold, created: created, err: err}
-	}()
-
-	waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer waitCancel()
-	for {
-		var waiting bool
-		err := adminSQL.QueryRowContext(waitCtx, `
-			SELECT EXISTS (
-				SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
-				  AND objsubid = 1 AND classid::bigint = (($1::bigint >> 32) & 4294967295)
-				  AND objid::bigint = ($1::bigint & 4294967295)
-			)
-		`, barrierKey).Scan(&waiting)
-		require.NoError(t, err)
-		if waiting {
-			break
-		}
-		select {
-		case outcome := <-holdDone:
-			require.NoError(t, outcome.err, "hold returned before reaching the insert barrier")
-			t.Fatalf("hold returned before reaching the insert barrier: created=%v hold=%v", outcome.created, outcome.hold)
-		case <-waitCtx.Done():
-			t.Fatal("legal-hold insert did not reach the PostgreSQL advisory barrier")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-
+	defer locker.Rollback()
+	var locked uuid.UUID
+	require.NoError(t, locker.QueryRowContext(ctx, "SELECT id FROM memory_spaces WHERE id=$1 FOR UPDATE", credential.MemorySpaceID).Scan(&locked))
+	require.Equal(t, credential.MemorySpaceID, locked)
 	purgeDone := make(chan struct {
 		deleted int
 		err     error
@@ -570,34 +488,38 @@ func TestRememberAttemptDiagnosticHoldAndPurgeSerializeOnPrivateSpace(t *testing
 	select {
 	case purge := <-purgeDone:
 		require.NoError(t, purge.err)
-		require.Zero(t, purge.deleted, "purge must skip an expired diagnostic while its private space is locked by hold placement")
+		require.Zero(t, purge.deleted, "purge must skip an expired diagnostic while its private space is locked")
 	case <-time.After(2 * time.Second):
-		t.Fatal("purge remained blocked behind the legal-hold space lock")
+		t.Fatal("purge remained blocked behind the space lock")
 	}
 
-	_, err = barrierConn.ExecContext(ctx, "SELECT pg_advisory_unlock($1::bigint)", barrierKey)
-	require.NoError(t, err)
-	outcome := <-holdDone
-	require.NoError(t, outcome.err)
-	require.True(t, outcome.created)
-	require.NotNil(t, outcome.hold)
-
+	require.NoError(t, locker.Rollback())
 	repo := NewStore(appDB, rls)
 	detail, err := repo.GetRememberAttemptDiagnostic(ctx, teamUUID.String(), input.IngestID)
 	require.NoError(t, err)
 	require.Len(t, detail.Diagnostics, 1)
-	require.True(t, detail.Diagnostics[0].RetainedByLegalHold)
+	require.Equal(t, "expired", detail.Diagnostics[0].CaptureState)
 	var profileVisible int64
 	require.NoError(t, rls.WithTeamProfileReadOnlyRepeatableTx(ctx, appDB, teamUUID.String(), credential.ID.String(), func(tx *gorm.DB) error {
 		return tx.Raw(`SELECT count(*) FROM remember_attempt_diagnostics WHERE team_id = ?::uuid`, teamUUID.String()).Row().Scan(&profileVisible)
 	}))
-	require.Zero(t, profileVisible, "held diagnostics must remain system/control-only")
+	require.Zero(t, profileVisible, "expired diagnostics must remain system/control-only")
 
-	_, released, err := privateRepo.ReleaseLegalHold(ctx, credential.MemorySpaceID)
-	require.NoError(t, err)
-	require.True(t, released)
+	// With the opposite ordering, retention already owns the space. A
+	// deletion must wait on the team before it can acquire the transfer lock.
+	var checked bool
+	require.NoError(t, appDB.Callback().Raw().Before("gorm:raw").Register("verify_retention_team_lock", func(tx *gorm.DB) {
+		if !strings.Contains(tx.Statement.SQL.String(), `DELETE FROM "remember_attempt_diagnostics"`) {
+			return
+		}
+		var available bool
+		require.NoError(t, adminDB.Raw("SELECT EXISTS(SELECT FROM teams WHERE id=? FOR UPDATE SKIP LOCKED)", teamUUID).Row().Scan(&available))
+		require.False(t, available)
+		checked = true
+	}))
 	deleted, err := repo.PurgeExpiredRememberAttemptDiagnostics(ctx, 100)
 	require.NoError(t, err)
+	require.True(t, checked)
 	require.Equal(t, 2, deleted)
 	detail, err = repo.GetRememberAttemptDiagnostic(ctx, teamUUID.String(), input.IngestID)
 	require.NoError(t, err)

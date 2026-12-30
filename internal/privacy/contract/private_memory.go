@@ -17,37 +17,33 @@ import (
 
 var (
 	ErrPrivateMemoryNotFound          = errors.New("private memory target not found")
-	ErrPrivateMemoryLegalHold         = errors.New("private memory is under legal hold")
 	ErrPrivateMemoryIdempotency       = errors.New("private memory idempotency conflict")
 	ErrPrivateMemoryOperationConflict = errors.New("private memory erasure is already in progress")
 	ErrPrivateMemoryManifest          = errors.New("private memory erasure manifest mismatch")
 	ErrPrivateMemoryClaimLost         = errors.New("private memory erasure claim lost")
 	ErrPrivateMemoryRetentionDisabled = errors.New("private memory retention is disabled")
-	ErrPrivateMemoryHoldConflict      = errors.New("private memory legal hold conflict")
 	ErrPrivateMemoryInternal          = errors.New("private memory storage operation failed")
 	ErrPrivateMemoryLockTimeout       = errors.New("private memory erasure lock wait timed out")
 )
 
 // Erasure progress steps reported to an ErasureProgressObserver.
 const (
-	ErasureStepHoldCheck   = "hold_check"
 	ErasureStepTablePurged = "table_purged"
 	ErasureStepFinalizing  = "finalizing"
 )
 
 // ErasureProgress is one content-free erasure step: no space IDs, row
 // content or credentials. Table and Rows describe ErasureStepTablePurged;
-// DestinationCount describes ErasureStepHoldCheck. ErasureStepFinalizing is
+// ErasureStepFinalizing is
 // reported immediately before the operation row is marked completed.
 type ErasureProgress struct {
 	Step string
 	// Phase is "lineage" for the lineage purge and "manifest" for the
 	// target-space manifest deletes that follow it.
-	Phase            string
-	Table            string
-	Rows             int64
-	DestinationCount int
-	Elapsed          time.Duration
+	Phase   string
+	Table   string
+	Rows    int64
+	Elapsed time.Duration
 }
 
 // ErasureProgressObserver receives erasure progress synchronously from the
@@ -138,8 +134,6 @@ type PrivateMemoryRepository interface {
 	GetOperation(context.Context, uuid.UUID) (*domain.PrivateMemoryErasureOperation, error)
 	ListOperations(context.Context, int, int) ([]domain.PrivateMemoryErasureOperation, error)
 	ListSpaces(context.Context, int, int) ([]domain.PrivateMemorySpaceMetadata, error)
-	PlaceLegalHold(context.Context, uuid.UUID, string) (*domain.PrivateMemoryLegalHold, bool, error)
-	ReleaseLegalHold(context.Context, uuid.UUID) (*domain.PrivateMemoryLegalHold, bool, error)
 	RunRetention(context.Context, PrivateMemoryRetentionRequest) (*domain.PrivateMemoryRetentionRun, bool, error)
 	ListRetentionRuns(context.Context, int, int) ([]domain.PrivateMemoryRetentionRun, error)
 	ClaimNext(context.Context, string, time.Duration) (*domain.PrivateMemoryErasureOperation, error)

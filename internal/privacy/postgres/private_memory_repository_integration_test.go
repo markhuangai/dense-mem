@@ -127,9 +127,6 @@ func TestPrivateMemoryRetentionSelectsExpiredSpacesAndExcludesLegalHolds(t *test
 	}))
 
 	repo := NewPrivateMemoryRepository(appDB, rls)
-	_, created, err := repo.PlaceLegalHold(ctx, held.MemorySpaceID, "retention_case")
-	require.NoError(t, err)
-	require.True(t, created)
 	run, created, err := repo.RunRetention(ctx, PrivateMemoryRetentionRequest{
 		ActorClass:           domain.PrivateMemoryActorControl,
 		IdempotencyScopeHash: privacycontract.Hash("retention-run", now.String()),
@@ -139,11 +136,15 @@ func TestPrivateMemoryRetentionSelectsExpiredSpacesAndExcludesLegalHolds(t *test
 	})
 	require.NoError(t, err)
 	require.True(t, created)
-	require.Equal(t, 1, run.QueuedCount)
+	require.Equal(t, 2, run.QueuedCount)
 
 	operations, err := repo.ListOperations(ctx, 100, 0)
 	require.NoError(t, err)
-	require.Len(t, operations, 1)
+	require.Len(t, operations, 2)
+	require.ElementsMatch(t, []uuid.UUID{eligible.MemorySpaceID, held.MemorySpaceID}, []uuid.UUID{*operations[0].SpaceID, *operations[1].SpaceID})
+	if *operations[0].SpaceID != eligible.MemorySpaceID {
+		operations[0], operations[1] = operations[1], operations[0]
+	}
 	require.NotNil(t, operations[0].SpaceID)
 	require.Equal(t, eligible.MemorySpaceID, *operations[0].SpaceID)
 	require.Equal(t, domain.PrivateMemoryRetentionPurge, operations[0].Action)
@@ -173,7 +174,7 @@ func TestPrivateMemoryRetentionSelectsExpiredSpacesAndExcludesLegalHolds(t *test
 			states[id] = state
 		}
 		require.Equal(t, "sealed", states[eligible.MemorySpaceID])
-		require.Equal(t, "active", states[held.MemorySpaceID])
+		require.Equal(t, "sealed", states[held.MemorySpaceID])
 		require.Equal(t, "active", states[fresh.MemorySpaceID])
 		return rows.Err()
 	}))
@@ -500,10 +501,6 @@ func TestPrivateMemoryCredentialErasureIsHeldIdempotentAndExact(t *testing.T) {
 
 	repo := NewPrivateMemoryRepository(appDB, rls)
 	require.NoError(t, repo.Prepare(ctx))
-	hold, created, err := repo.PlaceLegalHold(ctx, target.MemorySpaceID, "investigation")
-	require.NoError(t, err)
-	require.True(t, created)
-	require.Equal(t, target.MemorySpaceID, hold.SpaceID)
 
 	request := PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: target.ID, CredentialID: target.ID,
@@ -511,12 +508,6 @@ func TestPrivateMemoryCredentialErasureIsHeldIdempotentAndExact(t *testing.T) {
 		RequestHash:          privacycontract.Hash("erase", target.ID.String()),
 		ReasonCode:           "owner_request",
 	}
-	_, _, err = repo.RequestCredentialErasure(ctx, request)
-	require.ErrorIs(t, err, ErrPrivateMemoryLegalHold)
-
-	_, released, err := repo.ReleaseLegalHold(ctx, target.MemorySpaceID)
-	require.NoError(t, err)
-	require.True(t, released)
 	operation, created, err := repo.RequestCredentialErasure(ctx, request)
 	require.NoError(t, err)
 	require.True(t, created)
@@ -555,14 +546,9 @@ func TestPrivateMemoryCredentialErasureIsHeldIdempotentAndExact(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, claim)
 	require.Equal(t, operation.ID, claim.ID)
-	_, _, err = repo.PlaceLegalHold(ctx, target.MemorySpaceID, "late_hold")
-	require.NoError(t, err)
-	_, err = repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
-	require.ErrorIs(t, err, ErrPrivateMemoryLegalHold)
-	require.NoError(t, repo.ReleaseClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, "legal_hold"))
-	_, released, err = repo.ReleaseLegalHold(ctx, target.MemorySpaceID)
-	require.NoError(t, err)
-	require.True(t, released)
+	_, err = repo.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence+1, nil)
+	require.ErrorIs(t, err, ErrPrivateMemoryClaimLost)
+	require.NoError(t, repo.ReleaseClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, "lock_timeout"))
 
 	retrying, err := repo.GetOperation(ctx, operation.ID)
 	require.NoError(t, err)
@@ -820,9 +806,7 @@ func TestPrivateMigrationSessionOnlyRetentionPreservesAge(t *testing.T) {
 		require.Equal(t, 2, events)
 		return nil
 	}))
-	_, _, err = repo.PlaceLegalHold(ctx, destination, "session-retention-hold")
-	require.NoError(t, err)
-	run, created, err := repo.RunRetention(ctx, PrivateMemoryRetentionRequest{ActorClass: domain.PrivateMemoryActorControl, IdempotencyScopeHash: privacycontract.Hash("session-only", "held"), RequestHash: privacycontract.Hash("session-only-request", "held"), RetentionDays: 30, Now: now})
+	run, created, err := repo.RunRetention(ctx, PrivateMemoryRetentionRequest{ActorClass: domain.PrivateMemoryActorControl, IdempotencyScopeHash: privacycontract.Hash("session-only", "before"), RequestHash: privacycontract.Hash("session-only-request", "before"), RetentionDays: 3650, Now: now})
 	require.NoError(t, err)
 	require.True(t, created)
 	assert.Zero(t, run.QueuedCount)
@@ -837,8 +821,6 @@ func TestPrivateMigrationSessionOnlyRetentionPreservesAge(t *testing.T) {
 		}
 		return nil
 	}))
-	_, _, err = repo.ReleaseLegalHold(ctx, destination)
-	require.NoError(t, err)
 	run, created, err = repo.RunRetention(ctx, PrivateMemoryRetentionRequest{ActorClass: domain.PrivateMemoryActorControl, IdempotencyScopeHash: privacycontract.Hash("session-only", "released"), RequestHash: privacycontract.Hash("session-only-request", "released"), RetentionDays: 30, Now: now})
 	require.NoError(t, err)
 	require.True(t, created)

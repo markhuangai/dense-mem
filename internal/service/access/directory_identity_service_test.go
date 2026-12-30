@@ -245,6 +245,14 @@ func TestDirectoryReconcilePlanReportsInvalidCapacityAndStrongestGrant(t *testin
 	require.Equal(t, domain.DirectoryIssueCapacity, plan.Issues[1].Kind)
 	require.Len(t, preview.Candidates, 1)
 	require.Equal(t, firstGroupID, preview.Candidates[0].GroupID)
+	old := plan.Bindings[0].TeamID
+	snapshot.RetiredIDs = map[uuid.UUID]uuid.UUID{old: uuid.New()}
+	fresh, _, err := buildDirectoryReconcilePlan(snapshot)
+	require.NoError(t, err)
+	require.NotEqual(t, old, fresh.Bindings[0].TeamID)
+	again, _, err := buildDirectoryReconcilePlan(snapshot)
+	require.NoError(t, err)
+	require.Equal(t, fresh.Bindings[0].TeamID, again.Bindings[0].TeamID)
 
 	member := domain.DirectoryProfileGrant{Entitlement: domain.DirectoryRoleEntitlement{Role: CredentialRoleMember, Scopes: []string{CredentialScopeRead}}}
 	manager := domain.DirectoryProfileGrant{Entitlement: domain.DirectoryRoleEntitlement{Role: CredentialRoleManager, Scopes: []string{CredentialScopeWrite}}}

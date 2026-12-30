@@ -59,16 +59,6 @@ type PrivateMemoryErasureOperation struct {
 	UpdatedAt           time.Time
 }
 
-type PrivateMemoryLegalHold struct {
-	ID         uuid.UUID
-	TeamID     uuid.UUID
-	SpaceID    uuid.UUID
-	ReasonCode string
-	ActorClass string
-	PlacedAt   time.Time
-	ReleasedAt *time.Time
-}
-
 type PrivateMemoryRetentionRun struct {
 	ID            uuid.UUID
 	ActorClass    PrivateMemoryActorClass
@@ -81,6 +71,5 @@ type PrivateMemoryRetentionRun struct {
 }
 
 type PrivateMemorySpaceMetadata struct {
-	Space      MemorySpace
-	ActiveHold *PrivateMemoryLegalHold
+	Space MemorySpace
 }

@@ -45,6 +45,9 @@ func (r *CredentialDeletionRepository) RetireCredential(ctx context.Context, tea
 	var rowsAffected int64
 	var revokedGrants []domain.OAuthGrantRevocation
 	err := r.rls.WithTeamTx(ctx, r.db, teamID.String(), func(tx *gorm.DB) error {
+		if err := lockPrivacyTeam(tx, teamID); err != nil {
+			return err
+		}
 		if err := storagepostgres.EnsureActiveTeamForMutation(ctx, tx, teamID.String()); err != nil {
 			return err
 		}

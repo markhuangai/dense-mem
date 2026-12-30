@@ -16,7 +16,6 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
-	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
 
 func (r *PrivateMemoryRepositoryImpl) GetOwnerOperation(ctx context.Context, teamID, operationID uuid.UUID, identityID, credentialID *uuid.UUID) (*domain.PrivateMemoryErasureOperation, error) {
@@ -119,11 +118,8 @@ func (r *PrivateMemoryRepositoryImpl) ListSpaces(ctx context.Context, limit, off
 		rows, err := tx.WithContext(ctx).Raw(`
 			SELECT space.id, space.team_id, space.kind, space.owner_membership_id,
 			       space.generation, space.lifecycle_state, space.private_content_at, space.sealed_at,
-			       space.retired_at, space.created_at, space.updated_at,
-			       hold.id, hold.reason_code, hold.actor_class, hold.placed_at
+			       space.retired_at, space.created_at, space.updated_at
 			FROM memory_spaces AS space
-			LEFT JOIN private_memory_legal_holds AS hold
-			  ON hold.space_id = space.id AND hold.released_at IS NULL
 			WHERE space.kind = 'private'
 			ORDER BY space.updated_at DESC, space.id DESC
 			LIMIT $1 OFFSET $2
@@ -134,27 +130,14 @@ func (r *PrivateMemoryRepositoryImpl) ListSpaces(ctx context.Context, limit, off
 		defer rows.Close()
 		for rows.Next() {
 			space := domain.MemorySpace{}
-			var holdID, holdReason, holdActor sql.NullString
-			var holdPlaced sql.NullTime
 			if err := rows.Scan(
 				&space.ID, &space.TeamID, &space.Kind, &space.OwnerMembershipID,
 				&space.Generation, &space.LifecycleState, &space.PrivateContentAt, &space.SealedAt,
 				&space.RetiredAt, &space.CreatedAt, &space.UpdatedAt,
-				&holdID, &holdReason, &holdActor, &holdPlaced,
 			); err != nil {
 				return err
 			}
 			item := domain.PrivateMemorySpaceMetadata{Space: space}
-			if holdID.Valid {
-				id, err := uuid.Parse(holdID.String)
-				if err != nil {
-					return err
-				}
-				item.ActiveHold = &domain.PrivateMemoryLegalHold{
-					ID: id, TeamID: space.TeamID, SpaceID: space.ID, ReasonCode: holdReason.String,
-					ActorClass: holdActor.String, PlacedAt: holdPlaced.Time.UTC(),
-				}
-			}
 			items = append(items, item)
 		}
 		return rows.Err()
@@ -162,137 +145,18 @@ func (r *PrivateMemoryRepositoryImpl) ListSpaces(ctx context.Context, limit, off
 	return items, wrapPrivateMemoryError("list spaces", err)
 }
 
-func (r *PrivateMemoryRepositoryImpl) PlaceLegalHold(ctx context.Context, spaceID uuid.UUID, reasonCode string) (*domain.PrivateMemoryLegalHold, bool, error) {
-	reasonCode = strings.TrimSpace(reasonCode)
-	if spaceID == uuid.Nil || reasonCode == "" {
-		return nil, false, ErrPrivateMemoryNotFound
-	}
-	var hold *domain.PrivateMemoryLegalHold
-	created := false
-	now := r.currentTime()
-	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
-		if err := lockTransferLegalHoldTx(ctx, tx, spaceID, "hold"); err != nil {
-			return err
-		}
-		space, err := privateMemorySpaceByIDTx(ctx, tx, spaceID)
-		if err != nil {
-			return err
-		}
-		existing, err := activePrivateMemoryLegalHoldTx(ctx, tx, spaceID, true)
-		if err != nil {
-			return err
-		}
-		if existing != nil {
-			if existing.ReasonCode != reasonCode {
-				return ErrPrivateMemoryHoldConflict
-			}
-			hold = existing
-			return nil
-		}
-		hold = &domain.PrivateMemoryLegalHold{
-			ID: uuid.New(), TeamID: space.TeamID, SpaceID: space.ID, ReasonCode: reasonCode,
-			ActorClass: string(domain.PrivateMemoryActorControl), PlacedAt: now,
-		}
-		if err := tx.WithContext(ctx).Exec(`
-			INSERT INTO private_memory_legal_holds (id, team_id, space_id, reason_code, actor_class, placed_at)
-			VALUES ($1, $2, $3, $4, 'control', $5)
-		`, hold.ID, hold.TeamID, hold.SpaceID, hold.ReasonCode, hold.PlacedAt).Error; err != nil {
-			return err
-		}
-		if err := storagepostgres.SetRememberAttemptDiagnosticHoldStateTx(ctx, tx, space.ID, true); err != nil {
-			return err
-		}
-		created = true
-		return nil
-	})
-	return hold, created, wrapPrivateMemoryError("place legal hold", err)
-}
-
-func (r *PrivateMemoryRepositoryImpl) ReleaseLegalHold(ctx context.Context, spaceID uuid.UUID) (*domain.PrivateMemoryLegalHold, bool, error) {
-	if spaceID == uuid.Nil {
-		return nil, false, ErrPrivateMemoryNotFound
-	}
-	var hold *domain.PrivateMemoryLegalHold
-	released := false
-	now := r.currentTime()
-	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
-		if err := lockTransferLegalHoldTx(ctx, tx, spaceID, "release_hold"); err != nil {
-			return err
-		}
-		if _, err := privateMemorySpaceByIDTx(ctx, tx, spaceID); err != nil {
-			return err
-		}
-		var err error
-		hold, err = activePrivateMemoryLegalHoldTx(ctx, tx, spaceID, true)
-		if err != nil || hold == nil {
-			return err
-		}
-		result := tx.WithContext(ctx).Exec(`
-			UPDATE private_memory_legal_holds
-			SET released_at = $1
-			WHERE id = $2 AND released_at IS NULL
-		`, now, hold.ID)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 1 {
-			if err := storagepostgres.SetRememberAttemptDiagnosticHoldStateTx(ctx, tx, spaceID, false); err != nil {
-				return err
-			}
-			hold.ReleasedAt = &now
-			released = true
-		}
-		return nil
-	})
-	return hold, released, wrapPrivateMemoryError("release legal hold", err)
-}
-
 func privateMemorySpaceByIDTx(ctx context.Context, tx *gorm.DB, spaceID uuid.UUID) (*domain.MemorySpace, error) {
 	space, err := scanPrivateMemorySpace(tx.WithContext(ctx).Raw(`
 		SELECT id, team_id, kind, owner_membership_id,
 		       generation, lifecycle_state, private_content_at, sealed_at, retired_at, created_at, updated_at
 		FROM memory_spaces
-		WHERE id = $1 AND kind = 'private'
+		WHERE id = $1 AND kind = 'private' AND NOT migration_archive
 		FOR UPDATE
 	`, spaceID).Row())
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrPrivateMemoryNotFound
 	}
 	return space, err
-}
-
-func activePrivateMemoryLegalHoldTx(ctx context.Context, tx *gorm.DB, spaceID uuid.UUID, lock bool) (*domain.PrivateMemoryLegalHold, error) {
-	query := `
-		SELECT id, team_id, space_id, reason_code, actor_class, placed_at, released_at
-		FROM private_memory_legal_holds
-		WHERE space_id = $1 AND released_at IS NULL
-	`
-	if lock {
-		query += " FOR UPDATE"
-	}
-	hold := &domain.PrivateMemoryLegalHold{}
-	err := tx.WithContext(ctx).Raw(query, spaceID).Row().Scan(
-		&hold.ID, &hold.TeamID, &hold.SpaceID, &hold.ReasonCode, &hold.ActorClass, &hold.PlacedAt, &hold.ReleasedAt,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return hold, err
-}
-
-func ensureNoPrivateMemoryLegalHoldTx(ctx context.Context, tx *gorm.DB, spaceID uuid.UUID, legacy ...*uuid.UUID) error {
-	var source any
-	if len(legacy) > 0 {
-		source = legacy[0]
-	}
-	var held bool
-	if err := tx.WithContext(ctx).Raw(`SELECT dense_mem_private_space_held(?,?)`, spaceID, source).Row().Scan(&held); err != nil {
-		return err
-	}
-	if held {
-		return ErrPrivateMemoryLegalHold
-	}
-	return nil
 }
 
 func (r *PrivateMemoryRepositoryImpl) RunRetention(ctx context.Context, input PrivateMemoryRetentionRequest) (*domain.PrivateMemoryRetentionRun, bool, error) {
@@ -341,7 +205,11 @@ func (r *PrivateMemoryRepositoryImpl) RunRetention(ctx context.Context, input Pr
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if err := backfillPrivateContentAgeTx(ctx, tx, privateContentAgeBackfillBatch); err != nil {
+		lockedTeams, err := retentionTeams(tx, cutoff, batchSize)
+		if err != nil {
+			return err
+		}
+		if err := backfillPrivateContentAgeTx(ctx, tx, privateContentAgeBackfillBatch, lockedTeams); err != nil {
 			return err
 		}
 
@@ -354,8 +222,7 @@ func (r *PrivateMemoryRepositoryImpl) RunRetention(ctx context.Context, input Pr
 			  AND dense_mem_team_transfer_available(space.team_id)
 			  AND space.lifecycle_state = 'active'
 			  AND space.private_content_at IS NOT NULL
-			  AND space.private_content_at < $1
-			  AND NOT dense_mem_private_space_held(space.id)
+			  AND space.private_content_at < $1 AND space.team_id=ANY($3::uuid[])
 			  AND NOT EXISTS (
 				SELECT 1 FROM private_memory_erasure_operations AS operation
 				WHERE operation.space_id = space.id AND operation.status IN ('queued', 'processing')
@@ -363,7 +230,7 @@ func (r *PrivateMemoryRepositoryImpl) RunRetention(ctx context.Context, input Pr
 			ORDER BY space.private_content_at, space.id
 			LIMIT $2
 			FOR UPDATE OF space SKIP LOCKED
-		`, cutoff, batchSize).Rows()
+		`, cutoff, batchSize, lockedTeams).Rows()
 		if err != nil {
 			return err
 		}
@@ -416,14 +283,14 @@ func (r *PrivateMemoryRepositoryImpl) RunRetention(ctx context.Context, input Pr
 	return run, created, wrapPrivateMemoryError("run retention", err)
 }
 
-func backfillPrivateContentAgeTx(ctx context.Context, tx *gorm.DB, batchSize int) error {
+func backfillPrivateContentAgeTx(ctx context.Context, tx *gorm.DB, batchSize int, lockedTeams pq.StringArray) error {
 	return tx.WithContext(ctx).Exec(`
 		WITH candidate AS (
 			SELECT space.id, space.team_id
 			FROM memory_spaces AS space
 			WHERE space.kind = 'private' AND NOT space.migration_archive
 			  AND dense_mem_team_transfer_available(space.team_id)
-			  AND space.private_content_at IS NULL
+			  AND space.private_content_at IS NULL AND space.team_id=ANY($2::uuid[])
 			  AND (EXISTS (
 				SELECT 1 FROM knowledge_ingests AS ingest
 				WHERE ingest.team_id = space.team_id AND ingest.space_id = space.id
@@ -447,7 +314,7 @@ func backfillPrivateContentAgeTx(ctx context.Context, tx *gorm.DB, batchSize int
 		SET private_content_at = latest.private_content_at
 		FROM latest
 		WHERE space.id = latest.id AND space.private_content_at IS NULL
-	`, batchSize).Error
+	`, batchSize, lockedTeams).Error
 }
 
 func (r *PrivateMemoryRepositoryImpl) ListRetentionRuns(ctx context.Context, limit, offset int) ([]domain.PrivateMemoryRetentionRun, error) {
@@ -488,16 +355,34 @@ func (r *PrivateMemoryRepositoryImpl) ClaimNext(ctx context.Context, workerID st
 	now := r.currentTime()
 	leaseUntil := now.Add(lease)
 	var operation *domain.PrivateMemoryErasureOperation
-	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
-		// A running ExecuteClaim holds its claim row FOR KEY SHARE, which a
-		// plain UPDATE would not wait for; exhausted claims are therefore
-		// selected FOR UPDATE SKIP LOCKED, like candidates, so a live run is
-		// never failed underneath its worker.
-		row := tx.WithContext(ctx).Raw(`
-			WITH exhausted_candidates AS (
+	var after *claimCandidate
+	for {
+		var more bool
+		err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+			var admitted bool
+			if err := tx.Raw("SELECT pg_try_advisory_xact_lock_shared(28130002)").Row().Scan(&admitted); err != nil || !admitted {
+				return err
+			}
+			page, err := eligibleClaimPage(tx, now, after)
+			if err != nil || len(page) == 0 {
+				return err
+			}
+			more = len(page) == claimPageSize
+			after = &page[len(page)-1]
+			teams, ids, err := lockClaimPage(tx, page)
+			if err != nil || len(teams) == 0 {
+				return err
+			}
+			// A running ExecuteClaim holds its claim row FOR KEY SHARE, which a
+			// plain UPDATE would not wait for; exhausted claims are therefore
+			// selected FOR UPDATE SKIP LOCKED, like candidates, so a live run is
+			// never failed underneath its worker.
+			row := tx.WithContext(ctx).Raw(`WITH ready AS MATERIALIZED (
+ SELECT id FROM unnest($5::uuid[]) locked(id) WHERE pg_try_advisory_xact_lock_shared(hashtextextended(id::text,2813))
+ ), exhausted_candidates AS (
 				SELECT id
 				FROM private_memory_erasure_operations
-				WHERE status = 'processing' AND lease_until < $1 AND attempt_count >= $4
+				WHERE status = 'processing' AND lease_until < $1 AND attempt_count >= $4 AND id=ANY($6::uuid[]) AND team_id IN (SELECT id FROM ready)
 				FOR UPDATE SKIP LOCKED
 			), exhausted AS (
 				UPDATE private_memory_erasure_operations AS operation
@@ -510,16 +395,8 @@ func (r *PrivateMemoryRepositoryImpl) ClaimNext(ctx context.Context, workerID st
 			), candidate AS (
 				SELECT id
 				FROM private_memory_erasure_operations
-				WHERE ((status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= $1))
-				   OR (status = 'processing' AND lease_until < $1))
-				  AND attempt_count < $4
-				  AND NOT dense_mem_private_space_held(space_id,legacy_source_space_id)
-				  AND NOT EXISTS(SELECT 1 FROM team_transfer_privacy_operations transfer_privacy
-				      WHERE transfer_privacy.local_operation_id=private_memory_erasure_operations.id
-				      AND (transfer_privacy.phase<>'purging' OR transfer_privacy.local_receipt<>''
-				        OR COALESCE((transfer_privacy.body->>'claim_fence')::bigint,0)<>private_memory_erasure_operations.fence+1
-				        OR COALESCE((transfer_privacy.body->>'claim_authorized_until')::timestamptz,'-infinity'::timestamptz)<=clock_timestamp()))
-				ORDER BY requested_at, id
+				WHERE `+claimEligible+` AND id=ANY($6::uuid[]) AND team_id IN (SELECT id FROM ready)
+ ORDER BY requested_at, id
 				LIMIT 1
 				FOR UPDATE SKIP LOCKED
 			), claimed AS (
@@ -543,17 +420,29 @@ func (r *PrivateMemoryRepositoryImpl) ClaimNext(ctx context.Context, workerID st
 			       worker_id, lease_until, next_attempt_at, last_error_code, requested_at, started_at,
 			       completed_at, updated_at, legacy_source_space_id
 			FROM claimed
-		`, now, workerID, leaseUntil, privacycontract.MaximumAttempts).Row()
-		var err error
-		operation, err = scanPrivateMemoryOperation(row)
-		if errors.Is(err, sql.ErrNoRows) {
-			operation = nil
-			return nil
+		`, now, workerID, leaseUntil, privacycontract.MaximumAttempts, teams, ids).Row()
+			operation, err = scanPrivateMemoryOperation(row)
+			if errors.Is(err, sql.ErrNoRows) {
+				operation = nil
+				return nil
+			}
+			return err
+		})
+		if err != nil || operation != nil || !more {
+			return operation, wrapPrivateMemoryError("claim erasure", err)
 		}
-		return err
-	})
-	return operation, wrapPrivateMemoryError("claim erasure", err)
+		// Release this page's locks before scanning beyond a busy prefix.
+	}
 }
+
+const claimEligible = `((status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= $1))
+				   OR (status = 'processing' AND lease_until < $1))
+				  AND attempt_count < $4
+				  AND NOT EXISTS(SELECT 1 FROM team_transfer_privacy_operations transfer_privacy
+				      WHERE transfer_privacy.local_operation_id=private_memory_erasure_operations.id
+				      AND (transfer_privacy.phase<>'purging' OR transfer_privacy.local_receipt<>''
+				        OR COALESCE((transfer_privacy.body->>'claim_fence')::bigint,0)<>private_memory_erasure_operations.fence+1
+				        OR COALESCE((transfer_privacy.body->>'claim_authorized_until')::timestamptz,'-infinity'::timestamptz)<=clock_timestamp()))`
 
 func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operationID uuid.UUID, workerID string, fence int64, observe privacycontract.ErasureProgressObserver) (*domain.PrivateMemoryErasureOperation, error) {
 	ordered, lineage, err := r.preparedManifest(ctx)
@@ -578,6 +467,12 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 			return ErrPrivateMemoryManifest
 		}
 
+		if err := lockPrivacyTeam(tx, operation.TeamID); err != nil {
+			return err
+		}
+		if err := lockClaimTeam(tx, operationID); err != nil {
+			return err
+		}
 		destinations, err := lockPrivateMemoryLineageTx(ctx, tx, operation.TeamID, *operation.SpaceID, operation.LegacySourceSpaceID, r.erasureLockTimeout)
 		if err != nil {
 			return err
@@ -614,9 +509,6 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 		if err != nil {
 			return err
 		}
-		if err := ensureNoPrivateMemoryLegalHoldTx(ctx, tx, space.ID, operation.LegacySourceSpaceID); err != nil {
-			return err
-		}
 		if operation.RetireSpace {
 			if operation.TargetCredentialID == nil {
 				return ErrPrivateMemoryManifest
@@ -637,8 +529,6 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 			}
 		}
 
-		// Both markers let the private_memory_held_deletion trigger skip its
-		// per-row lineage work for this processing operation's own rows.
 		if err := tx.WithContext(ctx).Exec(`SELECT set_config('app.private_erasure_space_id', $1, true), set_config('app.private_erasure_operation_id', $2, true)`,
 			space.ID.String(), operation.ID.String()).Error; err != nil {
 			return err
@@ -772,6 +662,9 @@ func (r *PrivateMemoryRepositoryImpl) RenewClaim(ctx context.Context, operationI
 		if err := tx.WithContext(ctx).Exec(`SELECT set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", claimRenewalLockTimeout.Milliseconds())).Error; err != nil {
 			return err
 		}
+		if err := lockClaimTeam(tx, operationID); err != nil {
+			return err
+		}
 		result := tx.WithContext(ctx).Exec(`
 			UPDATE private_memory_erasure_operations
 			SET lease_until = $1, updated_at = $2
@@ -800,52 +693,24 @@ func privateMemoryLockTimeoutError(err error) error {
 }
 
 func privateMemoryManifestDeleteQuery(table string) (string, error) {
-	quoted := pq.QuoteIdentifier(table)
-	switch table {
-	case "remember_attempt_events", "remember_attempt_diagnostics":
-		return fmt.Sprintf(`
-			DELETE FROM %s AS row
-			USING remember_attempts AS attempt
-			WHERE row.team_id = attempt.team_id
-			  AND row.attempt_id = attempt.attempt_id
-			  AND row.owner_profile_id = attempt.owner_profile_id
-			  AND COALESCE(row.space_id,attempt.space_id) = $1`, quoted), nil
-	case "semantic_assessments":
-		return fmt.Sprintf(`
-			DELETE FROM %s AS row
-			USING knowledge_ingests AS ingest
-			WHERE row.team_id = ingest.team_id
-			  AND row.attempt_id = ingest.ingest_id
-			  AND row.owner_profile_id = ingest.owner_profile_id
-			  AND COALESCE(row.space_id,ingest.space_id) = $1`, quoted), nil
-	default:
-		return fmt.Sprintf("DELETE FROM %s WHERE space_id = $1", quoted), nil
-	}
+	return "DELETE FROM " + pq.QuoteIdentifier(table) + " AS row WHERE " + manifestSpacePredicate(table), nil
 }
 
 func privateMemoryManifestCountQuery(table string) (string, error) {
-	quoted := pq.QuoteIdentifier(table)
+	return "SELECT count(*) FROM " + pq.QuoteIdentifier(table) + " AS row WHERE " + manifestSpacePredicate(table), nil
+}
+
+// A detached diagnostic still belongs to its recorded space. Legacy rows
+// without a placement may inherit it from the attempt or ingest.
+func manifestSpacePredicate(table string) string {
+	direct := "row.space_id=$1"
 	switch table {
 	case "remember_attempt_events", "remember_attempt_diagnostics":
-		return fmt.Sprintf(`
-			SELECT COUNT(*)
-			FROM %s AS row
-			JOIN remember_attempts AS attempt
-			  ON row.team_id = attempt.team_id
-			 AND row.attempt_id = attempt.attempt_id
-			 AND row.owner_profile_id = attempt.owner_profile_id
-			WHERE COALESCE(row.space_id,attempt.space_id) = $1`, quoted), nil
+		return direct + ` OR (row.space_id IS NULL AND EXISTS (SELECT FROM remember_attempts a WHERE a.team_id=row.team_id AND a.attempt_id=row.attempt_id AND a.owner_profile_id=row.owner_profile_id AND a.space_id=$1))`
 	case "semantic_assessments":
-		return fmt.Sprintf(`
-			SELECT COUNT(*)
-			FROM %s AS row
-			JOIN knowledge_ingests AS ingest
-			  ON row.team_id = ingest.team_id
-			 AND row.attempt_id = ingest.ingest_id
-			 AND row.owner_profile_id = ingest.owner_profile_id
-			WHERE COALESCE(row.space_id,ingest.space_id) = $1`, quoted), nil
+		return direct + ` OR (row.space_id IS NULL AND EXISTS (SELECT FROM knowledge_ingests i WHERE i.team_id=row.team_id AND i.ingest_id=row.attempt_id AND i.owner_profile_id=row.owner_profile_id AND i.space_id=$1))`
 	default:
-		return fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE space_id = $1", quoted), nil
+		return direct
 	}
 }
 
@@ -853,6 +718,12 @@ func (r *PrivateMemoryRepositoryImpl) ReleaseClaim(ctx context.Context, operatio
 	errorCode = boundedPrivateMemoryErrorCode(errorCode)
 	now := r.currentTime()
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT set_config('lock_timeout',?,true)", fmt.Sprintf("%dms", claimRenewalLockTimeout.Milliseconds())).Error; err != nil {
+			return err
+		}
+		if err := lockClaimTeam(tx, operationID); err != nil {
+			return err
+		}
 		var attemptCount int
 		err := tx.WithContext(ctx).Raw(`
 			SELECT attempt_count
@@ -984,13 +855,11 @@ func isPrivateMemoryBoundedError(err error) bool {
 	for _, known := range []error{
 		domain.ErrMemoryWriteDenied,
 		ErrPrivateMemoryNotFound,
-		ErrPrivateMemoryLegalHold,
 		ErrPrivateMemoryIdempotency,
 		ErrPrivateMemoryOperationConflict,
 		ErrPrivateMemoryManifest,
 		ErrPrivateMemoryClaimLost,
 		ErrPrivateMemoryRetentionDisabled,
-		ErrPrivateMemoryHoldConflict,
 		ErrPrivateMemoryLockTimeout,
 		context.Canceled,
 		context.DeadlineExceeded,

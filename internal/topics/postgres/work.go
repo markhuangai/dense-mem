@@ -213,14 +213,21 @@ func releaseUnstarted(tx *gorm.DB, ids []string) error {
  run_id=(prior).run_id,batch_id=(prior).batch_id FROM saved WHERE w.batch_id=active_batch AND w.topic_id=(prior).topic_id AND w.peer_id IS NOT DISTINCT FROM (prior).peer_id`, pq.Array(ids)).Error
 }
 
-func expireWork(tx *gorm.DB, ids []string) error {
+func reconcileLostAttempts(tx *gorm.DB, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
 	// Admission holds the same batch lock. A lost request without a
 	// report ends as unavailable usage, never as a fabricated token count.
-	if err := tx.Exec(`UPDATE topic_maintenance_attempts SET reconciled_at=clock_timestamp()
- WHERE batch_id=ANY(?::uuid[]) AND reconciled_at IS NULL`, pq.Array(ids)).Error; err != nil {
+	return tx.Exec(`UPDATE topic_maintenance_attempts SET reconciled_at=clock_timestamp()
+ WHERE batch_id=ANY(?::uuid[]) AND reconciled_at IS NULL`, pq.Array(ids)).Error
+}
+
+func expireWork(tx *gorm.DB, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := reconcileLostAttempts(tx, ids); err != nil {
 		return err
 	}
 	if err := releaseUnstarted(tx, ids); err != nil {

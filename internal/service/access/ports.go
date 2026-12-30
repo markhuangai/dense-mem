@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
+	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 )
@@ -56,8 +57,7 @@ type TeamStore interface {
 	List(context.Context, int, int) ([]*domain.Team, error)
 	Count(context.Context) (int64, error)
 	Update(context.Context, *domain.Team) error
-	SoftDelete(context.Context, uuid.UUID) error
-	HardDelete(context.Context, uuid.UUID) error
+	DeleteLocal(context.Context, uuid.UUID, auditcontract.Entry) (int64, error)
 	CountActiveKeys(context.Context, uuid.UUID) (int64, error)
 	NameExists(context.Context, string) (bool, error)
 }
