@@ -112,7 +112,7 @@ func (h *hopRun) rememberInitial(branch domain.MemorySpaceAccess, req recallExec
 }
 
 // Remember only the already bounded normal reranking shortlist. It is
-// request-local and is not used as a hop clue or ordinary feedback snapshot.
+// request-local and is not used as a hop clue.
 func (h *hopRun) rememberInitialShortlist(space string, ranking []rc.RecallEvidenceHit) {
 	if h.initialShortlists == nil {
 		h.initialShortlists = map[string][]rc.RecallEvidenceHit{}

@@ -52,6 +52,8 @@ type transferServiceRepository struct {
 	partSnapshots          []uuid.UUID
 	peerStates             []Job
 	buildError             error
+	choiceReads            int
+	comparisonReads        int
 	compare                func(Comparison) (*Comparison, error)
 	finishes               []transferFinishedAttempt
 }
@@ -94,6 +96,7 @@ func (r *transferServiceRepository) InspectSource(_ context.Context, team uuid.U
 	return &value, nil
 }
 func (r *transferServiceRepository) ResolveChoice(_ context.Context, id uuid.UUID, choice string) (uuid.UUID, error) {
+	r.choiceReads++
 	if id != r.pairing.Request.ID || choice != r.review.Choice {
 		return uuid.Nil, ErrDenied
 	}
@@ -359,6 +362,7 @@ func TestTeamTransferServicePeerRejectsForgedExpiredAndReplayedMessages(t *testi
 	require.ErrorIs(t, err, ErrDenied)
 	message, err := newMessage(f.BRepo.identity, f.ARepo.identity.Public.ID, f.ARepo.pairing.Request.ID, uuid.Nil, "inventory", Selection{Choice: f.ARepo.review.Choice}, f.Now)
 	require.NoError(t, err)
+	message.Schema = f.BRepo.inventory.Schema
 	envelope, err := Seal(f.BRepo.identity, f.ARepo.identity.Public, message)
 	require.NoError(t, err)
 	_, err = f.A.HandlePeer(t.Context(), WireRequest{PairingID: f.ARepo.pairing.Request.ID, Envelope: envelope})
@@ -639,6 +643,7 @@ func TestTeamTransferRebuilderConsentAndUnknownProviderOutcome(t *testing.T) {
 }
 
 func (r *transferServiceRepository) ComparisonProgress(context.Context, uuid.UUID, string, string, int) (*ComparisonCheckpoint, error) {
+	r.comparisonReads++
 	return &ComparisonCheckpoint{}, nil
 }
 func (r *transferServiceRepository) CompareSource(_ context.Context, _ uuid.UUID, _ string, page Comparison) (*Comparison, error) {
@@ -1030,6 +1035,68 @@ func TestTeamTransferClaimBackoffWithoutBusyPolling(t *testing.T) {
 			require.LessOrEqual(t, delay, base*3/2+250*time.Millisecond)
 		}
 	})
+}
+
+func TestTeamTransferUpgradedSourceRejectsStalePreview(t *testing.T) {
+	f := newTransferServiceFixture(t)
+	ctx := t.Context()
+	id := f.ARepo.pairing.Request.ID
+	f.ARepo.pairing.Choices = []Choice{{Reference: f.ARepo.review.Choice, Name: "Engineering"}}
+	check, err := f.B.CheckHost(ctx, f.Actor, id)
+	require.NoError(t, err)
+	require.Len(t, check.Choices, 1)
+	selected := Selection{Choice: check.Choices[0].Reference}
+	f.ARepo.inventory.Schema = "after-retirement"
+	for _, schema := range []string{"", check.Schema} {
+		for _, purpose := range []string{"inventory", "compare"} {
+			var payload any = selected
+			if purpose == "compare" {
+				payload = map[string]any{"selection": selected, "page": Comparison{Section: 1, Fingerprint: f.BRepo.inventory.Fingerprint}}
+			}
+			message, err := newMessage(f.BRepo.identity, f.ARepo.identity.Public.ID, id, uuid.Nil, purpose, payload, f.Now)
+			require.NoError(t, err)
+			message.Schema = schema
+			envelope, err := Seal(f.BRepo.identity, f.ARepo.identity.Public, message)
+			require.NoError(t, err)
+			reply, err := f.A.HandlePeer(ctx, WireRequest{PairingID: id, Envelope: envelope})
+			require.ErrorIs(t, err, ErrBlocked, purpose)
+			require.Nil(t, reply)
+		}
+	}
+	require.Zero(t, f.ARepo.choiceReads)
+}
+
+func TestTeamTransferPreviewRejectsChoiceAcrossSchemaChange(t *testing.T) {
+	f := newTransferServiceFixture(t)
+	id := f.BRepo.job.PairingID
+	f.ARepo.pairing.Choices = []Choice{{Reference: f.ARepo.review.Choice, Name: "Engineering"}}
+	check, err := f.B.CheckHost(t.Context(), f.Actor, id)
+	require.NoError(t, err)
+	require.Len(t, check.Choices, 1)
+	f.ARepo.inventory.Categories = []Category{{Name: "recall_feedback_events", Rows: 1}}
+	f.ARepo.inventory.Fingerprint, err = InventoryFingerprint(f.ARepo.inventory)
+	require.NoError(t, err)
+	f.BRepo.inventory.Schema = "after-retirement"
+	// A legacy source echoes the signed schema without validating it and
+	// returns its own old inventory. The destination must still reject it.
+	f.B.peer = transferPeerFunc(func(ctx context.Context, _ string, wire WireRequest) (*WireReply, time.Duration, error) {
+		req, err := Open(f.ARepo.identity, f.BRepo.identity.Public, wire.Envelope, f.Now)
+		require.NoError(t, err)
+		require.Equal(t, "inventory", req.Purpose)
+		require.Equal(t, f.BRepo.inventory.Schema, req.Schema)
+		response, err := newMessage(f.ARepo.identity, req.From, id, uuid.Nil, "reply:inventory", f.ARepo.inventory, f.Now)
+		require.NoError(t, err)
+		response.OperationID = req.OperationID
+		response.RequestDigest = Digest([]byte(wire.Envelope))
+		response.Schema = req.Schema
+		envelope, err := Seal(f.ARepo.identity, f.BRepo.identity.Public, response)
+		require.NoError(t, err)
+		return &WireReply{Source: f.ARepo.identity.Public, Envelope: envelope}, 0, nil
+	})
+	review, err := f.B.Preview(t.Context(), f.Actor, id, Selection{Choice: check.Choices[0].Reference})
+	require.ErrorIs(t, err, ErrBlocked)
+	require.Nil(t, review)
+	require.Zero(t, f.BRepo.comparisonReads)
 }
 
 func TestTeamTransferPreviewStopsWhenComparisonCannotAdvance(t *testing.T) {

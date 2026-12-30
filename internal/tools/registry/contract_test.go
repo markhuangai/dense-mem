@@ -127,7 +127,7 @@ func TestPublicInputSchemasAvoidConverterHostileComposition(t *testing.T) {
 }
 
 func TestContractCatalogMetadata(t *testing.T) {
-	want := []string{"remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory", "submit_recall_session_feedback", "list_evidence"}
+	want := []string{"remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory", "list_evidence"}
 	names := ContractToolNames()
 	require.Equal(t, want, names)
 	tools := ContractTools()
@@ -138,9 +138,6 @@ func TestContractCatalogMetadata(t *testing.T) {
 		require.Equal(t, "memory", tool.FeatureGate)
 		require.Equal(t, "active", tool.Visibility)
 		scope := "read"
-		if tool.Name == "submit_recall_session_feedback" {
-			scope = "write"
-		}
 		require.Equal(t, []string{scope}, tool.RequiredScopes)
 		require.NotEmpty(t, tool.Description)
 		require.NotEmpty(t, tool.InputSchema)
@@ -171,7 +168,7 @@ func TestContractExcludesStandaloneCommunityTool(t *testing.T) {
 }
 
 func TestToolVisibleExposesCutoverContractTools(t *testing.T) {
-	if !ToolVisible(context.Background(), toolMap(t)[ToolRecallMemory], RuntimeToolPolicy{}) {
+	if !ToolVisible(context.Background(), toolMap(t)[ToolRecallMemory]) {
 		t.Fatal("ordinary tools should remain visible")
 	}
 	remember, err := requireTool(toolMap(t), ToolRemember)
@@ -179,7 +176,7 @@ func TestToolVisibleExposesCutoverContractTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := requestctx.WithActor(context.Background(), requestctx.Actor{Grants: []string{"read", "write"}, AllowedSpaces: []domain.MemorySpaceAccess{{ID: uuid.New(), Kind: domain.MemorySpaceTeamShared, Generation: 1}}})
-	if !ToolVisible(ctx, remember, RuntimeToolPolicy{}) {
+	if !ToolVisible(ctx, remember) {
 		t.Fatal("cutover contract tool should be visible")
 	}
 }
@@ -292,7 +289,6 @@ func TestCanonicalInputFieldNames(t *testing.T) {
 		{ToolRemember, []string{"evidence"}, nil, []string{"contract_version", "entities", "relationships", "entity_hints", "relationship_hints", "proposal"}},
 		{ToolRecallMemory, []string{"known_evidence_ids", "topic_ids", "topic_limit"}, nil, []string{"include_evidence", "use_communities"}},
 		{ToolTraceMemory, []string{"evidence_id", "include_transitions", "include_evidence_content", "max_events", "max_fragment_content_runes"}, nil, []string{"max_chars"}},
-		{ToolSubmitRecallSessionFeedback, []string{"recalls"}, nil, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {
@@ -412,25 +408,6 @@ func TestPublicErrorSchemaContract(t *testing.T) {
 	detailsSchema := schemaProperties(schema)["details"]
 	if detailsSchema["maxProperties"] != metadataMaxProperties || detailsSchema["x-max-depth"] != 4 {
 		t.Fatalf("details schema is not bounded: %#v", detailsSchema)
-	}
-}
-
-func TestActionableOutputSchemaAcceptsPublicErrorsWithCollidingSuccessFields(t *testing.T) {
-	feedback := toolMap(t)[ToolSubmitRecallSessionFeedback]
-	nextActionSchema := schemaProperties(feedback.OutputSchema)["next_action"]
-	if _, ok := nextActionSchema["anyOf"]; !ok {
-		t.Fatalf("submit_recall_session_feedback next_action schema = %#v, want a property union", nextActionSchema)
-	}
-	publicError := map[string]any{
-		"code":           string(domain.ErrorInvalidInput),
-		"message":        "invalid input",
-		"retryable":      false,
-		"next_action":    "correct_and_resubmit",
-		"remediation":    "Correct the request and submit again.",
-		"correlation_id": uuid.NewString(),
-	}
-	if err := ValidateInput(Tool{InputSchema: feedback.OutputSchema}, publicError); err != nil {
-		t.Fatalf("public error rejected by feedback output schema: %v", err)
 	}
 }
 

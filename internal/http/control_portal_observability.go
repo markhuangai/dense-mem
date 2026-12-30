@@ -5,12 +5,13 @@ import (
 	"errors"
 	"unicode/utf8"
 
-	"github.com/markhuangai/dense-mem/internal/http/middleware"
-	"github.com/markhuangai/dense-mem/internal/operations"
 	nethttp "net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/markhuangai/dense-mem/internal/http/middleware"
+	"github.com/markhuangai/dense-mem/internal/operations"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
@@ -82,43 +83,6 @@ func (h *controlDiagnosticsHandler) listOperationLogs(c *echo.Context) error {
 		Pagination               response.Pagination `json:"pagination"`
 		RecentEventsMayBeMissing bool                `json:"recent_events_may_be_missing,omitempty"`
 	}{page.Items, response.Pagination{Limit: filter.Limit, Offset: filter.Offset, Total: page.Total}, page.RecentEventsMayBeMissing})
-}
-
-func (h *controlDiagnosticsHandler) listRecallFeedbackEvents(c *echo.Context) error {
-	if h.recallFeedback == nil {
-		return httperr.New(httperr.SERVICE_UNAVAILABLE, "recall feedback events unavailable")
-	}
-	filter, err := controlRecallFeedbackEventsFilter(c)
-	if err != nil {
-		return err
-	}
-	page, err := h.recallFeedback.ListRecallFeedbackEvents(c.Request().Context(), filter)
-	if err != nil {
-		return err
-	}
-	return response.PaginatedOK(c, page.Items, response.Pagination{
-		Limit:  filter.Limit,
-		Offset: filter.Offset,
-		Total:  page.Total,
-	})
-}
-
-func (h *controlDiagnosticsHandler) getRecallFeedbackEvent(c *echo.Context) error {
-	if h.recallFeedback == nil {
-		return httperr.New(httperr.SERVICE_UNAVAILABLE, "recall feedback events unavailable")
-	}
-	recallID := strings.TrimSpace(c.Param("recallId"))
-	if recallID == "" {
-		return httperr.New(httperr.VALIDATION_ERROR, "recall ID is required")
-	}
-	event, err := h.recallFeedback.GetRecallFeedbackEvent(c.Request().Context(), recallID)
-	if err != nil {
-		return err
-	}
-	if event == nil {
-		return httperr.New(httperr.NOT_FOUND, "recall feedback event not found")
-	}
-	return c.JSON(nethttp.StatusOK, map[string]any{"data": event})
 }
 
 func controlOperationLogsFilter(c *echo.Context) (domain.OperationLogFilter, error) {
@@ -238,70 +202,6 @@ func controlOperationLogsFilter(c *echo.Context) (domain.OperationLogFilter, err
 		From:           from,
 		To:             to,
 	}, nil
-}
-
-func controlRecallFeedbackEventsFilter(c *echo.Context) (domain.RecallFeedbackEventFilter, error) {
-	limit, offset := controlPagination(c)
-	if raw := strings.TrimSpace(c.QueryParam("limit")); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		if err != nil || parsed < 1 || parsed > 500 {
-			return domain.RecallFeedbackEventFilter{}, httperr.New(httperr.VALIDATION_ERROR, "limit must be between 1 and 500")
-		}
-		limit = parsed
-	}
-	filter := domain.RecallFeedbackEventFilter{Limit: limit, Offset: offset}
-	if raw := strings.TrimSpace(c.QueryParam("team_id")); raw != "" {
-		id, err := parseControlUUID(raw, "team ID")
-		if err != nil {
-			return domain.RecallFeedbackEventFilter{}, err
-		}
-		filter.TeamID = &id
-	}
-	if raw := strings.TrimSpace(c.QueryParam("profile_id")); raw != "" {
-		id, err := parseControlUUID(raw, "profile ID")
-		if err != nil {
-			return domain.RecallFeedbackEventFilter{}, err
-		}
-		filter.ProfileID = &id
-	}
-	quality := strings.ToLower(strings.TrimSpace(c.QueryParam("quality")))
-	switch quality {
-	case "", "high", "medium", "low":
-		filter.Quality = quality
-	default:
-		return domain.RecallFeedbackEventFilter{}, httperr.New(httperr.VALIDATION_ERROR, "quality must be one of high, medium, low")
-	}
-	includePending, err := optionalControlBool(c.QueryParam("include_pending"), "include_pending")
-	if err != nil {
-		return domain.RecallFeedbackEventFilter{}, err
-	}
-	if includePending != nil {
-		filter.IncludePending = *includePending
-	}
-	missingContext, err := optionalControlBool(c.QueryParam("missing_context"), "missing_context")
-	if err != nil {
-		return domain.RecallFeedbackEventFilter{}, err
-	}
-	filter.MissingContext = missingContext
-	irrelevant, err := optionalControlBool(c.QueryParam("irrelevant"), "irrelevant")
-	if err != nil {
-		return domain.RecallFeedbackEventFilter{}, err
-	}
-	filter.Irrelevant = irrelevant
-	from, err := optionalControlTime(c.QueryParam("from"), "from")
-	if err != nil {
-		return domain.RecallFeedbackEventFilter{}, err
-	}
-	filter.From = from
-	to, err := optionalControlTime(c.QueryParam("to"), "to")
-	if err != nil {
-		return domain.RecallFeedbackEventFilter{}, err
-	}
-	filter.To = to
-	if filter.From != nil && filter.To != nil && filter.From.After(*filter.To) {
-		return domain.RecallFeedbackEventFilter{}, httperr.New(httperr.VALIDATION_ERROR, "from must be before or equal to to")
-	}
-	return filter, nil
 }
 
 func optionalControlBool(raw string, name string) (*bool, error) {

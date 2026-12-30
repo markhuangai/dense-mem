@@ -103,7 +103,7 @@ func intersectOAuthGrants(mapped, membership []string) []string {
 		}
 	}
 	result := make([]string, 0, len(mappedSet))
-	for _, grant := range []string{CredentialScopeRead, CredentialScopeWrite, CredentialScopeFeedbackRead} {
+	for _, grant := range oauthScopeOrder {
 		if _, ok := mappedSet[grant]; ok {
 			result = append(result, grant)
 		}

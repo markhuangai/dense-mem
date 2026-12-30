@@ -71,9 +71,7 @@ describe("App coverage additions", () => {
     expect(screen.getByText("No matching teams")).toBeInTheDocument();
     await userEvent.clear(teamSearch);
 
-    await userEvent.click(screen.getByRole("link", { name: "Recall feedback" }));
-    await act(() => vi.dynamicImportSettled());
-    expect(await screen.findByRole("heading", { name: "Recall Feedback" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Recall feedback" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("link", { name: "Identity & access" }));
     await act(() => vi.dynamicImportSettled());
     expect(await screen.findByRole("heading", { name: /SSO providers/i })).toBeInTheDocument();

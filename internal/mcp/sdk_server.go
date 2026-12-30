@@ -216,7 +216,7 @@ func appendSDKApplicationRefs(attrs []slog.Attr, value any) []slog.Attr {
 }
 
 // NewSDKHTTPHandler creates a stateless official-SDK transport backed by the
-// request-scoped registry and authorization,.
+// request-scoped registry and authorization.
 func (s *Server) NewSDKHTTPHandler(jsonResponse bool) http.Handler {
 	return s.NewSDKHTTPHandlerWithKeepAlive(jsonResponse, 0)
 }
@@ -398,7 +398,7 @@ func (w *sdkLookupWriter) Write(p []byte) (int, error) {
 }
 
 // The SDK must validate protocol metadata and headers before an application lookup can reject a call.
-func (s *Server) sdkToolLookup(policy registry.RuntimeToolPolicy, lookup *sdkLookupWriter) sdkmcp.Middleware {
+func (s *Server) sdkToolLookup(lookup *sdkLookupWriter) sdkmcp.Middleware {
 	return func(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
 		return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
 			call, ok := req.(*sdkmcp.CallToolRequest)
@@ -407,7 +407,7 @@ func (s *Server) sdkToolLookup(policy registry.RuntimeToolPolicy, lookup *sdkLoo
 			}
 			name := call.Params.Name
 			tool, found := s.registry.Get(name)
-			visible := found && registry.ToolVisible(ctx, tool, policy)
+			visible := found && registry.ToolVisible(ctx, tool)
 			if visible && s.canUseTool(tool) {
 				return next(ctx, method, req)
 			}
@@ -489,10 +489,9 @@ func (s *Server) newSDKServer(ctx context.Context, lookup *sdkLookupWriter) *sdk
 	})
 
 	tools := s.registry.List()
-	policy := registry.ResolveRuntimeToolPolicy(ctx, s.runtimeToolPolicy, tools...)
-	server.AddReceivingMiddleware(s.sdkToolLookup(policy, lookup))
+	server.AddReceivingMiddleware(s.sdkToolLookup(lookup))
 	for _, tool := range tools {
-		if !registry.ToolVisible(ctx, tool, policy) || !s.canUseTool(tool) {
+		if !registry.ToolVisible(ctx, tool) || !s.canUseTool(tool) {
 			continue
 		}
 		inputSchema := tool.InputSchema

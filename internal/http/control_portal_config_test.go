@@ -5,14 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
-	settings "github.com/markhuangai/dense-mem/internal/settings"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	settings "github.com/markhuangai/dense-mem/internal/settings"
 
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/require"
@@ -29,20 +29,16 @@ type controlAppConfigSvc struct {
 	settings              *domain.SSOConfigSettings
 	operationLogSettings  *domain.OperationLogConfigSettings
 	privateMemorySettings *domain.PrivateMemoryConfigSettings
-	recallSettings        *domain.RecallFeedbackConfigSettings
 	telemetrySettings     *domain.TelemetryPricingConfigSettings
 	generalValues         map[string]string
 	values                map[string]string
 	operationLogValues    map[string]string
 	privateMemoryValues   map[string]string
-	recallValues          map[string]string
 	telemetryValues       map[string]string
 	getErr                error
 	updateErr             error
 	ssoRuntime            accessservice.SSORuntimeConfig
 	ssoRuntimeErr         error
-	recallRuntime         domain.RecallFeedbackRuntimeConfig
-	recallRuntimeErr      error
 	telemetryRuntime      domain.TelemetryPricingRuntimeConfig
 	telemetryRuntimeErr   error
 	privateMemoryRuntime  domain.PrivateMemoryRuntimeConfig
@@ -145,62 +141,6 @@ func (s *controlAppConfigSvc) UpdatePrivateMemorySettings(_ context.Context, val
 
 func (s *controlAppConfigSvc) PrivateMemoryRuntimeConfig(context.Context) (domain.PrivateMemoryRuntimeConfig, error) {
 	return s.privateMemoryRuntime, nil
-}
-
-func (s *controlAppConfigSvc) GetRecallFeedbackSettings(context.Context) (*domain.RecallFeedbackConfigSettings, error) {
-	if s.getErr != nil {
-		return nil, s.getErr
-	}
-	return s.recallSettings, nil
-}
-
-func (s *controlAppConfigSvc) UpdateRecallFeedbackSettings(_ context.Context, values map[string]string, _, _, _ string) (*domain.RecallFeedbackConfigSettings, error) {
-	if s.updateErr != nil {
-		return nil, s.updateErr
-	}
-	if s.recallValues == nil {
-		s.recallValues = make(map[string]string)
-	}
-	for key, value := range values {
-		s.recallValues[key] = value
-	}
-	if raw, ok := values[domain.AppConfigRecallFeedbackEnabled]; ok {
-		enabled, err := strconv.ParseBool(raw)
-		if err != nil {
-			return nil, settings.ErrInvalidAppConfig
-		}
-		s.recallRuntime.Enabled = enabled
-		if s.recallSettings != nil {
-			s.recallSettings.Effective.Enabled = enabled
-			for i := range s.recallSettings.Items {
-				if s.recallSettings.Items[i].Key == domain.AppConfigRecallFeedbackEnabled {
-					s.recallSettings.Items[i].Value = raw
-					s.recallSettings.Items[i].EffectiveValue = strconv.FormatBool(enabled)
-				}
-			}
-		}
-	}
-	if raw, ok := values[domain.AppConfigRecallFeedbackRetentionDays]; ok {
-		retentionDays, err := strconv.Atoi(raw)
-		if err != nil || retentionDays < 1 || retentionDays > 365 {
-			return nil, settings.ErrInvalidAppConfig
-		}
-		s.recallRuntime.RetentionDays = retentionDays
-		if s.recallSettings != nil {
-			s.recallSettings.Effective.RetentionDays = retentionDays
-			for i := range s.recallSettings.Items {
-				if s.recallSettings.Items[i].Key == domain.AppConfigRecallFeedbackRetentionDays {
-					s.recallSettings.Items[i].Value = raw
-					s.recallSettings.Items[i].EffectiveValue = strconv.Itoa(retentionDays)
-				}
-			}
-		}
-	}
-	return s.recallSettings, nil
-}
-
-func (s *controlAppConfigSvc) RecallFeedbackRuntimeConfig(context.Context) (domain.RecallFeedbackRuntimeConfig, error) {
-	return s.recallRuntime, s.recallRuntimeErr
 }
 
 func (s *controlAppConfigSvc) GetTelemetryPricingSettings(context.Context) (*domain.TelemetryPricingConfigSettings, error) {
@@ -439,63 +379,6 @@ func TestControlPortalPrivateMemoryConfigFlows(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 }
 
-func TestControlPortalRecallFeedbackConfigFlows(t *testing.T) {
-	now := time.Date(2026, 6, 16, 12, 0, 0, 0, time.UTC)
-	appConfig := &controlAppConfigSvc{
-		recallSettings: &domain.RecallFeedbackConfigSettings{
-			UpdateTime: now.Format(time.RFC3339Nano),
-			Items: []domain.RecallFeedbackConfigItem{{
-				Key:            domain.AppConfigRecallFeedbackEnabled,
-				Value:          "false",
-				EffectiveValue: "false",
-				UpdatedAt:      now,
-			}, {
-				Key:            domain.AppConfigRecallFeedbackRetentionDays,
-				Value:          "30",
-				EffectiveValue: "30",
-				UpdatedAt:      now,
-			}},
-			Effective: domain.RecallFeedbackRuntimeConfig{Enabled: false, RetentionDays: 30},
-		},
-		recallRuntime: domain.RecallFeedbackRuntimeConfig{Enabled: false, RetentionDays: 30},
-	}
-	e, err := NewControlPortalServerWithServices(&config.Config{
-		ControlHTTPAddr:    "127.0.0.1:8090",
-		ControlPortalToken: "secret",
-	}, &controlProfileSvc{}, &controlKeySvc{}, nil, ControlPortalServices{
-		Config: appConfig,
-	}, HealthConfig{}, nil)
-	require.NoError(t, err)
-
-	do := func(method, path, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer secret")
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		e.ServeHTTP(rec, req)
-		return rec
-	}
-
-	rec := do(http.MethodGet, "/control/api/config/recall-feedback", "")
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), `"enabled":false`)
-	require.Contains(t, rec.Body.String(), `"retention_days":30`)
-
-	rec = do(http.MethodPatch, "/control/api/config/recall-feedback", `{"items":[{"key":"RECALL_FEEDBACK_ENABLED","value":"true"},{"key":"RECALL_FEEDBACK_RETENTION_DAYS","value":"45"}]}`)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, "true", appConfig.recallValues[domain.AppConfigRecallFeedbackEnabled])
-	require.Equal(t, "45", appConfig.recallValues[domain.AppConfigRecallFeedbackRetentionDays])
-	require.Contains(t, rec.Body.String(), `"enabled":true`)
-	require.Contains(t, rec.Body.String(), `"retention_days":45`)
-
-	rec = do(http.MethodPatch, "/control/api/config/recall-feedback", "{")
-	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
-
-	appConfig.updateErr = settings.ErrInvalidAppConfig
-	rec = do(http.MethodPatch, "/control/api/config/recall-feedback", `{"items":[{"key":"RECALL_FEEDBACK_ENABLED","value":"maybe"}]}`)
-	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
-}
-
 func TestControlPortalDecisionConfigPatchItemBound(t *testing.T) {
 	e := echo.New()
 	e.HTTPErrorHandler = httperr.ErrorHandler
@@ -621,7 +504,6 @@ func TestControlConfigNilResponses(t *testing.T) {
 	require.Empty(t, toControlGeneralConfig(nil).Items)
 	require.Empty(t, toControlSSOConfig(nil).Items)
 	require.Empty(t, toControlOperationLogConfig(nil).Items)
-	require.Empty(t, toControlRecallFeedbackConfig(nil).Items)
 	require.Empty(t, toControlTelemetryPricingConfig(nil, "", "").Items)
 }
 
@@ -636,8 +518,6 @@ func TestControlPortalConfigUnavailableHandlers(t *testing.T) {
 		{name: "update sso", call: func(h *controlConfigHandler, c *echo.Context) error { return h.updateSSOConfig(c) }},
 		{name: "get operation logs", call: func(h *controlConfigHandler, c *echo.Context) error { return h.getOperationLogConfig(c) }},
 		{name: "update operation logs", call: func(h *controlConfigHandler, c *echo.Context) error { return h.updateOperationLogConfig(c) }},
-		{name: "get recall feedback", call: func(h *controlConfigHandler, c *echo.Context) error { return h.getRecallFeedbackConfig(c) }},
-		{name: "update recall feedback", call: func(h *controlConfigHandler, c *echo.Context) error { return h.updateRecallFeedbackConfig(c) }},
 		{name: "get telemetry pricing", call: func(h *controlConfigHandler, c *echo.Context) error { return h.getTelemetryPricingConfig(c) }},
 		{name: "update telemetry pricing", call: func(h *controlConfigHandler, c *echo.Context) error { return h.updateTelemetryPricingConfig(c) }},
 	}
@@ -658,7 +538,6 @@ func TestControlPortalConfigGetErrors(t *testing.T) {
 		{name: "general", call: h.getGeneralConfig},
 		{name: "sso", call: h.getSSOConfig},
 		{name: "operation logs", call: h.getOperationLogConfig},
-		{name: "recall feedback", call: h.getRecallFeedbackConfig},
 		{name: "telemetry pricing", call: h.getTelemetryPricingConfig},
 	}
 
@@ -685,11 +564,6 @@ func TestControlPortalConfigUpdateBackendErrors(t *testing.T) {
 			name: "operation logs",
 			call: func(h *controlConfigHandler, c *echo.Context) error { return h.updateOperationLogConfig(c) },
 			body: `{"items":[{"key":"OPERATION_LOG_RETENTION_DAYS","value":"45"}]}`,
-		},
-		{
-			name: "recall feedback",
-			call: func(h *controlConfigHandler, c *echo.Context) error { return h.updateRecallFeedbackConfig(c) },
-			body: `{"items":[{"key":"RECALL_FEEDBACK_ENABLED","value":"true"}]}`,
 		},
 		{
 			name: "telemetry pricing",

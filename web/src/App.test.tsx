@@ -146,7 +146,7 @@ describe("App", () => {
     render(<App />);
     await userEvent.click(await screen.findByRole("button", { name: /Default/ }));
     await userEvent.click(screen.getByRole("link", { name: "Credentials" }));
-    await userEvent.click(screen.getByLabelText("Recall feedback"));
+    expect(screen.queryByLabelText("Recall feedback")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /create credential/i }));
 
     expect(await screen.findByDisplayValue("dm_plain_once")).toHaveAccessibleName("Generated API key");
@@ -157,7 +157,7 @@ describe("App", () => {
         expect.stringContaining(`/teams/${profileA.id}/credentials`),
         expect.objectContaining({
           method: "POST",
-          body: expect.stringContaining(`"scopes":["read","write","feedback:read"]`),
+          body: expect.stringContaining(`"scopes":["read","write"]`),
         }),
       );
       expect(fetchMock).toHaveBeenCalledWith(
@@ -213,13 +213,13 @@ describe("App", () => {
 
     const credentialRow = (await screen.findByDisplayValue("Research credential")).closest("tr");
     expect(credentialRow).not.toBeNull();
-    await userEvent.click(within(credentialRow as HTMLElement).getByLabelText("Recall feedback"));
+    await userEvent.click(within(credentialRow as HTMLElement).getByLabelText("Write"));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         expect.stringContaining(`/teams/${profileA.id}/credentials/${keyA().id}`),
         expect.objectContaining({
           method: "PATCH",
-          body: expect.stringContaining(`"scopes":["read","write","feedback:read"]`),
+          body: expect.stringContaining(`"scopes":["read"]`),
         }),
       );
     });

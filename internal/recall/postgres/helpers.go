@@ -1,45 +1,11 @@
 package postgres
 
 import (
-	"database/sql"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
-
-	"github.com/google/uuid"
-
-	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
-
-func uuidPtrValue(id *uuid.UUID) any {
-	if id == nil || *id == uuid.Nil {
-		return nil
-	}
-	return id.String()
-}
-
-func parseNullableUUID(raw sql.NullString) *uuid.UUID {
-	if !raw.Valid || strings.TrimSpace(raw.String) == "" {
-		return nil
-	}
-	parsed, err := uuid.Parse(raw.String)
-	if err != nil {
-		return nil
-	}
-	return &parsed
-}
-
-func nonNilMap(value map[string]any) map[string]any {
-	if value == nil {
-		return map[string]any{}
-	}
-	return value
-}
-
-func activeSemanticSpaceGenerationSQL(alias string) string {
-	return storagepostgres.ActiveSemanticSpaceGenerationSQL(alias)
-}
 
 func vectorLiteral(values []float32) (string, error) {
 	parts := make([]string, len(values))

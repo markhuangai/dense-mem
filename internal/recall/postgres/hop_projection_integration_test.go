@@ -222,7 +222,7 @@ func TestRecallHopProjectionAndTargetRerank(t *testing.T) {
 				return
 			}
 			require.True(t, result.err == nil && result.r != nil && contains(result.r, parent.ID), "required final snapshot did not retain original admitted evidence")
-			require.Zero(t, len(result.r.DecisionStages), "optional rerank stages cannot become final feedback")
+			require.Zero(t, len(result.r.DecisionStages), "optional rerank stages cannot become final diagnostic selection")
 			if mode == "stale_target_rerank" {
 				require.True(t, len(result.r.Results) == 1 && !contains(result.r, target.ID) && !contains(result.r, runner.ID), "a stale targeted slate must not supply biased scores or trim the final ranking")
 				require.Equal(t, 1, probe.assessments)

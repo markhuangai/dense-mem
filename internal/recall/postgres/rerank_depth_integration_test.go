@@ -94,7 +94,7 @@ func (p *positionReranker) Decide(ctx context.Context, req modelprovider.Decisio
 func TestRecallRerankDepthAndIsolation(t *testing.T) {
 	t.Run("actual_channel_reads", testRerankActualChannelReads)
 	t.Run("authorized_shortlist_promotes_position_21", testRerankPromotedPosition)
-	t.Run("final_conflicts_topics_and_feedback", testRerankFinalContexts)
+	t.Run("final_conflicts_topics_and_selection", testRerankFinalContexts)
 }
 
 func testRerankActualChannelReads(t *testing.T) {
@@ -188,10 +188,10 @@ func testRerankPromotedPosition(t *testing.T) {
 	}
 	want := append([]string{p.ids[20]}, p.ids[:9]...)
 	require.Len(t, ranked.Results, 10)
-	refs := recall.FeedbackResultRefs(ranked)
+	refs := recall.SelectionRefs(ranked)
 	require.Len(t, refs, 10)
 	for i, h := range ranked.Results {
-		require.True(t, h.EvidenceID == want[i] && h.Rank == i+1 && refs[i].ID == h.EvidenceID && refs[i].Rank == h.Rank, "returned order or feedback refs disagree with stable scored slate")
+		require.True(t, h.EvidenceID == want[i] && h.Rank == i+1 && refs[i].ID == h.EvidenceID && refs[i].Rank == h.Rank, "returned order or selection refs disagree with stable scored slate")
 	}
 
 	// Positive control: this is a genuine, same-team, same-filter source. It
@@ -258,8 +258,8 @@ func testRerankFinalContexts(t *testing.T) {
 			require.True(t, slices.ContainsFunc(r.Conflicts[0].Positions, func(x recall.RecallConflictPosition) bool { return x.EvidenceID == id }), "surviving conflict did not retain its two authorized positions")
 		}
 		require.True(t, len(r.RelatedTopics) == 1 && r.RelatedTopics[0].TopicID == selected.topicID && r.RelatedTopics[0].Rank == 1, "topic selection did not follow the actual last selected Evidence")
-		refs := recall.FeedbackResultRefs(r)
+		refs := recall.SelectionRefs(r)
 		require.True(t, len(refs) == 2 && refs[0].Type == "evidence" && refs[0].ID == selected.ids[0] && refs[0].Rank == 1 &&
-			refs[1].Type == "topic" && refs[1].ID == selected.topicID && refs[1].Rank == 1, "feedback contains a provisional or unreturned reference")
+			refs[1].Type == "topic" && refs[1].ID == selected.topicID && refs[1].Rank == 1, "diagnostic selection contains a provisional or unreturned reference")
 	}
 }

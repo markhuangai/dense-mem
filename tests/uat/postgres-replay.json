@@ -3,6 +3,7 @@
   "unobserved": [
     "migration/TestPostgresSchemaEquivalence",
     "migration/TestV3Installer",
+    "migration/TestV3RecallRetirement",
     "migration/TestV3Recovery",
     "migration/TestV3RetentionMeasurement",
     "postgres/TestFixtureCloneCleanup",
@@ -26,6 +27,7 @@
     "repository/TestOrganizationDiagnosticCoverageWitnessResultProtection",
     "repository/TestPrivateErasureRecovery",
     "repository/TestPrivateHistoryMigrationRecovery",
+    "repository/TestRecallOntologyAlternatesDoNotInflateResults",
     "repository/TestRememberDiagnosticRecovery",
     "repository/TestRememberPublicationRecovery",
     "repository/TestSSOAuthorityRecovery",
@@ -33,6 +35,7 @@
     "repository/TestTeamKeyRevocationRecovery",
     "repository/TestTopicAssignmentRecovery",
     "repository/TestTopicConsolidationRecovery",
+    "server/TestRecallRetirementIsolation",
     "server/TestServerLifecycleControlPortalRecovery",
     "transfer/TestTransferErasureReviewRecovery",
     "transfer/TestTransferPublicationRecovery",

@@ -53,7 +53,6 @@ def recall():
         "conflicts": [{"conflict_id": "conflict-1", "status": "open"}],
         "search_states": {"evidence": "current"},
         "degradations": [],
-        "suggested_actions": [{"tool": "submit_recall_session_feedback", "guidance": "optional"}],
     }
 
 
@@ -91,7 +90,6 @@ def assert_mapping(documents, result):
             "conflicts",
             "search_states",
             "degradations",
-            "suggested_actions",
         ):
             assert metadata[key] == result[key]
         assert not {"source", "score", "rank", "relationship_ids"} & metadata.keys()
@@ -236,7 +234,7 @@ async def test_evidence_only_optional_warning_preserves_response_even_when_empty
     endpoint, state = wire_server
     recall["degradations"] = [
         {
-            "frontier": "feedback",
+            "frontier": "evidence",
             "code": "unavailable",
             "message": "sensitive recalled text",
             "optional": True,

@@ -25,13 +25,11 @@ export function displayKeySuffix(credential: Credential): string {
 }
 
 export function credentialPermissionLabel(scopes: string[] | null | undefined): string {
-  const label = scopes?.includes("write") ? "Read/write" : "Read only";
-  return scopes?.includes("feedback:read") ? `${label} + feedback` : label;
+  return scopes?.includes("write") ? "Read/write" : "Read only";
 }
 
 export function membershipGrantLabel(grants: string[] | null | undefined): string {
-  const label = grants?.includes("write") ? "Read/write" : "Read only";
-  return grants?.includes("feedback:read") ? `${label} + feedback` : label;
+  return grants?.includes("write") ? "Read/write" : "Read only";
 }
 
 export function credentialRoleLabel(role: Credential["role"] | null | undefined): string {

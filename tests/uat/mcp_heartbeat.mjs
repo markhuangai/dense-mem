@@ -144,7 +144,7 @@ export function assertRecallHeartbeatTiming(timing, disconnect) {
   assert.equal(join.outcome, disconnect ? "cancellation" : "success");
   if (disconnect) {
     assert.equal(embedding.outcome, "cancellation");
-    for (const stage of ["candidate_fetch", "rerank", "space_merge", "related_topics", "feedback_snapshot"]) {
+    for (const stage of ["candidate_fetch", "rerank", "space_merge", "related_topics"]) {
       assert(!find(stage), `cancelled join reached ${stage}`);
     }
   }

@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/markhuangai/dense-mem/internal/observability"
 	"log/slog"
 	"math"
 	"testing"
 	"time"
+
+	"github.com/markhuangai/dense-mem/internal/observability"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -294,7 +295,7 @@ func TestRecallConflictFinalLimit(t *testing.T) {
 	branches := []*RecallResult{shared, private}
 	one := fuseRecallResults(branches, 1)
 	require.Empty(t, one.Conflicts)
-	require.Len(t, FeedbackResultRefs(one), 1)
+	require.Len(t, SelectionRefs(one), 1)
 	require.Equal(t, shared.Conflicts, fuseRecallResults(branches, 2).Conflicts)
 	require.Equal(t, shared.Conflicts, fuseRecallResults(branches[:1], 1).Conflicts)
 	private.Results[0].Rank = 2

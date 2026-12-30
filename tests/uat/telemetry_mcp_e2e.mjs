@@ -170,7 +170,8 @@ async function validateGrafanaDashboards() {
     return body ? JSON.parse(body) : {};
   };
 
-  await waitForHTTP(`${url}/api/health`, 60_000);
+  const readyTimeoutMs = 60_000;
+  await waitForHTTP(`${url}/api/health`, readyTimeoutMs, { signal: AbortSignal.timeout(readyTimeoutMs) });
   const anonymous = await fetch(`${url}/api/search?type=dash-db&limit=1`);
   assert(anonymous.status === 401, `Grafana dashboard API was accessible without credentials: HTTP ${anonymous.status}`);
 
@@ -302,7 +303,7 @@ async function validateGrafanaDashboards() {
     }
   }
   // Exercise the provisioned targets. Their existing labels identify measures without a second catalog.
-  assert(parityPanels.size === 52 && new Set([...parityPanels.keys()].map((key) => key.split("/")[1])).size === 34,
+  assert(parityPanels.size === 42 && new Set([...parityPanels.keys()].map((key) => key.split("/")[1])).size === 29,
     "unexpected Grafana measure coverage");
   const panelFrames = (key, options) => {
     const panel = parityPanels.get(key);
@@ -316,9 +317,7 @@ async function validateGrafanaDashboards() {
   for (const [key, panel] of parityPanels) {
     const value = await measure(key, fixed);
     values.set(key, value);
-    if (key.includes("/llm_recall_")) {
-      assert(value === null, `${key} reported a value without feedback`);
-    } else if (key.includes("assessor")) {
+    if (key.includes("assessor")) {
       // An installation with no assessor traffic has no samples for this family.
       if (assessorRequests > 0) assert(value !== null, `${key} lost active assessor data`);
     } else {
@@ -379,47 +378,10 @@ async function validateGrafanaDashboards() {
       `Grafana grouped duration panel ${title} returned an inactive series`);
   }
 
-  const feedbackConfig = await controlJSON("/config/recall-feedback", { method: "GET" });
-  let feedbackPercent;
-  try {
-    await controlJSON("/config/recall-feedback", {
-      method: "PATCH",
-      body: JSON.stringify({ items: [{ key: "RECALL_FEEDBACK_ENABLED", value: "true" }] }),
-    });
-    const team = await controlJSON("/teams", {
-      method: "POST",
-      body: JSON.stringify({ name: `${runID} Grafana feedback`, description: "Grafana feedback UAT" }),
-    });
-    const feedbackTeamID = String(team.data?.id ?? "");
-    assert(feedbackTeamID, "Grafana feedback fixture did not create a team");
-    const credential = await controlJSON(`/teams/${feedbackTeamID}/credentials`, {
-      method: "POST",
-      body: JSON.stringify({ name: `${runID} Grafana feedback key`, scopes: ["read", "write"], rate_limit: 300 }),
-    });
-    const feedbackAPIKey = String(credential.data?.api_key ?? "");
-    assert(feedbackAPIKey, "Grafana feedback fixture did not create a credential");
-    const recalls = [];
-    for (const used of [true, false]) {
-      const recall = await mcpTool("recall_memory", { query: `Grafana feedback ${runID} ${used}`, limit: 1 }, feedbackAPIKey);
-      assert(nonEmptyString(recall.recall_id), "feedback test recall omitted its event ID");
-      recalls.push({ recall_event_id: recall.recall_id, used, answer_supported: used, quality: "high" });
-    }
-    const recorded = await mcpTool("submit_recall_session_feedback", { recalls }, feedbackAPIKey);
-    assert(recorded.recorded === true && recorded.recorded_count === 2, "feedback test did not record both recall events");
-    await freshScrapes(2);
-    const feedbackWindow = { ...fixedWindow("15m"), rateInterval: "1m" };
-    const observations = await samples(`densemem_recall_feedback_total{team_id="${feedbackTeamID}"}`, feedbackWindow);
-    for (const used of ["true", "false"]) {
-      assert(observations.some(({ metric, value }) => metric.used === used && metric.answer_supported === used && Number(value[1]) === 1),
-        `missing controlled feedback event used=${used}`);
-    }
-    feedbackPercent = await measure("series/llm_recall_used_rate", feedbackWindow);
-    assertClose(feedbackPercent, 50, "Grafana feedback percentage");
-    assertClose(await measure("card/llm_recall_used_rate", feedbackWindow), 50, "Grafana feedback card");
-    assert(await measure("series/recalls", feedbackWindow) > 0, "Grafana request rate was empty at a 15-second display step");
-  } finally {
-    await restoreConfig("/config/recall-feedback", feedbackConfig);
-  }
+  await mcpTool("recall_memory", { query: `Grafana request rate ${runID}`, limit: 1 });
+  await freshScrapes(2);
+  const rateWindow = { ...fixedWindow("15m"), rateInterval: "1m" };
+  assert(await measure("series/recalls", rateWindow) > 0, "Grafana request rate was empty at a 15-second display step");
 
   const before = await measure("card/embedding_requests", fixedWindow("1h"));
   assert(before > 0, "missing baseline embedding activity");
@@ -469,8 +431,6 @@ async function validateGrafanaDashboards() {
       mapped_measures: parityPanels.size,
       evaluated_ready_measures: [...values.values()].filter((value) => value !== null).length,
       valid_zero_embedding_errors: true,
-      absent_feedback_no_data: true,
-      feedback_percent: feedbackPercent,
       windows: ["15m", "1h", "30d"],
       sparse_first_sample_counter_and_histogram: true,
       missing_provider_usage_no_data: true,

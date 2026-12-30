@@ -232,7 +232,80 @@ func transferPersonalCredential(t *testing.T, f *transferDatabaseFixture, team, 
 	return loaded, raw
 }
 
+func testDirectoryMappingOrder(t *testing.T) {
+	ctx := t.Context()
+	a, b := newPrivacyHost(t), newPrivacyHost(t)
+	team, _ := a.team(t, "legacy-group-order")
+	existing, _ := b.team(t, "local-group-order")
+	// Both mappings used to have two scopes. The first group wins the tie.
+	// Only the selected group contributes to the SQL check for shared writes.
+	setup := func(host *privacyHost, local uuid.UUID) (uuid.UUID, func(bool, string)) {
+		provider, identity, mapping := host.sso(t, local, "mapping-owner")
+		sso := accesspg.NewSSORepository(host.App, host.RLS)
+		mapping.Role = "member"
+		mapping.Scopes = []string{"read", "feedback:read"}
+		require.NoError(t, sso.UpdateMapping(ctx, mapping))
+		writer := &domain.SSOGroupMapping{ProviderID: provider.ID, TeamID: local, GroupID: "writers", GroupName: "Writers", Scopes: []string{"read", "write"}, Role: "member", Enabled: true}
+		require.NoError(t, sso.CreateMapping(ctx, writer))
+		directory := accesspg.NewDirectoryIdentityRepository(host.App, host.RLS)
+		connector := &domain.DirectoryConnector{ProviderID: provider.ID, Status: domain.DirectoryConnectorActive, GroupPattern: "^(?P<team>.+?)(?P<role>Reader)$", RoleEntitlements: map[string]domain.DirectoryRoleEntitlement{"Reader": {Role: "member", Scopes: []string{"read", "feedback:read"}}}, MaxAutoTeams: 5, CredentialVersion: 1}
+		require.NoError(t, directory.CreateDirectoryConnector(ctx, connector))
+		syncer := accessservice.NewDirectoryIdentityService(directory, accessservice.DirectoryIdentityConfig{})
+		connector.RoleEntitlements["Reader"] = domain.DirectoryRoleEntitlement{Role: "member", Scopes: []string{"read"}}
+		saved, err := syncer.UpdateConnector(ctx, *connector)
+		require.NoError(t, err)
+		require.Contains(t, saved.RoleEntitlements["Reader"].Scopes, "feedback:read")
+		user, err := directory.UpsertDirectoryUser(ctx, domain.DirectoryUser{ConnectorID: connector.ID, ExternalID: identity.Subject, UserName: "owner@example.test", DisplayName: "Mapping Owner", Active: true})
+		require.NoError(t, err)
+		require.Equal(t, identity.ID, user.IdentityID)
+		reader, err := directory.UpsertDirectoryGroup(ctx, domain.DirectoryGroup{ConnectorID: connector.ID, ExternalID: mapping.GroupID, DisplayName: "Middle", Active: true})
+		require.NoError(t, err)
+		write, err := directory.UpsertDirectoryGroup(ctx, domain.DirectoryGroup{ConnectorID: connector.ID, ExternalID: writer.GroupID, DisplayName: "First", Active: true})
+		require.NoError(t, err)
+		for _, id := range []uuid.UUID{reader.ID, write.ID} {
+			require.NoError(t, syncer.ReplaceGroupMembers(ctx, connector.ID, id, []uuid.UUID{user.ID}))
+		}
+		validator := accessservice.NewSSOService(sso, accessservice.SSOConfig{})
+		credentials := accesspg.NewCredentialRepository(host.App, host.RLS, nil)
+		return identity.ID, func(writerFirst bool, prefix string) {
+			if writerFirst {
+				write.DisplayName = "First"
+			} else {
+				write.DisplayName = "Third"
+			}
+			_, err := directory.UpsertDirectoryGroup(ctx, *write)
+			require.NoError(t, err)
+			for range 2 {
+				require.NoError(t, syncer.ReplaceGroupMembers(ctx, connector.ID, write.ID, []uuid.UUID{user.ID}))
+				loaded, err := credentials.GetActiveByPrefix(ctx, prefix)
+				require.NoError(t, err)
+				require.NotNil(t, loaded)
+				valid, err := validator.ValidateCredential(ctx, loaded)
+				require.NoError(t, err)
+				require.NotContains(t, valid.Scopes, "feedback:read")
+				require.Equal(t, writerFirst, valid.MemoryCapabilities().TeamShared.Write)
+				if writerFirst {
+					require.Equal(t, writer.GroupID, valid.SSOGroupID)
+					host.remember(t, valid, domain.MemorySpaceTeamShared, "Shared directory write "+uuid.NewString())
+				} else {
+					require.Equal(t, mapping.GroupID, valid.SSOGroupID)
+					require.Equal(t, []string{"read"}, valid.Scopes)
+				}
+			}
+		}
+	}
+	owner, local := setup(a, team)
+	_, destination := setup(b, existing)
+	key, _ := transferPersonalCredential(t, a.transferDatabaseFixture, team, owner)
+	local(false, key.KeyPrefix)
+	local(true, key.KeyPrefix)
+	publishPrivacyMove(t, a, b, team)
+	destination(false, key.KeyPrefix)
+	destination(true, key.KeyPrefix)
+}
+
 func TestTeamTransferSSOIdentityAndPersonalCredentials(t *testing.T) {
+	t.Run("legacy directory group order", testDirectoryMappingOrder)
 	t.Run("conflicting links and shared email", func(t *testing.T) {
 		a, b := newPrivacyHost(t), newPrivacyHost(t)
 		ctx := t.Context()

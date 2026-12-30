@@ -11,13 +11,12 @@ import (
 )
 
 const (
-	ToolRemember                    = "remember"
-	ToolIngestSession               = "ingest_session"
-	ToolRetractEvidence             = "retract_evidence"
-	ToolRecallMemory                = "recall_memory"
-	ToolListEvidence                = "list_evidence"
-	ToolTraceMemory                 = "trace_memory"
-	ToolSubmitRecallSessionFeedback = "submit_recall_session_feedback"
+	ToolRemember        = "remember"
+	ToolIngestSession   = "ingest_session"
+	ToolRetractEvidence = "retract_evidence"
+	ToolRecallMemory    = "recall_memory"
+	ToolListEvidence    = "list_evidence"
+	ToolTraceMemory     = "trace_memory"
 )
 
 var contractCatalog = [...]struct {
@@ -29,7 +28,6 @@ var contractCatalog = [...]struct {
 	{ToolRetractEvidence, "read", retractEvidenceInputSchema, retractEvidenceOutputSchema},
 	{ToolRecallMemory, "read", recallMemoryInputSchema, recallMemoryOutputSchema},
 	{ToolTraceMemory, "read", traceMemoryInputSchema, traceMemoryOutputSchema},
-	{ToolSubmitRecallSessionFeedback, "write", recallFeedbackInputSchema, recallFeedbackOutputSchema},
 	{ToolListEvidence, "read", inventoryInputSchema, inventoryOutputSchema},
 }
 
@@ -57,21 +55,6 @@ func contractTools(deps Dependencies) []Tool {
 		tools[i] = bindContractTool(tools[i], deps)
 	}
 	return tools
-}
-
-func objectArray(value any) []map[string]any {
-	items, ok := value.([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]map[string]any, 0, len(items))
-	for _, item := range items {
-		fields, ok := objectFields(item)
-		if ok {
-			out = append(out, fields)
-		}
-	}
-	return out
 }
 
 func ContractToolNames() []string {
@@ -122,8 +105,6 @@ func ValidateContractInput(tool Tool, args map[string]any, scopes []string) erro
 		return validateRemember(args)
 	case ToolRetractEvidence:
 		return validateUniqueStringArray(args, "evidence_ids")
-	case ToolSubmitRecallSessionFeedback:
-		return validateRecallFeedback(args)
 	default:
 		return nil
 	}

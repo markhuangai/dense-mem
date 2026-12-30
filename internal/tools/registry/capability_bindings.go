@@ -8,15 +8,6 @@ import (
 	traceapp "github.com/markhuangai/dense-mem/internal/trace"
 )
 
-// CoreDependencies are shared immutable inputs used by multiple registry
-// capabilities. They carry providers and policy owners; they do not contain
-// capability-specific invokers.
-type CoreDependencies struct {
-	Metrics              recallcontract.FeedbackMetrics
-	RecallFeedbackConfig RecallFeedbackConfigProvider
-	RecallFeedbackEvents RecallFeedbackEventRecorder
-}
-
 type RememberBindings struct {
 	Service rememberapp.Service
 }

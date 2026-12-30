@@ -3,8 +3,6 @@ package observability
 import (
 	"sync"
 	"time"
-
-	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 )
 
 // DiscoverabilityMetrics is the concurrency-safe metrics contract used by
@@ -14,7 +12,6 @@ type DiscoverabilityMetrics interface {
 	IncEmbeddingError(code string)
 	ObserveRecallLatency(durationMs float64)
 	ObserveRecall(durationMs float64, resultCount int, outcome string)
-	ObserveRecallFeedback(feedback recallcontract.FeedbackObservation)
 }
 
 // AssessorMetrics is an optional V2.4 write-path metric surface. Its methods
@@ -33,11 +30,10 @@ type noopMetrics struct{}
 
 var _ DiscoverabilityMetrics = noopMetrics{}
 
-func (noopMetrics) ObserveEmbeddingLatency(float64, string)                  {}
-func (noopMetrics) IncEmbeddingError(string)                                 {}
-func (noopMetrics) ObserveRecallLatency(float64)                             {}
-func (noopMetrics) ObserveRecall(float64, int, string)                       {}
-func (noopMetrics) ObserveRecallFeedback(recallcontract.FeedbackObservation) {}
+func (noopMetrics) ObserveEmbeddingLatency(float64, string) {}
+func (noopMetrics) IncEmbeddingError(string)                {}
+func (noopMetrics) ObserveRecallLatency(float64)            {}
+func (noopMetrics) ObserveRecall(float64, int, string)      {}
 
 func (noopMetrics) ObserveAssessorCall(int, int, float64, string) {}
 func (noopMetrics) IncAssessorValidationFailure(string)           {}
@@ -46,14 +42,13 @@ func (noopMetrics) IncAssessorValidationFieldFailure(string, string) {
 
 // InMemoryDiscoverabilityMetrics is a test-friendly recorder.
 type InMemoryDiscoverabilityMetrics struct {
-	mu                    sync.Mutex
-	readStageSamples      []ReadStageSample
-	readSQLStatements     map[readStatementKey]int
-	embeddingSamples      []EmbeddingSample
-	embeddingErrors       map[string]int
-	recallLatencies       []float64
-	recallSamples         []RecallSample
-	recallFeedbackSamples []RecallFeedbackSample
+	mu                sync.Mutex
+	readStageSamples  []ReadStageSample
+	readSQLStatements map[readStatementKey]int
+	embeddingSamples  []EmbeddingSample
+	embeddingErrors   map[string]int
+	recallLatencies   []float64
+	recallSamples     []RecallSample
 
 	assessorCalls            []AssessorCallSample
 	assessorValidation       map[string]int
@@ -93,16 +88,6 @@ type RecallSample struct {
 	DurationMs  float64
 	ResultCount int
 	Outcome     string
-}
-
-// RecallFeedbackSample is one recorded online recall-feedback event.
-type RecallFeedbackSample struct {
-	Used            bool
-	AnswerSupported bool
-	Quality         string
-	QualityScore    float64
-	MissingContext  bool
-	Irrelevant      bool
 }
 
 var _ DiscoverabilityMetrics = (*InMemoryDiscoverabilityMetrics)(nil)
@@ -189,20 +174,6 @@ func (m *InMemoryDiscoverabilityMetrics) ObserveRecall(durationMs float64, resul
 	m.recallSamples = append(m.recallSamples, RecallSample{DurationMs: durationMs, ResultCount: resultCount, Outcome: outcome})
 }
 
-func (m *InMemoryDiscoverabilityMetrics) ObserveRecallFeedback(feedback recallcontract.FeedbackObservation) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	quality := normalizeRecallFeedbackQuality(feedback.Quality)
-	m.recallFeedbackSamples = append(m.recallFeedbackSamples, RecallFeedbackSample{
-		Used:            feedback.Used,
-		AnswerSupported: feedback.AnswerSupported,
-		Quality:         quality,
-		QualityScore:    recallFeedbackQualityScore(quality),
-		MissingContext:  feedback.MissingContext,
-		Irrelevant:      feedback.Irrelevant,
-	})
-}
-
 func (m *InMemoryDiscoverabilityMetrics) EmbeddingSamples() []EmbeddingSample {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -230,14 +201,6 @@ func (m *InMemoryDiscoverabilityMetrics) RecallSamples() []RecallSample {
 	defer m.mu.Unlock()
 	out := make([]RecallSample, len(m.recallSamples))
 	copy(out, m.recallSamples)
-	return out
-}
-
-func (m *InMemoryDiscoverabilityMetrics) RecallFeedbackSamples() []RecallFeedbackSample {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]RecallFeedbackSample, len(m.recallFeedbackSamples))
-	copy(out, m.recallFeedbackSamples)
 	return out
 }
 

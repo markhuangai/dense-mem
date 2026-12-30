@@ -171,7 +171,7 @@ func TestBuildDirectoryReconcilePlanArchivesOnlyDirectoryCreatedTeams(t *testing
 			GroupID:     groupID,
 			TeamID:      directoryTeamID,
 			Origin:      domain.DirectoryBindingCreated,
-			Scopes:      []string{"read", "write", "feedback:read"},
+			Scopes:      []string{"read", "write"},
 			Role:        "manager",
 		}},
 		Teams: []domain.DirectoryTeam{{ID: directoryTeamID, DirectoryManaged: true}},
@@ -196,7 +196,7 @@ func directoryConnectorForPolicyTest() domain.DirectoryConnector {
 		RoleEntitlements: map[string]domain.DirectoryRoleEntitlement{
 			"Readonly": {Role: "member", Scopes: []string{"read"}},
 			"Member":   {Role: "member", Scopes: []string{"read", "write"}},
-			"Manager":  {Role: "manager", Scopes: []string{"read", "write", "feedback:read"}},
+			"Manager":  {Role: "manager", Scopes: []string{"read", "write"}},
 		},
 		MaxAutoTeams: 100,
 	}

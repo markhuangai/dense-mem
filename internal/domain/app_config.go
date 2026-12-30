@@ -34,9 +34,6 @@ const (
 	AppConfigPromptCacheEnabled    = "PROMPT_CACHE_ENABLED"
 	AppConfigRecallMultiHopEnabled = "RECALL_MULTI_HOP_ENABLED"
 
-	AppConfigRecallFeedbackEnabled       = "RECALL_FEEDBACK_ENABLED"
-	AppConfigRecallFeedbackRetentionDays = "RECALL_FEEDBACK_RETENTION_DAYS"
-
 	AppConfigTelemetryCostVerifierInputUSDPerMillionTokens  = "TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS"
 	AppConfigTelemetryCostVerifierOutputUSDPerMillionTokens = "TELEMETRY_COST_VERIFIER_OUTPUT_USD_PER_MILLION_TOKENS"
 	AppConfigTelemetryCostEmbeddingInputUSDPerMillionTokens = "TELEMETRY_COST_EMBEDDING_INPUT_USD_PER_MILLION_TOKENS"
@@ -157,28 +154,6 @@ type RecallConfigSettings struct {
 }
 type RecallRuntimeConfig struct {
 	MultiHopEnabled bool `json:"multi_hop_enabled"`
-}
-
-// RecallFeedbackConfigSettings is the editable runtime configuration for
-// host-LLM recall feedback telemetry.
-type RecallFeedbackConfigSettings struct {
-	UpdateTime string                      `json:"update_time"`
-	Items      []RecallFeedbackConfigItem  `json:"items"`
-	Effective  RecallFeedbackRuntimeConfig `json:"effective"`
-}
-
-// RecallFeedbackConfigItem is one control-panel editable recall feedback config entry.
-type RecallFeedbackConfigItem struct {
-	Key            string    `json:"key"`
-	Value          string    `json:"value"`
-	EffectiveValue string    `json:"effective_value"`
-	UpdatedAt      time.Time `json:"updated_at"`
-}
-
-// RecallFeedbackRuntimeConfig is the effective recall feedback runtime config.
-type RecallFeedbackRuntimeConfig struct {
-	Enabled       bool `json:"enabled"`
-	RetentionDays int  `json:"retention_days"`
 }
 
 // TelemetryPricingConfigSettings contains editable token pricing used only for

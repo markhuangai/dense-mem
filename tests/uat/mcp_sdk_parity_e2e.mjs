@@ -61,10 +61,11 @@ for (const version of ["2025-11-25", "2026-07-28"]) {
     throw new Error(`live SDK catalog failed for ${version}`);
   }
   const tools = catalog.result.tools;
-  for (const name of ["remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory", "submit_recall_session_feedback", "list_evidence"]) {
+  if (tools.length !== (tools.some(tool => tool.name === "ingest_session") ? 6 : 5)) throw new Error("unexpected live SDK tool count");
+  for (const name of ["remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory", "list_evidence"]) {
     const tool = tools.find((entry) => entry.name === name);
     if (!tool) {
-      if (name === "ingest_session" || name === "submit_recall_session_feedback") continue;
+      if (name === "ingest_session") continue;
       throw new Error(`live SDK catalog missing ${name}`);
     }
     if (name === "recall_memory") {

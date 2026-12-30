@@ -44,21 +44,12 @@ export async function run({ runStep }) {
     assert(!replay.progress.some((frame) => frame.params.message.startsWith("Extracting")));
     const recalled = await call("recall_memory", { query: "Private tool progress source", limit: 10 }, { version });
     const recall = success(recalled);
+    assert(recall.recall_id && !Object.hasOwn(recall, "suggested_actions"));
     assert(recall.results.some((item) => item.evidence_id === evidenceID));
-    stages(recalled, ["Preparing Recall policy", "Preparing query embedding", "Searching authorized Evidence", "Reading authorized Evidence", "Recording the Recall snapshot"]);
+    stages(recalled, ["Preparing Recall policy", "Preparing query embedding", "Searching authorized Evidence", "Reading authorized Evidence"]);
     const trace = await call("trace_memory", { evidence_id: evidenceID }, { version });
     assert.equal(success(trace).evidence.evidence_id, evidenceID);
     stages(trace, ["Validating input", "Reading the authorized Evidence trace", "Preparing result"]);
-    const feedback = await call("submit_recall_session_feedback", { recalls: [{ recall_event_id: recall.recall_id, used: true,
-      answer_supported: true, quality: "high", missing_context: false, irrelevant: false }] }, { version });
-    assert.equal(success(feedback).recorded_count, 1);
-    const partial = await call("submit_recall_session_feedback", { recalls: [
-      { recall_event_id: recall.recall_id, used: true, answer_supported: true, quality: "high" },
-      { recall_event_id: "missing-" + randomUUID(), used: false, answer_supported: false, quality: "low", feedback_comment: "The requested context was missing." },
-    ] }, { version });
-    assert.equal(success(partial).partial_success, true);
-    assert.equal(success(partial).recorded_count, 1);
-    stages(feedback, ["Validating input", "Recording Recall feedback", "Preparing result"]);
     for (const options of [{ accept: "application/json", token: "0" }, { token: undefined }]) {
       const terminalOnly = await call("trace_memory", { evidence_id: evidenceID }, { version, ...options });
       assert.equal(terminalOnly.progress.length, 0);
@@ -86,10 +77,6 @@ export async function run({ runStep }) {
       idempotency_key: randomUUID(), events: [{ event_id: "one", text: "Session extraction must fail. [fixture-fault:repair-exhausted]" }] });
     assert(failedSession.terminal.result?.isError);
     stages(failedSession, ["Regenerating session excerpts", "Recording failure result"]);
-    const badFeedback = await call("submit_recall_session_feedback", { recalls: [{ recall_event_id: "missing-" + randomUUID(), used: true,
-      answer_supported: true, quality: "high", missing_context: false, irrelevant: false }] });
-    assert.equal(success(badFeedback).recorded_count, 0);
-    assert.equal(success(badFeedback).error_code, "invalid_input");
   });
 
   for (const version of ["2025-11-25", "2026-07-28"]) await runStep("recall-disconnect-" + version, async () => {
@@ -146,11 +133,7 @@ export async function run({ runStep }) {
     assert(stages.includes("invoke"));
     if (capture.name === "trace_memory") assert(stages.includes("trace_read"));
     if (capture.name === "retract_evidence") assert(stages.includes("retraction"));
-    if (capture.name === "recall_memory") assert(stages.includes("feedback_snapshot"));
-    if (capture.terminal.result?.structuredContent?.partial_success) {
-      assert.deepEqual(timing.intervals.filter(item => item.stage === "feedback_write").map(item => item.outcome), ["success", "error"]);
-      assert(timing.intervals.some(item => item.stage === "feedback_batch" && item.outcome === "partial"));
-    }
+    if (capture.name === "recall_memory") assert(!stages.some(stage => stage.startsWith("feedback_")));
     if (capture.name === "ingest_session") {
       assert(stages.includes("lock_wait") && stages.includes("replay_lookup"));
       if (capture.progress.some(frame => frame.params.message.startsWith("Returning saved result"))) {

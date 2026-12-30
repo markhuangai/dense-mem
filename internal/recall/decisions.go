@@ -262,7 +262,7 @@ func reconcileDecisionSelections(ctx context.Context, logger observability.LogPr
 
 	}
 	if logger != nil && len(result.DecisionStages) > 0 {
-		attrs := []observability.LogAttr{{Key: "event", Value: "decision.reranking.selected"}, {Key: "action", Value: "return_final_selection"}, {Key: "workload", Value: "recall_reranking"}, {Key: "recall_id", Value: result.RecallID}, {Key: "selected_results", Value: observability.DecisionLogValue(FeedbackResultRefs(result))}, {Key: "decision_stages", Value: observability.DecisionLogValue(result.DecisionStages)}}
+		attrs := []observability.LogAttr{{Key: "event", Value: "decision.reranking.selected"}, {Key: "action", Value: "return_final_selection"}, {Key: "workload", Value: "recall_reranking"}, {Key: "recall_id", Value: result.RecallID}, {Key: "selected_results", Value: observability.DecisionLogValue(SelectionRefs(result))}, {Key: "decision_stages", Value: observability.DecisionLogValue(result.DecisionStages)}}
 		if contextual, ok := logger.(observability.ContextLogProvider); ok {
 			contextual.LogContext(ctx, slog.LevelDebug, "decision.reranking.selected", attrs...)
 		} else {

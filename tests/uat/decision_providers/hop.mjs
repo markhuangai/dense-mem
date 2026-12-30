@@ -220,14 +220,17 @@ export async function verifyHopProductionRoute({base,control,ordinaryControl,ord
       const phaseStart = new Date().toISOString();
       const inspect = correlation => privateRows(childID,phaseStart,secrets).filter(r=>r.correlation_id===correlation);
       await verifyRerankedPolicyPair({
-        control, controlToken, fixtureURL, teamID, args, initial, parent, descendant, excluded, clue,
+        control, controlToken, fixtureURL, inspect, args, initial, parent, descendant, excluded, clue,
         read: extra => read(base,{...args,...extra}), assessments: state,
         toggleHop: value => setAndVerifyRecall(control,ordinaryControl,controlToken,value),
         proveFailure: correlation => assert(inspect(correlation).some(r=>r.level==="WARN" && r.msg==="decision.validation.regenerate"),
           "incomplete published scores did not produce a bounded validation warning"),
-        proveHop: correlation => {
+        proveHop: (correlation, result) => {
           const records = inspect(correlation);
           proveAttempts(records, [[1,1,"validated"],[2,1,"validated"]], "decision", excluded);
+          const final = groups(records, "recall_hop_ranking").find(r => r.phase === "final" && r.recall_id === result.recall_id);
+          same(final?.items.map(i => [i.evidence_id, i.rank]), ids(result).map((id, i) => [id, i + 1]),
+            "reranked final hop capture differs from the returned Evidence order or ranks");
           const searches = groups(records, "recall_hop_search");
           assert(searches.length === 1 && searches[0].clue.evidence_id === parent &&
             searches[0].clue.text.includes(clue) && searches[0].recovered.includes(descendant),
