@@ -26,25 +26,7 @@ func bindRecallTool(tool Tool, deps Dependencies) Tool {
 		if err != nil {
 			return nil, err
 		}
-		recordRecallFeedbackSnapshot(ctx, deps, input, req, res)
-		setRecallSuggestedActions(res)
 		return recallContractOutput(res), nil
-	}
-	return tool
-}
-
-func bindRecallFeedbackTool(tool Tool, deps Dependencies) Tool {
-	if tool.Name != ToolSubmitRecallSessionFeedback {
-		return tool
-	}
-	tool.Invoke = func(ctx context.Context, _ string, input map[string]any) (map[string]any, error) {
-		if deps.Core.RecallFeedbackEvents == nil {
-			return nil, ErrToolUnavailable
-		}
-		if err := validateBindingInput(ctx, tool, input); err != nil {
-			return nil, fmt.Errorf("submit_recall_session_feedback: invalid input: %w", err)
-		}
-		return submitRecallFeedback(ctx, deps, input)
 	}
 	return tool
 }

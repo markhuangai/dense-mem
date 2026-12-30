@@ -29,9 +29,7 @@ const removedTools = [
 ];
 let rpcID = 0;
 
-await updateRecallFeedback(false);
-
-let names = await listedToolNames();
+const names = await listedToolNames();
 for (const required of ["remember", "retract_evidence", "recall_memory", "trace_memory"]) {
   assertHas(names, required, "production core tool");
 }
@@ -50,19 +48,9 @@ await assertUsageMetricDeltas();
 await assertTransportLogOutcomes();
 if (process.env.DENSE_MEM_E2E_SCENARIO === "mcp_boundaries") await assertFixedWindowRetryAfter();
 
-await updateRecallFeedback(true);
-names = await listedToolNames();
-assertHas(names, feedbackTool, "enabled recall feedback tool");
 const recall = await mcpSuccess("recall_memory", { query: "MCP boundary e2e query with no required match", limit: 1 });
-if ((recall.suggested_actions ?? []).some((item) => item?.tool === feedbackTool)) {
-  throw new Error("recall prompted for optional session feedback");
-}
-const voluntary = await mcpSuccess(feedbackTool, { recalls: [{ recall_event_id: recall.recall_id, used: false, answer_supported: false, quality: "medium" }] });
-if (!voluntary.recorded) throw new Error("voluntary recall feedback was not recorded");
-if ((recall.suggested_actions ?? []).some((item) => item?.tool === "resolve_dream_feedback")) {
-  throw new Error("recall suggested a retired Dream action");
-}
 
+if (!recall.recall_id || Object.hasOwn(recall, "suggested_actions")) throw new Error("unexpected Recall contract");
 if (Object.hasOwn(recall, "related_hypotheses")) throw new Error("Recall exposed retired hypotheses");
 for (const path of ["/ui/api/dreams", "/ui/api/dreaming/status", "/ui/api/dreaming/runs"]) {
   const response = await fetch(`${userURL}${path}`, { headers: { Authorization: `Bearer ${apiKey}` } });
@@ -78,8 +66,6 @@ console.log(JSON.stringify({
   fixed_window_retry_after: process.env.DENSE_MEM_E2E_SCENARIO === "mcp_boundaries",
   production_eval_tools_absent: true,
   removed_tools_absent: true,
-  recall_feedback_gate: true,
-  recall_feedback_prompt_absent: true,
   dream_tools_retired: true,
   dream_routes_retired: true,
   legacy_controls_retired: true,
@@ -490,16 +476,6 @@ async function rpc(method, params, headers = {}) {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json", "Content-Type": "application/json", ...headers },
     body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcID, method, params }),
-  });
-}
-
-async function updateRecallFeedback(enabled) {
-  await controlJSON("/config/recall-feedback", {
-    method: "PATCH",
-    body: JSON.stringify({ items: [
-      { key: "RECALL_FEEDBACK_ENABLED", value: String(enabled) },
-      { key: "RECALL_FEEDBACK_RETENTION_DAYS", value: "30" },
-    ] }),
   });
 }
 

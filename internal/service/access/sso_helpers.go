@@ -616,7 +616,7 @@ func mergedEntitlementForTeam(mappings []*domain.SSOGroupMapping, teamID uuid.UU
 		entitlement.Scopes = []string{CredentialScopeRead}
 	}
 	if entitlement.Role == CredentialRoleManager {
-		entitlement.Scopes = managerCredentialScopes(entitlement.Scopes)
+		entitlement.Scopes = StandardCredentialScopes()
 	}
 	return entitlement, true
 }
@@ -624,6 +624,10 @@ func mergedEntitlementForTeam(mappings []*domain.SSOGroupMapping, teamID uuid.UU
 func normalizeSSOScopes(scopes []string) []string {
 	if len(scopes) == 0 {
 		return []string{CredentialScopeRead}
+	}
+	scopes = VisibleMappingScopes(scopes)
+	if len(scopes) == 0 {
+		return nil
 	}
 	normalized, err := NormalizeCredentialScopes(scopes)
 	if err != nil {
@@ -654,9 +658,6 @@ func mergeScopes(left, right []string) []string {
 	}
 	if _, ok := set[CredentialScopeWrite]; ok {
 		result = append(result, CredentialScopeWrite)
-	}
-	if _, ok := set[CredentialScopeFeedbackRead]; ok {
-		result = append(result, CredentialScopeFeedbackRead)
 	}
 	return result
 }
@@ -866,7 +867,7 @@ func normalizeSSOGroupMapping(mapping *domain.SSOGroupMapping) error {
 	}
 	mapping.Role = role
 	if mapping.Role == CredentialRoleManager {
-		mapping.Scopes = managerCredentialScopes(mapping.Scopes)
+		mapping.Scopes = StandardCredentialScopes()
 	}
 	return nil
 }

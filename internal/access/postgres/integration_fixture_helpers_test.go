@@ -25,13 +25,15 @@ const (
 
 func setupLedgerRepositoryDB(t testing.TB) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
 	t.Helper()
-	dsn, baseCleanup := testfixture.LedgerDSN(t, storagepostgres.GetTestDSN())
+	return setupLedgerWithInstaller(t, storagepostgres.GetTestDSN(), storagepostgres.RunUp)
+}
+
+func setupLedgerWithInstaller(t testing.TB, testDSN string, install func(context.Context, *gorm.DB) error) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
+	t.Helper()
+	dsn, baseCleanup := testfixture.LedgerDSN(t, testDSN)
 	db, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
-	migrator, err := storagepostgres.NewMigrator(db)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUp(context.Background()))
-
+	require.NoError(t, install(t.Context(), db))
 	rls := storagepostgres.NewRLS()
 	require.NoError(t, rls.WithSystemTx(context.Background(), db, func(tx *gorm.DB) error {
 		return tx.Exec(fmt.Sprintf(`

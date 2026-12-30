@@ -245,6 +245,9 @@ func TestV3Recovery(t *testing.T) {
 			}
 			for _, table := range []string{"audit_log", "recall_feedback_events"} {
 				for _, change := range []string{"original_membership_ids=original_membership_ids[1:1]", "purged_at=now()", "destination_key=jsonb_build_array(gen_random_uuid())"} {
+					if installed && table == "recall_feedback_events" && change == "purged_at=now()" {
+						continue
+					} // The payload no longer exists for comparison.
 					s.setup(t, "damaged", "UPDATE private_memory_migration_records SET "+change+" WHERE source_table='"+table+"'")
 					s.refuseLineage(t, "damaged", db, installed, "private_memory_migration_records")
 					s.setup(t, "damaged", restoreMappings)
@@ -323,8 +326,7 @@ func TestV3Recovery(t *testing.T) {
 		require.ErrorContains(t, RunMigrationControlRetirement(ctx, db, time.Minute, newProgressLog(t).logger), "historical writer inventory changed")
 		s.setup(t, "damaged", restorePrivate)
 
-		// Retention can remove the event and its outcomes without deleting the move.
-		s.setup(t, "damaged", `DELETE FROM recall_feedback_events WHERE recall_id='rec_mixed_history'`)
+		// The event is gone but its mapping still verifies.
 		v3Startup(t, db, domain.V3Upgrade)
 		s.setup(t, "damaged", "DELETE FROM v2_compatibility_markers WHERE marker_kind='topic_storage'")
 		assertHistoricalOnly(t, db)
@@ -352,7 +354,7 @@ func TestV3Recovery(t *testing.T) {
 			log.SetFlags(0)
 			log.SetPrefix("")
 			require.NoError(t, m.Status(ctx))
-			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n20261229031632 pending\n20261229180059 pending\n", output.String())
+			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n20261229031632 pending\n20261229032116 pending\n20261229180059 pending\n", output.String())
 		}()
 		_, afterStatus := s.dump(t, "zero_state", "--format=plain")
 		require.Empty(t, schemaDiff(t, original, afterStatus))
@@ -372,7 +374,7 @@ func TestV3Recovery(t *testing.T) {
 		v3Startup(t, db, domain.V3Fresh)
 		var ids []int64
 		require.NoError(t, db.Raw("SELECT id FROM goose_db_version ORDER BY id").Scan(&ids).Error)
-		require.Equal(t, []int64{1, 3, 4, 5, 6}, ids)
+		require.Equal(t, []int64{1, 3, 4, 5, 6, 7}, ids)
 		traceImport := s.addImportedMapping(t, "zero_state", db)
 		v3Startup(t, db, domain.V3Fresh)
 		traceImport()
@@ -606,13 +608,23 @@ func TestV3Recovery(t *testing.T) {
 		file, _ := s.dump(t, "stopped", "--format=plain")
 		restored := s.open(t, "restored_checkpoint", file)
 		require.Equal(t, before, preservedData(t, restored, true))
+		// Restore each supported predecessor before resuming the remaining steps.
+		StopAtV3Entry(t, db)
+		AdvanceToV3Integrity(t, db)
+		file, _ = s.dump(t, "stopped", "--format=plain")
+		integrity := s.open(t, "restored_integrity", file)
+		AdvanceToV3OAuthRetirement(t, db)
+		file, _ = s.dump(t, "stopped", "--format=plain")
+		oauth := s.open(t, "restored_oauth", file)
 		v3Startup(t, db, domain.V3Upgrade)
-		v3Startup(t, restored, domain.V3Upgrade)
 		require.Equal(t, history, v3History(t, db, 20261223120001))
-		require.Equal(t, history, v3History(t, restored, 20261223120001))
-		require.Equal(t, before, preservedData(t, restored, true))
-		fixture.verify(t, restored)
-		assertMarkerProtected(t, restored)
+		for _, copyDB := range []*gorm.DB{restored, integrity, oauth} {
+			v3Startup(t, copyDB, domain.V3Upgrade)
+			require.Equal(t, history, v3History(t, copyDB, 20261223120001))
+			require.Equal(t, before, preservedData(t, copyDB, true))
+			fixture.verify(t, copyDB)
+			assertMarkerProtected(t, copyDB)
+		}
 	})
 }
 
@@ -868,12 +880,12 @@ func (s schemaCluster) verifyCascadeGuard(t *testing.T, db *gorm.DB) {
 	original := schemaCatalog(t, db)
 	const cascade = `DO $$ DECLARE name text; BEGIN
  SELECT t.tgname INTO STRICT name FROM pg_trigger t JOIN pg_constraint c ON c.oid=t.tgconstraint
- WHERE t.tgrelid='recall_feedback_events'::regclass AND c.conname='recall_outcomes_recall_id_fkey'
+ WHERE t.tgrelid='team_memberships'::regclass AND c.conname='membership_grants_membership_id_fkey'
  AND t.tgisinternal AND t.tgtype & 8 = 8;
- EXECUTE format('ALTER TABLE recall_feedback_events %s TRIGGER %I',mode,name); END $$`
+ EXECUTE format('ALTER TABLE team_memberships %s TRIGGER %I',mode,name); END $$`
 	s.setup(t, "damaged", strings.Replace(cascade, ",mode,", ",'DISABLE',", 1))
 	require.NotEmpty(t, schemaDiff(t, original, schemaCatalog(t, db)))
-	s.refuse(t, "damaged", db, "recall_feedback_events")
+	s.refuse(t, "damaged", db, "team_memberships")
 	s.setup(t, "damaged", strings.Replace(cascade, ",mode,", ",'ENABLE',", 1))
 	require.Empty(t, schemaDiff(t, original, schemaCatalog(t, db)))
 }

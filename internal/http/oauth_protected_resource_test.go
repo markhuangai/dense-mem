@@ -37,7 +37,7 @@ func TestOAuthProtectedResourceMetadataRoutes(t *testing.T) {
 		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
 		require.Equal(t, "https://memory.example.test/mcp", body.Resource)
 		require.Equal(t, []string{"https://memory.example.test"}, body.AuthorizationServers)
-		require.Equal(t, []string{"feedback:read", "read", "write"}, body.ScopesSupported)
+		require.Equal(t, []string{"read", "write"}, body.ScopesSupported)
 		require.Equal(t, []string{"header"}, body.BearerMethods)
 		require.Equal(t, "no-store", recorder.Header().Get(echo.HeaderCacheControl))
 	})
@@ -305,7 +305,7 @@ func TestOAuthProtectedResourceMetadataBuiltinAuthority(t *testing.T) {
 		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
 		require.Equal(t, test.resource, body.Resource)
 		require.Equal(t, []string{"https://memory.example.test/base"}, body.AuthorizationServers)
-		require.Equal(t, []string{"feedback:read", "read", "write"}, body.ScopesSupported)
+		require.Equal(t, []string{"read", "write"}, body.ScopesSupported)
 	}
 
 	for _, path := range []string{

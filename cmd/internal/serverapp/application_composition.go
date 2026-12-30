@@ -28,7 +28,6 @@ type applicationCompositionDependencies struct {
 	TraceStore                  traceapp.SemanticTraceStore
 	Search                      searchcontract.SearchRepository
 	RecallSearch                recallcontract.SearchRepository
-	RecallFeedbackEvents        recallcontract.FeedbackEventRepository
 	Assessor                    assessor.Provider
 	Decisions                   modelprovider.DecisionProvider
 	DecisionSettings            modelprovider.DecisionSettings
@@ -51,12 +50,11 @@ type applicationCompositionDependencies struct {
 }
 
 type applicationBundle struct {
-	Remember       rememberapp.Service
-	Session        session.API
-	Recall         recall.RecallService
-	Lifecycle      lifecycle.LifecycleService
-	Context        traceapp.Service
-	RecallFeedback *recall.RecallFeedbackEventServiceImpl
+	Remember  rememberapp.Service
+	Session   session.API
+	Recall    recall.RecallService
+	Lifecycle lifecycle.LifecycleService
+	Context   traceapp.Service
 }
 
 func buildApplicationBundle(deps applicationCompositionDependencies) applicationBundle {
@@ -98,11 +96,10 @@ func buildApplicationBundle(deps applicationCompositionDependencies) application
 	})
 	contextService := buildContextApplication(deps.TraceStore, deps.Logger)
 	return applicationBundle{
-		Remember:       rememberService,
-		Session:        sessionService,
-		Recall:         recallService,
-		Lifecycle:      lifecycleService,
-		Context:        contextService,
-		RecallFeedback: buildRecallFeedbackApplication(recallFeedbackApplicationDependencies{Events: deps.RecallFeedbackEvents, Config: deps.AppConfig}),
+		Remember:  rememberService,
+		Session:   sessionService,
+		Recall:    recallService,
+		Lifecycle: lifecycleService,
+		Context:   contextService,
 	}
 }

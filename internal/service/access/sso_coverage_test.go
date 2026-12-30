@@ -52,7 +52,7 @@ func TestSSOEntitlementMappingAndRuntimeHelpers(t *testing.T) {
 	}
 	items, err := svc.entitlementsFromMappings(providerID, "subject", []*domain.SSOGroupMapping{
 		{ProviderID: providerID, TeamID: teamID, TeamName: "Team", GroupID: "g1", Enabled: true, Scopes: []string{CredentialScopeRead}},
-		{ProviderID: providerID, TeamID: teamID, TeamName: "Team", GroupID: "g2", Enabled: true, Role: CredentialRoleManager, Scopes: []string{CredentialScopeFeedbackRead}},
+		{ProviderID: providerID, TeamID: teamID, TeamName: "Team", GroupID: "g2", Enabled: true, Role: CredentialRoleManager, Scopes: []string{CredentialScopeRead}},
 	})
 	require.NoError(t, err)
 	require.Len(t, items, 1)

@@ -144,7 +144,7 @@ func TestSDKHTTPHandlerReadOnlyHintUsesCanonicalBinding(t *testing.T) {
 		{Name: "read_scope_mutation", FeatureGate: domain.FeatureGate, Visibility: domain.ToolVisibility},
 		{Name: registry.ToolTraceMemory, Visibility: domain.ToolVisibility},
 		{Name: registry.ToolRemember, FeatureGate: domain.FeatureGate, Visibility: "inactive"},
-		{Name: registry.ToolSubmitRecallSessionFeedback, FeatureGate: "wrong", Visibility: domain.ToolVisibility},
+		{Name: registry.ToolRecallMemory, FeatureGate: "wrong", Visibility: domain.ToolVisibility},
 	} {
 		tool.Invoke = func(context.Context, string, map[string]any) (map[string]any, error) {
 			t.Error("ineligible tool invoked")
@@ -165,18 +165,15 @@ func TestSDKHTTPHandlerReadOnlyHintUsesCanonicalBinding(t *testing.T) {
 			reg       registry.Registry
 			scopes    []string
 			traceHint bool
-			feedback  bool
 		}{
-			{"canonical", active, []string{"read", "write"}, true, true},
-			{"feedback_off", active, []string{"read", "write"}, true, false},
-			{"read_only_credential", active, []string{"read"}, true, true},
-			{"no_read_scope", active, []string{"write"}, false, true},
-			{"custom", custom, []string{"read", "write"}, false, true},
-			{"rebound", rebound, []string{"read"}, false, false},
+			{"canonical", active, []string{"read", "write"}, true},
+			{"read_only_credential", active, []string{"read"}, true},
+			{"no_read_scope", active, []string{"write"}, false},
+			{"custom", custom, []string{"read", "write"}, false},
+			{"rebound", rebound, []string{"read"}, false},
 		} {
 			t.Run(version+"/"+tc.name, func(t *testing.T) {
 				server := NewServerWithScopes(tc.reg, "team-a", tc.scopes, nil)
-				server.runtimeToolPolicy.RecallFeedback = recallFeedbackConfigStub{enabled: tc.feedback}
 				params := `{}`
 				if version == "2026-07-28" {
 					params = `{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`
@@ -236,7 +233,7 @@ func TestSDKHTTPHandlerReadOnlyHintUsesCanonicalBinding(t *testing.T) {
 				}
 				if tc.reg == active {
 					require.Equal(t, tc.traceHint, seen[registry.ToolTraceMemory])
-					require.Equal(t, tc.feedback && (len(tc.scopes) == 2 || tc.scopes[0] == "write"), seen[registry.ToolSubmitRecallSessionFeedback])
+					require.NotContains(t, seen, "submit_recall_session_feedback")
 					require.NotContains(t, seen, registry.ToolIngestSession)
 					for _, name := range []string{registry.ToolRemember, registry.ToolRetractEvidence, registry.ToolRecallMemory, registry.ToolListEvidence} {
 						require.Equal(t, tc.traceHint, seen[name], name)
@@ -576,8 +573,8 @@ func TestSDKErrorAdaptersPreserveJSONRPCDetails(t *testing.T) {
 func TestSDKHTTPHandlerMapsUnknownAndUnauthorizedTools(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
-	registerContractTool(t, reg, registry.ToolSubmitRecallSessionFeedback, nil)
-	server := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "profile-a", []string{"read"}, TeamContext{Name: "Project"}, logger, recallFeedbackConfigStub{enabled: true})
+	registerContractTool(t, reg, registry.ToolRecallMemory, nil)
+	server := NewServerWithScopesAndTeamContext(reg, "profile-a", []string{}, TeamContext{Name: "Project"}, logger)
 
 	for _, tc := range []struct {
 		name        string
@@ -586,10 +583,12 @@ func TestSDKHTTPHandlerMapsUnknownAndUnauthorizedTools(t *testing.T) {
 		wantCode    int
 		wantMessage string
 	}{
+		{name: "retired JSON", accept: "application/json", tool: "submit_recall_session_feedback", wantCode: errCodeMethodNotFound, wantMessage: "tool not found"},
+		{name: "retired SSE", accept: "text/event-stream", tool: "submit_recall_session_feedback", wantCode: errCodeMethodNotFound, wantMessage: "tool not found"},
 		{name: "unknown JSON", accept: "application/json", tool: "missing_tool", wantCode: errCodeMethodNotFound, wantMessage: "tool not found"},
 		{name: "unknown SSE", accept: "text/event-stream", tool: "missing_tool", wantCode: errCodeMethodNotFound, wantMessage: "tool not found"},
-		{name: "scope JSON", accept: "application/json", tool: registry.ToolSubmitRecallSessionFeedback, wantCode: errCodeToolFailure, wantMessage: "insufficient scope"},
-		{name: "scope SSE", accept: "text/event-stream", tool: registry.ToolSubmitRecallSessionFeedback, wantCode: errCodeToolFailure, wantMessage: "insufficient scope"},
+		{name: "scope JSON", accept: "application/json", tool: registry.ToolRecallMemory, wantCode: errCodeToolFailure, wantMessage: "insufficient scope"},
+		{name: "scope SSE", accept: "text/event-stream", tool: registry.ToolRecallMemory, wantCode: errCodeToolFailure, wantMessage: "insufficient scope"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"`+tc.tool+`","arguments":{}}}`))
@@ -859,8 +858,8 @@ func TestSDKHTTP200ToolFailureIsRecordedAsLogicalFailure(t *testing.T) {
 func TestSDKHTTP200LookupRejectionsAreRecordedAsRPCFailures(t *testing.T) {
 	logger, logBuffer := testLogger(t)
 	reg := registry.New()
-	registerContractTool(t, reg, registry.ToolSubmitRecallSessionFeedback, nil)
-	server := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "profile-a", []string{"read"}, TeamContext{}, logger, recallFeedbackConfigStub{enabled: true})
+	registerContractTool(t, reg, registry.ToolRecallMemory, nil)
+	server := NewServerWithScopesAndTeamContext(reg, "profile-a", []string{}, TeamContext{}, logger)
 	metrics := observability.NewPrometheusMetrics()
 	echoServer := echo.New()
 	toolHandler := server.NewSDKHTTPHandler(true)
@@ -870,7 +869,7 @@ func TestSDKHTTP200LookupRejectionsAreRecordedAsRPCFailures(t *testing.T) {
 	}))
 	echoServer.POST("/mcp", wrapped)
 
-	for _, toolName := range []string{"missing_tool", registry.ToolSubmitRecallSessionFeedback} {
+	for _, toolName := range []string{"missing_tool", registry.ToolRecallMemory} {
 		request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"`+toolName+`","arguments":{}}}`))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Accept", "application/json, text/event-stream")

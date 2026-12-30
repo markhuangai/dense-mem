@@ -684,7 +684,7 @@ async function assertBuiltinDiscovery() {
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none"],
     revocation_endpoint_auth_methods_supported: ["none"],
-    scopes_supported: ["feedback:read", "read", "write"],
+    scopes_supported: ["read", "write"],
     client_id_metadata_document_supported: true,
     authorization_response_iss_parameter_supported: true,
   });
@@ -697,7 +697,7 @@ async function assertBuiltinDiscovery() {
       resource: `${mcpPublicBaseURL}${path}`,
       resource_name: "Dense-Mem MCP",
       authorization_servers: [mcpPublicBaseURL],
-      scopes_supported: ["feedback:read", "read", "write"],
+      scopes_supported: ["read", "write"],
       bearer_methods_supported: ["header"],
     });
     await assertChallenge(path, `${mcpPublicBaseURL}/.well-known/oauth-protected-resource${path}`);

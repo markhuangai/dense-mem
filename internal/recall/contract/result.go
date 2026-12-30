@@ -3,10 +3,11 @@ package contract
 import (
 	"context"
 	"errors"
+	"time"
+
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	searchcontract "github.com/markhuangai/dense-mem/internal/search/contract"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
-	"time"
 )
 
 var ErrTopicUnavailable = errors.New("topic_unavailable")
@@ -164,18 +165,11 @@ type RecallResult struct {
 	Results         []RecallResultItem            `json:"results"`
 	Conflicts       []RecallConflictSummary       `json:"conflicts"`
 
-	SearchStates     RecallSearchStates        `json:"search_states"`
-	Degradations     []RecallDegradationResult `json:"degradations"`
-	SuggestedActions []RecallSuggestedAction   `json:"suggested_actions"`
+	SearchStates RecallSearchStates        `json:"search_states"`
+	Degradations []RecallDegradationResult `json:"degradations"`
 
 	Degradation *RecallDegradationResult `json:"-"`
 	SearchState string                   `json:"-"`
-}
-
-type RecallSuggestedAction struct {
-	Tool          string `json:"tool"`
-	Guidance      string `json:"guidance"`
-	RecallEventID string `json:"recall_event_id,omitempty"`
 }
 
 type RecallResultItem struct {

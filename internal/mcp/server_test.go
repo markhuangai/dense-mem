@@ -19,18 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type recallFeedbackConfigStub struct {
-	enabled bool
-	calls   *int
-}
-
-func (s recallFeedbackConfigStub) RecallFeedbackRuntimeConfig(context.Context) (domain.RecallFeedbackRuntimeConfig, error) {
-	if s.calls != nil {
-		(*s.calls)++
-	}
-	return domain.RecallFeedbackRuntimeConfig{Enabled: s.enabled}, nil
-}
-
 // testLogger returns a LogProvider that writes to a bytes.Buffer.
 func testLogger(t *testing.T) (*slog.Logger, *bytes.Buffer) {
 	return testLoggerWithLevel(t, slog.LevelDebug)
@@ -142,7 +130,7 @@ func TestMCP_PromptSurfaceIsRetired(t *testing.T) {
 func TestMCP_InitializeIncludesTeamContext(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
-	s := NewServerWithScopesAndTeamContext(reg, "pA", nil, TeamContext{
+	s := NewServerWithScopesAndTeamContext(reg, "pA", []string{"read"}, TeamContext{
 		Name:        "Dense-Mem Project",
 		Description: "Project memory only",
 	}, logger)
@@ -206,35 +194,12 @@ func TestMCP_ToolsListMirrorsRegistry(t *testing.T) {
 
 const feedbackCall = `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"submit_recall_session_feedback","arguments":{"recalls":[{"recall_event_id":"event","used":true,"answer_supported":true,"quality":"high"}]}}}`
 
-func TestMCP_ToolsCallMapsDisabledInvokeToNotFound(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
-		reg := registry.New()
-		calls := 0
-		registerContractTool(t, reg, registry.ToolSubmitRecallSessionFeedback, func(context.Context, string, map[string]any) (map[string]any, error) {
-			calls++
-			return nil, registry.ErrToolDisabled
-		})
-		s := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "pA", []string{"write"}, TeamContext{}, nil, recallFeedbackConfigStub{enabled: enabled})
-		list := conformanceRPC(t, s, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
-		require.Nil(t, list.Error)
-		require.Equal(t, enabled, strings.Contains(string(list.Result), registry.ToolSubmitRecallSessionFeedback))
-		call := conformanceRPC(t, s, feedbackCall)
-		require.NotNil(t, call.Error)
-		require.Equal(t, errCodeMethodNotFound, call.Error.Code)
-		if enabled {
-			require.Equal(t, 1, calls)
-		} else {
-			require.Zero(t, calls)
-		}
-	}
-}
-
 func TestMCP_ToolsListIncludesTeamContextWithoutMutatingRegistry(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
 	original := contractToolByName(t, registry.ToolRemember)
 	require.NoError(t, reg.Register(original))
-	s := NewServerWithScopesAndTeamContext(reg, "pA", nil, TeamContext{
+	s := NewServerWithScopesAndTeamContext(reg, "pA", []string{"read"}, TeamContext{
 		Name:        "Dense-Mem Project",
 		Description: "Project memory only",
 	}, logger)
@@ -444,23 +409,21 @@ func TestMCP_ToolsListDefaultsNilSchemaAndFiltersScopes(t *testing.T) {
 	tool := contractToolByName(t, registry.ToolTraceMemory)
 	tool.InputSchema = nil
 	require.NoError(t, reg.Register(tool))
-	registerContractTool(t, reg, registry.ToolSubmitRecallSessionFeedback, nil)
-	s := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "pA", []string{"read"}, TeamContext{}, nil, recallFeedbackConfigStub{enabled: true})
+	s := NewServerWithScopesAndTeamContext(reg, "pA", []string{"read"}, TeamContext{}, nil)
 	out := runRPC(t, s, `{"jsonrpc":"2.0","id":8,"method":"tools/list"}`)
 	require.Contains(t, out, `"name":"trace_memory"`)
-	require.NotContains(t, out, registry.ToolSubmitRecallSessionFeedback)
+	require.NotContains(t, out, "submit_recall_session_feedback")
 	require.Contains(t, out, `"inputSchema":{"type":"object"}`)
 }
 
 func TestMCP_ToolsCallRejectsInvalidParamsAndScope(t *testing.T) {
 	logger, _ := testLogger(t)
 	reg := registry.New()
-	registerContractTool(t, reg, registry.ToolSubmitRecallSessionFeedback, nil)
 	registerContractTool(t, reg, registry.ToolRecallMemory, func(context.Context, string, map[string]any) (map[string]any, error) {
 		t.Fatal("invalid request reached invocation")
 		return nil, nil
 	})
-	s := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "pA", []string{"read"}, TeamContext{}, logger, recallFeedbackConfigStub{enabled: true})
+	s := NewServerWithScopesAndTeamContext(reg, "pA", []string{"read"}, TeamContext{}, logger)
 
 	cases := []struct {
 		name string
@@ -470,7 +433,7 @@ func TestMCP_ToolsCallRejectsInvalidParamsAndScope(t *testing.T) {
 		{"missing params", `{"jsonrpc":"2.0","id":1,"method":"tools/call"}`, errCodeInvalidParams},
 		{"invalid params", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":42}`, errCodeInvalidParams},
 		{"missing tool name", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{}}}`, errCodeInvalidParams},
-		{"insufficient scope", feedbackCall, errCodeToolFailure},
+		{"retired tool", feedbackCall, errCodeMethodNotFound},
 		{"validation error", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"recall_memory","arguments":{}}}`, errCodeInvalidParams},
 	}
 
@@ -510,26 +473,27 @@ func TestMCP_ToolsCallHandlesNilArgumentsAndMarshalFailure(t *testing.T) {
 	require.Contains(t, out, `"reason_code":"tool_result_serialization_failed"`)
 }
 
-func TestMCPScopeDiscoveryAndInvocationPreserveNilCompatibility(t *testing.T) {
+func TestMCPScopedDiscoveryAndInvocationDenyEmptyGrants(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		scopes  []string
 		allowed bool
 	}{
-		{"nil compatibility", nil, true}, {"empty constructor compatibility", []string{}, true}, {"read denied", []string{"read"}, false}, {"write allowed", []string{"write"}, true},
+
+		{"nil grants", nil, false}, {"empty grants", []string{}, false}, {"read allowed", []string{"read"}, true}, {"read missing", []string{"write"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logger, _ := testLogger(t)
 			reg := registry.New()
 			calls := 0
-			registerContractTool(t, reg, registry.ToolSubmitRecallSessionFeedback, func(context.Context, string, map[string]any) (map[string]any, error) {
+			registerContractTool(t, reg, registry.ToolRecallMemory, func(context.Context, string, map[string]any) (map[string]any, error) {
 				calls++
 				return map[string]any{"ok": true}, nil
 			})
-			s := NewServerWithScopesTeamContextAndRuntimeConfig(reg, "team", tc.scopes, TeamContext{}, logger, recallFeedbackConfigStub{enabled: true})
+			s := NewServerWithScopesAndTeamContext(reg, "team", tc.scopes, TeamContext{}, logger)
 			listed := runRPC(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
-			require.Equal(t, tc.allowed, strings.Contains(listed, registry.ToolSubmitRecallSessionFeedback))
-			called := runRPC(t, s, feedbackCall)
+			require.Equal(t, tc.allowed, strings.Contains(listed, registry.ToolRecallMemory))
+			called := runRPC(t, s, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"permission"}}}`)
 			if tc.allowed {
 				require.Equal(t, 1, calls)
 				require.Contains(t, called, `"ok":true`)

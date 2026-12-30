@@ -44,11 +44,10 @@ func TestIncomingTeamConcurrencyDoesNotReplaceHostPolicy(t *testing.T) {
 func TestConfigurationRejectsInvalidStoredAndSubmittedValues(t *testing.T) {
 	now := time.Now().UTC()
 	for key, value := range map[string]string{
-		domain.AppConfigUpdateTimeKey:               "",
-		domain.AppConfigTimezone:                    "unknown/zone",
-		domain.AppConfigOperationLogRetentionDays:   "-1",
-		domain.AppConfigPrivateMemoryRetentionDays:  "bad",
-		domain.AppConfigRecallFeedbackRetentionDays: "-1",
+		domain.AppConfigUpdateTimeKey:              "",
+		domain.AppConfigTimezone:                   "unknown/zone",
+		domain.AppConfigOperationLogRetentionDays:  "-1",
+		domain.AppConfigPrivateMemoryRetentionDays: "bad",
 	} {
 		entries := map[string]domain.AppConfigEntry{domain.AppConfigUpdateTimeKey: {Value: now.Format(time.RFC3339Nano)}}
 		entries[key] = domain.AppConfigEntry{Value: value}
@@ -62,7 +61,7 @@ func TestConfigurationRejectsInvalidStoredAndSubmittedValues(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidAppConfig)
 		}
 	}
-	for _, normalize := range []func(map[string]string) (map[string]string, error){normalizeOperationLogConfigValues, normalizePrivateMemoryConfigValues, normalizeTelemetryPricingConfigValues, normalizeRecallFeedbackConfigValues, normalizeTopicMaintenanceConfigValues} {
+	for _, normalize := range []func(map[string]string) (map[string]string, error){normalizeOperationLogConfigValues, normalizePrivateMemoryConfigValues, normalizeTelemetryPricingConfigValues, normalizeTopicMaintenanceConfigValues} {
 		_, err := normalize(map[string]string{domain.AppConfigUpdateTimeKey: "replaced"})
 		require.ErrorIs(t, err, ErrInvalidAppConfig)
 	}
@@ -92,8 +91,5 @@ func TestRetentionAuditRecordsOnlyEditableValues(t *testing.T) {
 	require.Nil(t, privateMemorySettingsPayload(nil))
 	const version = "v"
 	private := privateMemorySettingsPayload(&domain.PrivateMemoryConfigSettings{UpdateTime: version, Items: []domain.PrivateMemoryConfigItem{{Key: "retention", Value: "", EffectiveValue: "30"}}})
-	feedback := recallFeedbackSettingsPayload(&domain.RecallFeedbackConfigSettings{UpdateTime: version, Items: []domain.RecallFeedbackConfigItem{{Key: "retention", Value: "", EffectiveValue: "30"}}})
-	for _, payload := range []map[string]any{private, feedback} {
-		require.Equal(t, map[string]any{"update_time": version, "items": []map[string]string{{"key": "retention", "value": ""}}}, payload)
-	}
+	require.Equal(t, map[string]any{"update_time": version, "items": []map[string]string{{"key": "retention", "value": ""}}}, private)
 }

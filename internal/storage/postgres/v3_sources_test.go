@@ -19,11 +19,11 @@ func TestV3Manifest(t *testing.T) {
 	manifest, err := fs.ReadFile(root, v3Manifest)
 	require.NoError(t, err)
 	lines := strings.SplitAfter(string(manifest), "\n")
-	require.GreaterOrEqual(t, len(lines), 6)
+	require.GreaterOrEqual(t, len(lines), 7)
 	source := func(t *testing.T, contents string) fstest.MapFS {
 		t.Helper()
 		files := fstest.MapFS{v3Manifest: {Data: []byte(contents)}}
-		for _, line := range lines[:5] {
+		for _, line := range lines[:6] {
 			_, name, ok := strings.Cut(strings.TrimSpace(line), "  ")
 			require.True(t, ok)
 			body, err := fs.ReadFile(root, name)
@@ -32,27 +32,34 @@ func TestV3Manifest(t *testing.T) {
 		}
 		return files
 	}
-	entries := lines[0] + lines[1] + lines[2] + lines[3] + lines[4]
+	entries := strings.Join(lines[:6], "")
 	installed := source(t, entries)
 	bundle, err := readV3(installed)
 	require.NoError(t, err)
-	require.Equal(t, []int64{V3EntryVersion, V3IntegrityVersion, V3OAuthRetirementVersion, V3AuditRetentionVersion}, bundle.versions)
+	require.Equal(t, []int64{V3EntryVersion, V3IntegrityVersion, V3OAuthRetirementVersion, V3RecallRetirementVersion, V3AuditRetentionVersion}, bundle.versions)
 	require.Len(t, bundle.files, 1)
+	// Only the read-only selected-image verifier may accept the exact
+	// pre-audit manifest. The serving path rejects it below.
+	prior := source(t, strings.Join(lines[:5], ""))
+	previous, err := parseBundle(prior, []byte(entries))
+	require.NoError(t, err)
+	require.Equal(t, bundle.versions[:4], previous.versions)
 	require.Contains(t, bundle.entry, "CREATE TABLE public.teams")
 	require.NotContains(t, bundle.entry, "-- v3schema SHA256")
 	for name, contents := range map[string]string{
-		"truncated":                strings.TrimSuffix(entries, "\n"),
-		"missing_audit_retention":  strings.Join(lines[:4], ""),
-		"missing_oauth_retirement": lines[0] + lines[1] + lines[2],
-		"missing_integrity":        lines[0] + lines[1],
-		"only_entry":               lines[1],
-		"only_maintenance":         lines[0],
-		"repeated":                 entries + lines[1],
-		"unordered":                lines[1] + lines[0],
-		"traversal":                strings.Replace(entries, "v2_9/", "../", 1),
-		"archived":                 strings.Replace(entries, "20261226010000", "20261223120001", 1),
-		"checksum":                 "x" + entries[1:],
-		"absent":                   entries + "bad  v3_0/20261229180060_next.sql\n",
+		"truncated":                 strings.TrimSuffix(entries, "\n"),
+		"missing_audit_retention":   strings.Join(lines[:5], ""),
+		"missing_recall_retirement": strings.Join(lines[:4], ""),
+		"missing_oauth_retirement":  lines[0] + lines[1] + lines[2],
+		"missing_integrity":         lines[0] + lines[1],
+		"only_entry":                lines[1],
+		"only_maintenance":          lines[0],
+		"repeated":                  entries + lines[1],
+		"unordered":                 lines[1] + lines[0],
+		"traversal":                 strings.Replace(entries, "v2_9/", "../", 1),
+		"archived":                  strings.Replace(entries, "20261226010000", "20261223120001", 1),
+		"checksum":                  "x" + entries[1:],
+		"absent":                    entries + "bad  v3_0/20261229180060_next.sql\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := readV3(source(t, contents))
@@ -99,14 +106,15 @@ func TestV3SourceFailurePrecedesDatabaseAccess(t *testing.T) {
 	manifest, err := os.ReadFile(file)
 	require.NoError(t, err)
 	lines := strings.SplitAfter(string(manifest), "\n")
-	require.GreaterOrEqual(t, len(lines), 6)
+	require.GreaterOrEqual(t, len(lines), 7)
 	for _, tc := range []struct{ manifest, object string }{
-		{strings.Join(lines[:4], ""), "v3_migration version 20261229180059"},
+		{strings.Join(lines[:5], ""), "v3_migration version 20261229180059"},
 		{lines[1], "v3_retirement version 20261226010000"},
 		{lines[0], "v3_entry version 20261226010001"},
 		{lines[0] + lines[1] + lines[2], "v3_oauth_retirement version 20261229031632"},
 		{lines[0] + lines[1], "v3_integrity version 20261228010000"},
-		{lines[0] + lines[1] + lines[2] + "bad  v3_0/20261229031633_private_canary.sql\n", "v3_migration version 20261229031633"},
+		{lines[0] + lines[1] + lines[2] + lines[3], "v3_recall_retirement version 20261229032116"},
+		{strings.Join(lines[:6], "") + "bad  v3_0/20261229180060_private_canary.sql\n", "v3_migration version 20261229180060"},
 	} {
 		require.NoError(t, os.WriteFile(file, []byte(tc.manifest), 0600))
 		err := m.RunUp(t.Context())

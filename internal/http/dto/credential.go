@@ -18,7 +18,7 @@ func RejectMemoryBinding(value json.RawMessage) error {
 // CreateCredentialRequest represents a request to create a new API credential.
 // Validation rules:
 //   - Name: optional credential name
-//   - Scopes: optional permission set; accepted values are read, write, and feedback:read
+//   - Scopes: optional permission set; accepted values are read and write
 //   - RateLimit: optional rate limit per minute
 //   - ExpiresAt: optional expiration time
 type CreateCredentialRequest struct {

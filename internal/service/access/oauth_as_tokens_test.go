@@ -284,6 +284,7 @@ func TestAuthorizeRedirectsErrorsOnlyAfterClientAndRedirectAreVerified(t *testin
 		}, "invalid_target", "invalid_target"},
 		{"foreign resource", func(in *OAuthAuthorizeInput) { in.Resources = []string{"https://evil.example/mcp"} }, "invalid_target", "invalid_target"},
 		{"unknown scope", func(in *OAuthAuthorizeInput) { in.Scope = "read admin" }, "invalid_scope", "invalid_scope"},
+		{"retired feedback scope", func(in *OAuthAuthorizeInput) { in.Scope = "read feedback:read" }, "invalid_scope", "invalid_scope"},
 		{"scope without read", func(in *OAuthAuthorizeInput) { in.Scope = "write" }, "invalid_scope", "invalid_scope"},
 	}
 	for _, tc := range cases {

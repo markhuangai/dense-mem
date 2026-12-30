@@ -687,7 +687,6 @@ async function mockUserApi(
           conflicts: [],
           related_topics: [], topics_truncated: false,
           search_states: { evidence: "current" },
-          suggested_actions: [],
           degradations: [],
         },
       }),

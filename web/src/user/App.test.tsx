@@ -251,7 +251,7 @@ describe("UserPortalApp", () => {
     await userEvent.type(newCredentialName, "Writer");
     const createForm = screen.getByRole("button", { name: /create member credential/i }).closest("form");
     expect(createForm).not.toBeNull();
-    await userEvent.click(within(createForm as HTMLElement).getByLabelText("Recall feedback"));
+    expect(within(createForm as HTMLElement).queryByLabelText("Recall feedback")).not.toBeInTheDocument();
     const submit = screen.getByRole("button", { name: /create member credential/i });
     let release!: (response: Response) => void;
     const pending = new Promise<Response>((resolve) => { release = resolve; });
@@ -272,7 +272,7 @@ describe("UserPortalApp", () => {
       expect.stringContaining("/ui/api/team/credentials"),
       expect.objectContaining({ method: "POST", body: expect.not.stringContaining("role") }),
     ));
-    expect(fetchMock.mock.calls.map(([, init]) => String(init?.body ?? ""))).toContainEqual(expect.stringContaining(`"scopes":["read","write","feedback:read"]`));
+    expect(fetchMock.mock.calls.map(([, init]) => String(init?.body ?? ""))).toContainEqual(expect.stringContaining(`"scopes":["read","write"]`));
 
     const memberName = await screen.findByLabelText("Credential name Reader credential");
     await userEvent.clear(memberName);
@@ -290,10 +290,10 @@ describe("UserPortalApp", () => {
 
     const memberRow = (await screen.findByDisplayValue("Reader Updated")).closest("tr");
     expect(memberRow).not.toBeNull();
-    await userEvent.click(within(memberRow as HTMLElement).getByLabelText("Recall feedback"));
+    await userEvent.click(within(memberRow as HTMLElement).getByLabelText("Write"));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining(`/ui/api/team/credentials/${memberCredential.id}`),
-      expect.objectContaining({ method: "PATCH", body: expect.stringContaining(`"scopes":["read","feedback:read"]`) }),
+      expect.objectContaining({ method: "PATCH", body: expect.stringContaining(`"scopes":["read","write"]`) }),
     ));
 
     await userEvent.click(screen.getByRole("button", { name: /regenerate api key for credential Reader Updated/i }));

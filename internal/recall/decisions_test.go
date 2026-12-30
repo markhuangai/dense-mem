@@ -52,7 +52,7 @@ func TestRecallDecisionFinalProvenanceMatchesCrossSpaceAndCommunitySelection(t *
 	final := fuseRecallResults([]*RecallResult{branch}, 1)
 	reconcileDecisionSelections(context.Background(), nil, final)
 	require.Equal(t, []string{"returned"}, final.DecisionStages[0].SelectedIDs)
-	require.Len(t, FeedbackResultRefs(final), 1)
+	require.Len(t, SelectionRefs(final), 1)
 }
 
 func TestRecallDecisionReranksAuthorizedHydratedShortlistOutsideSnapshot(t *testing.T) {
@@ -101,7 +101,7 @@ func TestRecallDecisionReranksAuthorizedHydratedShortlistOutsideSnapshot(t *test
 	require.Equal(t, ids[49], result.Results[1].EvidenceID, "equal scores preserve original order")
 	require.Equal(t, 1, result.Results[0].Rank)
 	public := recallResultFromRepository(result, nil)
-	refs := FeedbackResultRefs(public)
+	refs := SelectionRefs(public)
 	require.Len(t, refs, 2)
 	require.Equal(t, ids[48], refs[0].ID)
 	require.Len(t, public.DecisionStages, 1)

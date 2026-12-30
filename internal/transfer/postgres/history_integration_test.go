@@ -18,7 +18,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
-	recallpg "github.com/markhuangai/dense-mem/internal/recall/postgres"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	session "github.com/markhuangai/dense-mem/internal/session/contract"
 	sessionpg "github.com/markhuangai/dense-mem/internal/session/postgres"
@@ -109,13 +108,6 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	a.remember(t, sealed, domain.MemorySpacePrivate, "Retained sealed private history.")
 	a.remember(t, retired, domain.MemorySpacePrivate, "Retained retired private history.")
 	seedTransferSessionHistory(t, a, sealed)
-	require.NoError(t, recallpg.NewFeedbackStore(a.App, a.RLS).RecordSnapshot(ctx, domain.RecallFeedbackEvent{
-		RecallID: "rec_" + uuid.NewString(), TeamID: &team, ProfileID: &first.OwnerID, KeyID: &first.ID,
-		SpaceID: &first.TeamSharedSpaceID, SpaceGeneration: first.TeamSharedSpaceGeneration, AuthMethod: "api_key",
-		Query: "prior query", ToolArgs: map[string]any{"input": map[string]any{"valid_at": "2025-01-01T00:00:00Z"}},
-		ContractVersion: domain.ContractVersion, SearchState: string(domain.SearchProjectionCurrent),
-		SnapshotMetadata: map[string]any{"decision_stages": []any{"optional_failure"}},
-	}))
 	_, err := a.Knowledge.RetractEvidence(transferHistoryContext(ctx, first), knowledge.RetractEvidenceInput{TeamID: team.String(),
 		OwnerProfileID: first.OwnerID.String(), EvidenceIDs: []string{retracted}, Reason: "Owner withdrew this statement", IdempotencyKey: "history-retraction", RequestHash: transfer.Digest([]byte("history-retraction"))})
 	require.NoError(t, err)
@@ -314,7 +306,6 @@ func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 		return nil
 	}))
 	tables := []string{"evidence_sources", "evidence_source_revisions", "evidence_fragments", "evidence_occurrences", "remember_submitted_items", "remember_item_partitions", "remember_attempts", "evidence_conflict_cases", "evidence_conflict_positions", "evidence_lifecycle_operations", "evidence_lifecycle_events", "evidence_security_events", "evidence_quarantines", "topic_publications", "topic_record_revisions", "topic_record_heads", "topic_membership_revision_payloads", "topic_memberships", "topic_assignment_outcomes", "community_placement_outcomes", "historical_topic_marker_dispositions"}
-	tables = append(tables, "recall_feedback_events", "recall_outcomes", "recall_rerank_outcomes")
 	tables = append(tables, "session_submissions", "session_events", "session_extraction_checkpoints", "session_submission_receipts")
 	snapshots := map[string]string{}
 	for _, name := range tables {

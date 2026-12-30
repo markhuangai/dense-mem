@@ -25,7 +25,7 @@ const defaultGroupPattern = "^gAD7485(?P<team>.+?)(?P<role>Readonly|Member|Manag
 const defaultRoleEntitlements: Record<string, DirectoryRoleEntitlement> = {
   Readonly: { role: "member", scopes: ["read"] },
   Member: { role: "member", scopes: ["read", "write"] },
-  Manager: { role: "manager", scopes: ["read", "write", "feedback:read"] },
+  Manager: { role: "manager", scopes: ["read", "write"] },
 };
 
 type ConnectorDraft = {
@@ -274,7 +274,7 @@ export function DirectoryAutomationPanel({ api, provider, teams }: { api: Contro
                 <label>Membership<select value={row.role} onChange={(event) => update({ role: event.target.value === "manager" ? "manager" : "member" })}>
                   <option value="member">Member</option><option value="manager">Manager</option>
                 </select></label>
-                {["read", "write", "feedback:read"].map((scope) => <label key={scope}>
+                {["read", "write"].map((scope) => <label key={scope}>
                   <input type="checkbox" checked={row.scopes.includes(scope)} onChange={(event) => update({ scopes: event.target.checked ? [...row.scopes, scope] : row.scopes.filter((item) => item !== scope) })} /> {scope}
                 </label>)}
                 <Button type="button" variant="outline" onClick={() => setDraft({ ...draft, role_entitlements: draft.role_entitlements.filter((_, i) => i !== index) })}>Remove mapping</Button>

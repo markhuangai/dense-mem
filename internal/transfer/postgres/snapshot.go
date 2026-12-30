@@ -100,16 +100,10 @@ func rowScopeSQL(alias, name string) string {
 	if name == "memory_spaces" {
 		return alias + ".id"
 	}
-	if name == "recall_outcomes" || name == "recall_rerank_outcomes" {
-		return "(SELECT event.space_id FROM recall_feedback_events event WHERE event.recall_id=" + alias + ".recall_id)"
-	}
 	return "NULLIF(COALESCE(to_jsonb(" + alias + ")->>'space_id',to_jsonb(" + alias + ")->>'shared_space_id',to_jsonb(" + alias + ")->>'memory_space_id'),'')::uuid"
 }
 
-func rowGenerationSQL(alias, name, scope string) string {
-	if name == "recall_outcomes" || name == "recall_rerank_outcomes" {
-		return "COALESCE((SELECT event.space_generation FROM recall_feedback_events event WHERE event.recall_id=" + alias + ".recall_id),0)"
-	}
+func rowGenerationSQL(alias, scope string) string {
 	return "COALESCE((to_jsonb(" + alias + ")->>'space_generation')::bigint,(SELECT generation FROM memory_spaces WHERE id=" + scope + "),0)"
 }
 
@@ -132,7 +126,7 @@ func readSnapshotFragment(tx *gorm.DB, item relation, team uuid.UUID, cursor *sn
 		operator = "="
 	}
 	scope := rowScopeSQL("t", item.Name)
-	query := "SELECT substring(convert_to((" + item.Projection + ")::text,'UTF8') from $2 for 60000),octet_length((" + item.Projection + ")::text),jsonb_build_object(" + strings.Join(keyFields, ",") + ")," + rowCopyIDSQL("t", item.Name, columns) + ",COALESCE(" + scope + ",'00000000-0000-0000-0000-000000000000'::uuid)," + rowGenerationSQL("t", item.Name, scope) + ",COALESCE((SELECT owner_membership_id FROM memory_spaces WHERE id=" + scope + "),'00000000-0000-0000-0000-000000000000'::uuid) FROM " + pq.QuoteIdentifier(item.Name) + " t WHERE " + item.Scope
+	query := "SELECT substring(convert_to((" + item.Projection + ")::text,'UTF8') from $2 for 60000),octet_length((" + item.Projection + ")::text),jsonb_build_object(" + strings.Join(keyFields, ",") + ")," + rowCopyIDSQL("t", item.Name, columns) + ",COALESCE(" + scope + ",'00000000-0000-0000-0000-000000000000'::uuid)," + rowGenerationSQL("t", scope) + ",COALESCE((SELECT owner_membership_id FROM memory_spaces WHERE id=" + scope + "),'00000000-0000-0000-0000-000000000000'::uuid) FROM " + pq.QuoteIdentifier(item.Name) + " t WHERE " + item.Scope
 	args := []any{team, cursor.Offset + 1}
 	if len(key) > 0 && string(key) != "[]" && string(key) != "{}" {
 		query += " AND (" + strings.Join(left, ",") + ") " + operator + " (SELECT " + strings.Join(right, ",") + " FROM jsonb_populate_record(NULL::" + pq.QuoteIdentifier(item.Name) + ",$3::jsonb) previous)"

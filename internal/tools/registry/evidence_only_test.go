@@ -1,11 +1,12 @@
 package registry
 
 import (
+	"strings"
+	"testing"
+
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/stretchr/testify/require"
-	"strings"
-	"testing"
 )
 
 func TestEvidenceOnlyCatalogValidationIdentifiesEvidencePaths(t *testing.T) {
@@ -33,12 +34,12 @@ func TestEvidenceOnlyCatalogValidationIdentifiesEvidencePaths(t *testing.T) {
 
 func TestEvidenceOnlyCatalogHasOnlyCurrentMemoryContracts(t *testing.T) {
 	tools := ContractTools()
-	require.Len(t, tools, 7)
+	require.Len(t, tools, 6)
 	names := map[string]Tool{}
 	for _, tool := range tools {
 		names[tool.Name] = tool
 	}
-	for _, name := range []string{"list_evidence", "remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory", "submit_recall_session_feedback"} {
+	for _, name := range []string{"list_evidence", "remember", "ingest_session", "retract_evidence", "recall_memory", "trace_memory"} {
 		require.Contains(t, names, name)
 	}
 	require.NotContains(t, names, "correct_relationship")

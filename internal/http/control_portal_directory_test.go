@@ -3,12 +3,13 @@ package http
 import (
 	"context"
 	"encoding/json"
-	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	nethttp "net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
@@ -29,7 +30,7 @@ func TestControlDirectoryConnectorHandlersDriveLifecycle(t *testing.T) {
 	directory := accessservice.NewDirectoryIdentityService(repo, accessservice.DirectoryIdentityConfig{})
 	handler := &controlIdentityHandler{directory: directory}
 	providerID := uuid.New()
-	connectorBody := `{"group_pattern":"^(?P<team>.+?)(?P<role>Readonly|Member|Manager)$","role_entitlements":{"Readonly":{"role":"member","scopes":["read"]},"Member":{"role":"member","scopes":["read","write"]},"Manager":{"role":"manager","scopes":["read","write","feedback:read"]}},"max_auto_teams":5}`
+	connectorBody := `{"group_pattern":"^(?P<team>.+?)(?P<role>Readonly|Member|Manager)$","role_entitlements":{"Readonly":{"role":"member","scopes":["read"]},"Member":{"role":"member","scopes":["read","write"]},"Manager":{"role":"manager","scopes":["read","write"]}},"max_auto_teams":5}`
 
 	c, rec := controlDirectoryContext(nethttp.MethodPost, connectorBody, map[string]string{"providerId": providerID.String()})
 	require.NoError(t, handler.createDirectoryConnector(c))
@@ -53,7 +54,7 @@ func TestControlDirectoryConnectorHandlersDriveLifecycle(t *testing.T) {
 	require.Equal(t, nethttp.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), `"status":"disabled"`)
 
-	updateBody := `{"group_pattern":"^(?P<team>.+?)(?P<role>Readonly|Member|Manager)$","role_entitlements":{"Readonly":{"role":"member","scopes":["read"]},"Member":{"role":"member","scopes":["read","write"]},"Manager":{"role":"manager","scopes":["read","write","feedback:read"]}},"max_auto_teams":8}`
+	updateBody := `{"group_pattern":"^(?P<team>.+?)(?P<role>Readonly|Member|Manager)$","role_entitlements":{"Readonly":{"role":"member","scopes":["read"]},"Member":{"role":"member","scopes":["read","write"]},"Manager":{"role":"manager","scopes":["read","write"]}},"max_auto_teams":8}`
 	c, rec = controlDirectoryContext(nethttp.MethodPatch, updateBody, map[string]string{"connectorId": connectorID.String()})
 	require.NoError(t, handler.updateDirectoryConnector(c))
 	require.Equal(t, nethttp.StatusOK, rec.Code, rec.Body.String())

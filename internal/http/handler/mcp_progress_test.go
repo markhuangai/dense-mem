@@ -213,7 +213,7 @@ func TestMCPHandlerProgressIsRequestLocalAcrossTools(t *testing.T) {
 		}()
 	}
 	workers.Wait()
-	for _, name := range []string{"ingest_session", "recall_memory", "trace_memory", "retract_evidence", "submit_recall_session_feedback"} {
+	for _, name := range []string{"ingest_session", "recall_memory", "trace_memory", "retract_evidence"} {
 		response := progressHTTPCall(t, server.URL, "2025-11-25", "text/event-stream", "9007199254740993", name, "1")
 		frames := decodeProgressFrames(t, response.Body)
 		require.NoError(t, response.Body.Close())
@@ -289,7 +289,7 @@ func TestMCPHandlerRememberProgressUsesProtectedLeveledLogging(t *testing.T) {
 }
 
 func TestMCPHandlerToolProgressStalledReaderIsBounded(t *testing.T) {
-	for _, name := range []string{"remember", "ingest_session", "recall_memory", "trace_memory", "retract_evidence", "submit_recall_session_feedback"} {
+	for _, name := range []string{"remember", "ingest_session", "recall_memory", "trace_memory", "retract_evidence"} {
 		t.Run(name, func(t *testing.T) {
 			done := make(chan struct{})
 			server := newProgressHTTPServer(t, nil, func(ctx context.Context, _ string, _ map[string]any) (map[string]any, error) {
@@ -367,12 +367,6 @@ type progressHTTPServer struct {
 	teamID  uuid.UUID
 }
 
-type progressFeedbackConfig struct{}
-
-func (progressFeedbackConfig) RecallFeedbackRuntimeConfig(context.Context) (domain.RecallFeedbackRuntimeConfig, error) {
-	return domain.RecallFeedbackRuntimeConfig{Enabled: true, RetentionDays: 30}, nil
-}
-
 func newProgressHTTPServer(t *testing.T, logger *observability.Logger, invoke registry.ToolInvoker, wrappers ...func(http.Handler) http.Handler) *progressHTTPServer {
 	t.Helper()
 	reg := registry.New()
@@ -383,9 +377,9 @@ func newProgressHTTPServer(t *testing.T, logger *observability.Logger, invoke re
 	}
 	limiter := inmem.NewInMemoryConcurrencyLimiter(3, time.Hour)
 	lifecycle := sse.NewStreamLifecycle(limiter)
-	h := NewMCPHandlerWithLifecycleAndRuntimeConfig(reg, nil, lifecycle, progressFeedbackConfig{})
+	h := NewMCPHandlerWithLifecycle(reg, nil, lifecycle)
 	if logger != nil {
-		h = NewMCPHandlerWithLifecycleAndRuntimeConfig(reg, logger.ContextSlog(), lifecycle, progressFeedbackConfig{})
+		h = NewMCPHandlerWithLifecycle(reg, logger.ContextSlog(), lifecycle)
 	}
 	e := echo.New()
 	e.POST("/mcp", h.HandlePost)
@@ -464,13 +458,12 @@ func progressRequest(t *testing.T, url, version, accept, token, name, id string)
 		meta["progressToken"] = json.RawMessage(token)
 	}
 	arguments := map[string]json.RawMessage{
-		registry.ToolRemember:                    json.RawMessage(`{"target_space":"team_shared","idempotency_key":"progress","evidence":[{"content":"Progress fixture."}]}`),
-		registry.ToolIngestSession:               json.RawMessage(`{"framework":"test","app_name":"test","user_id":"u","session_id":"s","idempotency_key":"progress","events":[{"event_id":"1","text":"Progress fixture."}]}`),
-		registry.ToolRecallMemory:                json.RawMessage(`{"query":"progress"}`),
-		registry.ToolTraceMemory:                 json.RawMessage(`{"evidence_id":"11111111-1111-1111-1111-111111111111"}`),
-		registry.ToolRetractEvidence:             json.RawMessage(`{"evidence_ids":["11111111-1111-1111-1111-111111111111"],"reason":"fixture","idempotency_key":"retract"}`),
-		registry.ToolSubmitRecallSessionFeedback: json.RawMessage(`{"recalls":[{"recall_event_id":"event","used":true,"answer_supported":true,"quality":"high"}]}`),
-		registry.ToolListEvidence:                json.RawMessage(`{"space":"team_shared","page_size":1,"cursor":"11111111-1111-1111-1111-111111111111"}`),
+		registry.ToolRemember:        json.RawMessage(`{"target_space":"team_shared","idempotency_key":"progress","evidence":[{"content":"Progress fixture."}]}`),
+		registry.ToolIngestSession:   json.RawMessage(`{"framework":"test","app_name":"test","user_id":"u","session_id":"s","idempotency_key":"progress","events":[{"event_id":"1","text":"Progress fixture."}]}`),
+		registry.ToolRecallMemory:    json.RawMessage(`{"query":"progress"}`),
+		registry.ToolTraceMemory:     json.RawMessage(`{"evidence_id":"11111111-1111-1111-1111-111111111111"}`),
+		registry.ToolRetractEvidence: json.RawMessage(`{"evidence_ids":["11111111-1111-1111-1111-111111111111"],"reason":"fixture","idempotency_key":"retract"}`),
+		registry.ToolListEvidence:    json.RawMessage(`{"space":"team_shared","page_size":1,"cursor":"11111111-1111-1111-1111-111111111111"}`),
 	}[name]
 	require.NotEmpty(t, arguments)
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(id), "method": "tools/call",

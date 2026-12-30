@@ -7,8 +7,8 @@ import { ResponsiveInspector } from "../ui/inspector";
 import { ModelPrices, priceError, priceSummary } from "./ModelPrices";
 import { Input } from "../ui/primitives/input";
 import { Fragment, ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, Search, Clock, History, ListFilter, MessageSquare, Network, RefreshCw, Settings, X } from "lucide-react";
-import { ControlApi, DecisionConfig, GeneralConfigItem, OAuthAuthorityMode, OAuthStatus, OperationLogConfigItem, RecallFeedbackConfigItem, SSOConfigItem, TelemetryPricingConfig, TelemetryPricingConfigItem } from "../api";
+import { Check, ChevronRight, Search, Clock, History, ListFilter, Network, RefreshCw, Settings, X } from "lucide-react";
+import { ControlApi, DecisionConfig, GeneralConfigItem, OAuthAuthorityMode, OAuthStatus, OperationLogConfigItem, SSOConfigItem, TelemetryPricingConfig, TelemetryPricingConfigItem } from "../api";
 import { LoadingState, SectionHeading } from "../ui/components";
 import { formatCount, formatDate, readError } from "./utils";
 import { TopicMaintenancePanel } from "./TopicMaintenancePanel";
@@ -19,7 +19,7 @@ import type { TopicMaintenanceStatus } from "../api";
 
 import { useUnsavedChanges, useViewTransition } from "../ui/navigation";
 
-export type ConfigTab = "general" | "sso" | "operation-logs" | "audit-logs" | "recall" | "prompt-cache" | "recall-feedback" | "telemetry-pricing" | "decisions";
+export type ConfigTab = "general" | "sso" | "operation-logs" | "audit-logs" | "recall" | "prompt-cache" | "telemetry-pricing" | "decisions";
 
 const CONFIG_LABELS: Record<string, string> = {
   APP_TIMEZONE: "Timezone",
@@ -41,8 +41,6 @@ const CONFIG_LABELS: Record<string, string> = {
   AUDIT_LOG_RETENTION_DAYS: "Audit retention days",
   OPERATION_LOG_RETENTION_DAYS: "Retention days",
   OPERATION_LOG_MAX_MIB: "Storage threshold (MiB)",
-  RECALL_FEEDBACK_ENABLED: "Enable recall feedback",
-  RECALL_FEEDBACK_RETENTION_DAYS: "Investigation retention days",
   DECISION_DEDUPLICATION_ENABLED: "Evidence deduplication",
   DECISION_MAX_INPUT_TOKENS: "Maximum request input tokens",
   DECISION_MAX_QUESTION_INPUT_TOKENS: "Maximum input tokens per question",
@@ -70,7 +68,6 @@ const CONFIG_DESCRIPTIONS: Record<string, string> = {
   AUDIT_LOG_RETENTION_DAYS: "Keep team and system audit events for 1–365 days. Clear to reset to 30 days.",
   OPERATION_LOG_RETENTION_DAYS: "Keep operational records for 1–365 days.",
   OPERATION_LOG_MAX_MIB: "16–1,048,576 MiB. Pause database logging if pruning completed days cannot bring storage below this threshold.",
-  RECALL_FEEDBACK_RETENTION_DAYS: "Days to retain recall investigations.",
 };
 
 const CONFIG_PLACEHOLDERS: Record<string, string> = {
@@ -91,7 +88,6 @@ const CONFIG_PLACEHOLDERS: Record<string, string> = {
   AUDIT_LOG_RETENTION_DAYS: "30",
   OPERATION_LOG_RETENTION_DAYS: "30",
   OPERATION_LOG_MAX_MIB: "1024",
-  RECALL_FEEDBACK_RETENTION_DAYS: "30",
   TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS: "Leave blank to mark as unpriced",
   TELEMETRY_COST_VERIFIER_OUTPUT_USD_PER_MILLION_TOKENS: "Leave blank to mark as unpriced",
   TELEMETRY_COST_EMBEDDING_INPUT_USD_PER_MILLION_TOKENS: "Leave blank to mark as unpriced",
@@ -127,7 +123,6 @@ const sections = [
   { id: "telemetry-pricing", label: "Model pricing", info: "Estimate verifier and embedding costs per million tokens.", icon: Settings, Panel: TelemetryPricingConfigPanel },
   { id: "prompt-cache", get label() { return promptCacheCopy().section; }, get info() { return promptCacheCopy().summary; }, icon: Search, Panel: PromptCachePanel },
   { id: "recall", get label() { return recallSettingsCopy().section; }, get info() { return recallSettingsCopy().summary; }, icon: Search, Panel: RecallConfigPanel },
-  { id: "recall-feedback", label: "Feedback collection & retention", info: "Collect feedback and set the lifetime of investigations.", icon: MessageSquare, Panel: RecallFeedbackConfigPanel },
   { id: "sso", label: "Sign-in & endpoints", info: "Manage SSO, public URLs, OAuth callbacks and session duration.", icon: Settings, Panel: SSOConfigPanel },
   { id: "general", label: "Service time", info: "Set the timezone used for service activity.", icon: Clock, Panel: GeneralConfigPanel },
 ] as const;
@@ -157,7 +152,7 @@ export function ConfigPanel({ api, tab, onTabChange }: { api: ControlApi; tab?: 
   </div>;
 }
 
-type ConfigItem = GeneralConfigItem | SSOConfigItem | OperationLogConfigItem | RecallFeedbackConfigItem | TelemetryPricingConfigItem;
+type ConfigItem = GeneralConfigItem | SSOConfigItem | OperationLogConfigItem | TelemetryPricingConfigItem;
 type RuntimeConfig = {
   update_time: string;
   items: ConfigItem[];
@@ -282,18 +277,6 @@ function OperationLogConfigPanel({ api }: { api: ControlApi }) {
       refreshLabel="Refresh operation log config"
       load={load}
       save={(input) => api.updateOperationLogConfig(input)}
-    />
-  );
-}
-
-function RecallFeedbackConfigPanel({ api }: { api: ControlApi }) {
-  const load = useCallback(() => api.getRecallFeedbackConfig(), [api]);
-  return (
-    <RuntimeConfigPanel
-      title="Recall Feedback"
-      refreshLabel="Refresh recall feedback config"
-      load={load}
-      save={(input) => api.updateRecallFeedbackConfig(input)}
     />
   );
 }
@@ -541,7 +524,7 @@ function ConfigField({
   value,
   onChange,
 }: {
-  item: GeneralConfigItem | SSOConfigItem | OperationLogConfigItem | RecallFeedbackConfigItem | TelemetryPricingConfigItem;
+  item: GeneralConfigItem | SSOConfigItem | OperationLogConfigItem | TelemetryPricingConfigItem;
   value: string;
   onChange: (value: string) => void;
 }) {
@@ -564,7 +547,7 @@ function ConfigField({
     );
   }
 
-  if ((item.key.startsWith("TOPIC_MAINTENANCE_") || item.key.startsWith("RECALL_FEEDBACK_") || item.key.startsWith("EVALUATION_")) && item.key.endsWith("_ENABLED")) {
+  if ((item.key.startsWith("TOPIC_MAINTENANCE_") || item.key.startsWith("EVALUATION_")) && item.key.endsWith("_ENABLED")) {
     const checked = (value || item.effective_value) === "true";
     return (
       <>
@@ -617,7 +600,7 @@ function ConfigField({
   const pricing = item.key.startsWith("TELEMETRY_COST_");
   const topicNumber = ["TOPIC_MAINTENANCE_CADENCE_HOURS", "TOPIC_MAINTENANCE_MAX_CONCURRENCY", "TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY", "TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS"].includes(item.key);
   const storageThreshold = item.key === "OPERATION_LOG_MAX_MIB";
-  const retentionDays = item.key === "OPERATION_LOG_RETENTION_DAYS" || item.key === "RECALL_FEEDBACK_RETENTION_DAYS";
+  const retentionDays = item.key === "OPERATION_LOG_RETENTION_DAYS";
   const numeric = pricing || item.key.endsWith("_SECONDS") || storageThreshold || retentionDays;
   const time = item.key === "TOPIC_MAINTENANCE_START_TIME_LOCAL";
   const min = storageThreshold ? 16 : numeric && !pricing ? 1 : undefined;

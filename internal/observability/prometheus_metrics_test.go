@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 
-	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 )
 
@@ -34,7 +33,6 @@ func TestPrometheusMetricsRecordsActiveScopedSignals(t *testing.T) {
 	metrics.ObserveVerifierTokens(ctx, "verify-model", 7, 8, 15)
 	metrics.ObserveRecallLatencyFor(ctx, 42)
 	metrics.ObserveRecallFor(ctx, 42, 3, "ok")
-	metrics.ObserveRecallFeedbackFor(ctx, recallcontract.FeedbackObservation{Used: true, AnswerSupported: true, Quality: "high"})
 
 	body := scrapePrometheusMetrics(t, metrics)
 	for _, want := range []string{
@@ -51,16 +49,14 @@ func TestPrometheusMetricsRecordsActiveScopedSignals(t *testing.T) {
 		`densemem_verifier_tokens_total{`,
 		`kind="completion"`,
 		`densemem_recall_results_bucket{`,
-		`densemem_recall_feedback_total{`,
-		`used="true"`,
-		`answer_supported="true"`,
-		`quality="high"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("scraped metrics missing %q\n%s", want, body)
 		}
 	}
 	for _, retired := range []string{
+		"densemem_recall_feedback_total",
+		"densemem_recall_feedback_quality_score",
 		"densemem_memory_funnel_latency_seconds",
 		"densemem_fragment_create_total",
 		"densemem_claim_create_total",
@@ -98,7 +94,6 @@ func TestPrometheusMetricsRecordsUnknownLabelsAndHelpers(t *testing.T) {
 	metrics.IncEmbeddingError("")
 	metrics.ObserveRecallLatency(2)
 	metrics.ObserveRecall(2, 0, "")
-	metrics.ObserveRecallFeedback(recallcontract.FeedbackObservation{Quality: "bad"})
 
 	RecordEmbeddingLatency(ctx, metrics, "embed-model", 1, "ok")
 	RecordEmbeddingError(ctx, metrics, "embed-model", "error")
@@ -107,7 +102,6 @@ func TestPrometheusMetricsRecordsUnknownLabelsAndHelpers(t *testing.T) {
 	RecordVerifierTokens(ctx, metrics, "verify-model", 1, 1, 2)
 	RecordRecallLatency(ctx, metrics, 1)
 	RecordRecall(ctx, metrics, 1, 2, "ok")
-	RecordRecallFeedback(ctx, metrics, recallcontract.FeedbackObservation{Quality: "medium"})
 	exerciseNilMetricHelpers(ctx)
 
 	body := scrapePrometheusMetrics(t, metrics)
@@ -321,9 +315,6 @@ func TestPrometheusMetricLabelHelpers(t *testing.T) {
 	if got := normalizeLabel(" "); got != unknownMetricLabel {
 		t.Fatalf("normalizeLabel blank = %q; want %q", got, unknownMetricLabel)
 	}
-	if got := recallFeedbackQualityScore("low"); got != 0 {
-		t.Fatalf("recallFeedbackQualityScore(low) = %v; want 0", got)
-	}
 	if got := statusClass(204); got != "2xx" {
 		t.Fatalf("statusClass(204) = %q; want 2xx", got)
 	}
@@ -343,7 +334,6 @@ func TestNoopDiscoverabilityMetrics_ConsumesCalls(t *testing.T) {
 	metrics.IncEmbeddingError("timeout")
 	metrics.ObserveRecallLatency(1)
 	metrics.ObserveRecall(1, 2, "ok")
-	metrics.ObserveRecallFeedback(recallcontract.FeedbackObservation{Used: true, AnswerSupported: true, Quality: "high"})
 	assessor.ObserveAssessorCall(10, 5, 1, "ok")
 	assessor.IncAssessorValidationFailure("response")
 	assessor.IncAssessorValidationFieldFailure("response_contract", "request_id")
@@ -438,5 +428,4 @@ func exerciseNilMetricHelpers(ctx context.Context) {
 	RecordVerifierTokens(ctx, nil, "model", 1, 1, 2)
 	RecordRecallLatency(ctx, nil, 1)
 	RecordRecall(ctx, nil, 1, 1, "ok")
-	RecordRecallFeedback(ctx, nil, recallcontract.FeedbackObservation{Quality: "high"})
 }

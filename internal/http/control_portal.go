@@ -131,7 +131,7 @@ func NewControlPortalServerWithServices(
 	identity := &controlIdentityHandler{sso: telemetry.SSO, directory: telemetry.Directory, controlIdentity: telemetry.ControlIdentity, logger: logger, controlToken: cfg.GetControlPortalToken(), security: securitySvc}
 	diagnostics := &controlDiagnosticsHandler{auditExport: telemetry.AuditExport, diagnostics: telemetry.Diagnostics,
 		metrics: metricsSvc, postgresPool: telemetry.PostgresPool, operationLogs: telemetry.Logs,
-		recallFeedback: telemetry.RecallFeedback, convergence: telemetry.Convergence, rememberAttempts: telemetry.RememberAttempts,
+		convergence: telemetry.Convergence, rememberAttempts: telemetry.RememberAttempts,
 		rememberInvocations: telemetry.RememberInvocations, health: health, logger: logger}
 	settings := &controlConfigHandler{verifierModel: cfg.GetAIVerifierModel(), embeddingModel: cfg.GetAIEmbeddingModel(), appConfig: telemetry.Config, decisions: telemetry.Decisions, topicMaintenance: telemetry.TopicMaintenance, security: securitySvc}
 	access := &controlAccessHandler{teams: teamSvc, credentials: credentialSvc, privateMemory: telemetry.PrivateMemory, evidenceConflicts: telemetry.EvidenceConflicts}
@@ -167,10 +167,6 @@ func NewControlPortalServerWithServices(
 		api.GET("/config/decisions", settings.getDecisionConfig)
 		api.PATCH("/config/decisions", settings.updateDecisionConfig, httpmw.BindAndValidateStrict[controlDecisionConfigRequest](decisionConfigBodyKey))
 	}
-	if telemetry.RecallFeedback != nil {
-		api.GET("/recall-feedback-events", diagnostics.listRecallFeedbackEvents)
-		api.GET("/recall-feedback-events/:recallId", diagnostics.getRecallFeedbackEvent)
-	}
 	api.GET("/teams", access.listTeams)
 	api.POST("/teams", access.createTeam)
 	api.PATCH("/teams/:teamId", access.updateTeam)
@@ -203,8 +199,6 @@ func NewControlPortalServerWithServices(
 		api.PATCH("/config/prompt-cache", settings.updatePromptCache, httpmw.BindAndValidateStrict[controlPromptCacheRequest](promptCacheBodyKey))
 		api.GET("/config/recall", settings.getRecallConfig)
 		api.PATCH("/config/recall", settings.updateRecallConfig, httpmw.BindAndValidateStrict[controlRecallConfigRequest](recallConfigBodyKey))
-		api.GET("/config/recall-feedback", settings.getRecallFeedbackConfig)
-		api.PATCH("/config/recall-feedback", settings.updateRecallFeedbackConfig)
 		api.GET("/config/telemetry-pricing", settings.getTelemetryPricingConfig)
 		api.PATCH("/config/telemetry-pricing", settings.updateTelemetryPricingConfig)
 		api.GET("/config/private-memory", settings.getPrivateMemoryConfig)

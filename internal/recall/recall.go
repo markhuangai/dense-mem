@@ -4,6 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
+	"math"
+	"strings"
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	embeddingcontract "github.com/markhuangai/dense-mem/internal/embedding/contract"
@@ -12,11 +18,6 @@ import (
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	searchcontract "github.com/markhuangai/dense-mem/internal/search/contract"
-	"log/slog"
-	"maps"
-	"math"
-	"strings"
-	"time"
 )
 
 const (
@@ -91,7 +92,6 @@ type recallExecutionRequest struct {
 }
 
 type RecallResult = recallcontract.RecallResult
-type RecallSuggestedAction = recallcontract.RecallSuggestedAction
 type RecallResultItem = recallcontract.RecallResultItem
 type RelatedTopic = recallcontract.RelatedTopic
 type RecallConflictSummary = recallcontract.RecallConflictSummary

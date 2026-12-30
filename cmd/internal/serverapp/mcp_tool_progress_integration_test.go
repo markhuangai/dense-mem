@@ -42,9 +42,6 @@ import (
 
 type toolProgressConfig struct{}
 
-func (toolProgressConfig) RecallFeedbackRuntimeConfig(context.Context) (domain.RecallFeedbackRuntimeConfig, error) {
-	return domain.RecallFeedbackRuntimeConfig{Enabled: true, RetentionDays: 30}, nil
-}
 func (toolProgressConfig) TopicMaintenanceRuntimeConfig(context.Context) (domain.TopicMaintenanceConfig, error) {
 	return domain.TopicMaintenanceConfig{Enabled: true}, nil
 }
@@ -147,7 +144,10 @@ func readMCPToolProgress(body io.Reader, observe func(mcpToolProgressFrame)) ([]
 	return frames, nil
 }
 
-func TestMCPToolProgressPostgres(t *testing.T) {
+func TestMCPToolProgressPostgres(t *testing.T)   { runToolProgressFixture(t, false) }
+func TestRecallRetirementIsolation(t *testing.T) { runToolProgressFixture(t, true) }
+
+func runToolProgressFixture(t *testing.T, isolation bool) {
 	admin, app, rls, cleanup := setupRememberProcessorIntegrationDB(t)
 	t.Cleanup(cleanup)
 	model, dimensions := ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
@@ -160,9 +160,9 @@ func TestMCPToolProgressPostgres(t *testing.T) {
 	logger := observability.NewWithHandler(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	bundle := buildApplicationBundle(applicationCompositionDependencies{
 		Knowledge: knowledge, RememberPersistence: knowledge, TraceStore: traceStore,
-		SessionRepository:    sessionpostgres.New(app, rls, knowledge.CommitEvidenceTx, knowledge.WithSubmissionLock),
-		RecallSearch:         recallpostgres.NewStore(app, rls, searchpostgres.NewStore(app, rls), recallpostgres.LoadRecallEvidenceConflictRecords),
-		RecallFeedbackEvents: recallpostgres.NewFeedbackStore(app, rls), Assessor: provider, SessionAssessor: provider,
+		SessionRepository: sessionpostgres.New(app, rls, knowledge.CommitEvidenceTx, knowledge.WithSubmissionLock),
+		RecallSearch:      recallpostgres.NewStore(app, rls, searchpostgres.NewStore(app, rls), recallpostgres.LoadRecallEvidenceConflictRecords),
+		Assessor:          provider, SessionAssessor: provider,
 		GeneratorTransport: transport, SessionEnabled: true, RememberModel: "tool-progress-extraction", AssessmentLimits: assessor.DefaultSemanticAssessmentLimits(),
 		EmbeddingProvider: embedder, RetryEmbeddingProvider: embedding.NewRetryEmbeddingProvider(embedder, logger),
 		Metrics: observability.NoopDiscoverabilityMetrics(), Logger: logger,
@@ -176,7 +176,6 @@ func TestMCPToolProgressPostgres(t *testing.T) {
 		RememberBindings: registry.RememberBindings{Service: bundle.Remember}, SessionBindings: registry.SessionBindings{Service: bundle.Session},
 		RecallBindings: registry.RecallBindings{Service: bundle.Recall}, TraceBindings: registry.TraceBindings{Service: bundle.Context},
 		LifecycleBindings: registry.LifecycleBindings{Service: bundle.Lifecycle},
-		Core:              registry.CoreDependencies{RecallFeedbackConfig: toolProgressConfig{}, RecallFeedbackEvents: bundle.RecallFeedback, Metrics: observability.NoopDiscoverabilityMetrics()},
 	})
 	require.NoError(t, err)
 	actors := map[string]requestctx.Actor{}
@@ -197,7 +196,7 @@ func TestMCPToolProgressPostgres(t *testing.T) {
 	a := newActor(uuid.Nil)
 	b, c := newActor(actors[a].TeamID), newActor(uuid.Nil)
 	e := echo.New()
-	h := handler.NewMCPHandlerWithLifecycleAndRuntimeConfig(reg, logger.ContextSlog(), nil, toolProgressConfig{})
+	h := handler.NewMCPHandlerWithLifecycle(reg, logger.ContextSlog(), nil)
 	h.SetOperationObserver(observability.NewMCPObserver(registry.ContractToolNames(), nil, nil))
 	e.POST("/mcp", h.HandlePost)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -305,6 +304,53 @@ func TestMCPToolProgressPostgres(t *testing.T) {
 			require.True(t, found, stage)
 		}
 	}
+	if isolation {
+		remember := func(owner, space, label string) string {
+			result := content(stream(owner, "remember", map[string]any{"target_space": space, "idempotency_key": uuid.NewString(), "evidence": []any{map[string]any{"content": "PostgreSQL progress " + label, "source_type": "manual", "force_insert": true}}}))
+			return result["evidence"].([]any)[0].(map[string]any)["evidence_id"].(string)
+		}
+		own := remember(a, "private", "orchard")
+		other := remember(b, "private", "warehouse")
+		shared := remember(a, "team_shared", "garden")
+		foreign := remember(c, "team_shared", "meadow")
+		check := func(actor string, want ...string) {
+			result := content(stream(actor, "recall_memory", map[string]any{"query": "PostgreSQL progress", "limit": 10}))
+			require.NotEmpty(t, result["recall_id"])
+			require.NotContains(t, result, "suggested_actions")
+			var ids []string
+			for _, row := range result["results"].([]any) {
+				ids = append(ids, row.(map[string]any)["evidence_id"].(string))
+			}
+			require.ElementsMatch(t, want, ids)
+		}
+		check(a, own, shared)
+		check(b, other, shared)
+		check(c, foreign)
+		var private uuid.UUID
+		for _, space := range actors[a].AllowedSpaces {
+			if space.Kind == domain.MemorySpacePrivate {
+				private = space.ID
+			}
+		}
+		require.NotEqual(t, uuid.Nil, private)
+		require.NoError(t, rls.WithSystemTx(t.Context(), admin, func(tx *gorm.DB) error {
+			return tx.Exec("UPDATE memory_spaces SET generation=generation+1,lifecycle_state='sealed',sealed_at=now(),updated_at=now() WHERE id=?", private).Error
+		}))
+		check(a, shared)
+		check(b, other, shared)
+		resp, err := server.Client().Do(request(t.Context(), a, "submit_recall_session_feedback", map[string]any{}, "", "application/json, text/event-stream"))
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Contains(t, string(data), "tool_not_available")
+		require.Contains(t, string(data), "-32601")
+		var absent bool
+		require.NoError(t, admin.Raw("SELECT to_regclass('recall_feedback_events') IS NULL AND to_regclass('recall_outcomes') IS NULL AND to_regclass('recall_rerank_outcomes') IS NULL").Row().Scan(&absent))
+		require.True(t, absent)
+		require.NotContains(t, logs.String(), "recall_snapshot")
+		return
+	}
 	seedArgs := map[string]any{"target_space": "private", "idempotency_key": uuid.NewString(), "evidence": []any{map[string]any{"content": "private canary PostgreSQL progress", "source_type": "manual", "force_insert": true}}}
 	t.Run("tenant overrides rejected before providers or publication", func(t *testing.T) {
 		for _, extra := range []map[string]any{
@@ -340,14 +386,12 @@ func TestMCPToolProgressPostgres(t *testing.T) {
 	hasStages(replay, "Returning saved result")
 	require.Len(t, replay, 6)
 	recalled := stream(a, "recall_memory", map[string]any{"query": "PostgreSQL progress", "limit": 10})
-	hasStages(recalled, "Preparing Recall policy", "Preparing query embedding", "Searching authorized Evidence", "Reading authorized Evidence", "Recording the Recall snapshot")
-	recallID := content(recalled)["recall_id"]
+	hasStages(recalled, "Preparing Recall policy", "Preparing query embedding", "Searching authorized Evidence", "Reading authorized Evidence")
+	require.NotEmpty(t, content(recalled)["recall_id"])
+	require.NotContains(t, content(recalled), "suggested_actions")
 	traced := stream(a, "trace_memory", map[string]any{"evidence_id": id})
 	hasStages(traced, "Validating input", "Reading the authorized Evidence trace", "Preparing result")
 	require.Equal(t, id, content(traced)["evidence"].(map[string]any)["evidence_id"])
-	feedback := stream(a, "submit_recall_session_feedback", map[string]any{"recalls": []any{map[string]any{"recall_event_id": recallID, "used": true, "answer_supported": true, "quality": "high"}}})
-	require.EqualValues(t, 1, content(feedback)["recorded_count"])
-	hasStages(feedback, "Recording Recall feedback", "Preparing result")
 	for _, mode := range []struct{ token, accept string }{{"0", "application/json"}, {"", "application/json, text/event-stream"}} {
 		frames := call(a, "trace_memory", map[string]any{"evidence_id": id}, mode.token, mode.accept, nil)
 		require.Len(t, frames, 1)
@@ -473,11 +517,7 @@ func TestMCPToolProgressPostgres(t *testing.T) {
 		require.Contains(t, logs.String(), "write_deadline_unsupported")
 	})
 
-	var failed int64
-	require.NoError(t, rls.WithSystemTx(t.Context(), admin, func(tx *gorm.DB) error {
-		return tx.Raw(`SELECT count(*) FROM recall_feedback_events WHERE recall_id=? AND feedback_at IS NOT NULL`, recallID).Scan(&failed).Error
-	}))
-	require.EqualValues(t, 1, failed)
+	require.NotContains(t, logs.String(), "feedback_snapshot")
 	require.Contains(t, logs.String(), "mcp_progress_delivered")
 	require.Contains(t, logs.String(), `"write_budget_ms":100`)
 	for _, credential := range []string{a, b, c} {

@@ -9,7 +9,6 @@ import { getEvidenceConflict, listEvidenceConflicts, resolveEvidenceConflict } f
 import { SecurityPanel } from "./control/SecurityPanel";
 import { DirectoryAutomationPanel } from "./control/DirectoryAutomationPanel";
 import { SSOPanel } from "./control/SSOPanel";
-import { RecallFeedbackPanel } from "./control/RecallFeedbackPanel";
 import { ConfigPanel } from "./control/ConfigPanel";
 import { TeamManagementPanel } from "./user/TeamManagementPanel";
 import { jsonResponse, ssoSessions } from "./user/App.test-helpers";
@@ -82,8 +81,13 @@ describe("coverage contracts", () => {
     await api.getMetrics({ window_minutes: 60, team_id: "team/a" }); await api.listEvidenceConflicts("team/a", { status: "open", limit: 5, cursor: "c" }); await api.getEvidenceConflict("team/a", "conflict/a", 5, "cursor"); await api.resolveEvidenceConflict("team/a", "conflict/a", { expected_version: 1, decision: "resolve", reason: "ok" }); await api.getSearchConvergence();
     await api.listSSOProviders(); await api.createSSOProvider({ name: "x", kind: "generic_oidc", issuer_url: "https://issuer", tenant_id: "", identity_claim: "sub", client_id: "id", client_secret_env: "secret", scopes: [], group_claims: [], groups_endpoint: "", groups_scopes: [], enabled: true }); await api.updateSSOProvider("provider/a", {} as never); await api.deleteSSOProvider("provider/a"); await api.listSSOGroupMappings("provider/a"); await api.createSSOGroupMapping("provider/a", {} as never); await api.deleteSSOGroupMapping("provider/a", "mapping/a");
     await api.getDirectoryConnector("provider/a"); await api.createDirectoryConnector("provider/a", { group_pattern: "", role_entitlements: {}, max_auto_teams: 1 }); await api.updateDirectoryConnector("connector/a", { group_pattern: "", role_entitlements: {}, max_auto_teams: 1 }); await api.rotateDirectoryCredentials("connector/a"); await api.previewDirectoryConnector("connector/a"); await api.setDirectoryConnectorStatus("connector/a", "observe", ""); await api.adoptDirectoryGroupTeam("connector/a", "group/a", "team/a"); await api.listControlAdminGroups("provider/a"); await api.createControlAdminGroup("provider/a", { group_id: "g", group_name: "G", enabled: true }); await api.deleteControlAdminGroup("provider/a", "group/a");
-    await api.getGeneralConfig(); await api.updateGeneralConfig({ items: [] }); await api.getSSOConfig(); await api.updateSSOConfig({ items: [] }); await api.getOperationLogConfig(); await api.updateOperationLogConfig({ items: [] }); await api.getRecallFeedbackConfig(); await api.updateRecallFeedbackConfig({ items: [] }); await api.getTelemetryPricingConfig(); await api.updateTelemetryPricingConfig({ items: [] });
-    await api.listOperationLogs({ limit: 5, offset: 1, severity: "ERROR", event: "x" }); await api.listRememberAttemptDiagnostics({ limit: 5, offset: 1, outcome: "failed" }); await api.getRememberAttemptDiagnostic("team/a", "attempt/a"); await api.listRecallFeedbackEvents({ limit: 5, offset: 1, team_id: "team/a", profile_id: "profile/a", quality: "low", include_pending: true, missing_context: false, irrelevant: true, from: "2026-09-01T00:00:00Z", to: "2026-09-02T00:00:00Z" }); await api.getRecallFeedbackEvent("recall/a"); expect(fetchMock.mock.calls.length).toBeGreaterThan(50);
+    await api.getGeneralConfig(); await api.updateGeneralConfig({ items: [] }); await api.getSSOConfig(); await api.updateSSOConfig({ items: [] }); await api.getOperationLogConfig(); await api.updateOperationLogConfig({ items: [] }); await api.getTelemetryPricingConfig(); await api.updateTelemetryPricingConfig({ items: [] });
+    await api.listOperationLogs({ limit: 5, offset: 1, severity: "ERROR", event: "x" }); await api.listRememberAttemptDiagnostics({ limit: 5, offset: 1, outcome: "failed" }); await api.getRememberAttemptDiagnostic("team/a", "attempt/a");
+    expect(fetchMock).toHaveBeenCalledTimes(47);
+    const urls = fetchMock.mock.calls.map(([input]) => String(input));
+    expect(urls).toContain("/control/api/metrics?window_minutes=60&team_id=team%2Fa");
+    expect(urls).toContain("/control/api/teams/team%2Fa/remember-attempts/attempt%2Fa");
+    expect(urls.some((url) => url.includes("/recall-feedback"))).toBe(false);
   });
 
   it("covers UserApi authentication modes, recall normalization, and request builders", async () => {
@@ -336,7 +340,7 @@ describe("coverage contracts", () => {
     await user.type(rowName, "Renamed");
     await user.click(within(row).getByRole("button", { name: "Save credential Member key" }));
     expect(await screen.findByText("credential update failed")).toBeInTheDocument();
-    await user.click(within(row).getByLabelText("Recall feedback"));
+    await user.click(within(row).getByLabelText("Write"));
     expect(await screen.findByText("credential update failed")).toBeInTheDocument();
     vi.mocked(window.confirm).mockReturnValue(false);
     await user.click(within(row).getByRole("button", { name: /Regenerate API key/ }));
@@ -395,7 +399,6 @@ describe("coverage contracts", () => {
     await user.click(screen.getByRole("button", { name: "Edit Smoke OIDC" }));
     await user.click(screen.getByRole("tab", { name: "Mappings" }));
     await user.selectOptions(screen.getByLabelText("Role"), "manager");
-    await user.click(screen.getByLabelText("Recall feedback access"));
     await user.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(api.createSSOGroupMapping).toHaveBeenCalled());
     await user.click(screen.getByRole("button", { name: "Delete group mapping" }));
@@ -452,48 +455,5 @@ describe("coverage contracts", () => {
     view.unmount();
     render(<ConfigPanel api={failingApi} tab="general" />);
     expect(await screen.findByText("config load failed")).toBeInTheDocument();
-  });
-
-  it("covers recall feedback filters and detail resolution", async () => {
-    const event = { recall_id: "rec-1", created_at: "2026-09-01T00:00:00Z", updated_at: "2026-09-01T00:00:00Z", feedback_at: "2026-09-01T00:01:00Z", team_id: team.id, profile_id: "profile-1", key_id: "key-1", auth_method: "api_key", tool_name: "recall_memory", query: "why", tool_args: {}, result_refs: [{ type: "evidence", id: "e1", rank: 1, tier: "evidence", status_at_recall: "active" }], result_count: 1, snapshot_state: "captured", used: true, answer_supported: true, quality: "medium", missing_context: false, irrelevant: true, feedback_comment: "comment", irrelevant_result_refs: [{ type: "evidence", id: "e1", rank: 1 }], resolved_results: [{ type: "evidence", id: "e1", rank: 1, resolution_status: "found", current_status: "retracted", current: { content: "current" }, ref: { type: "evidence", id: "e1", rank: 1, tier: "evidence", status_at_recall: "active" } }] };
-    const pendingEvent = { ...event, recall_id: "rec-2", profile_id: "", key_id: "", auth_method: "", query: "", snapshot_state: "", result_refs: [], resolved_results: [], used: undefined, answer_supported: undefined, missing_context: undefined, irrelevant: undefined, quality: undefined, feedback_comment: "", irrelevant_result_refs: [] };
-    const edgeEvent = { ...pendingEvent, recall_id: "rec-3", result_refs: [{ type: "evidence", id: "missing", rank: 1, status_at_recall: "active" }, { type: "topic", id: "topic", rank: 2, status_at_recall: "active" }, { type: "evidence", id: "empty", rank: 3, status_at_recall: "active" }], resolved_results: [
-      { type: "evidence", id: "missing", rank: 1, resolution_status: "missing", ref: { type: "evidence", id: "missing", rank: 1, status_at_recall: "active" } },
-      { type: "topic", id: "topic", rank: 2, resolution_status: "found", current: { content: "Topic description" }, ref: { type: "topic", id: "topic", rank: 2, status_at_recall: "active" } },
-      { type: "evidence", id: "empty", rank: 3, resolution_status: "found", current: {}, ref: { type: "evidence", id: "empty", rank: 3, status_at_recall: "active" } },
-    ] };
-    const api = { listRecallFeedbackEvents: vi.fn(async () => ({ data: [event, pendingEvent, edgeEvent], pagination: { limit: 1, offset: 0, total: 3 } })), getRecallFeedbackEvent: vi.fn(async (id: string) => id === "rec-2" ? pendingEvent : id === "rec-3" ? edgeEvent : event) } as unknown as ControlApi;
-    const user = userEvent.setup();
-    const view = render(<RecallFeedbackPanel api={api} teams={[team]} />);
-    expect(await screen.findByText("why")).toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText("Quality"), "low");
-    await user.selectOptions(screen.getByLabelText("Missing context"), "true");
-    await user.click(screen.getByLabelText("Include pending"));
-    await user.selectOptions(screen.getByLabelText("Irrelevant"), "false");
-    await user.clear(screen.getByLabelText("From"));
-    await user.type(screen.getByLabelText("From"), "2026-09-01T00:00");
-    await user.clear(screen.getByLabelText("To"));
-    await user.type(screen.getByLabelText("To"), "2026-09-02T00:00");
-    await user.click(screen.getByRole("button", { name: /View recall feedback rec-1/ }));
-    expect(await screen.findByText("comment")).toBeInTheDocument();
-    expect(screen.getByText("current")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Close details panel" }));
-    await user.click(screen.getByRole("button", { name: /View recall feedback rec-2/ }));
-    expect(await screen.findByText("No result refs")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Close details panel" }));
-    await user.click(screen.getByRole("button", { name: /View recall feedback rec-3/ }));
-    expect(await screen.findByText("Evidence unavailable")).toBeInTheDocument();
-    expect(screen.getByText("Topic description")).toBeInTheDocument();
-    expect(screen.getByText("Resolved")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Close details panel" }));
-    await user.selectOptions(screen.getByLabelText("Rows"), "50");
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    await user.click(screen.getByRole("button", { name: "Previous" }));
-    await waitFor(() => expect(api.listRecallFeedbackEvents).toHaveBeenCalled());
-
-    view.unmount();
-    const failingApi = { listRecallFeedbackEvents: vi.fn(async () => { throw new Error("feedback unavailable"); }), getRecallFeedbackEvent: vi.fn() } as unknown as ControlApi;
-    render(<RecallFeedbackPanel api={failingApi} teams={[]} />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("feedback unavailable");
   });
 });

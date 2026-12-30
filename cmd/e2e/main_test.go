@@ -667,7 +667,7 @@ func TestRecallHopHostedPrecheckInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := []string{"recall/TestRecallHopAuthorizationAndFreshness", "repository/TestRecallEvidenceIsolatesCredentialPrivateSpacesWithinTeam", "repository/TestRecallMetadataEquivalenceAndKnownEvidence", "recall/TestEvidenceOnlyPostgresTopicsRejectUnavailableAndReauthorizeCurrentMembership", "repository/TestRecallEvidenceHistoricalExcludesEvidenceRetractedAtKnownAt", "repository/TestEvidenceConflictRecallRequiresEveryPositionToRemainEligible", "repository/TestRecallFeedbackEventRepositoryFencesSealedPrivateSpace", "repository/TestCanonicalCredentialScopesRespectMembershipGrants", "repository/TestOAuthASLifecycleRevocationUnderForcedRLS"}
+	ids := []string{"recall/TestRecallHopAuthorizationAndFreshness", "repository/TestRecallEvidenceIsolatesCredentialPrivateSpacesWithinTeam", "repository/TestRecallMetadataEquivalenceAndKnownEvidence", "recall/TestEvidenceOnlyPostgresTopicsRejectUnavailableAndReauthorizeCurrentMembership", "repository/TestRecallEvidenceHistoricalExcludesEvidenceRetractedAtKnownAt", "repository/TestEvidenceConflictRecallRequiresEveryPositionToRemainEligible", "server/TestRecallRetirementIsolation", "repository/TestCanonicalCredentialScopesRespectMembershipGrants", "repository/TestOAuthASLifecycleRevocationUnderForcedRLS"}
 	rows, err := loadCases(root, "precheck", "", "", strings.Join(ids, ","))
 	if err != nil {
 		t.Fatal(err)

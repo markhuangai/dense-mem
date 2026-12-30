@@ -46,7 +46,6 @@ type Server struct {
 	scopes            []string
 	team              TeamContext
 	logger            *slog.Logger
-	runtimeToolPolicy registry.RuntimeToolPolicy
 }
 
 func (s *Server) SetOperationObserver(observer *observability.MCPObserver) {
@@ -62,7 +61,7 @@ type TeamContext struct {
 
 // NewServer constructs a Server bound to a registry and a fixed team ID.
 func NewServer(reg registry.Registry, teamID string, logger *slog.Logger) *Server {
-	return NewServerWithScopesAndTeamContext(reg, teamID, nil, TeamContext{}, logger)
+	return &Server{registry: reg, teamID: teamID, logger: logger}
 }
 
 // NewServerWithScopes constructs a Server that filters visible/callable tools by scope.
@@ -73,22 +72,8 @@ func NewServerWithScopes(reg registry.Registry, teamID string, scopes []string, 
 // NewServerWithScopesAndTeamContext constructs a Server with request-scoped team
 // metadata for MCP discovery surfaces.
 func NewServerWithScopesAndTeamContext(reg registry.Registry, teamID string, scopes []string, team TeamContext, logger *slog.Logger) *Server {
-	return NewServerWithScopesTeamContextAndRuntimeConfig(reg, teamID, scopes, team, logger, nil)
-}
-
-// NewServerWithScopesTeamContextAndRuntimeConfig constructs a Server with
-// request-scoped team metadata and runtime feature visibility.
-func NewServerWithScopesTeamContextAndRuntimeConfig(reg registry.Registry, teamID string, scopes []string, team TeamContext, logger *slog.Logger, recallFeedbackConfig registry.RecallFeedbackConfigProvider) *Server {
-	return &Server{
-		registry: reg,
-		teamID:   teamID,
-		scopes:   append([]string(nil), scopes...),
-		team:     normalizeTeamContext(team),
-		logger:   logger,
-		runtimeToolPolicy: registry.RuntimeToolPolicy{
-			RecallFeedback: recallFeedbackConfig,
-		},
-	}
+	// An authenticated caller with no effective grants must see no tools.
+	return &Server{registry: reg, teamID: teamID, scopes: append([]string{}, scopes...), team: normalizeTeamContext(team), logger: logger}
 }
 
 type rpcError struct {
@@ -115,8 +100,7 @@ func (s *Server) invokeTool(ctx context.Context, name string, args map[string]an
 		data := registry.ActionableInvalidInputData(ctx, name, "tool_not_available", "The requested tool is not available for this connection.", "Refresh tools/list and call an available tool.")
 		return nil, &rpcError{Code: errCodeMethodNotFound, Message: "The requested tool is not available for this connection.", Data: data}
 	}
-	policy := registry.ResolveRuntimeToolPolicy(ctx, s.runtimeToolPolicy, tool)
-	if !registry.ToolVisible(ctx, tool, policy) {
+	if !registry.ToolVisible(ctx, tool) {
 		data := registry.ActionableInvalidInputData(ctx, name, "tool_not_available", "The requested tool is not available for this connection.", "Refresh tools/list and call an available tool.")
 		return nil, &rpcError{Code: errCodeMethodNotFound, Message: "The requested tool is not available for this connection.", Data: data}
 	}
@@ -148,7 +132,6 @@ func (s *Server) invokeTool(ctx context.Context, name string, args map[string]an
 		}
 	}
 	ctx = registry.WithValidatedContractInput(ctx, tool)
-	ctx = registry.WithRuntimeToolPolicy(ctx, policy)
 	validated = true
 	validationStage.Finish(nil)
 	invocation := observability.StartMCPStage(ctx, "invoke")

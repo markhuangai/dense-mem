@@ -10,7 +10,6 @@ import {
   KeyRound,
   ListFilter,
   LogOut,
-  MessageSquare,
   Pencil,
   Plus,
   RefreshCw,
@@ -52,7 +51,6 @@ const ConfigDrawer = lazy(() => import("./control/ConfigPanel").then((module) =>
 const ConfigPanel = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.ConfigPanel })));
 const TopicMaintenanceConfigPanel = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.TopicMaintenanceConfigPanel })));
 const LogsPanel = lazy(() => import("./control/LogsPanel").then((module) => ({ default: module.LogsPanel })));
-const RecallFeedbackPanel = lazy(() => import("./control/RecallFeedbackPanel").then((module) => ({ default: module.RecallFeedbackPanel })));
 const SearchConvergencePanel = lazy(() => import("./control/SearchConvergencePanel").then((module) => ({ default: module.SearchConvergencePanel })));
 const ConflictQueuePanel = lazy(() => import("./control/ConflictQueuePanel").then(module => ({ default: module.ConflictQueuePanel })));
 const RememberAttemptsPanel = lazy(() => import("./control/RememberAttemptsPanel").then((module) => ({ default: module.RememberAttemptsPanel })));
@@ -62,7 +60,7 @@ const THEME_STORAGE_KEY = "denseMem.controlTheme";
 
 type LoadState = "idle" | "loading" | "error";
 type Theme = ThemeName;
-type PortalTab = "all-teams" | "teams" | "transfers" | "recall-feedback" | "search" | "logs" | "security" | "sso" | "config" | "maintenance";
+type PortalTab = "all-teams" | "teams" | "transfers" | "search" | "logs" | "security" | "sso" | "config" | "maintenance";
 type RememberLink = { teamID: string; view: "calls" | "attempts"; attemptID: string; invocationID: string };
 
 function normalizedTeamID(value: string | null) {
@@ -226,7 +224,7 @@ function ControlApp() {
 
 function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlApi; theme: Theme; themeMenu: ReactNode; authError: string; onSignOut: () => void }) {
   const { parameters, entryIndex, navigate: navigateTo, transition } = usePortalNavigation();
-  const sections: PortalTab[] = ["all-teams", "teams", "transfers", "recall-feedback", "search", "logs", "security", "sso", "config", "maintenance"];
+  const sections: PortalTab[] = ["all-teams", "teams", "transfers", "search", "logs", "security", "sso", "config", "maintenance"];
   const requestedSection = parameters.get("section");
   const legacyRemember = parameters.has("remember_view") || parameters.has("attempt_id") || parameters.has("invocation_id");
   const activeTab: PortalTab = sections.includes(requestedSection as PortalTab) ? requestedSection as PortalTab : legacyRemember ? "teams" : "all-teams";
@@ -309,7 +307,7 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
   const navItems = ([
     ["all-teams", "All teams", "Workspace", Users], ["transfers", "Team transfers", "Workspace", Users],
     ["logs", "Logs", "Operations", ListFilter], ["search", "Search readiness", "Operations", Search],
-    ["recall-feedback", "Recall feedback", "Operations", MessageSquare], ["maintenance", "Memory housekeeping", "Operations", Activity],
+    ["maintenance", "Memory housekeeping", "Operations", Activity],
     ["sso", "Identity & access", "Administration", ShieldCheck], ["security", "IP bans", "Administration", Ban],
     ["config", "Service settings", "Administration", Settings],
   ] as const).map(([id, label, group, Icon]) => ({ id, label, icon: <Icon size={17} aria-hidden="true" />, group,
@@ -347,7 +345,6 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
         onRememberSelection={(view, id) => void navigate({ remember_view: view, attempt_id: view === "attempts" ? id : null, invocation_id: view === "calls" ? id : null }, true)}
       /></> : loadState === "loading" ? <LoadingState label="Loading teams" /> : <div className="empty-state">Choose an available team from All teams.</div>)}
       {activeTab === "search" && <SearchConvergencePanel api={api} />}
-      {activeTab === "recall-feedback" && <><div className="section-tools"><Button variant="outline" onClick={() => setEditor("recall-feedback")}>Feedback retention</Button></div><RecallFeedbackPanel api={api} teams={teams} /></>}
       {activeTab === "logs" && <LogsPanel key={entryIndex + ":" + logsResetVersion} api={api} teams={teams} initialQuery={logsQuery}
         restore={investigations.current.get(entryIndex)}
         canReturn={investigations.current.has(entryIndex - 1)} onScope={changeLogScope} onRetention={() => setEditor("operation-logs")} />}

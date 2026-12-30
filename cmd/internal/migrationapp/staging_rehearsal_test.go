@@ -653,33 +653,62 @@ func TestStagingMigrationRehearsalFreshDatabase(t *testing.T) {
 		_, err = validateStagingImageMigrations(t, ctx, db, dir)
 		require.ErrorContains(t, err, "differs from the trusted installer")
 	})
-	t.Run("selected RC image requires exact entry state", func(t *testing.T) {
-		entry, _ := stagingMigrationTestDatabase(t, ctx)
-		migrationapp.StopAtV3Entry(t, entry)
+	t.Run("selected images require exact committed history", func(t *testing.T) {
+		prior, _ := stagingMigrationTestDatabase(t, ctx)
 		current := storagepostgres.MigrationsDir()
-		old := filepath.Join(t.TempDir(), "migrations", "postgres")
-		require.NoError(t, os.CopyFS(old, os.DirFS(current)))
-		data, err := os.ReadFile(filepath.Join(old, "v3.sha256"))
+		data, err := os.ReadFile(filepath.Join(current, "v3.sha256"))
 		require.NoError(t, err)
 		lines := strings.SplitAfter(string(data), "\n")
-		require.NoError(t, os.WriteFile(filepath.Join(old, "v3.sha256"), []byte(lines[0]+lines[1]), 0600))
-		for _, line := range lines[2:] {
-			if _, path, ok := strings.Cut(strings.TrimSpace(line), "  "); ok {
-				require.NoError(t, os.Remove(filepath.Join(old, path)))
+		require.GreaterOrEqual(t, len(lines), 6)
+		pool, err := prior.DB()
+		require.NoError(t, err)
+		for _, tc := range []struct {
+			name    string
+			files   int
+			advance func(*testing.T, *gorm.DB)
+		}{
+			{"entry", 2, migrationapp.StopAtV3Entry},
+			{"integrity", 3, migrationapp.AdvanceToV3Integrity},
+			{"oauth", 4, migrationapp.AdvanceToV3OAuthRetirement},
+		} {
+			if !t.Run(tc.name, func(t *testing.T) {
+				tc.advance(t, prior)
+				old := filepath.Join(t.TempDir(), "migrations", "postgres")
+				require.NoError(t, os.CopyFS(old, os.DirFS(current)))
+				require.NoError(t, os.WriteFile(filepath.Join(old, "v3.sha256"), []byte(strings.Join(lines[:tc.files], "")), 0600))
+				for _, line := range lines[tc.files:] {
+					if line == "" {
+						continue
+					}
+					_, name, ok := strings.Cut(strings.TrimSpace(line), "  ")
+					require.True(t, ok)
+					require.True(t, filepath.IsLocal(name))
+					require.NoError(t, os.Remove(filepath.Join(old, name)))
+				}
+				history := func() string {
+					var rows string
+					require.NoError(t, prior.Raw("SELECT jsonb_agg(to_jsonb(g) ORDER BY id)::text FROM goose_db_version g").Row().Scan(&rows))
+					return rows
+				}
+				before := history()
+				_, err := validateStagingImageMigrations(t, ctx, prior, old)
+				require.NoError(t, err)
+				_, err = validateStagingImageMigrations(t, ctx, prior, current)
+				require.Error(t, err)
+				_, err = validateStagingImageMigrations(t, ctx, db, old)
+				require.Error(t, err)
+				require.ErrorContains(t, storagepostgres.ValidateStartupMigrationState(ctx, pool, old), "missing manifest")
+				_, script, ok := strings.Cut(strings.TrimSpace(lines[tc.files-1]), "  ")
+				require.True(t, ok)
+				require.True(t, filepath.IsLocal(script))
+				require.NoError(t, os.WriteFile(filepath.Join(old, script), []byte("changed"), 0600))
+				_, err = validateStagingImageMigrations(t, ctx, prior, old)
+				require.Error(t, err)
+				require.Equal(t, before, history())
+			}) {
+				return
 			}
 		}
-		_, err = validateStagingImageMigrations(t, ctx, entry, old)
-		require.NoError(t, err)
-		_, err = validateStagingImageMigrations(t, ctx, entry, current)
-		require.Error(t, err)
-		_, err = validateStagingImageMigrations(t, ctx, db, old)
-		require.Error(t, err)
-		pool, err := entry.DB()
-		require.NoError(t, err)
-		require.ErrorContains(t, storagepostgres.ValidateStartupMigrationState(ctx, pool, old), "missing manifest")
-		require.NoError(t, os.WriteFile(filepath.Join(old, "v2_9", "20261226010001_v3_entry.sql"), []byte("changed"), 0600))
-		_, err = validateStagingImageMigrations(t, ctx, entry, old)
-		require.Error(t, err)
 	})
 	t.Run("pending post-private-memory migrations verify fingerprints twice then skip", func(t *testing.T) {
 		pendingDB, pendingDSN := stagingMigrationTestDatabase(t, ctx)

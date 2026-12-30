@@ -785,13 +785,13 @@
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallFeedbackEventRepositoryFencesSealedPrivateSpace",
-      "run": "^TestRecallFeedbackEventRepositoryFencesSealedPrivateSpace$",
+      "id": "server/TestRecallRetirementIsolation",
+      "run": "^TestRecallRetirementIsolation$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallFeedbackEventRepositoryRecordsSnapshotBeforeFeedback",
-      "run": "^TestRecallFeedbackEventRepositoryRecordsSnapshotBeforeFeedback$",
+      "id": "migration/TestV3RecallRetirement",
+      "run": "^TestV3RecallRetirement$",
       "phase": "precheck"
     },
     {
@@ -1530,8 +1530,8 @@
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallOntologyFeedbackAlternatesDoNotInflateResults",
-      "run": "^TestRecallOntologyFeedbackAlternatesDoNotInflateResults$",
+      "id": "repository/TestRecallOntologyAlternatesDoNotInflateResults",
+      "run": "^TestRecallOntologyAlternatesDoNotInflateResults$",
       "phase": "precheck"
     },
     {
