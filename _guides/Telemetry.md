@@ -100,7 +100,7 @@ flowchart TB
 
 Admitted exact fields/text can remain in bounded protected diagnostics. Initial security rejection is content-free. Configured operational credentials and authentication material are protected in supported serialized forms; field names or secret-like user phrases alone do not trigger masking. Public errors, audit, metrics, and exports retain separate exposure contracts.
 
-Remember body captures expire after seven days, subject to applicable holds and erasure. Unavailable, expired, or truncated captures are incomplete evidence. A captured response write does not prove caller delivery. Operation-log retention is configured separately in [Configuration]({{ '/Configuration/#telemetry-and-logging' | relative_url }}).
+Remember body captures expire after seven days. Erasure can remove them sooner. The local team deletion upgrade retires private legal holds, so workers can purge previously protected expired captures as soon as they restart. Unavailable, expired, or truncated captures are incomplete evidence. A captured response write does not prove caller delivery. Operation-log retention is configured separately in [Configuration]({{ '/Configuration/#telemetry-and-logging' | relative_url }}).
 
 Topic maintenance diagnostics join trusted team/actor, correlation, operation, run, batch, assessment, and provider-exchange identities. Complete protected DEBUG chunks are stdout-only and independent of optional telemetry. Preserve the full operation window and validate manifest hashes and chunk counts; missing required chunks cannot establish a diagnosis. Successful publication observations occur after transaction/audit success. Rejected assessment receipts can include bounded server-owned validation identifiers; absence does not imply success.
 
@@ -220,7 +220,7 @@ Only `completed` with `transaction_outcome=committed` and a verified receipt est
 | --- | --- |
 | `counted` | Exact counted rows. |
 | `affected` | PostgreSQL command row count; it does not measure rows scanned or values changed. |
-| `matched` | Matching legal holds. |
+| `matched` | Matching historical holds during legacy conversion. |
 | `verified` | Retained fingerprints whose equality check passed. |
 | `completed` with unit `tables` | Completed table work units, including checked absent tables. |
 

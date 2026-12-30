@@ -417,13 +417,6 @@ erase-status:
   to: "Owner-visible operation status"
   use: "The worker only records completion after verifying the covered data was purged for the target generation."
   value: "completed"
-hold-status:
-  path: "last_error_code"
-  type: "string"
-  from: "Erasure worker · applicable hold"
-  to: "Owner-visible operation status"
-  use: "An applicable hold keeps the operation visibly blocked and the targeted private data protected from purge."
-  value: "legal_hold"
 retention-days:
   path: "PRIVATE_MEMORY_RETENTION_DAYS"
   type: "integer"
@@ -436,7 +429,7 @@ diagnostic-expiration:
   type: "timestamp"
   from: "Remember · diagnostic retention policy"
   to: "Remember diagnostic purger"
-  use: "The stored deadline makes a protected diagnostic eligible for a later purge pass. Legal holds can retain a covered diagnostic."
+  use: "The stored deadline makes a protected diagnostic eligible for a later purge pass."
   value: "2026-11-25T14:00:00Z"
 last-used:
   path: "last_used_at"

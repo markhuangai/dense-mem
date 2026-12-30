@@ -64,7 +64,7 @@ Rebuildability is not permission to omit required foreground work. Remember succ
 
 Team, owner, memory-space, and generation fields participate in constraints, query scope, and RLS. Both candidate queries and hydration enforce visibility. [PostgreSQL Cluster-Safe Schema]({{ '/PostgreSQL-Cluster-Safe-Schema/' | relative_url }}) owns the database mechanics; [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}) owns policy.
 
-Private erasure and retention use a catalog-complete inventory, seal the target, fence stale writers, honor holds, and verify completion. Erasure covers exact intake and session checkpoints as well as accepted memory. Use the storage inventory for the authoritative list of affected tables.
+Private erasure and retention use a catalog-complete inventory, seal the target, fence stale writers, honor transfer copy holds, and verify completion. Erasure covers exact intake and session checkpoints as well as accepted memory. Use the storage inventory for the authoritative list of affected tables.
 
 ## Backup And Operations
 

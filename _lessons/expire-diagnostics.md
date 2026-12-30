@@ -21,7 +21,7 @@ frames:
   - id: purge
     title: "Clean up after expiry"
     behavior: "Later, the operator stops seeing the expired diagnostic."
-    mechanics: "The scheduled purger drains eligible expired diagnostics and respects applicable holds."
+    mechanics: "The scheduled purger removes eligible expired diagnostics. After the local team deletion upgrade, the first cleanup pass can remove expired captures that a private legal hold previously protected."
     story:
       - ["clock", "Retention deadline", "Passed", ""]
       - ["diag", "Diagnostic detail", "Expired and removed", "quiet"]

@@ -47,7 +47,7 @@ Topic publication rechecks shared-source dependencies, revisions, leases, and ge
 | Remember and session intake | Session intake stages exact events. Remember commits original items with its terminal receipt. Required semantic work completes synchronously. |
 | Topic maintenance | PostgreSQL runs, attempts, source progress, leases, and publication history. |
 | Search reconciliation | Current source/contract fences and bounded recovery outcomes. |
-| Private erasure/retention | Sealed target, generation fences, holds, operation progress, and completion verification. |
+| Private erasure/retention | Sealed target, generation fences, transfer copy holds, operation progress, and completion verification. |
 
 Redis wakeups or short coordination leases do not replace these durable records.
 
@@ -77,15 +77,19 @@ reading historical conversion progress. Historical records and checks remain
 available for audit, recovery and explicit maintenance. Missing or inconsistent
 v3 proof blocks service.
 
-On upgraded installations the integrity migration records the identities of existing local
-legal holds, including released holds. A legal hold prevents permanent
-deletion while it is active. A normal release keeps the record. A restore
-that loses an original hold fails validation even if newer holds have replaced
-its count. The check covers records present at the step and cannot recover
-older omissions. Follow the [offline procedure]({{ '/Operations-Runbook/#v3-database-entry' | relative_url }})
-before using an image that contains this migration.
-
 Images containing `20261229031632` then retire direct company tokens in a separate irreversible transaction. The installer rechecks the catalog under ordered locks with a five-second lock timeout and system RLS. Exclusive locks allow metadata-only drops of `sso_providers.protected_resource_config`, its check and index, and `team_transfer_identity_mappings.incoming_membership`. Follow the [offline reconnect procedure]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
+
+The integrity step records historical local hold identities, including
+released holds. Builds containing `20261230121500` automatically retire all
+private legal holds. Only protected identifiers and timestamps remain.
+Startup rejects missing original identities even when totals match.
+The migration takes exclusive locks on altered relations and validates
+Topic batch constraints. It neither erases teams nor rewrites their notes.
+Deletion later stores separate ownership receipts under forced row-level
+security so a restart can distinguish intentional deletion from lost rows.
+An already absent search entry does not block deletion or receive a purge
+timestamp. The original Evidence, ownership and audit checks still apply.
+Follow the [offline procedure]({{ '/Operations-Runbook/#v3-database-entry' | relative_url }}).
 
 Entry changes one trigger on both paths. In v2, inserting a semantic assessment always assigned it to the parent ingest’s space. A converted assessment can belong to a sealed archive while its ingest is active. During v3 team transfer, only the matching job staging that team on the destination can preserve the source space and generation. Ordinary inserts still inherit the parent’s placement. Startup verifies the original trigger at the v2 checkpoint and the corrected definition on v3.
 
