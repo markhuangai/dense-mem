@@ -39,7 +39,13 @@ func (f runnerAnswerTransport) Complete(ctx context.Context, request modelprovid
 }
 
 func TestRunnerCampaignConditionsAndCapture(t *testing.T) {
-	for _, scenario := range []string{"verified", "answer 524", "active ontology at restore", "ontology changed during scoring", "terminal capture failed", "terminal protection failed"} {
+	t.Run("probe storage", func(t *testing.T) {
+		f := newRunnerServiceFixture(t)
+		f.provider.failures = 0
+		f.native.Client.Capture = &evalharness.Capture{}
+		require.NoError(t, f.native.ProbeStorageForTest(t.Context()))
+	})
+	for _, scenario := range []string{"verified", "topics settled", "topics stalled", "answer 524", "active ontology at restore", "ontology changed during scoring", "terminal capture failed", "terminal protection failed"} {
 		t.Run(scenario, func(t *testing.T) { testRunnerOffCampaign(t, scenario) })
 	}
 }
@@ -144,9 +150,73 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 		defer server.Close()
 		transport = evalharness.AnswerTransport{URL: server.URL, Key: key, Client: server.Client(), Capture: capture}
 	}
+	if strings.HasPrefix(scenario, "topics ") {
+		manifest.TopicBaseline, manifest.Condition = true, "enabled"
+		manifest.Mode, manifest.Phase = "live", "answers"
+		manifest.DecisionProvider, manifest.ReaderMode, manifest.MultiHop = "configured", "single", new(false)
+		if scenario == "topics stalled" {
+			manifest.ModelDeadline = time.Now().Add(3 * time.Second)
+		} else {
+			run, stop := context.WithCancel(ctx)
+			finished := make(chan error, 1)
+			defer func() { stop(); require.NoError(t, <-finished) }()
+			go func() {
+				for {
+					select {
+					case <-run.Done():
+						finished <- nil
+						return
+					case <-time.After(100 * time.Millisecond):
+					}
+					s, err := f.maintenance.Status(ctx)
+					if err != nil {
+						finished <- err
+						return
+					}
+					if !s.Paused && s.Enabled && (!s.CoverageComplete || (s.LatestRun != nil && s.LatestRun.Kind == "run" && s.LatestRun.Status == "pending")) {
+						if _, err = f.maintenance.RunTurn(ctx); err != nil {
+							finished <- err
+							return
+						}
+					}
+				}
+			}()
+		}
+	}
 	providerCalls := f.provider.calls
 	report, err := evalharness.Run(ctx, manifest, corpus, questions, f.native.Client, transport, f.native)
 	require.Equal(t, providerCalls, f.provider.calls, "scoring never imports the corpus again")
+	if scenario == "topics settled" {
+		require.NoError(t, err)
+		require.True(t, report.Complete)
+		require.True(t, report.Topics.State.Paused && report.Topics.State.Enabled && report.Topics.State.Coverage)
+		require.NotEmpty(t, report.Topics.Frozen)
+		require.Equal(t, seed.CanonicalHash, report.Identity.CanonicalHash)
+		require.Equal(t, "enabled", report.Scores[0].Condition)
+		require.NotEmpty(t, report.Topics.Phases["catch_up"].Stages)
+		_, err = f.maintenance.Command(ctx, domain.TopicMaintenanceCommand{Action: "resume", OperationKey: uuid.NewString()}, "", "")
+		require.NoError(t, err)
+		before := f.snapshot(t).TopicMaintenance
+		require.NoError(t, f.native.EmptyTopicPassForTest(ctx))
+		after := f.snapshot(t).TopicMaintenance
+		require.Equal(t, before.Usage, after.Usage)
+		require.NotNil(t, after.LatestRun)
+		require.NotEqual(t, before.LatestRun.ID, after.LatestRun.ID)
+		require.Equal(t, "run", after.LatestRun.Kind)
+		require.Equal(t, "completed", after.LatestRun.Status)
+		require.Zero(t, after.LatestRun.CompletedBatches)
+		require.NoError(t, f.native.Pause(ctx))
+		return
+	}
+	if scenario == "topics stalled" {
+		require.Error(t, err)
+		require.False(t, report.Complete)
+		require.Zero(t, calls.Load())
+		require.Empty(t, report.Scores)
+		require.False(t, report.Topics.Phases["catch_up"].Settled)
+		require.FileExists(t, filepath.Join(manifest.OutputDir, "progress.json"))
+		return
+	}
 	require.Len(t, f.snapshot(t).ProviderAttempts, 0)
 	require.Equal(t, 2, report.ExpectedAnswers)
 	require.FileExists(t, filepath.Join(manifest.OutputDir, "scores.json"))

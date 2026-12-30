@@ -261,7 +261,7 @@ function sourceMetrics(dataset, report, pass = "", trialCells = null, selected =
   const ids = new Set(questionIDs);
   for (const row of rows) {
     const group = groups.get(pass || row?.policy);
-    if (!group || !ids.has(row?.question_id) || (!pass && row.condition !== "off")) return unavailable("invalid_identity");
+    if (!group || !ids.has(row?.question_id) || (!pass && row.condition !== (report.identity.condition ?? "off"))) return unavailable("invalid_identity");
     if (group.has(row.question_id)) return unavailable("duplicate_observation");
     const values = [row.recall_at_1, row.recall_at_5, row.recall_at_10];
     if (typeof row.completed !== "boolean" || typeof row.degraded !== "boolean" ||
@@ -446,7 +446,8 @@ function verifiedInitial(report) {
 }
 
 export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, pr, scoring_set = "full", headingPolicy = "",
-    decision_provider = "default", reader_mode = "single", multi_hop = true, live = true }) {
+    decision_provider = "default", reader_mode = "single", multi_hop = true, live = true, condition = "off" }) {
+  if (condition !== "off" && (condition !== "enabled" || headingPolicy !== "remember.heading.v1" || !dispatch.topicBaseline(true, live, scoring_set, { reader_mode, multi_hop, decision_provider }, String(answerWorkers)))) throw new Error("Invalid Topic comparison condition");
   dispatch.scoringSet(scoring_set, live, { reader_mode, multi_hop, decision_provider });
   const smoke = scoring_set === "smoke-10";
   if (smoke && !headingPolicy) throw new Error("Smoke requires prepared headings");
@@ -467,7 +468,7 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     if (live && (identity.scoring_set !== scoring_set || identity.selection_version !== 1)) {
       return unavailable("scoring set or selection version differs from plan");
     }
-    if ((identity.smoke ?? false) !== smoke || (live && identity.decision_provider !== decision_provider) || identity.reader_mode !== reader_mode || identity.multi_hop !== multi_hop || identity.condition !== "off" || identity.run_id !== `${runID}-${id}-off` ||
+    if ((identity.smoke ?? false) !== smoke || (live && identity.decision_provider !== decision_provider) || identity.reader_mode !== reader_mode || identity.multi_hop !== multi_hop || identity.condition !== condition || identity.run_id !== `${runID}-${id}-${condition}` ||
         String(identity.workflow_run_id) !== String(runID) || identity.source_revision !== source ||
         identity.image !== image || identity.registry_sha256 !== registryHash ||
         identity.answer_workers !== answerWorkers || (pins && identity.seed_image !== pins[id].image)) {
@@ -492,7 +493,7 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     const matrix = report.comparison_matrix;
     if (report.expected_answers !== expected || report.corpus_rows !== corpus.rows ||
         !Array.isArray(matrix) || matrix.length !== selected.length ||
-        !selected.every((policy) => matrix.some((axis) => axis?.policy === policy && axis.condition === "off" &&
+        !selected.every((policy) => matrix.some((axis) => axis?.policy === policy && axis.condition === condition &&
           axis.expected === question_ids.length && Number.isSafeInteger(axis.completed) && axis.completed >= 0 && axis.completed <= axis.expected)) ||
         report.completed_answers !== matrix.reduce((sum, axis) => sum + axis.completed, 0)) {
       return unavailable("invalid report denominator or scoring policies");
@@ -546,7 +547,7 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     ...(live ? { scoring_set, selection_version: 1, expected_questions,
       initial_recall: configs.size > 1 ? null : poolInitial(pooled, expected_questions) } : {}),
     decision_provider, reader_mode, multi_hop, workflow_run_id: runID, source_revision: source, image, answer_workers: answerWorkers,
-    condition: "off",
+    condition,
     complete: datasets.every((row) => row.complete) && configs.size === 1,
     expected_answers: datasets.reduce((sum, row) => sum + row.expected, 0),
     completed_answers: datasets.some(row => row.completed !== null) ?
