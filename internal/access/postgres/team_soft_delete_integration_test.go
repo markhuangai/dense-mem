@@ -601,11 +601,14 @@ func TestTeamHardDeleteRemovesEmptyTeamMemorySpaceCatalog(t *testing.T) {
 			if err := storage.InsertAuditEntryTx(ctx, tx, entry); err != nil {
 				return err
 			}
+			// Observe from a separate connection so the audit transaction's
+			// activity snapshot cannot hide a newly connected deletion worker.
+			var blocker int64
+			if err := tx.Raw("SELECT pg_backend_pid()").Row().Scan(&blocker); err != nil {
+				return err
+			}
 			go func() { deleted <- deleteFixtureTeam(ctx, NewTeamRepository(app, rls), uuid.MustParse(team)) }()
-			require.Eventually(t, func() bool {
-				var blocked bool
-				return tx.Raw("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))").Row().Scan(&blocked) == nil && blocked
-			}, 3*time.Second, 10*time.Millisecond)
+			waitForOAuthASBlockedBackend(t, ctx, admin, blocker, deleted, "team deletion")
 			return nil
 		}))
 		require.NoError(t, <-deleted)
