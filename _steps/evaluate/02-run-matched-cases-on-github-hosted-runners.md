@@ -17,4 +17,6 @@ Choose one [Recall setup]({{ '/Evaluation/#choose-one-recall-setup' | relative_u
 
 Choose `scoring_set=quick-100` to compare builds on the same 100 questions per dataset. Leave `full` selected for all 1,000. Both use the complete verified seed.
 
+For an authorized [Topic comparison]({{ '/Evaluation/#compare-topic-automation' | relative_url }}), enable `topic_baseline` with Quick 100, one reader, configured Decisions, multi-hop and four workers. Wait for the enabled job to organize the entire seed. The separate write and repair job uses disposable data.
+
 For a requested live preflight, replace `smoke=true` with `scoring_set=smoke-10`. Use one reader, configured Decisions and multi-hop enabled. Each selected job verifies the complete [heading coverage]({{ '/Evaluation/#heading-coverage' | relative_url }}) and scores the first ten questions in file order.
