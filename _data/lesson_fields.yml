@@ -166,30 +166,6 @@ retracted:
   use: "The result lists the exact owned IDs whose current Recall eligibility changed."
   value: ["00000000-0000-4000-8000-000000000001"]
   contract: ["retract_evidence", "result", "retracted_evidence_ids"]
-feedback-id:
-  path: "recalls[0].recall_event_id"
-  type: "string"
-  from: "Host · copied from recall_id"
-  to: "Feedback event lookup"
-  use: "The host sends the Recall event ID after observing the outcome. Dense-Mem can link the feedback to the original result set."
-  value: "20000000-0000-4000-8000-000000000003"
-  contract: ["submit_recall_session_feedback", "request", "recalls[].recall_event_id"]
-feedback-used:
-  path: "recalls[0].used"
-  type: "boolean"
-  from: "Host · observed answer behavior"
-  to: "Feedback record and operator review"
-  use: "True records that the host actually used the recalled material. This is an observation attached to the event."
-  value: true
-  contract: ["submit_recall_session_feedback", "request", "recalls[].used"]
-feedback-count:
-  path: "recorded_count"
-  type: "integer"
-  from: "Feedback result"
-  to: "Host · confirms what recorded"
-  use: "A batch can partially succeed. The count tells the host how many observations were recorded."
-  value: 1
-  contract: ["submit_recall_session_feedback", "result", "recorded_count"]
 portal-query:
   path: "GET /ui/api/recall · query"
   type: "query parameter"
@@ -552,6 +528,13 @@ log-retention:
   from: "Control Portal · Operation logs setting"
   to: "Log retention policy"
   use: "The retention setting governs how long operation log entries are kept. The operator selects a supported duration."
+  value: 30
+audit-retention:
+  path: "AUDIT_LOG_RETENTION_DAYS"
+  type: "integer"
+  from: "Control Portal · Audit log retention"
+  to: "Audit cleanup"
+  use: "Keep eligible audit events for 1–365 days. Clearing this value restores the 30-day default."
   value: 30
 log-storage-threshold:
   path: "OPERATION_LOG_MAX_MIB"

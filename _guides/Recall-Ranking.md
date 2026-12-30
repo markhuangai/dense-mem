@@ -39,7 +39,7 @@ A question embedding is reused across authorized branches. With `recall.disable_
 
 Turning on **Recall reranking** changes the ordering step, not lexical or vector search depth. For requested limits 1, 10 and 50, the corresponding per-channel bounds are 60, 60 and 200. These are maxima, not guaranteed counts. The same depth applies to [direct and targeted reads](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/retrieval.go#L42-L98) and [prepared reads](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/overlap.go#L36-L58), including a stale read that must be repeated.
 
-After eligibility checks and grouping, each nonempty allowed space contributes up to 50 groups for scoring. The provider scores only that authorized list. A complete valid response reorders it; equal scores keep the prior order. An exhausted optional failure keeps the complete prior authorized order and reports degradation, not a partially scored prefix. Cancellation, stale eligibility or lost access is not permission to return the old data. Merge authorized spaces, apply the requested limit and derive related Topics and conflicts for the **actual** final selection. That selection can produce one feedback snapshot, but only if Recall feedback is enabled. A comparison of the two orders does not write another feedback event.
+After eligibility checks and grouping, each nonempty allowed space contributes up to 50 groups for scoring. The provider scores only that authorized list. A complete valid response reorders it; equal scores keep the prior order. An exhausted optional failure keeps the complete prior authorized order and reports degradation, not a partially scored prefix. Cancellation, stale eligibility or lost access is not permission to return the old data. Merge authorized spaces, apply the requested limit and derive related Topics and conflicts for the **actual** final selection.
 
 For example, with a limit of ten, a source at position 14 in the shortlist can move into the result; one absent from the shortlist cannot.
 
@@ -100,8 +100,7 @@ assessment retains only revalidated results and reports a degradation. A lost
 required grant or required read failure produces a typed error. Each new
 client call authenticates again. Protected DEBUG logging uses the eligible
 ranks from each lookup without fetching unselected candidates again. Final conflicts,
-topics, provenance and feedback reflect only the final selection. Clues are not
-stored as memory or feedback.
+topics and provenance reflect only the final selection. Clues are not stored as memory.
 
 Use the protected operator DEBUG console to distinguish `recall_hop_assessment`
 from `recall_hop_search` and to compare initial, intermediate and final ranks.
@@ -148,4 +147,4 @@ Read `search_states.evidence` and `degradations` before drawing conclusions from
 
 ## Trace And Feedback
 
-Use a returned `evidence_id` for bounded trace. Honor omissions and truncation. Recall feedback is voluntary and observational; the tool does not prompt for mandatory feedback. Exact schemas are in [Technical Reference]({{ '/Technical-Reference/#recall_memory' | relative_url }}).
+Use a returned `evidence_id` for bounded trace. Honor omissions and truncation. The [feedback tool]({{ '/Recall-Feedback/' | relative_url }}) has been retired. Exact schemas are in [Technical Reference]({{ '/Technical-Reference/#recall_memory' | relative_url }}).

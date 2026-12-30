@@ -41,7 +41,6 @@ Move reports using the retired `GET /control/api/telemetry` to the monitoring sy
 | Embeddings | `densemem_embedding_requests_total`, `densemem_embedding_errors_total`, `densemem_embedding_duration_seconds`, `densemem_embedding_tokens_total`. |
 | Remember | `densemem_remember_acknowledgements_total`, `densemem_remember_acknowledgement_duration_seconds`. |
 | Recall | `densemem_recall_requests_total`, `densemem_recall_duration_seconds`, `densemem_recall_results`. |
-| Feedback | `densemem_recall_feedback_total`, `densemem_recall_feedback_quality_score`. |
 | Assessment | `densemem_assessor_requests_total`, `densemem_assessor_duration_seconds`, `densemem_assessor_tokens_total`, `densemem_assessor_validation_failures_total`, `densemem_assessor_validation_field_failures_total`. |
 | Topic maintenance | `densemem_topic_maintenance_batches_total` by `stage` and `outcome` (`ok`, `failed`, `interrupted`), `densemem_topic_maintenance_slow_lock_wait_seconds` by `lock`. |
 | Usage/cost | `densemem_ai_operation_tokens_total`, `densemem_ai_operation_cost_usd_total`, `densemem_ai_operation_items_total`, `densemem_ai_operation_unpriced_total`. |
@@ -67,7 +66,7 @@ The basic MCP timing and tracing described here were introduced in [application 
 
 Once a multi-hop request enters the policy, the [Recall request metrics](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/recall.go#L128-L140) count one call through its final access check, not a call per lookup. A denial at that check records an error and zero results. Use the separate [initial-search timing](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/recall.go#L182-L190) to measure the first search.
 
-Use Recall feedback to investigate quality concerns. Compare matched Recall@1/5/10 and supporting-text recovery before accepting an apparent speedup. A fast empty result can hide lost context.
+Compare matched Recall@1/5/10 and supporting-text recovery before accepting an apparent speedup. A fast empty result can hide lost context.
 
 ## Operation Logs And Protected Captures
 
@@ -244,7 +243,7 @@ Set `MIGRATION_EXECUTION_ID` to the observed execution ID. WARN-level filtering 
 | Observation | What to check |
 | --- | --- |
 | Zero embedding errors | Confirm there were embedding requests in that window. Zero errors can be a valid result. |
-| No feedback or cost value | Check for recorded feedback, missing provider usage and unpriced operations. Treat incomplete cost as unknown. |
+| Missing cost value | Check for missing provider usage and unpriced operations. Treat incomplete cost as unknown. |
 | Scrape health is zero | Prometheus can answer queries but failed to scrape Dense-Mem. Check the target, network and scrape token. |
 | Grafana reports a datasource error | Check Grafana's connection to Prometheus and its permissions. Query failure says nothing about traffic volume. |
 | Canonical ledger collection failed | Treat lifecycle values as stale until collection recovers. |
@@ -291,7 +290,11 @@ OTLP is opt-in and requires telemetry. Traces and metrics use independent OTLP/H
 | Audit NDJSON | Control-admin download; default page 100, maximum 1000 events and 1 MiB. |
 | Diagnostic JSON | Control-admin sanitized operational bundle, capped at 1 MiB. |
 
-Downloads have five-second execution/write bounds and explicit truncation where applicable. Audit pages use a captured high-water mark and continuation cursor so concurrent appends cannot change a page sequence. These exports are not database backups. Keep administrative ingress private.
+Downloads have five-second execution/write bounds and explicit truncation where applicable. Audit pages use a captured high-water mark and continuation cursor so concurrent appends cannot change a page sequence. A resumed audit download returns only surviving events after its bookmark.
+If a collector falls behind the [audit retention window]({{ '/Configuration/#audit-log-retention' | relative_url }}),
+it can miss deleted events without a warning. Schedule collection well within
+the window and monitor the last successful checkpoint. These bounded exports
+omit payloads and cannot replace a database backup. Keep administrative ingress private.
 
 ## Diagnose Without Inventing State
 

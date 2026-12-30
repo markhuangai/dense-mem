@@ -716,12 +716,7 @@ The migration is forward-only. Before admitting new writes, a rollback requires 
 
 ## Recall Feedback
 
-| Runtime key | Default |
-| --- | --- |
-| `RECALL_FEEDBACK_ENABLED` | `false`. |
-| `RECALL_FEEDBACK_RETENTION_DAYS` | `30`; range 1–365. |
-
-Feedback behavior belongs to [Recall Feedback]({{ '/Recall-Feedback/' | relative_url }}).
+The collection and retention settings were removed with [Recall feedback]({{ '/Recall-Feedback/' | relative_url }}). The audit retention setting does not control disposal of existing feedback.
 
 ## Telemetry And Logging
 
@@ -745,6 +740,29 @@ Those builds ignore `TELEMETRY_PROMETHEUS_URL`, `TELEMETRY_PROMETHEUS_JOB` and `
 The storage threshold is available in builds containing the operation-log maintenance change. [Application PR #983](https://github.com/markhuangai/dense-mem/pull/983)
 
 Rate-card keys are `TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS`, `TELEMETRY_COST_VERIFIER_OUTPUT_USD_PER_MILLION_TOKENS`, `TELEMETRY_COST_EMBEDDING_INPUT_USD_PER_MILLION_TOKENS`, and `TELEMETRY_COST_MODEL_PRICES_JSON`. Operational interpretation belongs to [Telemetry]({{ '/Telemetry/' | relative_url }}).
+
+## Audit log retention
+
+In builds with audit retention, open **Service settings → Audit log retention**
+in Control. The installation-wide `AUDIT_LOG_RETENTION_DAYS` setting defaults
+to **30 days**. Save a whole number from 1 to 365. Clearing the field and
+saving restores 30 days. Zero cannot disable cleanup. Operation log settings
+and their storage threshold do not affect audit events.
+
+Cleanup starts when the server starts and runs hourly. It removes eligible
+local team and system events older than the selected number of 24-hour
+periods, including maintenance, erasure and deleted-team events. Events
+remain visible to authorized readers until a batch commits. A large backlog
+can take several batches. Holds on related copies, transfer freezes and
+active erasure delay deletion. A queued erasure alone does not. Transfer
+archives, released sources, accounting, Evidence, separate receipts and
+existing backups keep their own lifecycle.
+
+**Shortening the window can permanently remove history.** Increasing it
+later cannot restore deleted events. Review [upgrade precautions]({{ '/Operations-Runbook/#audit-retention-upgrade' | relative_url }})
+and [export limits]({{ '/Telemetry/#enterprise-exports' | relative_url }}).
+If Control shows an invalid value, cleanup pauses until an administrator
+saves a valid window or explicitly resets it.
 
 ## Enterprise Exports
 

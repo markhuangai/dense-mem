@@ -29,12 +29,6 @@
     "url": "/walkthroughs/corrections/",
     "lesson": "/learn/change-a-note/"
   },
-  "feedback": {
-    "title": "Record recall feedback",
-    "description": "Follow an observed Recall outcome into the feedback record.",
-    "url": "/walkthroughs/feedback/",
-    "lesson": "/learn/give-feedback/"
-  },
   "access": {
     "title": "Authenticate and scope a request",
     "description": "Trace a request from ingress through storage and an authorized response.",
