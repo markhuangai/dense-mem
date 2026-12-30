@@ -716,12 +716,7 @@ The migration is forward-only. Before admitting new writes, a rollback requires 
 
 ## Recall Feedback
 
-| Runtime key | Default |
-| --- | --- |
-| `RECALL_FEEDBACK_ENABLED` | `false`. |
-| `RECALL_FEEDBACK_RETENTION_DAYS` | `30`; range 1–365. |
-
-Feedback behavior belongs to [Recall Feedback]({{ '/Recall-Feedback/' | relative_url }}).
+The collection and retention settings were removed with [Recall feedback]({{ '/Recall-Feedback/' | relative_url }}). The audit retention setting does not control disposal of existing feedback.
 
 ## Telemetry And Logging
 

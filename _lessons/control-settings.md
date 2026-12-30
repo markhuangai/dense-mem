@@ -5,7 +5,7 @@ order: 5
 title: "Tune the service settings"
 summary: "See what changes when an operator saves a deployment setting."
 references: [["Configuration", "/Configuration/"], ["Multi-hop Recall", "/Configuration/#evidence-led-follow-up-searches"], ["Telemetry", "/Telemetry/"], ["Optional decisions", "/Vector-Search-And-Ranking/#optional-typed-reranking"]]
-covers: ["control:config", "control-config:general", "control-config:sso", "control-config:operation-logs", "control-config:audit-logs", "control-config:recall", "control-config:recall-feedback", "control-config:telemetry-pricing", "control-config:decisions"]
+covers: ["control:config", "control-config:general", "control-config:sso", "control-config:operation-logs", "control-config:audit-logs", "control-config:recall", "control-config:telemetry-pricing", "control-config:decisions"]
 frames:
   - id: general
     title: "Choose how activity is displayed"
@@ -24,7 +24,7 @@ frames:
     mechanics: "Open Log retention from Logs or find it in Service settings. Compare saved or inherited values with the effective limits. Review changes before saving. Shorter retention can permanently remove older logs across all teams. The storage threshold can pause operation logging. In builds with audit retention, choose Audit log retention separately. Review the permanent deletion warning before saving."
     story:
       - ["logs", "Log retention", "Keep for 30 days", ""]
-      - ["usage", "Feedback collection & retention", "Control collection and retention", "gate"]
+      - ["usage", "Audit log retention", "Choose a separate window", "gate"]
     flow:
       - ["logs", "Feature settings", "Persist the retention policy", ""]
       - ["usage", "Diagnostic services", "Apply saved policy", "result"]
@@ -32,7 +32,7 @@ frames:
   - id: multi-hop-recall
     title: "Choose whether Recall may follow a clue"
     behavior: "An operator permits extra model assessments and targeted searches for all teams."
-    mechanics: "Open Recall in Service settings, not Feedback collection or Model decisions. Multi-hop Recall defaults to off. Review and save changes; the next Recall on any replica sees the setting without a restart. An invalid entry stays off until a deliberate save repairs it."
+    mechanics: "Open Recall in Service settings. Multi-hop Recall defaults to off. Review and save changes; the next Recall on any replica sees the setting without a restart. An invalid entry stays off until a deliberate save repairs it."
     story:
       - ["operator", "Multi-hop Recall", "Review and save on or off", ""]
       - ["search", "Next Recall", "Use the newly saved value", "result"]
@@ -42,7 +42,7 @@ frames:
   - id: decisions
     title: "Review the optional decisions"
     behavior: "The operator checks which extra model decisions are enabled."
-    mechanics: "Open Model decisions to review switches, token limits and provider status. Model pricing and Feedback collection & retention have separate editors."
+    mechanics: "Open Model decisions to review switches, token limits and provider status. Model pricing has a separate editor."
     story:
       - ["decision", "Model decisions", "Retrieval relevance off", ""]
       - ["provider", "Assistant search", "Regular ranking remains available", "result"]

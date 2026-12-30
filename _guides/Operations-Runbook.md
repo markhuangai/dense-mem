@@ -109,6 +109,8 @@ If the outcome is uncertain, check committed history and authority before retryi
 
 ### Destructive Migration Boundary
 
+Before upgrading either transfer peer to a build containing migration `20261229032116`, complete the [Recall feedback clearance checklist](https://github.com/markhuangai/dense-mem/blob/main/migrations/postgres/README.md#recall-feedback-clearance) on both hosts. The migration permanently drops eligible feedback, including unexpired records. Check holds, finish affected erasures and transfers, account for retained copies and verify an offline restore. If retirement fails, the previous OAuth change remains in effect. Resume from the verified checkpoint after resolving the blocker.
+
 For a database that still needs the Evidence-only cutover, use the released v2.8.0 upgrade procedure. Stop its application services and verify a matching restore-tested backup. Migration `20261110010000` removes retired graph data and resets derived organization in one transaction with inventory, hold, dependency, and retained-Evidence checks. A blocked check stops the upgrade; inspect the bounded failure before proceeding.
 
 Before destructive commit, transaction rollback preserves the prior state. After commit, restoration requires the matching backup; after new accepted writes, use forward recovery unless separately authorized. Ordinary rolling changes must remain compatible with the previous supported binary.

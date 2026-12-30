@@ -4,8 +4,8 @@ area: "workers"
 order: 5
 title: "Record activity in the background"
 summary: "Follow the signals a request produces for operators and account holders."
-references: [["Telemetry", "/Telemetry/"], ["Recall feedback", "/Recall-Feedback/"]]
-covers: ["worker:credential-activity", "worker:oauth-grant-activity", "worker:oauth-retention", "worker:usage-metrics", "worker:operation-log", "worker:slow-query-summaries", "worker:recall-feedback", "worker:telemetry-pricing-refresh", "control:recall-feedback", "ops:monitoring"]
+references: [["Telemetry", "/Telemetry/"]]
+covers: ["worker:credential-activity", "worker:oauth-grant-activity", "worker:oauth-retention", "worker:usage-metrics", "worker:operation-log", "worker:slow-query-summaries", "worker:telemetry-pricing-refresh", "ops:monitoring"]
 frames:
   - id: activity
     title: "Update a credential’s last use"
@@ -31,17 +31,6 @@ frames:
       - ["usage", "Usage metrics writer", "Aggregate usage signals", "gate"]
     fields: ["operation-log", "usage-requests"]
     diagram: "split"
-  - id: feedback
-    title: "Keep recall diagnostics"
-    behavior: "An operator can inspect Recall context and feedback about whether a result helped."
-    mechanics: "The Recall feedback event service persists bounded event context. Later submitted feedback can attach to that event."
-    story:
-      - ["room", "Previously recalled passage", "$room", ""]
-      - ["feedback", "Control Portal", "Recall feedback", "result"]
-    flow:
-      - ["room", "Recall event", "Capture bounded context", ""]
-      - ["feedback", "Background event writer", "Persist a record for review", "result"]
-    fields: ["feedback-id", "feedback-used"]
   - id: pricing
     title: "Refresh optional pricing"
     behavior: "When pricing is configured, new provider calls can use the refreshed rates in cost estimates."

@@ -451,13 +451,13 @@ def main():
     required = set(contracts["tools"]) | set("""
         ui:sign-in ui:workspace-picker ui:connect ui:search ui:team ui:my-credentials ui:connected-apps ui:topics
         control:all-teams control:overview control:credentials control:remember-attempts
-        control:evidence-conflicts control:settings control:search control:recall-feedback control:logs
+        control:evidence-conflicts control:settings control:search control:logs
         control:maintenance control:sso control:security control:config
         control-config:general control-config:sso control-config:operation-logs
-        control-config:recall control-config:recall-feedback control-config:telemetry-pricing control-config:decisions
+        control-config:recall control-config:audit-logs control-config:telemetry-pricing control-config:decisions
         control-sso:providers control-sso:mappings control-sso:directory control-sso:oauth-connections
         worker:operation-log worker:slow-query-summaries worker:credential-activity worker:oauth-grant-activity
-        worker:oauth-retention worker:usage-metrics worker:recall-feedback
+        worker:oauth-retention worker:usage-metrics
         worker:private-memory worker:private-retention worker:telemetry-pricing-refresh
         worker:search-reconciliation worker:remember-diagnostics worker:topic-maintenance
         ops:deploy ops:migrations ops:backup ops:restore ops:monitoring ops:evaluation
