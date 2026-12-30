@@ -112,8 +112,8 @@ passage to a full result. Adverse cases use namesakes, other owners and teams,
 exclusions and filters, and a delayed provider while a grant or Evidence
 changes. Exercise real authenticated MCP and PostgreSQL, including the built-in
 OAuth grant, and check that no application transaction stays open across the
-provider wait. Verify that stale results do not appear in the response
-or progress events. Keep the browser and database assertions and the ordinary
+provider wait. Verify that stale results do not appear in the response or
+progress messages. Keep the browser and database assertions and the ordinary
 off-path cases.
 
 Deterministic Decision and generator fixtures exercise the real validation

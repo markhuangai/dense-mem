@@ -243,7 +243,7 @@ Set `MIGRATION_EXECUTION_ID` to the observed execution ID. WARN-level filtering 
 | Observation | What to check |
 | --- | --- |
 | Zero embedding errors | Confirm there were embedding requests in that window. Zero errors can be a valid result. |
-| No cost value | Check for missing provider usage and unpriced operations. Treat incomplete cost as unknown. |
+| Missing cost value | Check for missing provider usage and unpriced operations. Treat incomplete cost as unknown. |
 | Scrape health is zero | Prometheus can answer queries but failed to scrape Dense-Mem. Check the target, network and scrape token. |
 | Grafana reports a datasource error | Check Grafana's connection to Prometheus and its permissions. Query failure says nothing about traffic volume. |
 | Canonical ledger collection failed | Treat lifecycle values as stale until collection recovers. |
@@ -290,7 +290,11 @@ OTLP is opt-in and requires telemetry. Traces and metrics use independent OTLP/H
 | Audit NDJSON | Control-admin download; default page 100, maximum 1000 events and 1 MiB. |
 | Diagnostic JSON | Control-admin sanitized operational bundle, capped at 1 MiB. |
 
-Downloads have five-second execution/write bounds and explicit truncation where applicable. Audit pages use a captured high-water mark and continuation cursor so concurrent appends cannot change a page sequence. These exports are not database backups. Keep administrative ingress private.
+Downloads have five-second execution/write bounds and explicit truncation where applicable. Audit pages use a captured high-water mark and continuation cursor so concurrent appends cannot change a page sequence. A resumed audit download returns only surviving events after its bookmark.
+If a collector falls behind the [audit retention window]({{ '/Configuration/#audit-log-retention' | relative_url }}),
+it can miss deleted events without a warning. Schedule collection well within
+the window and monitor the last successful checkpoint. These bounded exports
+omit payloads and cannot replace a database backup. Keep administrative ingress private.
 
 ## Diagnose Without Inventing State
 

@@ -309,7 +309,7 @@ zones:
       - follow-topic
       - trace-source
       - answer-with-evidence
-    relatedFlowSlugs: [how-search-works, rehearsal, give-feedback]
+    relatedFlowSlugs: [how-search-works, rehearsal]
     guideRefs:
       - { title: "Recall Ranking", slug: recall-ranking }
       - { title: "Vector Search & Ranking", slug: vector-search-and-ranking }
@@ -1182,7 +1182,6 @@ explorer:
         - {kind: guide, slug: recall-ranking}
         - {kind: guide, slug: vector-search-and-ranking}
         - {kind: flow, slug: evaluate-memory}
-        - {kind: guide, slug: recall-feedback}
         - {kind: guide, slug: ann-hnsw-and-halfvec}
       components:
         - id: ask-a-question
@@ -1227,7 +1226,6 @@ explorer:
           readingRefs:
             - {kind: guide, slug: recall-ranking, anchor: eligibility, label: 'Which results qualify?'}
             - {kind: guide, slug: recall-ranking, anchor: trace-and-feedback, label: Trace a result}
-            - {kind: flow, slug: give-feedback}
             - {kind: tool, name: recall_memory}
             - {kind: source, ref: 'internal/recall/retrieval.go:109'}
         - id: follow-topic
@@ -1285,8 +1283,6 @@ explorer:
           summary: The assistant combines the normal rule with the exception. Each comes from a different passage.
           readingRefs:
             - {kind: guide, slug: using-dense-mem, anchor: cite-a-selected-result, label: Cite a selected result}
-            - {kind: flow, slug: give-feedback}
-            - {kind: guide, slug: recall-feedback}
             - {kind: tool, name: trace_memory}
   variants:
     - id: unknown-boundary

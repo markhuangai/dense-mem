@@ -166,14 +166,6 @@ retracted:
   use: "The result lists the exact owned IDs whose current Recall eligibility changed."
   value: ["00000000-0000-4000-8000-000000000001"]
   contract: ["retract_evidence", "result", "retracted_evidence_ids"]
-recall-request-id:
-  path: "recall_id"
-  type: "string"
-  from: "Recall result"
-  to: "Host request history"
-  use: "Match a response to the Recall call that produced it. Each returned passage has its own Evidence ID."
-  value: "20000000-0000-4000-8000-000000000003"
-  contract: ["recall_memory", "result", "recall_id"]
 portal-query:
   path: "GET /ui/api/recall · query"
   type: "query parameter"
@@ -529,6 +521,13 @@ log-retention:
   from: "Control Portal · Operation logs setting"
   to: "Log retention policy"
   use: "The retention setting governs how long operation log entries are kept. The operator selects a supported duration."
+  value: 30
+audit-retention:
+  path: "AUDIT_LOG_RETENTION_DAYS"
+  type: "integer"
+  from: "Control Portal · Audit log retention"
+  to: "Audit cleanup"
+  use: "Keep eligible audit events for 1–365 days. Clearing this value restores the 30-day default."
   value: 30
 log-storage-threshold:
   path: "OPERATION_LOG_MAX_MIB"

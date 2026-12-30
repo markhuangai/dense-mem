@@ -15,6 +15,8 @@ Follow the [pod replacement procedure]({{ '/Cloud-Deployment-References/#replace
 
 ## Startup And Readiness
 
+Before starting a build with audit retention, read [Audit retention upgrade](#audit-retention-upgrade).
+
 The control portal exchanges the operator token for an HttpOnly browser session. A browser using a stored token from an older version must sign in again. The cookie follows the access protocol, supporting both HTTP and HTTPS; protect private HTTP traffic with the deployment's network controls. Sign-out revokes the individual session, and rotating the configured operator token invalidates sessions after each instance adopts the new token. Direct control API token headers remain supported.
 
 This session behavior is introduced by [application revision 422d9567](https://github.com/markhuangai/dense-mem/commit/422d956707fc32569a7c9c71bf7d454baf9b1b68) and takes effect when a build containing that revision is deployed.
@@ -68,10 +70,12 @@ flowchart TB
   Source -->|Unknown or inconsistent| Stop["Keep ingress closed and inspect"]
 ~~~
 
-**Before installing a build containing `20261229165910`**, check the queued
+**Before installing a build containing `20261230121500`**, check the queued
 erasures and retention dates. The upgrade automatically retires all private
 legal holds, including imports. Workers can erase previously protected data
-on restart. Transfer copy holds remain. On the original version, complete
+on restart. Transfer copy holds remain. The audit retention window still
+applies to team deletion events. Expiry keeps only the protected proof needed
+for startup verification, including any sealed record count and integrity digest. On the original version, complete
 or cancel transfers and finish privacy operations already approved locally,
 prepared on either host, purging or waiting for the peer. Resolve every
 unfinished transfer erasure targeting an archive or a missing space, even
@@ -130,6 +134,8 @@ If startup reports inconsistent private migration records, verify the original m
 If the outcome is uncertain, check committed history and authority before retrying. Restore the verified stopped-writer backup only while writes remain closed. Once writes resume, repair forward to preserve newly accepted data. The separate `migration-control-retirement` command remains an irreversible maintenance operation. Use it only with its own operator approvals, five recorded gates, matching row counts, dependency checks and a rehearsed restore. A v3 upgrade never requires retirement.
 
 ### Destructive Migration Boundary
+
+Before upgrading either transfer peer to a build containing migration `20261229032116`, complete the [Recall feedback clearance checklist](https://github.com/markhuangai/dense-mem/blob/main/migrations/postgres/README.md#recall-feedback-clearance) on both hosts. The migration permanently drops eligible feedback, including unexpired records. Installers containing the local deletion migration automatically retire private legal holds. Transfer copy holds still apply. Check the requirements for your version, finish affected erasures and transfers, account for retained copies and verify an offline restore. If retirement fails, the previous OAuth change remains in effect. Resume from the verified checkpoint after resolving the blocker.
 
 For a database that still needs the Evidence-only cutover, use the released v2.8.0 upgrade procedure. Stop its application services and verify a matching restore-tested backup. Migration `20261110010000` removes retired graph data and resets derived organization in one transaction with inventory, hold, dependency, and retained-Evidence checks. A blocked check stops the upgrade; inspect the bounded failure before proceeding.
 
@@ -342,7 +348,7 @@ Use the control Evidence-conflict workspace. Inspect exact positions and provena
 
 ## Local team deletion
 
-For builds containing `20261229165910`, follow [Deleting a team]({{ '/Portals-And-API-Keys/#deleting-a-team' | relative_url }}).
+For builds containing `20261230121500`, follow [Deleting a team]({{ '/Portals-And-API-Keys/#deleting-a-team' | relative_url }}).
 Check the installation before confirming. Deletion is permanent and local.
 Remove active directory provisioning first. Recover incomplete local handoffs
 and frozen operations that affect the deletion. Resolve overlapping transfer
@@ -486,6 +492,24 @@ After handoff, submit new erasure, retention and credential retirement requests 
 Completed and aborted moves can also show **Approve staging disposal on A/B**. This is a separate decision that removes temporary encrypted fragments and derived search copies. It preserves canonical memory. An aborted source becomes the sole authority only after its operator reopens it; held staging stays tracked. After a completed move, removing temporary files does not remove A's retained canonical-copy obligations.
 
 Keep access to both control portals until every covered copy is accounted for, and resolve those obligations before decommissioning either installation. Decision and receipt recovery remain available independently of expired or revoked download access. Ordinary download permission cannot authorize a later purge.
+
+## Audit retention upgrade
+
+Check the target image for migration `20261229180059`. The migration installs
+database safeguards. The **first server startup after upgrade** can permanently
+delete eligible audit events older than 30 days before Control is available.
+This applies even when audit export is disabled.
+
+Before upgrading, settle team transfers and preserve the events you need.
+Stop writers and verify an offline backup by restoring it in isolation.
+A rollback of the schema cannot reconstruct deleted rows. Restore only
+before reopening traffic. After writes resume, repair forward.
+
+Check the [effective setting]({{ '/Configuration/#audit-log-retention' | relative_url }})
+and protected console events named `audit_retention`. Compare the run ID,
+stage, cutoff, scanned and deleted counts, SQLSTATE and next attempt.
+For a lock timeout, check for overlapping maintenance and confirm a later
+successful batch. A protected record can remain after a successful sweep.
 
 ## Backup
 

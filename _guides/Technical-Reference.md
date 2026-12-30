@@ -2,7 +2,7 @@
 title: "Technical Reference"
 permalink: "/Technical-Reference/"
 legacy_source: "Technical-Reference.md"
-workflows: ["evidence","session","corrections","feedback"]
+workflows: ["evidence","session","corrections"]
 ---
 
 # Technical Reference
@@ -399,7 +399,7 @@ Supply 1–50 owned Evidence IDs, a nonempty reason of at most 1000 characters, 
 
 ## submit_recall_session_feedback
 
-This tool was retired in [#1214](https://github.com/markhuangai/dense-mem/pull/1214). Refresh authenticated tool discovery and remove calls from clients upgrading from older releases. See [Recall feedback retirement]({{ '/Recall-Feedback/' | relative_url }}).
+This tool is retired. Refresh tool discovery and remove feedback calls. See [Recall feedback retirement]({{ '/Recall-Feedback/' | relative_url }}) for client and upgrade guidance.
 
 ## Errors And Client Actions
 

@@ -155,7 +155,7 @@ Deleting a credential disables that credential and retires its own private space
 
 ## Deleting a team
 
-In an image with migration `20261229165910`, a Control administrator opens
+In an image with migration `20261230121500`, a Control administrator opens
 **Team settings**, chooses **Delete** and confirms **Delete team**. Cancel
 leaves the team unchanged. Team managers receive `403` from `DELETE /ui/api/team`.
 

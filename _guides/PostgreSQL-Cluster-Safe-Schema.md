@@ -80,7 +80,7 @@ v3 proof blocks service.
 Images containing `20261229031632` then retire direct company tokens in a separate irreversible transaction. The installer rechecks the catalog under ordered locks with a five-second lock timeout and system RLS. Exclusive locks allow metadata-only drops of `sso_providers.protected_resource_config`, its check and index, and `team_transfer_identity_mappings.incoming_membership`. Follow the [offline reconnect procedure]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
 
 The integrity step records historical local hold identities, including
-released holds. Builds containing `20261229165910` automatically retire all
+released holds. Builds containing `20261230121500` automatically retire all
 private legal holds. Only protected identifiers and timestamps remain.
 Startup rejects missing original identities even when totals match.
 The migration takes exclusive locks on altered relations and validates

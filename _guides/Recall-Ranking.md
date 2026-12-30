@@ -147,4 +147,4 @@ Read `search_states.evidence` and `degradations` before drawing conclusions from
 
 ## Trace And Feedback
 
-Use a returned `evidence_id` for bounded trace. Honor omissions and truncation. The host can use `recall_id` to correlate a response. [Recall feedback has been retired]({{ '/Recall-Feedback/' | relative_url }}). Exact schemas are in [Technical Reference]({{ '/Technical-Reference/#recall_memory' | relative_url }}).
+Use a returned `evidence_id` for bounded trace. Honor omissions and truncation. The [feedback tool]({{ '/Recall-Feedback/' | relative_url }}) has been retired. Exact schemas are in [Technical Reference]({{ '/Technical-Reference/#recall_memory' | relative_url }}).

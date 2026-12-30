@@ -2,7 +2,7 @@
 title: "Using Dense-Mem"
 permalink: "/Using-Dense-Mem/"
 legacy_source: "Using-Dense-Mem.md"
-workflows: ["evidence","client","corrections","feedback"]
+workflows: ["evidence","client","corrections"]
 ---
 
 # Using Dense-Mem
@@ -165,4 +165,4 @@ Procedures belong to [Conflicts And Corrections]({{ '/Conflicts-And-Corrections/
 
 A disconnect or timeout can lose the receipt after a commit. Preserve the original request and key; do not switch keys to make uncertainty disappear. Follow [Memory Write Pipeline]({{ '/Write-Pipeline/#replay-and-recovery' | relative_url }}).
 
-Older clients that submit ratings should follow the [Recall feedback retirement guide]({{ '/Recall-Feedback/' | relative_url }}).
+Keep `recall_id` for request correlation. Use each selected `evidence_id` to trace the passage you cite.

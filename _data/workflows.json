@@ -29,12 +29,6 @@
     "url": "/walkthroughs/corrections/",
     "lesson": "/learn/change-a-note/"
   },
-  "feedback": {
-    "title": "Verify a Recall result",
-    "description": "Identify a search, trace the selected passage and handle missing context.",
-    "url": "/walkthroughs/feedback/",
-    "lesson": "/learn/give-feedback/"
-  },
   "access": {
     "title": "Authenticate and scope a request",
     "description": "Trace a request from ingress through storage and an authorized response.",
