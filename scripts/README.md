@@ -107,7 +107,8 @@ postgres/TestUsageCredentialBucketMigrationUpAndDown
 CASES
 )
 go -C cmd/e2e run . --phase precheck --case "${ids:?}" --list
-env -i HOME="$HOME" PATH="$PATH" DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 \
+env -i HOME="$HOME" PATH="$PATH" DOCKER_HOST="${DOCKER_HOST:-}" \
+  DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 \
   DENSE_MEM_REQUIRE_POSTGRES_TESTS=1 go -C cmd/e2e run . --phase precheck \
   --case "${ids:?}" --timeout 45m --total-timeout 120m
 ```
