@@ -577,17 +577,6 @@ func TestOntologyMaintenanceExpiredLeaseAndNewInvalidation(t *testing.T) {
 	require.NoError(t, f.store.ReleaseMaintenanceTurn(ctx, *turn))
 }
 
-func TestOntologyMaintenancePopulatedMigrationCannotRollback(t *testing.T) {
-	f := newHistoricalOntologyFixture(t)
-	maintenanceEvidence(t, f, "Preserved canonical entity")
-	before := f.canonicalSnapshot(t)
-	migrator := ontologyMigrationProvider(t, f.admin)
-	require.NoError(t, rollbackOntologySchemaTo(t, f.admin, 20261006010001))
-	_, err := migrator.ApplyVersion(context.Background(), 20261006010001, false)
-	require.ErrorContains(t, err, "cannot roll back populated ontology maintenance")
-	require.Equal(t, before, f.canonicalSnapshot(t))
-}
-
 func TestOntologyMaintenanceMarkerRollbackAndRLS(t *testing.T) {
 	f := newOrganizationFixture(t)
 	source := maintenanceEvidence(t, f, "Rollback entity")

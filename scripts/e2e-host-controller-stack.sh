@@ -90,6 +90,27 @@ run_go_source_container() (
       -e "DOCKER_HOST=unix://${docker_socket}"
     )
   fi
+  # A scenario can restart PostgreSQL between several independent seeds.
+  # Keep only this job's verified Git objects and Go caches across those resets.
+  if [[ -z "$docker_socket" && -n "${upgrade_seed_volume:-}" ]]; then
+    docker_args+=(
+      --mount "type=volume,source=$upgrade_seed_volume,target=/seed-cache"
+      -e GOMODCACHE=/seed-cache/modules -e GOCACHE=/seed-cache/build
+    )
+    command=(bash -euc '
+      cache=warm
+      if [[ ! -d /seed-cache/archive ]]; then
+        cache=cold
+        env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+          bash scripts/postgres-v2-archive.sh /seed-cache/archive
+      fi
+      # Workers get an exported workspace with no Git history. The archive
+      # helper verifies the pin and inventory again on each extraction.
+      export DENSE_MEM_V2_ARCHIVE_REPO=/seed-cache/archive/objects.git
+      "$@"
+      printf "upgrade_seed cache=%s elapsed_seconds=%s\n" "$cache" "$SECONDS" >&2
+    ' seed-driver "${command[@]}")
+  fi
   local log_level source_revision
   log_level="$(env_value LOG_LEVEL 2>/dev/null || true)"
   source_revision="$(git -C "$source_dir" rev-parse HEAD)"
@@ -491,6 +512,9 @@ seed_stack_inputs() {
     --label "io.dense-mem.ci.created-at=${created_at}"
   )
   labels+=(--label "io.dense-mem.ci.compose-project=${project}")
+  if [[ -n "${upgrade_seed_volume:-}" ]]; then
+    docker volume create "${labels[@]}" "$upgrade_seed_volume" >/dev/null
+  fi
   docker volume create "${labels[@]}" "$DENSE_MEM_CI_PROMETHEUS_CONFIG_VOLUME_NAME" >/dev/null
   docker volume create "${labels[@]}" "$DENSE_MEM_CI_TELEMETRY_TOKEN_VOLUME_NAME" >/dev/null
 
@@ -727,6 +751,10 @@ start_stack() (
   fi
   phase_started=$SECONDS
   current_phase=fixture_preparation
+  local upgrade_seed_volume=""
+  case "$scenario" in
+    identity_cleanup|ontology_upgrade|mcp_oauth) upgrade_seed_volume="${project}_upgrade_seed" ;;
+  esac
   seed_stack_inputs "$project" "$run_id" "$attempt" "$phase" "$scenario" "$source_dir"
   if ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 postgres >/dev/null; then
     fail "PostgreSQL failed to start"
@@ -735,7 +763,7 @@ start_stack() (
   provision_postgres_runtime_role
   verify_onboarding_required_startup "$scenario" "$project" "${profiles[@]}"
   if [[ "$scenario" == "mcp_oauth" ]]; then
-    with_v2_checkpoint verify_public_base_url_cutover_startup "$source_dir" "$project"
+    verify_public_base_url_cutover_startup "$source_dir" "$project"
   fi
   if [[ "$scenario" == "identity_cleanup" ]]; then
     run_identity_cleanup_startup_matrix "$source_dir" "$project"
@@ -743,10 +771,8 @@ start_stack() (
       fail "identity cleanup provider helper failed to start"
     fi
   elif [[ "$scenario" == "ontology_upgrade" ]]; then
-    with_v2_checkpoint run_feature_storage_startup_matrix "$source_dir" "$project"
-    with_v2_checkpoint run_ontology_upgrade_startup_matrix "$source_dir" "$project"
-    ci_compose --profile verifier up -d --wait --wait-timeout 300 server >/dev/null || fail "v3 checkpoint transition failed"
-    verify_postgres_runtime_migration_state
+    run_feature_storage_startup_matrix "$source_dir" "$project"
+    run_ontology_upgrade_startup_matrix "$source_dir" "$project"
   elif ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 >/dev/null; then
     fail "Compose stack failed to start"
   else

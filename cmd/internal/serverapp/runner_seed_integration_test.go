@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,7 +130,15 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	var applied bool
 	_, err = f.native.DB.ExecContext(ctx, "INSERT INTO operation_logs(severity,severity_rank,message) VALUES ('DEBUG',10,$1)", "seed-provider-credential-canary-782")
 	require.NoError(t, err)
-	config, err := pgx.ParseConfig(f.admin.Dialector.(*gormpostgres.Dialector).Config.DSN)
+	sourceDSN := f.admin.Dialector.(*gormpostgres.Dialector).Config.DSN
+	checkpoint := func(pool *sql.DB, database string) {
+		// pgx.Config.ConnString still names the original database after a clone.
+		target, err := url.Parse(sourceDSN)
+		require.NoError(t, err)
+		target.Path, target.RawPath = "/"+database, ""
+		require.NoError(t, storagepostgres.RunV2SQLFixture(ctx, pool, target.String(), "checkpoint"))
+	}
+	config, err := pgx.ParseConfig(sourceDSN)
 	require.NoError(t, err)
 	capture := f.native.Client.Capture
 	capture.Protector = evalharness.NewRunnerCredentialProtector(key, config.Password)
@@ -167,7 +176,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.Positive(t, backupEvidenceCount)
 	privileges, err := os.ReadFile("../../../tests/eval/scripts/restore-seed-privileges.sql")
 	require.NoError(t, err)
-	require.NoError(t, storagepostgres.NewLegacyMigratorWithDB(rehearsalDB).RunUp(ctx))
+	checkpoint(rehearsalDB, rehearsalTarget)
 	require.ErrorContains(t, storagepostgres.NewMigratorWithDB(rehearsalDB).RunUp(ctx), "dense_mem_active_space_generation")
 	_, err = rehearsalDB.ExecContext(ctx, string(privileges))
 	require.NoError(t, err)
@@ -209,7 +218,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.True(t, applied, "the restored seed must retain the cutover receipt")
 	_, err = restoredDB.ExecContext(ctx, string(privileges))
 	require.NoError(t, err)
-	require.NoError(t, storagepostgres.NewLegacyMigratorWithDB(restoredDB).RunUp(ctx))
+	checkpoint(restoredDB, target)
 	// Restore verification reserves ordinary and heading repair before startup.
 	_, err = restoredDB.ExecContext(ctx, strings.ReplaceAll(evalharness.HeadingGuardSQL, "GRANT USAGE ON SCHEMA eval_guard TO eval_runtime;", ""))
 	require.NoError(t, err)

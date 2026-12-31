@@ -8,6 +8,19 @@ import (
 	"path"
 )
 
+// Versions used to verify retained receipts, selected images and restored seeds.
+const (
+	evidenceOnlyMigrationVersion  int64 = 20261110010000
+	FeatureStorageDataVersion     int64 = 20261113010001
+	FeatureStorageCutoverVersion  int64 = 20261113010002
+	FeatureStorageLayout                = "feature-storage-v1"
+	TopicStorageDataVersion       int64 = 20261124010001
+	topicStorageCutoverVersion    int64 = 20261124010002
+	RelationalTopicDataVersion    int64 = 20261125010001
+	RelationalTopicCutoverVersion int64 = 20261125010002
+	PublicBaseURLCutoverVersion   int64 = 20261211010000
+)
+
 type MigrationStateKind string
 
 const (

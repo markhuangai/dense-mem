@@ -165,15 +165,6 @@
       "source": "internal/knowledge/postgres/session_context_index_integration_test.go"
     },
     {
-      "id": "repository/TestSessionContextIndexMigrationRetainsIntakeAndRepairsInterruptedBuild",
-      "package": "./internal/knowledge/postgres",
-      "run": "^TestSessionContextIndexMigrationRetainsIntakeAndRepairsInterruptedBuild$",
-      "phase": "precheck",
-      "area": "memory",
-      "purpose": "recovery",
-      "source": "internal/knowledge/postgres/session_context_index_integration_test.go"
-    },
-    {
       "id": "repository/TestSessionCancelledDiagnosticsCannotReviveSealedOrErasedGeneration",
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionCancelledDiagnosticsCannotReviveSealedOrErasedGeneration$",

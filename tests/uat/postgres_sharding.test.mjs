@@ -675,12 +675,12 @@ test("one exact package/root join preserves the full registry and all five Postg
   const joined=scheduler.joinInventory(inventory,profiles);
   const policyGroups=Object.groupBy(profiles,r=>r.profile);
   const selected=Object.fromEntries(Object.entries(policyGroups).map(([name,list])=>[name,list.length]));
-  assert.deepEqual(selected,{ordinary:107,evidence_only:35,audit:18,session:38,parallel:20});
+  assert.deepEqual(selected,{ordinary:106,evidence_only:26,audit:18,session:37,parallel:19});
   const cases=new Set(inventory.map(key));
   const registered=profiles.filter(r=>cases.has(key(r))).length;
-  assert.equal(registered,188);
-  assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,83);
-  assert.equal(inventory.length,643);
+  assert.equal(registered,176);
+  assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,82);
+  assert.equal(inventory.length,596);
   assert.equal(inventory.flatMap(r=>r.subs).length,105);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
@@ -694,7 +694,7 @@ test("one exact package/root join preserves the full registry and all five Postg
   for (const name of [
     "TestHeadingAtomicRemember","TestHeadingLifecycleAndErasure","TestHeadingRecallAccessPaths",
     "TestRunUpAutomaticallyMigratesLegacyPrivateHistory","TestRunUpBlocksAmbiguousPrivateWriter",
-    "TestFeatureStoragePostgresLogOnlyFailureAndRecovery","TestFeatureStoragePostgresRestrictedRuntimeReceipt",
+    "TestFeatureStoragePostgresRestrictedRuntimeReceipt",
   ]) {
     const rows=combined.filter(r=>r.name===name);
     assert.equal(rows.length,1,name);
@@ -759,7 +759,7 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
   const archived=Object.entries(seed).filter(([id])=>!live.has(id))
     .map(([id,[pkg]])=>({id,name:id.split("/")[1],package:pkg,subs:[]}));
   for(const [id,pkg] of Object.entries(replay.archived)) archived.push({id,name:id.split("/")[1],package:pkg,subs:[]});
-  assert.equal(archived.length,21+88+1+5+3+24+40);
+  assert.equal(archived.length,21+88+1+5+3+24+40+46);
   const original=[...rows.filter(r=>!unobserved.has(r.id)),...archived];
   assert.equal(original.length,788);
   const keys=original.map(key).sort();

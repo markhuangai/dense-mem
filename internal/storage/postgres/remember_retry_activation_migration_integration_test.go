@@ -20,7 +20,7 @@ func TestRememberRetryActivationMigrationUsesRetryableFailurePredicate(t *testin
 	defer cleanup()
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	runGooseUpTo(t, ctx, db, 20260901020001)
+	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
 
 	var lockTimeout string
 	require.NoError(t, db.QueryRowContext(ctx, "SHOW lock_timeout").Scan(&lockTimeout))
@@ -35,7 +35,7 @@ func TestRememberRetryActivationMigrationUsesRetryableFailurePredicate(t *testin
 	require.Contains(t, strings.ToLower(predicate), "outcome = 'failed'")
 	require.Contains(t, strings.ToLower(predicate), "coalesce(retryable, true)")
 
-	teamID, profileID := insertRememberReliabilityIdentityFixture(t, ctx, db)
+	teamID, profileID := insertMigrationTeamProfile(t, ctx, db)
 	rows := []struct {
 		attemptID string
 		key       string
@@ -75,8 +75,7 @@ func TestRememberRetryActivationMigrationUsesRetryableFailurePredicate(t *testin
 	require.Equal(t, 2, retryableCount)
 	require.Equal(t, 1, nonRetryableCount)
 
-	// The forward-only migration is safe to rerun after the index is valid.
-	require.NoError(t, migrationUpTo(ctx, db, 20260901020001))
+	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
 }
 
 func boolPointer(value bool) *bool {

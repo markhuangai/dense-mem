@@ -11,8 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const knownEvidenceSupportOwnershipMigrationBase int64 = 20260901020001
-
 func insertKnownEvidenceSupportOwnershipFixture(t *testing.T, ctx context.Context, db *sql.DB, teamID, ownerID string) string {
 	t.Helper()
 	var spaceID string

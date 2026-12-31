@@ -25,13 +25,11 @@ func seedFeatureStorageCompose(t *testing.T) {
 	pool, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })
-	migrator, err := storage.NewLegacyMigrator(db)
-	require.NoError(t, err)
-	require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
-	seedProgressMigration(t, db, 210, 0)
-	require.NoError(t, migrator.RunUpThroughEvidenceOnly(context.Background()))
+	require.NoError(t, storage.RunV2Fixture(t.Context(), db, "before-evidence"))
+	seedProgressMigration(t, db, 210)
+	require.NoError(t, storage.RunV2Fixture(t.Context(), db, "evidence-notices"))
 	seedFeatureStorageProgress(t, db, 210)
-	require.NoError(t, migrator.PrepareFeatureStorageMigration(context.Background()))
+	require.NoError(t, storage.RunV2Fixture(t.Context(), db, "feature-prepare"))
 	installFeatureStorageFailure(t, db)
 }
 

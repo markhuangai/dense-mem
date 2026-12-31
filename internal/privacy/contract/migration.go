@@ -56,7 +56,3 @@ type PrivateMemoryWriterMapping struct {
 type PrivateMemoryMigrationInspector interface {
 	InspectPrivateMemoryMigration(context.Context) (*PrivateMemoryMigrationReport, error)
 }
-
-type PrivateMemoryMigrationExecutor interface {
-	MigratePrivateMemory(context.Context, string) error
-}

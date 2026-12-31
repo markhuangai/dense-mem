@@ -16,14 +16,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func featureStorageFixture(t *testing.T, count int) (*sql.DB, evidenceOnlyMigrationFixture) {
+func featureStorageFixture(t *testing.T, count int) (*sql.DB, string, evidenceOnlyMigrationFixture) {
 	t.Helper()
 	ctx := context.Background()
-	db, cleanup := openMigrationSQLDB(t, ctx)
+	db, dsn, cleanup := openMigrationTarget(t, ctx)
 	t.Cleanup(cleanup)
-	require.NoError(t, evidenceOnlyMigrationUpTo(ctx, db, 20261108010000))
+	require.NoError(t, RunV2SQLFixture(ctx, db, dsn, "raw-before-evidence"))
 	fixture := insertEvidenceOnlyMigrationFixture(t, ctx, db, false)
-	require.NoError(t, evidenceOnlyMigrationUpTo(ctx, db, evidenceOnlyMigrationVersion))
+	require.NoError(t, RunV2SQLFixture(ctx, db, dsn, "raw-evidence"))
 	publication := uuid.NewString()
 	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_catalog_heads(team_id,shared_space_id,space_generation,revision) VALUES($1::uuid,$2::uuid,$3,1)`, fixture.team, fixture.space, fixture.generation); err != nil {
@@ -71,7 +71,7 @@ func featureStorageFixture(t *testing.T, count int) (*sql.DB, evidenceOnlyMigrat
 		_, err = tx.ExecContext(ctx, `INSERT INTO ontology_draft_revisions(team_id,shared_space_id,space_generation,owner_profile_id,draft_id,version,operation_key,request_hash,body) VALUES($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,1,'draft-operation',$6,$7::jsonb)`, fixture.team, fixture.space, fixture.generation, fixture.owner, draft, "sha256:"+strings.Repeat("b", 64), string(body))
 		return err
 	}))
-	return db, fixture
+	return db, dsn, fixture
 }
 
 func featureStorageSnapshot(t *testing.T, db *sql.DB, table string) string {
@@ -81,30 +81,4 @@ func featureStorageSnapshot(t *testing.T, db *sql.DB, table string) string {
 		return tx.QueryRow(`SELECT COALESCE(jsonb_agg(to_jsonb(source) ORDER BY to_jsonb(source)::text)::text,'[]') FROM ` + quoteMigrationIdentifier(table) + ` source`).Scan(&body)
 	}))
 	return body
-}
-
-func stopFeatureCopy(t *testing.T, db *sql.DB, terminate bool) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stopped := false
-	ctx, progress := ObserveMigration(ctx, func(s MigrationSnapshot) {
-		if !stopped && s.Phase == "copy" && s.WorkUnit == "ontology_record_revisions" && s.State == "batch_committed" {
-			stopped = true
-			if terminate {
-				_, err := db.Exec(`SELECT pg_terminate_backend($1)`, s.BackendPID)
-				require.NoError(t, err)
-			} else {
-				cancel()
-			}
-		}
-	})
-	defer progress.Close()
-	require.Error(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
-	require.True(t, stopped)
-	var committed int64
-	require.NoError(t, execPostgresTxMode(context.Background(), db, "system", func(tx *sql.Tx) error {
-		return tx.QueryRow(`SELECT row_count FROM data_migration_checkpoints WHERE migration_version=$1 AND phase='copy' AND work_unit='ontology_record_revisions'`, FeatureStorageDataVersion).Scan(&committed)
-	}))
-	require.EqualValues(t, 100, committed)
 }

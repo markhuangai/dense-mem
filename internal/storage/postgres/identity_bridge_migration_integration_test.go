@@ -11,26 +11,29 @@ import (
 
 func TestMigrationStartupClassifierCoversFreshLegacyBridgeAndCleanStates(t *testing.T) {
 	ctx := context.Background()
-	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
+	sqlDB, dsn, cleanup := openMigrationTarget(t, ctx)
 	defer cleanup()
 	state, err := ClassifyMigrationState(ctx, sqlDB, LegacyMigrationsDir())
 	require.NoError(t, err)
 	require.Equal(t, MigrationStateFresh, state.Kind)
 
-	runGooseUpTo(t, ctx, sqlDB, 2026080905)
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, dsn, "before-bridge"))
 	state, err = ClassifyMigrationState(ctx, sqlDB, LegacyMigrationsDir())
 	require.NoError(t, err)
 	require.Equal(t, MigrationStateLegacy, state.Kind)
 
-	runGooseUpTo(t, ctx, sqlDB, 2026081001)
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, dsn, "bridge"))
 	state, err = ClassifyMigrationState(ctx, sqlDB, LegacyMigrationsDir())
 	require.NoError(t, err)
 	require.Equal(t, MigrationStateBridge, state.Kind)
+	require.ErrorIs(t, NewMigratorWithDB(sqlDB).RunUp(ctx), ErrInvalidMigrationState)
 
-	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunUp(ctx))
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, dsn, "checkpoint"))
 	state, err = ClassifyMigrationState(ctx, sqlDB, LegacyMigrationsDir())
 	require.NoError(t, err)
 	require.Equal(t, MigrationStateClean, state.Kind)
 	require.False(t, migrationControlRetirementApplied(t, ctx, sqlDB))
 	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, LegacyMigrationsDir()))
+	require.NoError(t, NewMigratorWithDB(sqlDB).RunUp(ctx))
+	require.NoError(t, ValidateStartupMigrationState(ctx, sqlDB, MigrationsDir()))
 }

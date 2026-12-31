@@ -25,7 +25,8 @@ import (
 
 // getTestDSN returns the DSN to use for testing.
 // It checks DATABASE_URL environment variable first, then tries to start a test container.
-func getTestDSN(ctx context.Context) (string, func(), error) {
+func getTestDSN(t *testing.T, ctx context.Context) (string, func(), error) {
+	t.Helper()
 	// First, try DATABASE_URL environment variable
 	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
 		return dsn, func() {}, nil
@@ -37,15 +38,18 @@ func getTestDSN(ctx context.Context) (string, func(), error) {
 		return "", nil, fmt.Errorf("failed to start postgres container: %w", err)
 	}
 
-	// Get the connection string
+	cleanup := func() {
+		// testing cancels t.Context before running registered cleanup.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := container.Terminate(cleanupCtx); err != nil {
+			t.Errorf("terminate Postgres test container %s: %v", container.GetContainerID(), err)
+		}
+	}
 	connStr, err := postgresTestContainerDSN(ctx, container)
 	if err != nil {
-		_ = container.Terminate(ctx)
+		cleanup()
 		return "", nil, err
-	}
-
-	cleanup := func() {
-		_ = container.Terminate(ctx)
 	}
 
 	return connStr, cleanup, nil
@@ -87,7 +91,7 @@ func postgresTestContainerDSN(ctx context.Context, container *postgres.PostgresC
 // skipIfNoPostgres skips the test if postgres is not available.
 func skipIfNoPostgres(t *testing.T, ctx context.Context) (string, func()) {
 	t.Helper()
-	dsn, cleanup, err := getTestDSN(ctx)
+	dsn, cleanup, err := getTestDSN(t, ctx)
 	checkPostgresStartup(t, err)
 	return dsn, cleanup
 }
@@ -134,10 +138,10 @@ func TestOpenSuccess(t *testing.T) {
 func TestMigratorRunUp(t *testing.T) {
 	ctx := context.Background()
 
-	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
+	sqlDB, dsn, cleanup := openMigrationTarget(t, ctx)
 	defer cleanup()
 
-	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunUp(ctx))
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, dsn, "checkpoint"))
 	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, LegacyMigrationsDir()))
 	m := NewMigratorWithDB(sqlDB)
 	err := m.RunUp(ctx)
@@ -167,9 +171,9 @@ func testV3Origins(t *testing.T, check func(*testing.T, *sql.DB)) {
 				t.Cleanup(func() { require.NoError(t, container.Terminate(context.Background())) })
 			}
 			checkPostgresStartup(t, err)
-			db := restrictedMigrationDB(t, t.Context(), dsn)
+			db, restrictedDSN := restrictedMigrationDB(t, t.Context(), dsn)
 			if origin == "checkpoint" {
-				require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(t.Context()))
+				require.NoError(t, RunV2SQLFixture(t.Context(), db, restrictedDSN, "checkpoint"))
 			}
 			require.NoError(t, NewMigratorWithDB(db).RunUp(t.Context()))
 			check(t, db)
@@ -245,21 +249,21 @@ func checkIndexGenerationLifecycle(t *testing.T, sqlDB *sql.DB) {
 
 func TestSemanticLedgerMigrationUpgradesPopulated1703(t *testing.T) {
 	ctx := context.Background()
-	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
+	sqlDB, dsn, cleanup := openMigrationTarget(t, ctx)
 	defer cleanup()
 
-	runGooseUpTo(t, ctx, sqlDB, 2026071703)
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, dsn, "ledger"))
 	teamID, profileID := insertMigrationTeamProfile(t, ctx, sqlDB)
 	insertMigrationAuthorityFixture(t, ctx, sqlDB, teamID, profileID, "primary")
 	// Main's post-cutover guard requires a compatible marker for populated databases.
-	runGooseUpTo(t, ctx, sqlDB, 2026071909)
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, dsn, "ledger-marker"))
 	require.NoError(t, execPostgresTxMode(ctx, sqlDB, "system", func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO v2_compatibility_markers (marker_kind, version, status, corpus_hash, gate_report_hash, metadata) VALUES ('v2_cutover', 'dense-mem.v2.1.cutover.v1', 'compatible', 'sha256:corpus', 'sha256:gates', '{}'::jsonb)`)
 		return err
 	}))
 
-	m := NewLegacyMigratorWithDB(sqlDB)
-	require.NoError(t, m.RunUp(ctx))
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, dsn, "checkpoint"))
+	require.NoError(t, NewMigratorWithDB(sqlDB).RunUp(ctx))
 
 	require.NoError(t, execPostgresTxMode(ctx, sqlDB, "system", func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
@@ -348,6 +352,11 @@ func TestOperationLogPoolMakesProgressWhileApplicationPoolIsHeld(t *testing.T) {
 
 // TestDBPingTimeout verifies ping respects timeout.
 func openMigrationSQLDB(t *testing.T, ctx context.Context) (*sql.DB, func()) {
+	db, _, cleanup := openMigrationTarget(t, ctx)
+	return db, cleanup
+}
+
+func openMigrationTarget(t *testing.T, ctx context.Context) (*sql.DB, string, func()) {
 	t.Helper()
 	dsn, cleanup := skipIfNoPostgres(t, ctx)
 	if os.Getenv("DATABASE_URL") != "" {
@@ -364,7 +373,7 @@ func openMigrationSQLDB(t *testing.T, ctx context.Context) (*sql.DB, func()) {
 	require.NoError(t, err, "Open should succeed")
 	sqlDB, err := db.DB()
 	require.NoError(t, err, "underlying sql.DB should be available")
-	return sqlDB, func() {
+	return sqlDB, dsn, func() {
 		_ = sqlDB.Close()
 		cleanup()
 	}
@@ -394,7 +403,10 @@ func createMigrationTestDatabase(t *testing.T, ctx context.Context, dsn string) 
 	}
 
 	cleanup := func() {
-		if _, err := adminSQLDB.ExecContext(ctx, `
+		// testing cancels t.Context before running registered cleanup.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if _, err := adminSQLDB.ExecContext(cleanupCtx, `
 			SELECT pg_terminate_backend(pid)
 			FROM pg_stat_activity
 			WHERE datname = $1
@@ -402,17 +414,12 @@ func createMigrationTestDatabase(t *testing.T, ctx context.Context, dsn string) 
 		`, dbName); err != nil {
 			t.Errorf("terminate connections to migration test database %q: %v", dbName, err)
 		}
-		if _, err := adminSQLDB.ExecContext(ctx, "DROP DATABASE IF EXISTS "+quotedName); err != nil {
+		if _, err := adminSQLDB.ExecContext(cleanupCtx, "DROP DATABASE IF EXISTS "+quotedName); err != nil {
 			t.Errorf("drop migration test database %q: %v", dbName, err)
 		}
 		_ = adminSQLDB.Close()
 	}
 	return migrationDatabaseDSN(t, dsn, dbName), cleanup
-}
-
-func runGooseUpTo(t *testing.T, ctx context.Context, db *sql.DB, version int64) {
-	t.Helper()
-	require.NoError(t, migrationUpTo(ctx, db, version))
 }
 
 func execPostgresTxMode(ctx context.Context, db *sql.DB, txMode string, fn func(tx *sql.Tx) error) error {
