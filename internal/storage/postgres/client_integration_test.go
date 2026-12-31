@@ -25,7 +25,8 @@ import (
 
 // getTestDSN returns the DSN to use for testing.
 // It checks DATABASE_URL environment variable first, then tries to start a test container.
-func getTestDSN(ctx context.Context) (string, func(), error) {
+func getTestDSN(t *testing.T, ctx context.Context) (string, func(), error) {
+	t.Helper()
 	// First, try DATABASE_URL environment variable
 	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
 		return dsn, func() {}, nil
@@ -37,15 +38,18 @@ func getTestDSN(ctx context.Context) (string, func(), error) {
 		return "", nil, fmt.Errorf("failed to start postgres container: %w", err)
 	}
 
-	// Get the connection string
+	cleanup := func() {
+		// testing cancels t.Context before running registered cleanup.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := container.Terminate(cleanupCtx); err != nil {
+			t.Errorf("terminate Postgres test container %s: %v", container.GetContainerID(), err)
+		}
+	}
 	connStr, err := postgresTestContainerDSN(ctx, container)
 	if err != nil {
-		_ = container.Terminate(ctx)
+		cleanup()
 		return "", nil, err
-	}
-
-	cleanup := func() {
-		_ = container.Terminate(ctx)
 	}
 
 	return connStr, cleanup, nil
@@ -87,7 +91,7 @@ func postgresTestContainerDSN(ctx context.Context, container *postgres.PostgresC
 // skipIfNoPostgres skips the test if postgres is not available.
 func skipIfNoPostgres(t *testing.T, ctx context.Context) (string, func()) {
 	t.Helper()
-	dsn, cleanup, err := getTestDSN(ctx)
+	dsn, cleanup, err := getTestDSN(t, ctx)
 	checkPostgresStartup(t, err)
 	return dsn, cleanup
 }
