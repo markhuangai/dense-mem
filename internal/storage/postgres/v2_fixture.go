@@ -3,15 +3,19 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
+
+	privacy "github.com/markhuangai/dense-mem/internal/privacy/contract"
 
 	pg "gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -43,11 +47,46 @@ func RunV2Checkpoint(ctx context.Context, db *gorm.DB) error {
 	return RunV2Fixture(ctx, db, "checkpoint")
 }
 
-// RunV2Fixture only prepares committed states. Connection-local guards and
-// interruption probes must stay with the connection that installed them.
+// RunV2Fixture uses the released installer only for a named preparation step.
+// It never hands the calling process's operational environment to the child.
 func RunV2Fixture(ctx context.Context, db *gorm.DB, step string) error {
+	return runV2GORM(ctx, db, step, "")
+}
+
+// RunV2PrivateMove resumes from the operator's original report. Recomputing the
+// fingerprint here would let a changed source pass the guard.
+func RunV2PrivateMove(ctx context.Context, db *gorm.DB, fingerprint string) error {
+	return runV2GORM(ctx, db, "guarded-move", fingerprint)
+}
+
+func runV2GORM(ctx context.Context, db *gorm.DB, step, fingerprint string) error {
 	dialect, ok := db.Dialector.(*pg.Dialector)
-	if !ok || dialect.DSN == "" || openLegacyArchive == nil {
+	if !ok {
+		return errors.New("v2.9.9 fixture requires PostgreSQL")
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return err
+	}
+	return runV2Step(ctx, pool, dialect.DSN, step, fingerprint)
+}
+
+// RunV2PrivateUpgrade executes the released command with the supplied approval.
+func RunV2PrivateUpgrade(ctx context.Context, db *gorm.DB, fingerprint string) error {
+	return runV2GORM(ctx, db, "private-upgrade", fingerprint)
+}
+
+// RunV2SQLFixture pairs the actual pool with its explicit destination. A
+// restored clone can have a different database than the original DSN.
+func RunV2SQLFixture(ctx context.Context, db *sql.DB, dsn, step string) error {
+	return runV2Step(ctx, db, dsn, step, "")
+}
+
+// ErrV2FixtureInterrupted is returned only for the test trigger's SQLSTATE.
+var ErrV2FixtureInterrupted = errors.New("private copy interrupted by fixture")
+
+func runV2Step(ctx context.Context, db *sql.DB, dsn, step, fingerprint string) error {
+	if db == nil || dsn == "" || openLegacyArchive == nil {
 		return errors.New("v2.9.9 fixture requires an explicit PostgreSQL test database and archive")
 	}
 	if err := ctx.Err(); err != nil {
@@ -55,6 +94,10 @@ func RunV2Fixture(ctx context.Context, db *gorm.DB, step string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	input := struct{ DSN, Database, Role, Fingerprint string }{DSN: dsn, Fingerprint: fingerprint}
+	if err := db.QueryRowContext(ctx, "SELECT current_database(),current_user WHERE current_user=session_user").Scan(&input.Database, &input.Role); err != nil {
+		return errors.Join(ctx.Err(), errors.New("v2.9.9 fixture cannot verify the active database and role"))
+	}
 	v2Fixture.once.Do(func() { buildV2Fixture(ctx) })
 	if v2Fixture.err != nil {
 		return v2Fixture.err
@@ -62,14 +105,36 @@ func RunV2Fixture(ctx context.Context, db *gorm.DB, step string) error {
 	cmd := exec.CommandContext(ctx, v2Fixture.bin, step)
 	cmd.Dir = filepath.Dir(v2Fixture.bin)
 	if step == "preflight" {
-		// The caller deliberately omits the private migration boundary from
-		// a copy of the verified archive, without editing the shared release.
+		// The private preflight regression uses an intentionally shortened
+		// copy of the archive, without changing the shared release.
 		cmd.Dir = filepath.Dir(filepath.Dir(MigrationsDir()))
 	}
 	cmd.Env = []string{}
-	cmd.Stdin = strings.NewReader(dialect.DSN)
+	request, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	cmd.Stdin = bytes.NewReader(request)
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("v2.9.9 fixture %s failed, check the disposable database and seed state: %w", step, errors.Join(ctx.Err(), err))
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			switch exit.ExitCode() {
+			case 3:
+				return errors.New("v2.9.9 fixture could not connect to the disposable database")
+			case 5:
+				return errors.New("v2.9.9 fixture database or role mismatch")
+			case 6:
+				return privacy.ErrPrivateMemoryMigrationBlocked
+			case 7:
+				return ErrInvalidMigrationState
+			case 8:
+				return ErrV2FixtureInterrupted
+			}
+		}
+		return fmt.Errorf("v2.9.9 fixture %s failed, check the disposable database and seed state: %w", step, err)
 	}
 	return nil
 }

@@ -349,24 +349,16 @@ func TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure(t *testing.T) 
 	var prepared bool
 	require.NoError(t, f.db.Raw(`SELECT to_regclass('public.private_memory_migration_state') IS NOT NULL`).Row().Scan(&prepared))
 	require.False(t, prepared)
-	migrator, err := storage.NewLegacyMigrator(f.db)
-	require.NoError(t, err)
-	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
+	require.NoError(t, storage.RunV2Fixture(ctx, f.db, "prepare-private"))
 	after, err := f.repo.InspectPrivateMemoryMigration(ctx)
 	require.NoError(t, err)
 	require.Equal(t, report.SourceFingerprint, after.SourceFingerprint)
-	require.Error(t, migrator.RunUp(ctx), "normal startup cannot bypass maintenance")
-	require.ErrorIs(t, f.repo.MigratePrivateMemory(ctx, "sha256:"+strings.Repeat("0", 64)), privacy.ErrPrivateMemoryMigrationBlocked)
-	var plan *privateMigrationPlan
-	require.NoError(t, f.rls.WithSystemReadOnlyRepeatableTx(ctx, f.db, func(tx *gorm.DB) error { var err error; plan, err = planPrivateMemoryMigration(ctx, tx); return err }))
-	require.NoError(t, f.repo.stagePrivateMigration(ctx, plan))
-	count, err := f.repo.movePrivateMigrationBatch(ctx, true)
-	require.NoError(t, err)
-	require.Positive(t, count)
-	require.Error(t, migrator.RunUp(ctx))
-	require.NoError(t, NewPrivateMemoryRepository(f.db, f.rls).MigratePrivateMemory(ctx, report.SourceFingerprint))
-	require.NoError(t, migrator.RunUp(ctx))
-	require.NoError(t, f.repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
+	require.ErrorIs(t, storage.RunUp(ctx, f.db), storage.ErrInvalidMigrationState)
+	require.ErrorIs(t, storage.RunV2PrivateMove(ctx, f.db, "sha256:"+strings.Repeat("0", 64)), privacy.ErrPrivateMemoryMigrationBlocked)
+	f.interruptPrivateMove(t, report.SourceFingerprint, "copying")
+	require.NoError(t, storage.RunV2PrivateMove(ctx, f.db, report.SourceFingerprint))
+	require.NoError(t, storage.RunV2Checkpoint(ctx, f.db))
+	require.NoError(t, storage.RunV2PrivateMove(ctx, f.db, report.SourceFingerprint))
 	app := f.applicationDB(t)
 	f.repo = NewPrivateMemoryRepository(app, f.rls)
 	var spaceA, spaceB uuid.UUID
@@ -582,10 +574,15 @@ func TestPrivateMigrationDetectsStoppedStateDrift(t *testing.T) {
 	current, err := f.repo.InspectPrivateMemoryMigration(ctx)
 	require.NoError(t, err)
 	require.NotEqual(t, report.SourceFingerprint, current.SourceFingerprint)
-	migrator, err := storage.NewLegacyMigrator(f.db)
+	require.NoError(t, storage.RunV2Fixture(ctx, f.db, "prepare-private"))
+	require.ErrorIs(t, storage.RunV2PrivateMove(ctx, f.db, report.SourceFingerprint), privacy.ErrPrivateMemoryMigrationBlocked)
+	require.NoError(t, storage.RunV2PrivateMove(ctx, f.db, current.SourceFingerprint))
+	require.NoError(t, storage.RunV2Checkpoint(ctx, f.db))
+	entry, err := storage.NewMigrator(f.db)
 	require.NoError(t, err)
-	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
-	require.ErrorIs(t, f.repo.MigratePrivateMemory(ctx, report.SourceFingerprint), privacy.ErrPrivateMemoryMigrationBlocked)
+	require.ErrorIs(t, entry.WithPrivateFingerprint(report.SourceFingerprint).RunUp(ctx), privacy.ErrPrivateMemoryMigrationBlocked)
+	require.NoError(t, entry.WithPrivateFingerprint(current.SourceFingerprint).RunUp(ctx))
+	f.verifyRecoveredIngest(t)
 }
 
 func TestPrivateMigrationResumesEachCommittedPhase(t *testing.T) {
@@ -596,51 +593,14 @@ func TestPrivateMigrationResumesEachCommittedPhase(t *testing.T) {
 			ctx := context.Background()
 			report, err := f.repo.InspectPrivateMemoryMigration(ctx)
 			require.NoError(t, err)
-			migrator, err := storage.NewLegacyMigrator(f.db)
-			require.NoError(t, err)
-			require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
-			if phase != "pending" {
-				var plan *privateMigrationPlan
-				require.NoError(t, f.rls.WithSystemReadOnlyRepeatableTx(ctx, f.db, func(tx *gorm.DB) error { var err error; plan, err = planPrivateMemoryMigration(ctx, tx); return err }))
-				require.NoError(t, f.repo.stagePrivateMigration(ctx, plan))
-			}
-			if phase == "copying" {
-				n, err := f.repo.movePrivateMigrationBatch(ctx, true)
-				require.NoError(t, err)
-				require.Positive(t, n)
-			}
-			if phase == "moving" || phase == "rebuilding" || phase == "ready" {
-				for {
-					n, err := f.repo.movePrivateMigrationBatch(ctx, true)
-					require.NoError(t, err)
-					if n == 0 {
-						break
-					}
-				}
-				for {
-					n, err := f.repo.movePrivateMigrationBatch(ctx, false)
-					require.NoError(t, err)
-					if n == 0 || phase == "moving" {
-						break
-					}
-				}
-			}
-			if phase == "rebuilding" || phase == "ready" {
-				for {
-					n, err := f.repo.rebuildPrivateMigrationBatch(ctx)
-					require.NoError(t, err)
-					if n == 0 {
-						break
-					}
-				}
-			}
+			require.NoError(t, storage.RunV2Fixture(ctx, f.db, "prepare-private"))
 			if phase == "ready" {
-				require.NoError(t, f.repo.finishPrivateMigration(ctx))
+				require.NoError(t, storage.RunV2PrivateMove(ctx, f.db, report.SourceFingerprint))
+				require.ErrorIs(t, storage.RunUp(ctx, f.db), storage.ErrInvalidMigrationState)
+			} else {
+				f.interruptPrivateMove(t, report.SourceFingerprint, phase)
 			}
-			if phase != "ready" {
-				require.Error(t, migrator.RunUp(ctx), "incomplete migration cannot serve")
-			}
-			require.NoError(t, NewPrivateMemoryRepository(f.db, f.rls).MigratePrivateMemory(ctx, report.SourceFingerprint))
+			require.NoError(t, storage.RunV2PrivateMove(ctx, f.db, report.SourceFingerprint))
 			require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
 				var hash, proposal string
 				if err := tx.Raw(`SELECT request_hash,proposal::text FROM knowledge_ingests WHERE team_id=? AND ingest_id=?`, f.team, f.ingestA).Row().Scan(&hash, &proposal); err != nil {
@@ -650,7 +610,9 @@ func TestPrivateMigrationResumesEachCommittedPhase(t *testing.T) {
 				require.JSONEq(t, `{"historical_targetless":true}`, proposal)
 				return nil
 			}))
-			require.NoError(t, migrator.RunUp(ctx))
+			require.NoError(t, storage.RunV2Checkpoint(ctx, f.db))
+			require.NoError(t, storage.RunUp(ctx, f.db))
+			f.verifyRecoveredIngest(t)
 			require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
 				var incomplete int
 				if err := tx.Raw(`SELECT count(*) FROM private_memory_migration_records WHERE NOT completed`).Row().Scan(&incomplete); err != nil {
@@ -719,11 +681,9 @@ func TestPrivateMigrationPreservesSessionIdentityAndRecomputesMixedCheckpoints(t
 	}))
 	report, err := f.repo.InspectPrivateMemoryMigration(ctx)
 	require.NoError(t, err)
-	migrator, err := storage.NewLegacyMigrator(f.db)
-	require.NoError(t, err)
-	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
-	require.NoError(t, f.repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
-	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, storage.RunV2Fixture(ctx, f.db, "prepare-private"))
+	require.NoError(t, storage.RunV2PrivateMove(ctx, f.db, report.SourceFingerprint))
+	require.NoError(t, storage.RunV2Checkpoint(ctx, f.db))
 	app := f.applicationDB(t)
 	var destination uuid.UUID
 	var generation int64
@@ -865,11 +825,10 @@ func TestPrivateMigrationCarriesLegacyHoldAndPreservesSharedHistory(t *testing.T
 	}))
 	report, err := f.repo.InspectPrivateMemoryMigration(ctx)
 	require.NoError(t, err)
-	migrator, err := storage.NewLegacyMigrator(f.db)
-	require.NoError(t, err)
-	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
-	require.NoError(t, f.repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
-	require.ErrorContains(t, migrator.RunUp(ctx), "legal hold")
+	require.NoError(t, storage.RunV2Fixture(ctx, f.db, "prepare-private"))
+	require.NoError(t, storage.RunV2PrivateMove(ctx, f.db, report.SourceFingerprint))
+	require.NoError(t, storage.RunV2Fixture(ctx, f.db, "held-private"))
+	require.ErrorIs(t, storage.RunUp(ctx, f.db), storage.ErrInvalidMigrationState)
 	var graphPresent bool
 	require.NoError(t, f.db.Raw(`SELECT to_regclass('public.relationship_records') IS NOT NULL`).Row().Scan(&graphPresent))
 	require.True(t, graphPresent)
@@ -887,7 +846,8 @@ func TestPrivateMigrationCarriesLegacyHoldAndPreservesSharedHistory(t *testing.T
 	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
 		return tx.Exec("UPDATE private_memory_legal_holds SET released_at=now() WHERE space_id=?", f.legacy).Error
 	}))
-	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, storage.RunV2Checkpoint(ctx, f.db))
+	require.NoError(t, storage.RunUp(ctx, f.db))
 	_, _, err = f.repo.RequestControlErasure(ctx, destination, strings.Repeat("6", 64), strings.Repeat("7", 64), "legacy-hold")
 	require.NoError(t, err)
 }
@@ -897,11 +857,9 @@ func TestPrivateMigrationArchiveHoldBlocksLineageErasure(t *testing.T) {
 	ctx := context.Background()
 	report, err := f.repo.InspectPrivateMemoryMigration(ctx)
 	require.NoError(t, err)
-	migrator, err := storage.NewLegacyMigrator(f.db)
-	require.NoError(t, err)
-	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
-	require.NoError(t, f.repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
-	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, storage.RunV2Fixture(ctx, f.db, "prepare-private"))
+	require.NoError(t, storage.RunV2PrivateMove(ctx, f.db, report.SourceFingerprint))
+	require.NoError(t, storage.RunV2Checkpoint(ctx, f.db))
 	app := f.applicationDB(t)
 	f.repo = NewPrivateMemoryRepository(app, f.rls)
 	require.NoError(t, storage.RunUp(ctx, f.db))
@@ -1058,11 +1016,9 @@ func checkMixedArchive(t *testing.T, ctx context.Context, keyArchive bool) {
 	}
 	report, err := f.repo.InspectPrivateMemoryMigration(ctx)
 	require.NoError(t, err)
-	migrator, err := storage.NewLegacyMigrator(f.db)
-	require.NoError(t, err)
-	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
-	require.NoError(t, f.repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
-	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, storage.RunV2Fixture(ctx, f.db, "prepare-private"))
+	require.NoError(t, storage.RunV2PrivateMove(ctx, f.db, report.SourceFingerprint))
+	require.NoError(t, storage.RunV2Checkpoint(ctx, f.db))
 	// Direct archive requests were possible on the preceding schema.
 	// A cutover fences each old worker without activating or erasing the archive.
 	status := "queued"

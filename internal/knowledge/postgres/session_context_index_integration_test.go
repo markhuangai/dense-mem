@@ -6,12 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	sessionpostgres "github.com/markhuangai/dense-mem/internal/session/postgres"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
+
+	sessionpostgres "github.com/markhuangai/dense-mem/internal/session/postgres"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/assessor"
@@ -21,7 +19,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/session/extraction"
 	service "github.com/markhuangai/dense-mem/internal/session/service"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -186,52 +183,4 @@ func assertSessionContextPlan(t *testing.T, node map[string]any) {
 			assertSessionContextPlan(t, child.(map[string]any))
 		}
 	}
-}
-
-func TestSessionContextIndexMigrationRetainsIntakeAndRepairsInterruptedBuild(t *testing.T) {
-	admin, app, rls, cleanup := setupLedgerRepositoryDBWithInstaller(t, storage.RunV2Checkpoint)
-	t.Cleanup(cleanup)
-	team := createLedgerTeam(t, admin, rls, "session-context-migration")
-	owner := createLedgerProfile(t, admin, rls, team, "owner")
-	ctx, intake := sessionIntakeFixture(t, admin, app, rls, team, owner, domain.MemorySpacePrivate)
-	store := newSessionFixtureStore(app, rls)
-	completeSessionContextFixture(t, ctx, store, intake.Request)
-	snapshot := func() string {
-		var rows string
-		require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
-			return tx.Raw(`SELECT jsonb_agg(to_jsonb(event) ORDER BY identity_hash)::text FROM session_events AS event`).Row().Scan(&rows)
-		}))
-		return rows
-	}
-	before := snapshot()
-	require.NoError(t, admin.Exec(fmt.Sprintf(`GRANT CREATE ON SCHEMA public TO %s`, ledgerTestRole)).Error)
-	require.NoError(t, admin.Exec(fmt.Sprintf(`ALTER TABLE session_events OWNER TO %s`, ledgerTestRole)).Error)
-	const migration = "20261016020000_session_context_index.sql"
-	contents, err := os.ReadFile(filepath.Join(storage.LegacyMigrationsDir(), "v2_6", migration))
-	require.NoError(t, err)
-	sqlDB, err := app.DB()
-	require.NoError(t, err)
-	migrator, err := goose.NewProvider(goose.DialectPostgres, sqlDB, fstest.MapFS{migration: &fstest.MapFile{Data: contents}},
-		goose.WithDisableGlobalRegistry(true), goose.WithAllowOutofOrder(true))
-	require.NoError(t, err)
-	_, err = migrator.ApplyVersion(context.Background(), 20261016020000, false)
-	require.NoError(t, err)
-	require.Equal(t, before, snapshot())
-	require.Error(t, app.Exec(`CREATE INDEX CONCURRENTLY session_events_session_context_idx ON session_events ((1/event_index))`).Error)
-	var valid bool
-	require.NoError(t, app.Raw(`SELECT indisvalid FROM pg_index WHERE indexrelid='session_events_session_context_idx'::regclass`).Row().Scan(&valid))
-	require.False(t, valid)
-	_, err = migrator.Up(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, before, snapshot())
-	require.NoError(t, app.Raw(`SELECT indisvalid FROM pg_index WHERE indexrelid='session_events_session_context_idx'::regclass`).Row().Scan(&valid))
-	require.True(t, valid)
-	var definition string
-	require.NoError(t, app.Raw(`SELECT pg_get_indexdef('session_events_session_context_idx'::regclass)`).Row().Scan(&definition))
-	for _, field := range []string{"framework", "app_name", "user_id", "session_id"} {
-		require.Contains(t, definition, "md5("+field+")")
-	}
-	_, err = migrator.Up(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, before, snapshot())
 }

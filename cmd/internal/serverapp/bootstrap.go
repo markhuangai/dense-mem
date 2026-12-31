@@ -132,14 +132,7 @@ func logMigrationFailure(ctx context.Context, logger *observability.Logger, dire
 	if logger == nil || err == nil {
 		return
 	}
-	attrs := []observability.LogAttr{observability.String("direction", direction)}
-	var cutover *postgres.PublicBaseURLCutoverError
-	if errors.As(err, &cutover) {
-		attrs = append(attrs, observability.String("stage", "public_base_url_cutover"),
-			observability.String("reason_code", cutover.ReasonCode), observability.String("setting", cutover.Setting),
-			observability.String("repair", cutover.Repair), observability.LogAttr{Key: "migration_version", Value: postgres.PublicBaseURLCutoverVersion})
-	}
-	logger.ErrorContext(context.WithoutCancel(ctx), "postgres migrations failed", err, attrs...)
+	logger.ErrorContext(context.WithoutCancel(ctx), "postgres migrations failed", err, observability.String("direction", direction))
 }
 
 func newRootProtector(cfg config.Config) (*observability.CredentialProtector, error) {

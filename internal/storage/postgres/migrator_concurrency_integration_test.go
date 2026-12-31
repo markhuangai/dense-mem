@@ -43,6 +43,11 @@ func TestMigratorRunUpSerializesConcurrentStartup(t *testing.T) {
 			var empty bool
 			require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT to_regclass('public.goose_db_version') IS NULL").Scan(&empty))
 			require.True(t, empty)
+			other, cleanupOther := createMigrationTestDatabase(t, ctx, dsn)
+			defer cleanupOther()
+			require.ErrorContains(t, RunV2SQLFixture(ctx, sqlDB, other, "checkpoint"), "database or role mismatch")
+			require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT to_regclass('public.goose_db_version') IS NULL").Scan(&empty))
+			require.True(t, empty)
 			require.NoError(t, RunV2Checkpoint(ctx, db))
 		}
 	}
@@ -80,7 +85,7 @@ func TestMigratorRunUpSerializesConcurrentStartup(t *testing.T) {
 	require.NoError(t, ValidateStartupMigrationState(ctx, dbs[0], MigrationsDir()))
 }
 
-func restrictedMigrationDB(t *testing.T, ctx context.Context, dsn string) *sql.DB {
+func restrictedMigrationDB(t *testing.T, ctx context.Context, dsn string) (*sql.DB, string) {
 	t.Helper()
 	adminDB, err := Open(ctx, &testConfig{dsn: dsn})
 	require.NoError(t, err)
@@ -156,7 +161,7 @@ func restrictedMigrationDB(t *testing.T, ctx context.Context, dsn string) *sql.D
 	require.True(t, canCreateInDatabase)
 	require.True(t, canCreateInSchema)
 
-	return sqlDB
+	return sqlDB, migrationConnInfo(runtimeConfig)
 }
 
 func TestMigratorRunUpAsRuntimeRoleWithoutCreateRole(t *testing.T) {
@@ -171,8 +176,10 @@ func TestMigratorRunUpAsRuntimeRoleWithoutCreateRole(t *testing.T) {
 		t.Cleanup(isolatedCleanup)
 	}
 
-	sqlDB := restrictedMigrationDB(t, ctx, dsn)
-	require.NoError(t, migrationUpTo(ctx, sqlDB, 2026080803))
+	sqlDB, runtimeDSN := restrictedMigrationDB(t, ctx, dsn)
+	require.ErrorContains(t, RunV2SQLFixture(ctx, sqlDB, dsn, "checkpoint"), "database or role mismatch")
+	require.False(t, tableExists(t, ctx, sqlDB, "goose_db_version"))
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, runtimeDSN, "before-embedding-repair"))
 	teamID, profileID := insertMigrationTeamProfile(t, ctx, sqlDB)
 	contractID := uuid.NewString()
 	legacyFailure := legacyEmbeddingFailureFixture{
@@ -201,7 +208,7 @@ func TestMigratorRunUpAsRuntimeRoleWithoutCreateRole(t *testing.T) {
 
 	// Keep the legacy embedding assertion before the final cutover drops the
 	// queue table that held this historical row.
-	require.NoError(t, migrationUpTo(ctx, sqlDB, 20260829030001))
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, runtimeDSN, "embedding-repair"))
 	assertMigratedEmbeddingJob(t, ctx, sqlDB, legacyFailure.jobID, migratedEmbeddingJobExpectation{
 		status: "failed", totalAttempts: 20,
 		failureClass: "provider_action_required", failureCode: "provider_quota_exhausted", failedTimestamps: true,
@@ -322,9 +329,9 @@ func TestMigratorRunUpAsRuntimeRoleWithoutCreateRole(t *testing.T) {
 		return err
 	}))
 
-	require.NoError(t, migrationUpTo(ctx, sqlDB, knownEvidenceSupportOwnershipMigrationBase))
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, runtimeDSN, "before-support"))
 	supportID := insertKnownEvidenceSupportOwnershipFixture(t, ctx, sqlDB, teamID, profileID)
-	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).PrepareEvidenceOnlyMigration(ctx))
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, runtimeDSN, "before-evidence"))
 	var evidenceOwner string
 	require.NoError(t, execPostgresTxMode(ctx, sqlDB, "system", func(tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx, `
@@ -418,7 +425,7 @@ func TestMigratorRunUpAsRuntimeRoleWithoutCreateRole(t *testing.T) {
 	require.Equal(t, lineageIngestID, mappedIngestID)
 	require.Zero(t, temporaryAssessmentPolicies)
 	require.Equal(t, 3, appendOnlyTriggerCount)
-	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunUp(ctx))
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, runtimeDSN, "checkpoint"))
 	assertEvidenceOnlyCatalog(t, ctx, sqlDB)
 	require.NoError(t, NewMigratorWithDB(sqlDB).RunUp(ctx))
 	var retainedOwner string

@@ -5,12 +5,13 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
-	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
+	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -784,11 +785,10 @@ func TestPrivateMigrationSessionOnlyRetentionPreservesAge(t *testing.T) {
 	}))
 	report, err := f.repo.InspectPrivateMemoryMigration(ctx)
 	require.NoError(t, err)
-	migrator, err := storage.NewLegacyMigrator(f.db)
-	require.NoError(t, err)
-	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
-	require.NoError(t, f.repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
-	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, storage.RunV2Fixture(ctx, f.db, "prepare-private"))
+	require.NoError(t, storage.RunV2PrivateMove(ctx, f.db, report.SourceFingerprint))
+	require.NoError(t, storage.RunV2Checkpoint(ctx, f.db))
+	require.NoError(t, storage.RunUp(ctx, f.db))
 	repo := NewPrivateMemoryRepository(f.applicationDB(t), f.rls)
 	var destination uuid.UUID
 	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {

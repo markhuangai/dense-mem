@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -24,7 +23,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/pressly/goose/v3"
-	goosedb "github.com/pressly/goose/v3/database"
 	"github.com/stretchr/testify/require"
 	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -149,39 +147,6 @@ func ontologyMigrationProvider(t *testing.T, db *gorm.DB) *goose.Provider {
 		goose.WithDisableGlobalRegistry(true), goose.WithAllowOutofOrder(true))
 	require.NoError(t, err)
 	return provider
-}
-
-func rollbackOntologySchemaTo(t *testing.T, db *gorm.DB, target int64) error {
-	t.Helper()
-	ctx := context.Background()
-	if target < 20261011220000 {
-		if err := db.Exec(`DROP VIEW IF EXISTS ontology_draft_head_records, ontology_draft_revision_records`).Error; err != nil {
-			return err
-		}
-	}
-	provider := ontologyMigrationProvider(t, db)
-	versions, err := goosedb.NewStore(goosedb.DialectPostgres, "goose_db_version")
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	applied, err := versions.ListMigrations(ctx, sqlDB)
-	if err != nil {
-		return err
-	}
-	sources := provider.ListSources()
-	slices.Reverse(sources)
-	for _, source := range sources {
-		if source.Version <= target {
-			break
-		}
-		if !slices.ContainsFunc(applied, func(version *goosedb.ListMigrationsResult) bool { return version.Version == source.Version }) {
-			continue
-		}
-		if _, err := provider.ApplyVersion(ctx, source.Version, false); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (f *ontologyFixture) actor(owner int, role string) context.Context {

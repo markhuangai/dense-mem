@@ -17,8 +17,6 @@ import (
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/contract"
 )
 
-const privateMigrationBatchSize = 500
-
 // These are projections or context-bearing histories, rather than independent
 // writer evidence; mixed versions must remain sealed after the split.
 var privateMigrationSealedTables = map[string]bool{

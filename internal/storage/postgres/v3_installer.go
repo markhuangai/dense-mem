@@ -128,10 +128,9 @@ func (b *v3Bundle) validate(a admission) error {
 }
 
 type installation struct {
-	logger                            MigrationLogger
-	execution, stage, object, outcome string
-	version                           int64
-	checkpoint                        string
+	migrationStep
+	logger   MigrationLogger
+	progress *MigrationProgress
 }
 
 func (e *installation) verified(b *v3Bundle, a admission) {
@@ -147,8 +146,12 @@ func (e *installation) verified(b *v3Bundle, a admission) {
 
 func (e *installation) at(stage, object string) {
 	e.stage, e.object = stage, object
+	if e.progress != nil {
+		step := e.migrationStep
+		e.progress.current.Store(&step)
+	}
 	if e.logger != nil {
-		e.logger.Info("postgres_v3_migration", "migration_execution_id", e.execution, "stage", stage, "object", object, "migration_version", e.version, "checkpoint", e.checkpoint, "transaction_outcome", e.outcome)
+		e.logger.Info("postgres_v3_migration", e.attrs()...)
 	}
 }
 
@@ -192,7 +195,7 @@ func (e *installation) finish(err error) error {
 		recovery = "verify committed prefix and partial effects before resuming, repair forward after reopening"
 	}
 	if e.logger != nil {
-		e.logger.Error("postgres_v3_migration_failed", "migration_execution_id", e.execution, "stage", e.stage, "object", e.object, "migration_version", e.version, "checkpoint", e.checkpoint, "cause", reason, "transaction_outcome", e.outcome, "recovery_action", recovery, "database_detail_omitted", true)
+		e.logger.Error("postgres_v3_migration_failed", append(e.attrs(), "cause", reason, "recovery_action", recovery, "database_detail_omitted", true)...)
 	}
 	return &MigrationFailure{Cause: err, Reason: fmt.Sprintf("v3 %s %s version %d: %s. %s", e.stage, e.object, e.version, reason, recovery)}
 }
@@ -201,13 +204,16 @@ func (m *Migrator) runV3(ctx context.Context, maintenance, down bool) (err error
 	if m == nil || m.db == nil {
 		return errors.New("migration provider: database is required")
 	}
-	e := &installation{logger: m.logger, execution: uuid.NewString(), version: V3EntryVersion, outcome: "not_started", checkpoint: "unverified"}
+	progress, _ := ctx.Value(migrationProgressKey{}).(*MigrationProgress)
+	e := &installation{logger: m.logger, progress: progress}
+	e.version, e.outcome, e.checkpoint = V3EntryVersion, "not_started", "unverified"
 	if maintenance {
 		e.version = V3RetirementVersion
 	}
-	if p := MigrationProgressFromContext(ctx); p != nil {
-		e.execution = p.Snapshot().ExecutionID
-		p.SetMigrationVersion(e.version)
+	if progress != nil {
+		e.execution = progress.current.Load().execution
+	} else {
+		e.execution = uuid.NewString()
 	}
 	defer func() { err = e.finish(err) }()
 	e.at("source", v3Manifest)
@@ -499,7 +505,7 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 		if err = tx.QueryRowContext(ctx, "SELECT CURRENT_DATE").Scan(&today); err != nil {
 			return err
 		}
-		if err = ensureOperationLogPartitionHorizon(ctx, tx, operationLogLegacyTable, today, &OperationLogPartitionMigrationSummary{}); err != nil {
+		if err = ensureOperationLogPartitionHorizon(ctx, tx, today); err != nil {
 			return err
 		}
 	}

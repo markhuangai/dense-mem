@@ -11,10 +11,10 @@ import (
 
 func TestMigrationControlRetirementRejectsPendingRuntimePredecessor(t *testing.T) {
 	ctx := context.Background()
-	sqlDB, cleanup := openMigrationSQLDB(t, ctx)
+	sqlDB, dsn, cleanup := openMigrationTarget(t, ctx)
 	defer cleanup()
 
-	runGooseUpTo(t, ctx, sqlDB, migrationControlRetirementBaseVersion)
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, dsn, "detached"))
 	seedMigrationControlRetirementFixture(t, ctx, sqlDB)
 
 	err := runMigrationControlRetirementOnly(t, ctx, sqlDB)
@@ -27,8 +27,12 @@ func TestMigrationControlRetirementRejectsPendingRuntimePredecessor(t *testing.T
 
 	// A v2 operator could retire the controls before the feature snapshot.
 	// The later upgrade must not require checkpoints for those eight tables.
-	runGooseUpTo(t, ctx, sqlDB, migrationControlRetirementPredecessorVersion)
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, dsn, "retirement-ready"))
 	require.NoError(t, runMigrationControlRetirementOnly(t, ctx, sqlDB))
-	require.NoError(t, NewLegacyMigratorWithDB(sqlDB).RunUp(ctx))
+	require.NoError(t, RunV2SQLFixture(ctx, sqlDB, dsn, "checkpoint"))
 	require.NoError(t, NewMigratorWithDB(sqlDB).RunUp(ctx))
+	require.NoError(t, ValidateStartupMigrationState(ctx, sqlDB, MigrationsDir()))
+	for _, table := range migrationControlRetirementTables {
+		require.False(t, tableExists(t, ctx, sqlDB, table))
+	}
 }

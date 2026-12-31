@@ -1,19 +1,15 @@
 package migrationapp
 
 import (
-	"bytes"
-	"encoding/json"
-	"log/slog"
-
 	"context"
 	"errors"
-	"github.com/markhuangai/dense-mem/internal/observability"
-	"github.com/markhuangai/dense-mem/internal/storage/postgres"
-	"github.com/stretchr/testify/require"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/stretchr/testify/require"
 
 	"gorm.io/gorm"
 )
@@ -84,7 +80,7 @@ func TestRunReportsHeartbeatAndStopsBeforeReturn(t *testing.T) {
 	}()
 
 	<-started
-	waitForMessage(t, logger, "evidence_only_migration_heartbeat")
+	waitForMessage(t, logger, "postgres_v3_migration_heartbeat")
 	close(release)
 	if err := <-result; err != nil {
 		t.Fatalf("runWithInterval() error = %v", err)
@@ -114,12 +110,15 @@ func TestRunReportsHeartbeatAndStopsBeforeReturn(t *testing.T) {
 		if entry.message == "postgres migrations still running" {
 			t.Fatal("unexpected generic heartbeat alongside structured progress")
 		}
-		if entry.message != "evidence_only_migration_heartbeat" {
+		if entry.message != "postgres_v3_migration_heartbeat" {
 			continue
 		}
 		if entry.attrs["migration_execution_id"] == nil || entry.attrs["migration_execution_id"] == "" {
 			t.Fatal("structured heartbeat is missing its migration execution ID")
 		}
+		require.Equal(t, "prepare", entry.attrs["stage"])
+		require.Equal(t, postgres.V3EntryVersion, entry.attrs["migration_version"])
+		require.Equal(t, "unverified", entry.attrs["checkpoint"])
 	}
 }
 
@@ -134,7 +133,7 @@ func TestRunCompletesBeforeHeartbeat(t *testing.T) {
 	}
 
 	for _, entry := range logger.entriesSnapshot() {
-		if entry.message == "evidence_only_migration_heartbeat" {
+		if entry.message == "postgres_v3_migration_heartbeat" {
 			t.Fatal("unexpected heartbeat for immediate completion")
 		}
 	}
@@ -219,7 +218,8 @@ func TestRunEnforcesMigrationTimeout(t *testing.T) {
 func TestRunWithoutTimeoutPreservesProcessCancellation(t *testing.T) {
 	parent, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	err := runWithInterval(parent, nil, 0, "up", newRecordingLogger(), time.Hour, func(ctx context.Context, _ *gorm.DB) error {
+	logger := newRecordingLogger()
+	err := runWithInterval(parent, nil, 0, "up", logger, time.Hour, func(ctx context.Context, _ *gorm.DB) error {
 		if deadline, ok := ctx.Deadline(); ok {
 			t.Fatalf("default migration context has deadline %v", deadline)
 		}
@@ -228,6 +228,7 @@ func TestRunWithoutTimeoutPreservesProcessCancellation(t *testing.T) {
 		}
 		cancel()
 		<-ctx.Done()
+		waitForMessage(t, logger, "postgres_v3_migration_cancellation_requested")
 		return ctx.Err()
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -251,37 +252,4 @@ func waitForMessage(t *testing.T, logger *recordingLogger, message string) {
 			t.Fatalf("timed out waiting for log message %q", message)
 		}
 	}
-}
-
-func TestOperationLogPartitionObserverReportsReclaimedStorage(t *testing.T) {
-	var output bytes.Buffer
-	logger := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(), &output)
-	ctx, progress := postgres.ObserveMigration(t.Context(), nil)
-	defer progress.Close()
-	reportOperationLogPartitionMigration(ctx, logger.ContextSlog(), postgres.OperationLogPartitionMigrationSummary{
-		Phase: "completed", State: "populated", LegacyBytes: 3000, RetainedBytes: 2000, ReclaimedBytes: 3000, MaxBytes: 1500,
-		BudgetOmitted: true, CopiedRows: 5,
-	})
-	var record map[string]any
-	require.NoError(t, json.Unmarshal(output.Bytes(), &record))
-	require.Equal(t, "operation_log_partition_migration_completed", record["event"])
-	require.Equal(t, progress.Snapshot().ExecutionID, record["migration_execution_id"])
-	require.EqualValues(t, 3000, record["reclaimed_bytes"])
-	require.EqualValues(t, 500, record["overage_bytes"])
-	require.Equal(t, true, record["budget_omitted_rows"])
-}
-
-func TestMigrationInterruptedPartitionObservationDoesNotInventByteCounts(t *testing.T) {
-	logs := newRecordingLogger()
-	reportOperationLogPartitionMigration(t.Context(), logs, postgres.OperationLogPartitionMigrationSummary{
-		Phase: "failed", State: "already_partitioned", Err: context.Canceled,
-	})
-	entries := logs.entriesSnapshot()
-	require.Len(t, entries, 1)
-	require.Equal(t, "operation_log_partition_migration_failed", entries[0].message)
-	for _, field := range []string{"legacy_bytes", "reclaimed_bytes", "retained_bytes", "overage_bytes"} {
-		require.Contains(t, entries[0].attrs, field)
-		require.Nil(t, entries[0].attrs[field])
-	}
-	require.Equal(t, "verify_backup_and_quiescence_then_resume", entries[0].attrs["recovery_action"])
 }
