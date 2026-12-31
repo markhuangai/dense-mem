@@ -96,6 +96,15 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 			required["POSTGRES_PASSWORD"] = runtimePassword
 		}
 	}
+	if m.Operation == "prepare-topics" {
+		workers := m.TopicWorkers
+		if m.Dataset != "hotpotqa" {
+			workers /= 4
+		}
+		required["DENSE_MEM_EVAL_TOPIC_RUN"] = m.RunID
+		required["AI_VERIFIER_MAX_CONCURRENCY"] = strconv.Itoa(workers)
+		required["AI_API_EMBEDDING_MAX_CONCURRENCY"] = "2"
+	}
 	if m.DecisionProvider == "absent" || m.Operation == "prepare-topics" {
 		for _, entry := range app.Config.Env {
 			if strings.HasPrefix(entry, "AI_DECISION_") {

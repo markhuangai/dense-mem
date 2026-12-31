@@ -185,6 +185,31 @@ func TestReadManifestPermitsOnlyPublicSeedOperationsLocally(t *testing.T) {
 	t.Setenv("GITHUB_ACTIONS", "")
 	t.Setenv("EVAL_LOCAL_SEED_ID", buildID)
 	base := Manifest{Version: 1, RunID: buildID + "-hotpotqa", SeedBuildID: buildID, SourceRevision: strings.Repeat("a", 40), Image: "ghcr.io/markhuangai/dense-mem@sha256:" + strings.Repeat("b", 64), RegistryHash: strings.Repeat("c", 64), Dataset: "hotpotqa", Mode: "live", SeedDir: "seed", BaseRelease: "v2.8.1-rc.5", Model: "dense-mem-testing", EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536, ContextWindowTokens: 500000, ModelDeadline: time.Now().UTC().Add(time.Hour), DataDir: "data", OutputDir: "public"}
+	t.Run("Topic generation budget", func(t *testing.T) {
+		m := base
+		m.Operation, m.BaseRelease, m.HeadingPolicy = "prepare-topics", "v2.9.9", "remember.heading.v1"
+		m.SeedImage = "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("d", 64)
+		m.ExpectedHeadings = &HeadingMeasurement{Policy: m.HeadingPolicy, Titles: 1, Vectors: 1, Digest: m.RegistryHash, Contract: m.RegistryHash, Generation: m.RegistryHash}
+		t.Setenv("EVAL_DATASET", m.Dataset)
+		t.Setenv("EVAL_SOURCE_REVISION", m.SourceRevision)
+		t.Setenv("EVAL_IMAGE", m.Image)
+		t.Setenv("EVAL_SEED_IMAGE", m.SeedImage)
+		file := filepath.Join(t.TempDir(), "manifest.json")
+		for _, workers := range []int{4, 48, 64, 0, 13, 68} {
+			m.TopicWorkers = workers
+			require.NoError(t, writeJSON(file, m))
+			_, err := ReadManifest(file)
+			if workers == 4 || workers == 48 || workers == 64 {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "Topic generation worker budget")
+			}
+		}
+		m.Operation, m.TopicWorkers = "verify-seed", 4
+		require.NoError(t, writeJSON(file, m))
+		_, err := ReadManifest(file)
+		require.ErrorContains(t, err, "Topic workers require local Topic preparation")
+	})
 	for _, tc := range []struct {
 		operation string
 		workers   int

@@ -458,7 +458,7 @@ func TestDecisionBindingBeforeControl(t *testing.T) {
 }
 
 func TestHeadingUnitSeedRuntimeBinding(t *testing.T) {
-	for _, operation := range []string{"backfill-headings", "verify-seed"} {
+	for _, operation := range []string{"backfill-headings", "verify-seed", "prepare-topics"} {
 		t.Run(operation, func(t *testing.T) {
 			m := evalharness.Manifest{Mode: "live", Dataset: "hotpotqa", Operation: operation, HeadingPolicy: "remember.heading.v1",
 				SeedBuildID: "local-" + strings.Repeat("a", 32), Image: "pinned-image", SeedImage: "pinned-seed"}
@@ -469,6 +469,15 @@ func TestHeadingUnitSeedRuntimeBinding(t *testing.T) {
 			f.env["EVAL_RUNTIME_PASSWORD"] = strings.Repeat("B", 42) + "A"
 			f.app.Config.Env[0] = "POSTGRES_USER=eval_runtime"
 			f.app.Config.Env[2] = "POSTGRES_PASSWORD=" + f.env["EVAL_RUNTIME_PASSWORD"]
+			if operation == "prepare-topics" {
+				f.m.TopicWorkers = 64
+				_, err := f.verify()
+				require.Error(t, err)
+				f.app.Config.Env = append(f.app.Config.Env, "DENSE_MEM_EVAL_TOPIC_RUN="+f.m.RunID, "AI_API_EMBEDDING_MAX_CONCURRENCY=2", "AI_VERIFIER_MAX_CONCURRENCY=4")
+				_, err = f.verify()
+				require.Error(t, err)
+				f.app.Config.Env[len(f.app.Config.Env)-1] = "AI_VERIFIER_MAX_CONCURRENCY=64"
+			}
 			target, err := f.verify()
 			require.NoError(t, err)
 			require.NoError(t, prepareHopControl(t.Context(), operation, f.m, target))

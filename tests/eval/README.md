@@ -380,18 +380,43 @@ There is no live catch-up or write probe.
 
 ### Build a prepared Topic batch
 
-After review, CI and production E2E pass on the exact PR head, use the
-dedicated local Docker seed environment and run
+Use the dedicated local Docker seed environment with the exact reviewed PR
+head and its published preview. A fresh HotpotQA pilot may start while that
+preview's CI and production E2E are still running. CodeQL must pass first.
+Any failed validation blocks startup. Resuming, starting the other four
+datasets and uploading images all require successful full validation.
 
 ```sh
-node tests/eval/scripts/local-seeds.mjs --prepare-topics --pr "$pr" --parent-release v2.9.9
+node tests/eval/scripts/local-seeds.mjs --prepare-topics --pr "$pr" --parent-release v2.9.9 --workers 64
 ```
 
 The builder checks the five stable parents, migrates copies to schema v3
 and preserves heading labels and import provenance. The dated tag suffix
 identifies the parent release. Use a v3-compatible reader. HotpotQA goes
-first. A passing cold restore admits four parallel builds. Each uses up to
-four generation and two embedding requests at once, including native retries.
+first. With a passing cold restore and full validation, four parallel
+builds follow.
+
+For `--prepare-topics`, `--workers` limits generation requests in flight
+across the batch. Choose a multiple of four from 4 to 64 (default 64).
+HotpotQA uses the entire budget. Each later dataset has one quarter, even
+when another dataset stops. Each server also allows two embedding requests.
+These limits include native retries. The checkpoint pins the worker count.
+
+HotpotQA starts at 200 generation requests per minute. After each five
+minutes of successful provider calls, its limit rises to 400, 600 and then
+800. A transport failure or a gap of more than a minute between successes
+resets the healthy period. HTTP 429 reduces the limit one step, continuing
+from 200 to 100 and then 50 if needed. Requests already in flight count as
+one reduction. The builder honors the provider's bounded `Retry-After`.
+For a temporary HTTP 429, it resends the same request only after recording
+the failed attempt. Rate retries and quote repairs share the three-attempt
+limit. Exhausted credits and failed accounting stop the request immediately.
+Each of the four parallel servers follows the same steps independently at
+one quarter of these rates. A resume starts at the initial rate. Actual
+throughput depends on latency and available work. Check the private
+`topic_seed_generation_rate` records for the target, elapsed time, request
+count and 429 responses. The 330-minute deadline per dataset still applies.
+
 The complete catch-up covers assignment, vectors, consolidation, placement
 and equivalence. Each dataset needs at least 98% direct membership among
 distinct eligible Evidence, with 99% as the target. Every other item must

@@ -75,6 +75,7 @@ func newRunnerServiceFixtureAtMigration(t *testing.T, step string) *runnerServic
 }
 
 type runnerRecallTraffic struct {
+	throttleAssignment                 atomic.Bool
 	multiHop                           bool
 	rerank, decisionHop, generationHop atomic.Int32
 }
@@ -139,6 +140,11 @@ func runnerFixtureWithDecision(t *testing.T, step string, configured, failAssign
 		if traffic != nil && envelope.Format.Schema.Name == observability.AIOperationRecallAssessment {
 			traffic.generationHop.Add(1)
 			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"round\":1,\"option\":\"sufficient\"}"}}]}`)
+			return
+		}
+		if traffic != nil && envelope.Format.Schema.Name == "topic_assignment_v1" && traffic.throttleAssignment.CompareAndSwap(true, false) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "temporary rate limit", http.StatusTooManyRequests)
 			return
 		}
 		if failAssignment && envelope.Format.Schema.Name == "topic_assignment_v1" {

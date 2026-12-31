@@ -111,7 +111,8 @@ export async function resolveLocalSeedSource(github, pullNumber, checkoutRevisio
   return { ...source, sourceRevision: pull.head.sha, image, preview: matches[0] };
 }
 
-export async function resolveSeedBuildSource(github, pullNumber, checkoutRevision, dispatchActor, topicParent) {
+export async function resolveSeedBuildSource(github, pullNumber, checkoutRevision, dispatchActor, topicParent, { freshPilot = false } = {}) {
+  if (freshPilot && (!pullNumber || dispatchActor !== undefined || topicParent !== "v2.9.9")) throw new Error("Early pilot requires a local Topic PR build");
   const { main, pull: requested, actor, baseRelease, releaseRevision } = await seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchActor, topicParent);
   const get = async (endpoint) => (await github.request(`GET ${base}/${endpoint}`)).data;
   const released = pullNumber === undefined;
@@ -122,13 +123,13 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
     if (!selected.pull) throw new Error("Seed release has no unique tested merged PR");
     pull = await get(`pulls/${selected.pull.number}`);
   }
-  const preview = await validatedSeedPreview(github, pull, main, released ? releaseRevision : undefined);
+  const preview = await validatedSeedPreview(github, pull, main, released ? releaseRevision : undefined, freshPilot);
   const { sourceRevision, validation, image: pinned } = preview;
   const image = released ? `${imagePolicy.productionImageName(repository)}:${baseRelease}` : pinned;
   return { image, dispatcher: actor.login, sourceRevision: released ? releaseRevision : sourceRevision, checkoutRevision, baseRelease, validation };
 }
 
-export async function validatedSeedPreview(github, pull, main, releaseRevision) {
+export async function validatedSeedPreview(github, pull, main, releaseRevision, freshPilot = false) {
   const released = Boolean(releaseRevision);
   const get = async endpoint => (await github.request(`GET ${base}/${endpoint}`)).data;
   const sourceRevision = pull.head.sha;
@@ -144,7 +145,13 @@ export async function validatedSeedPreview(github, pull, main, releaseRevision) 
   const preview = imagePolicy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository });
   if (!released && preview.trusted_revision !== main) throw new Error("Seed PR image must be validated against current main");
   const validation = { source_revision: sourceRevision, pull_number: pull.number, actor: pull.user.login, run_id: run.id, publisher_attempt: published.run_attempt, validation_attempt: run.run_attempt, ...(released ? { main_revision: main, release_revision: releaseRevision } : {}) };
-  await requireSeedBuildValidation(github, validation);
+  if (freshPilot && !released && run.status === "in_progress" && run.run_attempt === published.run_attempt) {
+    // The fresh HotpotQA pilot may overlap this preview's CI and E2E.
+    // Still check every job, trusted status, CodeQL result and head binding.
+    await seedValidationState(github, validation);
+  } else {
+    await requireSeedBuildValidation(github, validation);
+  }
   const validatedPreview = imagePolicy.validatePinnedProductionImageReference(preview.image, repository);
   if (!validatedPreview.valid) throw new Error(validatedPreview.reason);
   return { image: `${validatedPreview.repository}@${preview.image.split("@")[1]}`, validation, sourceRevision };

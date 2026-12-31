@@ -230,7 +230,7 @@ func (s *MaintenanceService) assessTopicPairs(ctx context.Context, claim contrac
 		return nil, nil, nil, contract.ErrConfiguration
 	}
 	var group errgroup.Group
-	group.SetLimit(4)
+	group.SetLimit(generationWorkers(accounting))
 	for i, pair := range pairs {
 		group.Go(func() error {
 			body, err := json.Marshal(pair)

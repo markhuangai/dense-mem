@@ -82,6 +82,7 @@ type Manifest struct {
 	EmbeddingDimensions  int                 `json:"embedding_dimensions"`
 	ContextWindowTokens  int                 `json:"context_window_tokens"`
 	ImportWorkers        int                 `json:"import_workers"`
+	TopicWorkers         int                 `json:"topic_workers,omitempty"`
 	AnswerWorkers        int                 `json:"answer_workers,omitempty"`
 	Condition            string              `json:"condition,omitempty"`
 	Operation            string              `json:"operation,omitempty"`

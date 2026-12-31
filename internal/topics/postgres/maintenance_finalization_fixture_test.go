@@ -43,8 +43,8 @@ func (a finalizationAccounting) BeforeAttempt(ctx context.Context, id string, nu
 	}), nil
 }
 
-func (a finalizationAccounting) AfterAttempt(ctx context.Context, id string, attempt topic.AssessmentAttempt, _ bool) error {
-	return a.store.ReconcileMaintenanceAttempt(ctx, a.claim, id, attempt)
+func (a finalizationAccounting) AfterAttempt(ctx context.Context, id string, attempt topic.AssessmentAttempt, _ *modelprovider.ProviderFailureMetadata) (bool, error) {
+	return false, a.store.ReconcileMaintenanceAttempt(ctx, a.claim, id, attempt)
 }
 
 func newFinalizationFixture(t *testing.T, texts ...string) *finalizationFixture {

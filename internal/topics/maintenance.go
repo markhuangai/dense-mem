@@ -59,7 +59,10 @@ type MaintenanceDiagnosticCapture struct {
 	protector     *observability.CredentialProtector
 }
 
-type MaintenanceService struct{ deps MaintenanceDependencies }
+type MaintenanceService struct {
+	deps MaintenanceDependencies
+	seed *seedGenerationPacer
+}
 
 func NewMaintenanceService(deps MaintenanceDependencies) *MaintenanceService {
 	if deps.Now == nil {
@@ -151,6 +154,9 @@ func (s *MaintenanceService) Command(ctx context.Context, input domain.TopicMain
 	})
 	if errors.Is(err, contract.ErrAuditUnavailable) {
 		return result, &OrganizationError{Code: "audit_unavailable", Cause: err}
+	}
+	if err == nil && s.seed != nil && (input.Action == "pause" || input.Action == "resume") {
+		s.seed.setPaused(input.Action == "pause")
 	}
 	return result, err
 }
@@ -687,12 +693,14 @@ type maintenanceAttemptAccounting struct {
 	decisionLease        time.Duration
 	extend               func(time.Time)
 	mu                   sync.Mutex
-	admitted             map[maintenanceAttemptKey]bool
+	seed                 *seedGenerationPacer
+	admitted             map[maintenanceAttemptKey]uint64
+	rateRetries          map[maintenanceAttemptKey]bool
 	admittedParticipants map[string]bool
 }
 
 func (s *MaintenanceService) maintenanceAdmission(ctx context.Context, claim contract.MaintenanceClaim, renewable bool) (context.Context, context.CancelFunc, *maintenanceAttemptAccounting) {
-	accounting := &maintenanceAttemptAccounting{repository: s.deps.Repository, claim: claim, logger: s.deps.Logger, now: s.deps.Now, admitted: map[maintenanceAttemptKey]bool{}}
+	accounting := &maintenanceAttemptAccounting{repository: s.deps.Repository, claim: claim, logger: s.deps.Logger, now: s.deps.Now, seed: s.seed, admitted: map[maintenanceAttemptKey]uint64{}}
 	deadline := claim.LeaseUntil.Add(-5 * time.Second)
 	if !renewable {
 		turnCtx, cancel := context.WithDeadline(ctx, deadline)
@@ -724,7 +732,14 @@ func (a *maintenanceAttemptAccounting) BeforeAttempt(ctx context.Context, id str
 	if decision := modelprovider.DecisionAccountingFromContext(ctx); decision != nil && number > 1 {
 		claim.CallKind += ":retry"
 	} else if number > 1 {
-		claim.CallKind += ":regeneration"
+		a.mu.Lock()
+		retry := a.rateRetries[maintenanceAttemptKey{id, number}]
+		a.mu.Unlock()
+		if retry {
+			claim.CallKind += ":rate_limit_retry"
+		} else {
+			claim.CallKind += ":regeneration"
+		}
 	}
 	decisionAccounting := modelprovider.DecisionAccountingFromContext(ctx)
 	if decision, ok := decisionAccounting.(interface{ DecisionInputLimit() int }); ok {
@@ -737,6 +752,17 @@ func (a *maintenanceAttemptAccounting) BeforeAttempt(ctx context.Context, id str
 		}
 	}
 	return modelprovider.WithAdmissionCallback(ctx, func(dispatchCtx context.Context) error {
+		// Pace before durable admission, so a queued call is still subject
+		// to the native pause, lease and ownership checks.
+		var stop <-chan struct{}
+		if a.seed != nil && decisionAccounting == nil {
+			var err error
+			stop, err = a.seed.acquire(dispatchCtx)
+			if err != nil {
+				return err
+			}
+			defer a.seed.release()
+		}
 		claim := claim
 		claim.RequestIdentity = modelprovider.AdmissionIdentity(dispatchCtx)
 		now := a.now()
@@ -751,7 +777,12 @@ func (a *maintenanceAttemptAccounting) BeforeAttempt(ctx context.Context, id str
 		if err != nil {
 			return err
 		}
-		if canceled := dispatchCtx.Err(); canceled != nil {
+		var generation uint64
+		canceled := dispatchCtx.Err()
+		if stop != nil {
+			generation, canceled = a.seed.ready(dispatchCtx, stop, true)
+		}
+		if canceled != nil {
 			// The callback has not handed this exchange to the transport.
 			refund := a.repository.CancelMaintenanceAdmission(dispatchCtx, claim, id, number, now)
 			if refund == nil {
@@ -760,7 +791,7 @@ func (a *maintenanceAttemptAccounting) BeforeAttempt(ctx context.Context, id str
 			return errors.Join(canceled, contract.ErrAccounting, refund)
 		}
 		a.mu.Lock()
-		a.admitted[maintenanceAttemptKey{id, number}] = true
+		a.admitted[maintenanceAttemptKey{id, number}] = generation
 		if claim.Kind == "community" || claim.Kind == "consolidation" {
 			if a.admittedParticipants == nil {
 				a.admittedParticipants = make(map[string]bool)
@@ -785,17 +816,30 @@ func (a *maintenanceAttemptAccounting) unstarted(ref string) bool {
 	return !a.admittedParticipants[ref]
 }
 
-func (a *maintenanceAttemptAccounting) AfterAttempt(ctx context.Context, id string, attempt contract.AssessmentAttempt, success bool) error {
+func (a *maintenanceAttemptAccounting) AfterAttempt(ctx context.Context, id string, attempt contract.AssessmentAttempt, failure *modelprovider.ProviderFailureMetadata) (bool, error) {
 	a.mu.Lock()
-	admitted := a.admitted[maintenanceAttemptKey{id, attempt.Number}]
+	generation, admitted := a.admitted[maintenanceAttemptKey{id, attempt.Number}]
 	a.mu.Unlock()
 	if !admitted {
-		if success {
-			return fmt.Errorf("%w: transport omitted durable admission", contract.ErrAccounting)
+		if failure == nil {
+			return false, fmt.Errorf("%w: transport omitted durable admission", contract.ErrAccounting)
 		}
-		return nil
+		return false, nil
+	}
+	if generation != 0 {
+		a.seed.observe(generation, failure)
 	}
 	err := maintenanceStorageError(contract.ErrAccounting, a.repository.ReconcileMaintenanceAttempt(ctx, a.claim, id, attempt))
+	if err == nil && generation != 0 && attempt.Number < modelprovider.StructuredResponseLimit &&
+		failure != nil && failure.Class == modelprovider.ProviderFailureClassRateLimited && failure.StatusCode == 429 {
+		a.mu.Lock()
+		if a.rateRetries == nil {
+			a.rateRetries = make(map[maintenanceAttemptKey]bool)
+		}
+		a.rateRetries[maintenanceAttemptKey{id, attempt.Number + 1}] = true
+		a.mu.Unlock()
+		return true, nil
+	}
 	if modelprovider.DecisionAccountingFromContext(ctx) != nil && a.logger != nil {
 		level, outcome := slog.LevelInfo, "reconciled"
 		if err != nil {
@@ -803,5 +847,5 @@ func (a *maintenanceAttemptAccounting) AfterAttempt(ctx context.Context, id stri
 		}
 		a.logger.Log(ctx, level, "topic maintenance assessment attempt", "team_id", a.claim.TeamID, "run_id", a.claim.RunID, "batch_id", a.claim.ID, "assessment_id", id, "attempt", attempt.Number, "outcome", outcome, "failure_code", maintenanceDiagnosticError(err), "error", err)
 	}
-	return err
+	return false, err
 }

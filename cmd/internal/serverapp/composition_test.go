@@ -152,7 +152,7 @@ func TestTopicSeedProviderLimitsDuringRetries(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		limit int
-	}{{"generation", 4}, {"embedding", 2}} {
+	}{{"generation", 4}, {"generation", 16}, {"generation", 64}, {"embedding", 2}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			entered, queued := make(chan struct{}, tc.limit+2), make(chan struct{}, tc.limit+2)
@@ -196,7 +196,7 @@ func TestTopicSeedProviderLimitsDuringRetries(t *testing.T) {
 			}))
 			defer srv.Close()
 			defer cancel()
-			cfg := config.Config{AIVerifierAPIURL: srv.URL, AIVerifierModel: "fixture", AIVerifierMaxConcurrency: 4,
+			cfg := config.Config{AIVerifierAPIURL: srv.URL, AIVerifierModel: "fixture", AIVerifierMaxConcurrency: tc.limit,
 				AIAPIURL: srv.URL, AIAPIKey: "fixture", AIEmbeddingModel: "fixture", AIEmbeddingDimensions: 2, AIEmbeddingMaxConcurrency: 2}
 			embed := buildSearchProviders(cfg, nil, nil, nil, nil, nil, observability.NewCredentialProtector()).RetryEmbedding
 			gen := generation.Service[string]{Transport: structured.NewOpenAI(&cfg, srv.Client())}

@@ -13,7 +13,7 @@ import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { RegistryClient } from "../../../.github/scripts/oci-registry-client.cjs";
 import { seedGitHubPages } from "../../../.github/scripts/seed-validation.mjs";
 import { seedRepository, requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
-import { bootstrapMigration, location, runBinary, setup } from "./workflow.mjs";
+import { bootstrapMigration, location, runBinary, setup, topicGenerationSettings } from "./workflow.mjs";
 import { checkpointAdvice, saveTopicStage, verifyStagedDataset, hasPendingCheckpoint, prepareTopicBatch, findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
@@ -400,6 +400,23 @@ test("Topic worker identity follows the stable parent across new prereleases", a
   f.routes.set("git/ref/tags/v2.9.10-rc.18", { object: { type: "commit", sha: f.main } });
   assert.deepEqual(await select(pinned), pinned);
   assert.equal((await resolveSeedBuildSource(f.github, 42, f.source, undefined, tag)).baseRelease, tag);
+  // Only the initial local pilot may overlap validation of the same
+  // published preview. Pending work cannot authorize staging or siblings.
+  const pilot = () => resolveSeedBuildSource(f.github, 42, f.source, undefined, tag, { freshPilot: true });
+  const latest = { ...f.latest };
+  Object.assign(f.latest, { status: "in_progress", run_attempt: 1, conclusion: null });
+  f.statuses[1].state = "pending";
+  assert.equal((await pilot()).image, pinned.image);
+  await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source, undefined, tag), /passing current-head/);
+  await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source, "publisher", tag, { freshPilot: true }), /local Topic PR/);
+  f.jobs.jobs.push({ id: 1001, conclusion: "failure" });
+  await assert.rejects(pilot(), /job failed/);
+  f.jobs.jobs.pop();
+  f.checks.check_runs[0].conclusion = "failure";
+  await assert.rejects(pilot(), /CodeQL/);
+  f.checks.check_runs[0].conclusion = "success";
+  f.statuses[1].state = "success";
+  Object.assign(f.latest, latest);
   const heading = await localSeedSource(f.github, 42, f.source);
   assert.throws(() => checkParentRelease(heading, stable, tag), /current publisher release/);
   const started = [], uploads = [];
@@ -765,6 +782,35 @@ test("local heading checkpoints pin all five stable parents independently of the
     await assert.rejects(setup({ EVAL_LOCAL_SEED_ID: id, EVAL_LOCAL_SEED_ROOT: os.tmpdir(), EVAL_MODE: "live",
       EVAL_DATASET: "popqa", EVAL_SEED_IMAGE: receipt.heading_parents.popqa.image, ...change }, { operation: "backfill-headings" }), /without scoring/);
   }
+});
+
+test("Topic generation workers split evenly and survive checkpoint recovery", () => {
+  const args = ["--pr", "43", "--prepare-topics", "--parent-release", "v2.9.9"];
+  const id = "local-" + "a".repeat(32);
+  const request = localSeedRequest([...args, "--workers", "48"], registry);
+  assert.equal(localSeedRequest(args, registry).workers, 64);
+  for (const workers of ["0", "3", "33", "68", "4.5"]) {
+    assert.throws(() => localSeedRequest([...args, "--workers", workers], registry));
+  }
+  const receipt = { resume_version: 3, parent_release: "v2.9.9", build_id: id, pr: 43, datasets: request.dataset,
+    skip_ai_security_review: false, workers: 48, registry_sha256: registryHash, version: seedBuildVersion("v2.9.9"),
+    heading_parents: Object.fromEntries(request.dataset.map(d => [d, { image: "fixture" }])) };
+  assert.deepEqual(savedSeedRequest(receipt, id, registry, registryHash), request);
+  assert.throws(() => savedSeedRequest({ ...receipt, workers: 3 }, id, registry, registryHash));
+  for (const dataset of request.dataset) {
+    const paths = location({ EVAL_LOCAL_SEED_ID: id, EVAL_LOCAL_SEED_ROOT: os.tmpdir(), EVAL_DATASET: dataset });
+    assert.deepEqual(topicGenerationSettings(paths, request.workers), {
+      DENSE_MEM_EVAL_TOPIC_RUN: id + "-" + dataset, AI_VERIFIER_MAX_CONCURRENCY: dataset === "hotpotqa" ? "48" : "12",
+    });
+  }
+  assert.throws(() => topicGenerationSettings({ dataset: "hotpotqa" }, 64));
+  const phases = [];
+  return assert.rejects(prepareTopicBatch(request.dataset, async id => {
+    assert.equal(id, "hotpotqa");
+  }, new AbortController().signal, phase => {
+    phases.push(phase);
+    if (phase === "parallel") throw new Error("CI pending");
+  }, () => assert.fail("premature upload")), /CI pending/).then(() => assert.deepEqual(phases, ["hotpotqa", "parallel"]));
 });
 
 test("Topic pilot gates four independent builds and reports every failed dataset after all settle", async () => {

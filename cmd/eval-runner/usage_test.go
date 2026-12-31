@@ -90,10 +90,13 @@ func TestPackedTopicFailureCapture(t *testing.T) {
 	var warnings bytes.Buffer
 	warningCapture := evalharness.NewConsoleCapture(&warnings, nil, protector, "fixture")
 	warning := "Docker warning mentioning topic_failure_payload\n" + `{"detail":{"msg":"topic_failure_payload"},"msg":"other","data":`
+	warning += "\n" + `{"level":"INFO","msg":"topic_seed_generation_rate","target_rpm":200,"http_429":1}`
 	require.NoError(t, logReader(t.Context(), strings.NewReader(warning), warningCapture, usage))
 	events := runtimeCaptureEvents(t, warnings.Bytes())
-	require.Len(t, events, 2)
-	for _, event := range events {
+	require.Len(t, events, 3)
+	require.Equal(t, "runtime_log", events[2].Kind)
+	require.Contains(t, string(events[2].Payload), "topic_seed_generation_rate")
+	for _, event := range events[:2] {
 		require.Equal(t, "runtime_log", event.Kind)
 		require.Contains(t, string(event.Payload), "topic_failure_payload")
 	}

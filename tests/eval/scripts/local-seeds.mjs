@@ -31,8 +31,10 @@ export function localSeedRequest(args, registry) {
   if (pr !== undefined && (!/^[1-9][0-9]*$/.test(values.pr) || !Number.isSafeInteger(pr))) throw new Error("Seed build --pr must be a valid pull request number");
   if (values["promote-after-smoke"] !== undefined) throw new Error("Seed publication requires the staged build ID");
   if (values["prepare-topics"]) {
-    if (!pr || values["parent-release"] !== "v2.9.9" || Object.keys(values).length !== 3) throw new Error("Topic preparation requires --pr and --parent-release v2.9.9 only");
-    return { topics: true, pr, parentRelease: "v2.9.9", dataset: seedBuildRequest(registry, "all", 20).dataset, workers: 0, skipAISecurityReview: false };
+    if (!pr || values["parent-release"] !== "v2.9.9" || Object.keys(values).some(key => !["prepare-topics", "pr", "parent-release", "workers"].includes(key))) throw new Error("Topic preparation requires --pr and --parent-release v2.9.9");
+    const { dataset, workers } = seedBuildRequest(registry, "all", values.workers ?? "64");
+    if (workers > 64 || workers % 4 !== 0) throw new Error("Topic workers must be a multiple of four between 4 and 64");
+    return { topics: true, pr, parentRelease: "v2.9.9", dataset, workers, skipAISecurityReview: false };
   }
   if (values["backfill-headings"] || values["parent-release"] !== undefined) {
     if (!values["backfill-headings"] || !/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(values["parent-release"]) ||
@@ -62,9 +64,10 @@ export function savedSeedRequest(receipt, id, registry, registryHash) {
   seedReference("bootstrap", receipt.version);
   if (backfill) {
     const args = [receipt.resume_version === 3 ? "--prepare-topics" : "--backfill-headings", "--parent-release", receipt.parent_release];
+    if (receipt.resume_version === 3) args.push("--workers", String(receipt.workers));
     if (receipt.pr) args.push("--pr", String(receipt.pr));
     const request = localSeedRequest(args, registry);
-    if (receipt.workers !== 0 || receipt.skip_ai_security_review || receipt.bootstrap_image ||
+    if (receipt.workers !== request.workers || receipt.skip_ai_security_review || receipt.bootstrap_image ||
         !isDeepStrictEqual(request.dataset, receipt.datasets) || !receipt.version.endsWith("-" + request.parentRelease) ||
         request.dataset.some(id => !receipt.heading_parents?.[id]?.image)) throw new Error("Seed build heading checkpoint is invalid");
     return request;
@@ -312,6 +315,7 @@ async function buildDataset(env, build, signal, beforePublication, skipAISecurit
     const { directory, seed, bootableImage, previousLatest } = await verifiedSeedExport(paths, build, async exportDirectory => {
       const options = { skipAISecurityReview, resumable: true, exportDirectory, dataDirectory: path.join(paths.directory, "data") };
       if (parent?.heading && !prepareOnly) throw new Error("Missing cold restore receipt before Topic staging");
+      if (parent?.heading) options.topicWorkers = build.workers;
       return parent ? backfillSeedExport(env, signal, options, parent) : prepareSeedExport(env, signal, options);
     });
     if (parent?.heading) {
@@ -395,7 +399,7 @@ export async function prepareTopicBatch(datasets, prepare, signal, validate, sta
     signal.throwIfAborted();
     // The pilot can take hours. Recheck the worker and every parent before
     // admitting either group to paid preparation.
-    await validate();
+    await validate(group.length === 1 ? "hotpotqa" : "parallel");
     signal.throwIfAborted();
     const results = await Promise.allSettled(group.map(async id => prepare(id)));
     signal.throwIfAborted();
@@ -421,7 +425,7 @@ async function runSeedBuild({ id, directory, request, registryHash, rows, saved,
     await requestPromotion({ directory, runID: id }, saved, { operation: "topics", smoke, version: saved.version, candidates }, new AbortController().signal);
     return candidates;
   }
-  const env = localSeedEnvironment(settings, request.workers);
+  const env = localSeedEnvironment(settings, request.topics ? 0 : request.workers);
   const checkout = () => {
     if (command("git", ["status", "--porcelain", "--untracked-files=no"])) throw new Error("Seed building requires a clean tracked checkout");
     return command("git", ["rev-parse", "HEAD"]);
@@ -468,11 +472,12 @@ async function runSeedBuild({ id, directory, request, registryHash, rows, saved,
   const controller = new AbortController();
   const stop = () => controller.abort();
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, stop);
-  const beforePublication = async () => {
+  const beforePublication = async (phase) => {
     controller.signal.throwIfAborted();
     const current = await localSeedSource(github, request.pr, checkout(), source, topicParent);
     if (request.topics) {
-      const validated = await resolveSeedBuildSource(github, request.pr, checkout(), undefined, topicParent);
+      const validated = await resolveSeedBuildSource(github, request.pr, checkout(), undefined, topicParent,
+        { freshPilot: phase === "hotpotqa" && !saved });
       if (validated.image !== source.image || validated.sourceRevision !== source.sourceRevision) throw new Error("Topic worker validation changed");
       const latest = (await github.request("GET " + repository + "/releases/latest")).data;
       checkParentRelease(current, latest, suffix);

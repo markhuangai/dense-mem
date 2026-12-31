@@ -159,6 +159,14 @@ export function decisionEnvironment(env, operation) {
   };
 }
 
+export function topicGenerationSettings(paths, workers) {
+  if (!paths.seedBuildID || !Number.isInteger(workers) || workers < 4 || workers > 64 || workers % 4) throw new Error("Invalid local Topic worker budget");
+  return {
+    DENSE_MEM_EVAL_TOPIC_RUN: paths.runID,
+    AI_VERIFIER_MAX_CONCURRENCY: String(paths.dataset === "hotpotqa" ? workers : workers / 4),
+  };
+}
+
 export function serverEnvironment(configured, environment) {
   return {
     ...configured.decisions,
@@ -376,6 +384,11 @@ export async function setup(env, options = {}) {
   if ((!preparing || intakeProof || skipAISecurityReview) && !seed) throw new Error("Runner evaluation requires a verified seed");
   const checkpointIdentity = { ...(backfill ? { operation, version: topicBuild ? 3 : 2, policy: manifest.heading_policy, model: manifest.model, base_release: manifest.base_release } : { version: 1 }), run_id: paths.runID, volume: state.volume, source_revision: manifest.source_revision, image: manifest.image, registry_sha256: manifest.registry_sha256,
     bootstrap_image: seedImage, scope: seed?.scope, skip_ai_security_review: skipAISecurityReview };
+  if (topicBuild) {
+    manifest.topic_workers = options.topicWorkers;
+    checkpointIdentity.topic_workers = options.topicWorkers;
+    configured.topicGeneration = topicGenerationSettings(paths, options.topicWorkers);
+  }
   if (checkpoint && !isDeepStrictEqual(checkpoint, checkpointIdentity)) throw new Error("Seed checkpoint identity differs from the pinned build and bootstrap");
   if (intakeProof) manifest.base_release = seed.base_release;
   if (skipAISecurityReview) save(path.join(paths.directory, "seed-admission-scope.json"), seed.scope);
@@ -450,6 +463,7 @@ export async function setup(env, options = {}) {
     configured.verifier = configured.embedding = `http://127.0.0.1:${port(`${prefix}-provider`, 8787)}/v1`;
   }
   const serverEnv = serverEnvironment({ ...configured, verifier: serverVerifier, embedding: serverEmbedding }, state.environment);
+  if (topicBuild) Object.assign(serverEnv, configured.topicGeneration);
   const admissionMount = [];
   if (profile && profile !== "default") {
     const binding = path.join(paths.directory, "profile.json");

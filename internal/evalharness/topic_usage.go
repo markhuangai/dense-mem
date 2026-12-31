@@ -109,7 +109,7 @@ func (n *Native) readBatches(ctx context.Context, t *TopicReport, name string) e
  a.calls+b.vector_calls,a.missing+CASE WHEN b.status='running' THEN 0 ELSE b.vector_calls-b.vector_reports END,a.partial,
  a.open+CASE WHEN b.status='running' THEN b.vector_calls-b.vector_reports ELSE 0 END,
  a.input+b.vector_input,a.output, a.regenerations,
- b.vector_calls-(SELECT count(DISTINCT x->'participants') FROM jsonb_array_elements(b.vector_exchanges) x),
+ a.rate_retries+b.vector_calls-(SELECT count(DISTINCT x->'participants') FROM jsonb_array_elements(b.vector_exchanges) x),
  b.vector_calls=jsonb_array_length(b.vector_exchanges), b.status='running',coalesce(a.receipts,'[]'::jsonb)||b.vector_exchanges
  FROM topic_maintenance_batches b CROSS JOIN LATERAL (
  SELECT count(*) calls, count(*) FILTER(WHERE reconciled_at IS NULL) AS open,
@@ -123,6 +123,7 @@ func (n *Native) readBatches(ctx context.Context, t *TopicReport, name string) e
  AND coalesce(request_identity->>'policy','') <> 'evidence_equivalence'))) partial,
  coalesce(sum(reported_input),0) input,coalesce(sum(reported_output),0) output,
  count(*) FILTER(WHERE call_kind LIKE '%:regeneration' OR call_kind LIKE '%:retry') regenerations,
+ count(*) FILTER(WHERE split_part(call_kind,':',2)='rate_limit_retry') rate_retries,
  jsonb_agg(jsonb_build_object('assessment',assessment_id,'attempt',attempt,'participants',participants,'call_kind',call_kind,
  'request_identity',request_identity,'input',reported_input,'output',reported_output) ORDER BY a.admitted_at,a.assessment_id,a.attempt) receipts
  FROM topic_maintenance_attempts a WHERE a.batch_id=b.batch_id AND NOT canceled_before_dispatch

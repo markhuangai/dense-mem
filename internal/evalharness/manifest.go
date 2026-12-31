@@ -232,6 +232,13 @@ func ReadManifest(path string) (Manifest, error) {
 	} else if manifest.AnswerWorkers != 0 {
 		return manifest, errors.New("answer_workers applies only to scored evaluation")
 	}
+	if topicBuild {
+		if manifest.TopicWorkers < 4 || manifest.TopicWorkers > 64 || manifest.TopicWorkers%4 != 0 {
+			return manifest, errors.New("invalid Topic generation worker budget")
+		}
+	} else if manifest.TopicWorkers != 0 {
+		return manifest, errors.New("Topic workers require local Topic preparation")
+	}
 	if manifest.Operation == "prepare" || manifest.Operation == "bootstrap" {
 		if err := validateImportWorkers(manifest.ImportWorkers); err != nil {
 			return manifest, err

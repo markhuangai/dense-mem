@@ -165,6 +165,10 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 		transport = evalharness.AnswerTransport{URL: server.URL, Key: key, Client: server.Client(), Capture: capture}
 	}
 	if strings.HasPrefix(scenario, "topics ") {
+		if scenario == "topics absent off" {
+			traffic.throttleAssignment.Store(true)
+			f.maintenance.WithSeedGeneration("local-fixture-hotpotqa", 64)
+		}
 		if failedAssignment {
 			manifest.SeedBuildID = "local-" + strings.Repeat("1", 32)
 		}
@@ -222,6 +226,18 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 			return
 		}
 		require.NoError(t, prepErr)
+		if scenario == "topics absent off" {
+			require.False(t, traffic.throttleAssignment.Load())
+			var retried int
+			require.NoError(t, f.native.DB.QueryRowContext(ctx, `SELECT count(*) FROM topic_maintenance_attempts a
+ JOIN topic_maintenance_attempts r USING(batch_id,assessment_id)
+ JOIN topic_maintenance_batches b USING(batch_id)
+ WHERE b.team_id=$1::uuid AND b.batch_kind='assignment' AND a.attempt=1 AND r.attempt=2
+ AND a.reconciled_at IS NOT NULL AND r.reconciled_at IS NOT NULL
+ AND r.call_kind='generation:rate_limit_retry' AND a.request_identity=r.request_identity
+ AND a.participants=r.participants AND NOT a.canceled_before_dispatch AND NOT r.canceled_before_dispatch`, f.native.Scope.TeamID).Scan(&retried))
+			require.Equal(t, 1, retried)
+		}
 		manifest.PreparedTopics = &proof
 		disabled := manifest
 		disabled.Condition = "off"

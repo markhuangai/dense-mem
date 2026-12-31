@@ -472,7 +472,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		} else if !decision {
 			switch strings.ToUpper(record.Level) {
 			case "INFO", "DEBUG":
-				if chunk == nil && (headingEvent(record.Message) || timings.answers && recallDiagnostic(record.Message)) {
+				if chunk == nil && (record.Message == "topic_seed_generation_rate" || headingEvent(record.Message) || timings.answers && recallDiagnostic(record.Message)) {
 					if err := capture.EmitContext(ctx, "runtime_log", map[string]string{"line": line}); err != nil {
 						return errors.Join(payloadErr, err)
 					}

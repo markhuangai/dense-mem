@@ -170,7 +170,7 @@ func (s *MaintenanceService) screenEquivalence(ctx context.Context, organizer *S
 			}
 		} else {
 			var group errgroup.Group
-			group.SetLimit(4)
+			group.SetLimit(generationWorkers(accounting))
 			for i := range jobs {
 				group.Go(func() error {
 					var attempts []contract.AssessmentAttempt

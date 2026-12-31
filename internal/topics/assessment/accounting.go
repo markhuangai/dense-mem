@@ -15,7 +15,17 @@ import (
 
 type AttemptAccounting interface {
 	BeforeAttempt(context.Context, string, int, int, int) (context.Context, error)
-	AfterAttempt(context.Context, string, topic.AssessmentAttempt, bool) error
+	// A nil failure means that the transport succeeded. Keep provider content
+	// out of attempt accounting, including when an upstream limit is hit.
+	AfterAttempt(context.Context, string, topic.AssessmentAttempt, *modelprovider.ProviderFailureMetadata) (retryRateLimit bool, err error)
+}
+
+func transportFailure(err error) *modelprovider.ProviderFailureMetadata {
+	if err == nil {
+		return nil
+	}
+	failure := modelprovider.ProviderFailureDetails(err)
+	return &failure
 }
 
 func AccountGeneration[T any](task *generation.Task[T], accounting AttemptAccounting, id string, output int) {
@@ -31,7 +41,9 @@ func AccountGeneration[T any](task *generation.Task[T], accounting AttemptAccoun
 			ReportedOutputTokens: attempt.Provider.CompletionTokens, ReportedTotalTokens: attempt.Provider.TotalTokens,
 			ReportedUsageAvailable: attempt.Provider.UsageAvailable, Diagnostics: attempt.Provider.Diagnostics,
 		}
-		return errors.Join(err, reconcileAttempt(ctx, accounting, id, record, err == nil))
+		retry, accountingErr := reconcileAttempt(ctx, accounting, id, record, transportFailure(err))
+		attempt.RetryRateLimit = retry && accountingErr == nil
+		return errors.Join(err, accountingErr)
 	}
 }
 
@@ -42,10 +54,10 @@ func AccountDecisions(ctx context.Context, accounting AttemptAccounting, id stri
 	return modelprovider.WithDecisionExchangeAccounting(ctx, decisionAccounting{accounting, id, maxInput})
 }
 
-func reconcileAttempt(ctx context.Context, accounting AttemptAccounting, id string, record topic.AssessmentAttempt, success bool) error {
+func reconcileAttempt(ctx context.Context, accounting AttemptAccounting, id string, record topic.AssessmentAttempt, failure *modelprovider.ProviderFailureMetadata) (bool, error) {
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
-	return accounting.AfterAttempt(recordCtx, id, record, success)
+	return accounting.AfterAttempt(recordCtx, id, record, failure)
 }
 
 type decisionAccounting struct {
@@ -91,7 +103,12 @@ func (d decisionAccounting) AfterDecisionExchange(ctx context.Context, r modelpr
 		record.ReportedOutputTokens = r.Usage.OutputTokens
 		record.ReportedTotalTokens = r.Usage.InputTokens + r.Usage.OutputTokens
 	}
-	return reconcileAttempt(ctx, d.accounting, id, record, success)
+	var failure *modelprovider.ProviderFailureMetadata
+	if !success {
+		failure = &modelprovider.ProviderFailureMetadata{}
+	}
+	_, err = reconcileAttempt(ctx, d.accounting, id, record, failure)
+	return err
 }
 
 func NewProviderWithAccounting(transport modelprovider.StructuredTransport, model string, limits assessor.SemanticAssessmentLimits, accounting AttemptAccounting, contextWindowTokens int) *Provider {

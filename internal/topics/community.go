@@ -204,7 +204,7 @@ func (s CommunityAssessor) AssessBatch(ctx context.Context, operationID string, 
 		return outcomes, itemErrors, nil
 	}
 	var group errgroup.Group
-	group.SetLimit(4)
+	group.SetLimit(generationWorkers(s.accounting))
 	for i, input := range inputs {
 		if len(input.Candidates) == 0 {
 			continue

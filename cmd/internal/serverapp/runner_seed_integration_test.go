@@ -218,7 +218,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.True(t, applied, "the restored seed must retain the cutover receipt")
 	_, err = restoredDB.ExecContext(ctx, string(privileges))
 	require.NoError(t, err)
-	checkpoint(restoredDB, target)
+	checkpoint(restoredDB, config.Database)
 	// Restore verification reserves ordinary and heading repair before startup.
 	_, err = restoredDB.ExecContext(ctx, strings.ReplaceAll(evalharness.HeadingGuardSQL, "GRANT USAGE ON SCHEMA eval_guard TO eval_runtime;", ""))
 	require.NoError(t, err)

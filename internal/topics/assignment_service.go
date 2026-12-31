@@ -262,7 +262,7 @@ func (s *AssignmentService) prepare(ctx context.Context, scope assignment.Scope,
 		}
 	}
 	var group errgroup.Group
-	group.SetLimit(4)
+	group.SetLimit(generationWorkers(accounting))
 	for i, item := range pending {
 		group.Go(func() error { assess(i, item); return nil })
 	}

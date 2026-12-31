@@ -177,10 +177,11 @@ func (p *Provider) Assess(ctx context.Context, request Request) (Response, []top
 			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 			defer cancel()
 			started := time.Now()
-			accountingErr := p.accounting.AfterAttempt(recordCtx, request.RequestID, organizationAttempt(*attempt), transportErr == nil)
+			retry, accountingErr := p.accounting.AfterAttempt(recordCtx, request.RequestID, organizationAttempt(*attempt), transportFailure(transportErr))
 			elapsed := time.Since(started).Milliseconds()
 			attempt.Provider.Diagnostics.ReconciliationMS = &elapsed
 			if accountingErr == nil {
+				attempt.RetryRateLimit = retry
 				return transportErr
 			}
 			attempt.Provider.Diagnostics.ReconciliationFailed = true

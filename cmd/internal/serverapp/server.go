@@ -295,6 +295,9 @@ func runActiveServer(
 	}, appConfigService)
 	topicMaintenance.WithTopicEmbeddings(topicStore, retryEmbedder, time.Duration(cfg.GetAIEmbeddingTimeoutSeconds())*time.Second)
 	topicMaintenance.WithMetrics(discoverabilityMetrics)
+	if cfg.TopicSeedRun != "" {
+		topicMaintenance.WithSeedGeneration(cfg.TopicSeedRun, cfg.GetAIVerifierMaxConcurrency())
+	}
 	applications := buildApplicationBundle(applicationCompositionDependencies{
 		TopicAssignment:     topicAssignment,
 		PublicSeedAdmission: seedAdmission,
