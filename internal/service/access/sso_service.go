@@ -609,7 +609,7 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 			membership, err := s.repo.UpsertTeamMembershipForMapping(ctx, *identity, entitlement, name)
 			if err != nil {
 				s.debugSSOLoginFailure("sso login team membership upsert failed", err, *provider, claims, ssoUUIDLogAttr("team_id", entitlement.TeamID), ssoHashLogAttr("group_id", entitlement.GroupID), observability.String("role", entitlement.Role))
-				if errors.Is(err, accesscontract.ErrTeamInactive) || errors.Is(err, accesscontract.ErrImportedMembershipDenied) {
+				if errors.Is(err, accesscontract.ErrTeamInactive) || errors.Is(err, accesscontract.ErrMembershipRevoked) {
 					continue
 				}
 				return nil, err

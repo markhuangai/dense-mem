@@ -13,7 +13,6 @@ import (
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	settings "github.com/markhuangai/dense-mem/internal/settings"
 	topics "github.com/markhuangai/dense-mem/internal/topics"
-	"github.com/markhuangai/dense-mem/internal/transfer"
 )
 
 type PostgresPoolMetrics struct {
@@ -31,7 +30,6 @@ type ControlPortalServices struct {
 	SSO                 *accessservice.SSOService
 	Directory           *accessservice.DirectoryIdentityService
 	ControlIdentity     *accessservice.ControlIdentityService
-	TeamTransfer        *transfer.Service
 	Onboarding          *accessservice.OnboardingService
 	ProviderTest        onboardingProbe
 	Config              settings.AppConfigService

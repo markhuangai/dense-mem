@@ -506,7 +506,7 @@ func TestRememberAttemptDiagnosticHoldAndPurgeSerializeOnPrivateSpace(t *testing
 	require.Zero(t, profileVisible, "expired diagnostics must remain system/control-only")
 
 	// With the opposite ordering, retention already owns the space. A
-	// deletion must wait on the team before it can acquire the transfer lock.
+	// deletion must still wait on the team before locking the space.
 	var checked bool
 	require.NoError(t, appDB.Callback().Raw().Before("gorm:raw").Register("verify_retention_team_lock", func(tx *gorm.DB) {
 		if !strings.Contains(tx.Statement.SQL.String(), `DELETE FROM "remember_attempt_diagnostics"`) {

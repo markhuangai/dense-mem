@@ -79,10 +79,6 @@ func prepare(ctx context.Context, db *gorm.DB, step string) bool {
 		return m.RunUpThroughEvidenceOnly(ctx) == nil
 	case "v2.8.1":
 		return m.RunUpTo(ctx, 20261114010000) == nil
-	case "before-transfer":
-		return m.RunUpTo(ctx, 20261211010000) == nil
-	case "transfer":
-		return m.RunUpTo(ctx, 20261213030000) == nil
 	case "retire-controls":
 		return m.RunMigrationControlRetirement(ctx) == nil
 	default:

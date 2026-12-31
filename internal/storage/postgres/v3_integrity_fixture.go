@@ -17,15 +17,16 @@ func StopAtIntegrityForTest(t testing.TB, db *gorm.DB) {
 	stopBeforeNextMigration(t, db, V3IntegrityVersion)
 }
 
-// StopBeforeDeletionForTest installs through audit retention. It accepts the
-// same installer callback shape used by the disposable transfer fixtures.
-func StopBeforeDeletionForTest(t testing.TB) func(context.Context, *gorm.DB) error {
+// StopBeforeDeletionForTest installs through audit retention.
+func StopBeforeDeletionForTest(t testing.TB, db *gorm.DB) {
 	t.Helper()
-	return func(_ context.Context, db *gorm.DB) error {
-		t.Helper()
-		stopBeforeNextMigration(t, db, V3AuditRetentionVersion)
-		return nil
-	}
+	stopBeforeNextMigration(t, db, V3AuditRetentionVersion)
+}
+
+// StopAtDeletionForTest sets up the last historical schema for populated upgrades.
+func StopAtDeletionForTest(t testing.TB, db *gorm.DB) {
+	t.Helper()
+	stopBeforeNextMigration(t, db, V3DeletionVersion)
 }
 
 func stopBeforeNextMigration(t testing.TB, db *gorm.DB, target int64) {

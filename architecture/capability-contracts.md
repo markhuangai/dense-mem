@@ -80,7 +80,7 @@ Each `precheck` root declares one Development `area` and `purpose` alongside
 its existing ID. Classify the primary assertion and keep all children together.
 Choose the area from `topics`, `access` (including privacy and audit),
 `database` (including upgrades), `memory` (writes and sessions), `recall`
-(including search and trace), `operations` (including server), `transfer`
+(including search and trace), `operations` (including server)
 and `redis`. Use `functional` for behavior and state, `recovery` for
 concurrency, interruption, rollback or retries, and `load` for measurements
 and sustained workloads. For example, skipping a held lock within a deadline

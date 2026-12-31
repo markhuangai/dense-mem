@@ -1,5 +1,5 @@
 -- The v2 converter moves independent writers and attributes mixed context
--- to every writer. Retention and transfers can leave only the mapping.
+-- to every writer. Retention can leave only the mapping.
 WITH keys AS NOT MATERIALIZED (
  SELECT m.*,
    CASE
@@ -36,7 +36,7 @@ WITH keys AS NOT MATERIALIZED (
  -- teams have no local report and do not contribute to its total.
  SELECT o.*, f.team_id IS NULL AND sum(cardinality(members)) FILTER (WHERE f.team_id IS NULL) OVER ()
     = ($1::jsonb->>'ownership_mapping_count')::bigint AS complete
- FROM owners o LEFT JOIN team_transfer_fences f ON f.team_id=o.team_id AND f.direction='destination' AND f.state='active'
+ FROM owners o LEFT JOIN historical_team_origins f ON f.team_id=o.team_id
 )
 SELECT m.record_id,m.source_space_id,m.source_table,m.source_key,m.destination_space_id,
    CASE WHEN m.kind IN ('writer','session') AND m.supporting_copy AND NOT m.sealed AND m.source_table<>'session_events' THEN m.original_id END,

@@ -25,7 +25,6 @@ import (
 	searchpg "github.com/markhuangai/dense-mem/internal/search/postgres"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
-	transfer "github.com/markhuangai/dense-mem/internal/transfer/postgres"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -53,7 +52,7 @@ func v3Startup(t *testing.T, db *gorm.DB, origin string) *strings.Replacer {
 	require.NoError(t, m.Status(ctx))
 	var latest int64
 	require.NoError(t, db.Raw("SELECT max(version_id) FROM goose_db_version").Row().Scan(&latest))
-	if latest == storage.V3DeletionVersion {
+	if latest == storage.V3LocalHistoryVersion {
 		require.ErrorIs(t, m.RunDown(ctx), storage.ErrInvalidMigrationState)
 	}
 	return checkPartitions(t, db)
@@ -122,6 +121,11 @@ func TestV3Installer(t *testing.T) {
 	up, _, found = strings.Cut(string(ddl), "-- +goose Down")
 	require.True(t, found)
 	require.NoError(t, ref.Exec(up).Error)
+	ddl, err = os.ReadFile(filepath.Join(storage.MigrationsDir(), "v2_9", "20261231135819_retire_team_transfer.sql"))
+	require.NoError(t, err)
+	up, _, found = strings.Cut(string(ddl), "-- +goose Down")
+	require.True(t, found)
+	require.NoError(t, ref.Exec(up).Error)
 	want := s.captureSchema(t, "reference", ref, reference)
 	for _, name := range []string{"fresh", "checkpoint", "rc"} {
 		t.Run(name, func(t *testing.T) {
@@ -183,7 +187,7 @@ func TestV3Installer(t *testing.T) {
 				require.JSONEq(t, assertDefaults(t, ref, "", true), assertDefaults(t, db, "", true))
 				var versions []int64
 				require.NoError(t, db.Raw("SELECT version_id FROM goose_db_version ORDER BY id").Scan(&versions).Error)
-				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3OAuthRetirementVersion, storage.V3RecallRetirementVersion, storage.V3AuditRetentionVersion, storage.V3DeletionVersion}, versions)
+				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3OAuthRetirementVersion, storage.V3RecallRetirementVersion, storage.V3AuditRetentionVersion, storage.V3DeletionVersion, storage.V3LocalHistoryVersion}, versions)
 			} else {
 				checkReceipts(true)
 				require.Equal(t, history, v3History(t, db, 20261223120001))
@@ -213,7 +217,7 @@ func TestV3Installer(t *testing.T) {
 				s.setup(t, name, "ALTER POLICY audit_log_retention ON audit_log USING(true)")
 				s.refuse(t, name, db, "audit_log")
 				s.setup(t, name, "ALTER POLICY audit_log_retention ON audit_log USING(current_setting('app.tx_mode',true)='system' AND current_setting('app.audit_retention',true)='on')")
-				s.setup(t, name, scope+inherit)
+				s.setup(t, name, scope+"WHEN (false) "+inherit)
 				s.refuse(t, name, db, "semantic_assessments")
 			} else {
 				require.Error(t, storage.NewRLS().WithSystemTx(t.Context(), db, func(tx *gorm.DB) error {
@@ -280,9 +284,9 @@ func TestV3Installer(t *testing.T) {
 			require.NoError(t, m.RunUp(t.Context()))
 			assertCurrentAuthority(t, target)
 			assertNextMigration(t, target)
-			before := v3History(t, target, storage.V3DeletionVersion+1)
+			before := v3History(t, target, storage.V3LocalHistoryVersion+1)
 			require.NoError(t, m.RunUp(t.Context()))
-			require.Equal(t, before, v3History(t, target, storage.V3DeletionVersion+1))
+			require.Equal(t, before, v3History(t, target, storage.V3LocalHistoryVersion+1))
 			require.NoError(t, m.RunDown(t.Context()))
 			assertCurrentAuthority(t, target)
 			require.ErrorIs(t, m.RunDown(t.Context()), storage.ErrInvalidMigrationState)
@@ -315,19 +319,13 @@ func TestV3Installer(t *testing.T) {
 				s.setup(t, tc.name, `UPDATE private_memory_migration_state SET report='{}' WHERE singleton`)
 			}
 		}
-		var hashes []string
 		for _, target := range []*gorm.DB{fresh, existing} {
-			fingerprint, err := transfer.NewStore(target, storage.NewRLS()).Schema(t.Context())
-			require.NoError(t, err)
-			require.NotEmpty(t, fingerprint)
-			hashes = append(hashes, fingerprint)
 			pool, err := target.DB()
 			require.NoError(t, err)
 			version, err := evalharness.SeedSchemaVersion(t.Context(), pool)
 			require.NoError(t, err)
-			require.Equal(t, storage.V3DeletionVersion, version)
+			require.Equal(t, storage.V3LocalHistoryVersion, version)
 		}
-		require.Equal(t, hashes[0], hashes[1])
 		s.verifySeparateRoles(t)
 		for _, width := range []int{1536, 3072, 4096} {
 			db := s.open(t, fmt.Sprintf("ann_%d", width), "")
@@ -356,16 +354,16 @@ func TestV3Installer(t *testing.T) {
 		}}
 		require.NoError(t, RunUp(t.Context(), db, time.Minute, hook))
 		require.Equal(t, 1, loads)
-		before := v3History(t, db, storage.V3AuditRetentionVersion)
+		before := v3History(t, db, storage.V3LocalHistoryVersion)
 		require.ErrorContains(t, RunUp(t.Context(), db, time.Minute, hook), "source")
 		require.Equal(t, 2, loads)
-		require.Equal(t, before, v3History(t, db, storage.V3AuditRetentionVersion))
+		require.Equal(t, before, v3History(t, db, storage.V3LocalHistoryVersion))
 		assertV3Failure(t, logger, "source", "v3_entry", "unverified", "not_started")
 		require.NoError(t, os.WriteFile(filepath.Join(root, "v2_9", "20261226010000_v3_retirement.sql"), []byte("invalid"), 0600))
 		logs := newProgressLog(t)
 		require.ErrorContains(t, RunUp(t.Context(), db, time.Minute, logs.logger), "source")
 		assertV3Failure(t, logs, "source", "v3_retirement", "unverified", "not_started")
-		require.Equal(t, before, v3History(t, db, storage.V3AuditRetentionVersion))
+		require.Equal(t, before, v3History(t, db, storage.V3LocalHistoryVersion))
 	})
 }
 
@@ -405,7 +403,8 @@ func (s schemaCluster) verifySeparateRoles(t *testing.T) {
 	require.NoError(t, db.Exec(`GRANT SELECT,INSERT,UPDATE,DELETE ON
  team_deletions,retired_memory_spaces,retired_team_memberships,retired_ownership_aliases,
  retained_team_records,detached_memory_links,migration_record_omissions
- TO "Schema_App",app_grants,direct_member`).Error)
+ TO "Schema_App",app_grants,direct_member;
+ GRANT SELECT ON historical_team_origins,historical_audit_events TO "Schema_App",app_grants,direct_member`).Error)
 	v3Startup(t, s.connect(t, "roles", "Schema_App"), domain.V3Upgrade)
 	v3Startup(t, member, domain.V3Upgrade)
 	require.NoError(t, db.Exec("REVOKE SELECT ON private_memory_migration_state,private_memory_migration_constraints,data_migration_runs,data_migration_checkpoints FROM app_grants").Error)
@@ -485,7 +484,7 @@ func installerCopy(t *testing.T) string {
 func extraMigration(t *testing.T) {
 	t.Helper()
 	root := installerCopy(t)
-	name := "v2_9/20261230121501_test_next.sql"
+	name := "v2_9/20261231135820_test_next.sql"
 	body := []byte(`-- +goose Up
 SET LOCAL app.tx_mode='system';
 INSERT INTO app_config(key,value) VALUES ('fixture_next', 'applied');
@@ -506,7 +505,7 @@ func assertNextMigration(t *testing.T, db *gorm.DB) {
 	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {
 		var ok bool
 		require.NoError(t, tx.Raw(`SELECT (SELECT count(*)=1 FROM app_config WHERE key='fixture_next' AND value='applied')
- AND (SELECT count(*)=1 FROM goose_db_version WHERE version_id=20261230121501 AND is_applied)`).Row().Scan(&ok))
+ AND (SELECT count(*)=1 FROM goose_db_version WHERE version_id=20261231135820 AND is_applied)`).Row().Scan(&ok))
 		require.True(t, ok)
 		return nil
 	}))
@@ -557,10 +556,12 @@ func assertV3Failure(t *testing.T, logs *progressLog, stage, object, checkpoint,
 			version = storage.V3OAuthRetirementVersion
 		} else if object == "v3_integrity" || stage == "fence" {
 			version = storage.V3IntegrityVersion
+		} else if object == "v3_local_history" && checkpoint != "unverified" {
+			version = storage.V3LocalHistoryVersion
 		} else if object == "v3_retirement" {
 			version = storage.V3RetirementVersion
 		} else if object == "v3_migration" {
-			version = storage.V3DeletionVersion + 1
+			version = storage.V3LocalHistoryVersion + 1
 		}
 		require.EqualValues(t, version, event["migration_version"])
 		if stage == "fence" {

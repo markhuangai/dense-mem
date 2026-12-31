@@ -74,10 +74,7 @@ func (r *Store) PurgeTeamMemoryTx(ctx context.Context, tx *gorm.DB, team uuid.UU
 	if err = verifyTeamPurgeOwnership(tx, team); err != nil {
 		return err
 	}
-	if err = inventoryLocalTransferCopies(tx, team); err != nil {
-		return err
-	}
-	// No durable changes until all local overlap and ownership checks pass.
+	// Verify ownership before any durable change.
 	if err = beginDeletion(); err != nil {
 		return err
 	}
@@ -106,14 +103,8 @@ func (r *Store) PurgeTeamMemoryTx(ctx context.Context, tx *gorm.DB, team uuid.UU
 		}
 	}
 	for _, q := range []string{
-		// A previous coordinated erasure has no completion receipts. Fence
-		// its worker without reporting completion of that separate operation.
-		`UPDATE private_memory_erasure_operations SET
-      status=CASE WHEN id IN (SELECT local_operation_id FROM changed_reviews WHERE retired)
-       THEN 'failed' ELSE 'completed' END,completed_at=now(),updated_at=now(),
-      worker_id='',fence=fence+1,lease_until=NULL,next_attempt_at=NULL,
-      last_error_code=CASE WHEN id IN (SELECT local_operation_id FROM changed_reviews WHERE retired)
-       THEN 'superseded_by_team_deletion' ELSE '' END
+		`UPDATE private_memory_erasure_operations SET status='completed',completed_at=now(),updated_at=now(),
+      worker_id='',fence=fence+1,lease_until=NULL,next_attempt_at=NULL,last_error_code=''
       WHERE team_id=$1 AND status IN ('queued','processing') AND space_id IN
        (SELECT space_id FROM retired_memory_spaces WHERE team_id=$1)`,
 		`DELETE FROM search_projection_generations g WHERE team_id=$1 AND NOT EXISTS
@@ -194,9 +185,8 @@ func reconcilePriorAbsences(tx *gorm.DB, team uuid.UUID) error {
  WHERE m.team_id=$1 AND m.completed AND m.purged_at IS NULL AND (
   (m.source_table='audit_log' AND NOT EXISTS(SELECT FROM audit_log a WHERE a.id::text=m.destination_key->>0)
    AND (EXISTS(SELECT FROM migration_record_omissions b WHERE b.team_id=m.team_id AND b.record_id=m.record_id)
-    OR EXISTS(SELECT FROM team_transfer_history h JOIN team_transfer_fences f USING(job_id,team_id)
-    WHERE h.team_id=m.team_id AND h.source_event_id::text=m.destination_key->>0 AND h.memory_space_id=m.destination_space_id
-    AND f.direction='destination' AND f.state='active')))
+    OR EXISTS(SELECT FROM historical_audit_events h
+    WHERE h.team_id=m.team_id AND h.source_event_id::text=m.destination_key->>0 AND h.memory_space_id=m.destination_space_id)))
   OR (m.source_table='session_extraction_checkpoints' AND NOT EXISTS(SELECT FROM session_extraction_checkpoints c
    WHERE c.team_id=m.team_id AND c.space_id=m.destination_space_id AND c.submission_id::text=m.destination_key->>2 AND to_jsonb(c.window_index)=m.destination_key->3)
    AND (m.source_key->3='-1'::jsonb OR NOT EXISTS(SELECT FROM session_submissions p WHERE p.team_id=m.team_id
@@ -218,7 +208,7 @@ func purgeOrganizationTx(tx *gorm.DB, team uuid.UUID) error {
    community_topic_id=NULL,limit_failure=NULL,equivalence_fingerprints=NULL,assignment_inputs=NULL,
    vector_exchanges=CASE WHEN batch_kind='topic_embedding' AND status='running' AND lease_until>clock_timestamp()
      AND vector_calls>vector_reports AND vector_exchanges->-1->>'exchange' IS NOT NULL
-     AND vector_exchanges->-1->'input' IS NULL AND dense_mem_team_transfer_available(team_id)
+     AND vector_exchanges->-1->'input' IS NULL
      THEN '[{"pending":true}]'::jsonb ELSE '[]'::jsonb END
    WHERE team_id=?`, team).Error; err != nil {
 		return err

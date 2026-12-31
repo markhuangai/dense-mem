@@ -429,10 +429,10 @@ func (r *Store) CompleteSearchReconciliationDocuments(
 			}
 			missingDocument := strings.TrimSpace(document.SearchDocumentID) == ""
 			if missingDocument {
-				updated, err := completeCanonicalSearchDocument(ctx, tx, &knowledgecontract.ActiveSearchContract{
+				updated, err := completeMissingCanonicalSearchDocument(ctx, tx, &knowledgecontract.ActiveSearchContract{
 					EmbeddingContractID: input.EmbeddingContractID,
 					EmbeddingDimensions: input.EmbeddingDimensions,
-				}, document, false)
+				}, document)
 				if err != nil {
 					return err
 				}

@@ -425,6 +425,7 @@ func TestHeadingMaintenancePublication(t *testing.T) {
 	t.Run("model_change", headingModelChange)
 	t.Run("publication_diagnostics", headingPublicationDiagnostics)
 	t.Run("revoked_before_publication", headingRevocation)
+	t.Run("historical_provider_permissions", headingProviderPermissions)
 	t.Run("independent_commits", headingIndependentCommits)
 	t.Run("interrupted_lease", headingLostLease)
 	t.Run("backend_loss", headingBackendLoss)
@@ -816,6 +817,52 @@ func headingPublicationDiagnostics(t *testing.T) {
 	require.Equal(t, []string{"heading_preparation_failed/1/\"access_unavailable\"", "heading_preparation_failed/2/\"worker_interrupted\"", "heading_publication_committed/3/"}, events)
 }
 
+func headingProviderPermissions(t *testing.T) {
+	f := newHeadingFixtureAtMigration(t, "checkpoint")
+	for _, title := range []string{"Inherited", "Missing", "Local"} {
+		req := headingRequest(title, domain.MemorySpaceTeamShared)
+		req.Evidence[0].Content = title + "\nStorage moved for " + title + ".\nVersion shipped for " + title + "."
+		_, err := f.service.Remember(f.ctx, req)
+		require.NoError(t, err)
+	}
+	// Reproduce the historical boundary. All three originals belong to the
+	// same eligible writer, but only the last was admitted locally.
+	f.exec(t, "DELETE FROM recall_heading_vectors WHERE team_id=?")
+	f.exec(t, "DELETE FROM remember_headings WHERE team_id=? AND heading='Missing'")
+	f.exec(t, `UPDATE remember_headings SET local_heading_intake=true,status='pending',kind='undecided',heading='',vector_count=0
+ WHERE team_id=? AND heading='Local'`)
+	f.exec(t, `WITH pairing AS (
+ INSERT INTO team_transfer_pairings(id,direction,body,expires_at) VALUES(gen_random_uuid(),'destination','{}',now()) RETURNING id
+ ), job AS (
+ INSERT INTO team_transfer_jobs(id,pairing_id,team_id,direction,phase,body,expires_at)
+ SELECT gen_random_uuid(),pairing.id,team.id,'destination','completed',
+ jsonb_build_object('activated',true,'review',jsonb_build_object('inventory',jsonb_build_object('team_id',team.id,
+ 'categories','[{"name":"private_memory_migration_records","rows":0}]'::jsonb))),now()
+ FROM pairing CROSS JOIN (SELECT ?::uuid AS id) team RETURNING id,team_id
+ ) INSERT INTO team_transfer_fences(team_id,job_id,direction,state) SELECT team_id,id,'destination','active' FROM job`)
+	require.NoError(t, storage.RunUp(t.Context(), f.admin))
+	f.embed.inputs = nil
+	n, err := f.worker.Run(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, 1, f.provider.calls)
+	require.NotEmpty(t, f.embed.inputs)
+	for _, input := range f.embed.inputs {
+		require.Contains(t, input, "Local")
+	}
+	require.NoError(t, f.rls.WithSystemReadOnlyRepeatableTx(t.Context(), f.app, func(tx *gorm.DB) error {
+		var valid bool
+		err := tx.Raw(`SELECT count(*)=3 AND bool_and(CASE split_part(i.content,chr(10),1)
+   WHEN 'Inherited' THEN h.status='ready' AND h.reason='provider_not_authorized' AND h.heading='Inherited'
+   WHEN 'Missing' THEN h.status='excluded' AND h.reason='provider_not_authorized' AND h.attempts=5
+   WHEN 'Local' THEN h.status='ready' AND h.heading='Local' ELSE false END)
+   FROM remember_submitted_items i JOIN remember_headings h USING(team_id,source_item_id) WHERE i.team_id=?`, f.actor.TeamID).Row().Scan(&valid)
+		require.NoError(t, err)
+		require.True(t, valid)
+		return nil
+	}))
+}
+
 func headingRevocation(t *testing.T) {
 	f := newHeadingFixture(t)
 	_, err := f.service.Remember(f.ctx, headingRequest("Atlas", domain.MemorySpaceTeamShared))
@@ -828,10 +875,10 @@ func headingRevocation(t *testing.T) {
 				return nil
 			}
 			called = true
-			f.exec(t, "UPDATE team_memberships SET transfer_access_denied=true WHERE team_id=?")
+			f.exec(t, "UPDATE team_memberships SET status='revoked' WHERE team_id=?")
 			require.Error(t, w.Check(ctx, item))
 			require.Error(t, w.Checkpoint(ctx, item, knowledge.Heading{Kind: "skip", Model: "test"}))
-			return errors.New("transfer denied")
+			return errors.New("membership revoked")
 		})
 		require.NoError(t, err)
 		require.True(t, called)

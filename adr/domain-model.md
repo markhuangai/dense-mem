@@ -63,12 +63,16 @@ current eligibility while retaining lineage. Keep competing Evidence and
 its conflict history, including which position was preferred and why.
 Recheck visibility and authority when hydrating or mutating an old handle.
 
-Retained history remains subject to privacy obligations. Erasure covers
-recoverable sources, session events, checkpoints and supporting copies,
-including copies made for another destination during migration. Invalidate
-dependent memory and fence stale retries and jobs. A transfer copy hold blocks purge of the protected copy.
-Private-memory legal holds are retired. Following lineage for erasure grants no ordinary
-access to another private space. Ambiguous legacy attribution stays sealed.
+Erasure covers recoverable local sources, session events, checkpoints
+and supporting copies, including those made for another space during
+migration. Invalidate dependent memory and fence stale retries and jobs.
+Private legal holds and cross-installation copy holds are retired.
+Following lineage for erasure grants no ordinary access to another
+private space. Ambiguous legacy attribution stays sealed.
+
+Each [installation](architecture.md#independent-installations) makes its
+own privacy decisions. An erasure result covers only that installation.
+A retained copy elsewhere requires its own local request.
 
 ### Local team deletion
 
@@ -81,15 +85,10 @@ to removed data. Keep only the inaccessible, scrubbed team and memberships
 required by surviving SSO spaces. Release the team name and forbid ID reuse.
 
 A team manager cannot authorize destruction of another writer's notes.
-Reject active directory provisioning, unfinished handoffs and affected local
-copy holds or frozen decisions. A hold protecting only surviving SSO notes
-does not block removal. Erase uncertain legacy records. Keep a sealed record
+Reject active directory provisioning. Erase uncertain legacy records. Keep a sealed record
 only when verified sources prove human authorship. If it also contains
 inseparable key text, count the exception once and keep only indispensable
 support. Record removed links separately so surviving notes remain valid.
-An offline peer has no say in local deletion. A local result makes no claim
-about another installation. Independent erasure still requires the usual
-two-host review where applicable.
 
 ## Topics and equivalence
 

@@ -167,24 +167,23 @@ test("coverage discovers both package forms, skips measurements and preserves sh
   const {packages}=JSON.parse(readFileSync("scripts/postgres-coverage.json"));
   for(const pkg of packages) mkdirSync(join(dir,pkg),{recursive:true});
   for (const pkg of packages.slice(0,2)) writeFileSync(join(dir,pkg,"plain_test.go"),
-    'package fixture\nimport "testing"\nfunc TestTeamTransferNew(t *testing.T) {}\n');
+    'package fixture\nimport "testing"\nfunc TestRuntimeLogShared(t *testing.T) {}\n');
   writeFileSync(join(dir,packages[0],"external_test.go"),
     '//go:build integration\n\npackage fixture_test\nimport "testing"\nfunc TestRuntimeLogOther(t *testing.T) {}\nfunc TestOntologyMaintenanceRevalidationDiscoveryMeasurement(t *testing.T) {}');
   writeFileSync(join(dir,packages[1],"inactive_test.go"),
     '//go:build !integration\n\npackage fixture\nfunc TestRuntimeLogInactive() {}');
   const inventory=actions.coverageRows(dir);
-  assert.deepEqual(inventory.map(r=>r.name).sort(),["TestRuntimeLogOther","TestTeamTransferNew","TestTeamTransferNew"]);
+  assert.deepEqual(inventory.map(r=>r.name).sort(),["TestRuntimeLogOther","TestRuntimeLogShared","TestRuntimeLogShared"]);
   const plan=schedule("coverage",inventory);
   const args=plan.workers.slice(1).map(w=>proof.goArgs(plan,w.part));
-  assert.equal(args.filter(a=>a[0].includes("TestTeamTransferNew")).length,1);
+  assert.equal(args.filter(a=>a[0].includes("TestRuntimeLogShared")).length,1);
   assert.deepEqual([...new Set(args.flatMap(a=>a.slice(1)))].sort(),packages.sort());
   symlinkSync("plain_test.go",join(dir,packages[0],"unsafe_test.go"));
   assert.throws(()=>actions.coverageRows(dir),/unsafe coverage/);
   const current=actions.coverageRows(root);
-  assert.ok(current.some(r=>r.name==="TestTeamTransferCredentialCollisionPolicy"));
+  assert.ok(current.some(r=>r.name==="TestOntologyCoverageFailureWitnesses"));
   const actual=schedule("coverage",current);
-  for(const pkg of ["./internal/topics/postgres","./internal/transfer/postgres"])
-    for(const w of actual.workers.slice(1)) assert.ok(proof.selection(actual,w.part).rows.some(r=>r.package===pkg));
+  for(const w of actual.workers.slice(1)) assert.ok(proof.selection(actual,w.part).rows.some(r=>r.package==="./internal/topics/postgres"));
 });
 
 test("actual plan reader checks source and stage membership before dispatch",t=>{
@@ -676,13 +675,13 @@ test("one exact package/root join preserves the full registry and all five Postg
   const joined=scheduler.joinInventory(inventory,profiles);
   const policyGroups=Object.groupBy(profiles,r=>r.profile);
   const selected=Object.fromEntries(Object.entries(policyGroups).map(([name,list])=>[name,list.length]));
-  assert.deepEqual(selected,{ordinary:152,evidence_only:35,audit:18,session:38,parallel:20});
+  assert.deepEqual(selected,{ordinary:107,evidence_only:35,audit:18,session:38,parallel:20});
   const cases=new Set(inventory.map(key));
   const registered=profiles.filter(r=>cases.has(key(r))).length;
-  assert.equal(registered,227);
-  assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,122);
-  assert.equal(inventory.length,686);
-  assert.equal(inventory.flatMap(r=>r.subs).length,120);
+  assert.equal(registered,188);
+  assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,83);
+  assert.equal(inventory.length,643);
+  assert.equal(inventory.flatMap(r=>r.subs).length,105);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
   assert.deepEqual(joined.filter(r=>r.profile).map(signature).sort(),profiles.map(signature).sort());
@@ -730,7 +729,7 @@ test("one exact package/root join preserves the full registry and all five Postg
 });
 
 test("named subsets create only selected stages and isolate expensive roots",()=>{
-  for (const ids of [[measurements[0]],[measurements[1]],measurements,["transfer/TestTeamTransferImportedAccessDenials"]]) {
+  for (const ids of [[measurements[0]],[measurements[1]],measurements,["migration/TestV3Installer"]]) {
     const {plan}=scheduler.manualPlan(root,"development",ids);
     assert.equal(plan.workers.length,ids.length);
     assert.deepEqual(plan.workers.flatMap(w=>w.stages.flat()).sort(),ids.toSorted());
@@ -753,13 +752,14 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
   // Preserve the exact historical key digest. New cases run in the current
   // plan at their forecast cost without borrowing an older case's timing.
   const unobserved=new Set(replay.unobserved);
-  // Retired cleanup, conversion, direct OAuth and feedback tests remain historical. The seed
-  // preserves their package names. Later observed cases come from the registry.
+  // Recover historical keys from the timing seed. An observed case added
+  // after that seed keeps its original identity in the replay fixture.
   const seed=require("./scripts/postgres-timing-seed.json").milliseconds;
   const live=new Set(rows.map(r=>r.id));
   const archived=Object.entries(seed).filter(([id])=>!live.has(id))
     .map(([id,[pkg]])=>({id,name:id.split("/")[1],package:pkg,subs:[]}));
-  assert.equal(archived.length,21+88+1+5+3+24); // #1154, #1188, #1195, #1194, #1191 and #1189
+  for(const [id,pkg] of Object.entries(replay.archived)) archived.push({id,name:id.split("/")[1],package:pkg,subs:[]});
+  assert.equal(archived.length,21+88+1+5+3+24+40);
   const original=[...rows.filter(r=>!unobserved.has(r.id)),...archived];
   assert.equal(original.length,788);
   const keys=original.map(key).sort();
