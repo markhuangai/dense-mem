@@ -138,6 +138,24 @@ func TestRunnerStartupFailureStillDrainsAndCapturesCompleteDenominators(t *testi
 	}
 }
 
+func TestRunnerRejectsCapturedDecisionTrafficWhenDisabled(t *testing.T) {
+	for _, workload := range []string{"recall_reranking", "recall_evidence_assessment"} {
+		t.Run(workload, func(t *testing.T) {
+			client := &HTTPClient{Capture: captureFixture(&bytes.Buffer{})}
+			native := &Native{Client: client}
+			native.RuntimeLogs = func(context.Context) error {
+				native.ServerUsage = map[string]UsageTotals{workload: {Attempts: 1}}
+				return nil
+			}
+			// Even an incomplete run must check the captured calls at shutdown.
+			m := Manifest{RunID: client.Capture.RunID, Condition: "off", DecisionProvider: "absent", OutputDir: t.TempDir(), ModelDeadline: time.Now()}
+			report, err := Run(t.Context(), m, nil, []Question{{ID: "q"}}, client, nil, native)
+			require.ErrorContains(t, err, "unexpected Decision API traffic")
+			require.False(t, report.Complete)
+		})
+	}
+}
+
 func TestRunnerRejectsInvalidSetupBeforeScoring(t *testing.T) {
 	capture := captureFixture(&bytes.Buffer{})
 	client := &HTTPClient{Capture: capture, Client: http.DefaultClient}

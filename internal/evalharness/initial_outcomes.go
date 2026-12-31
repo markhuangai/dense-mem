@@ -103,7 +103,11 @@ func initialAssignment(r *Report, roster string) func(int) string {
 	if r.Headings != nil {
 		prepared = r.Headings.Digest
 	}
-	b, _ := json.Marshal([]any{id.WorkflowRunID, id.RunID, id.Job, id.RunAttempt, id.SourceRevision, id.Image, id.RegistryHash, id.Dataset, id.SeedImage, id.CanonicalHash, id.HeadingPolicy, prepared, id.ReaderMode, id.DecisionProvider, id.MultiHop, s.DecisionRoute, s.DecisionConfigured, s.RecallReranking, s.MultiHop, id.Model, id.EmbeddingModel, id.EmbeddingDimensions, id.PromptHash, roster})
+	projection := []any{id.WorkflowRunID, id.RunID, id.Job, id.RunAttempt, id.SourceRevision, id.Image, id.RegistryHash, id.Dataset, id.SeedImage, id.CanonicalHash, id.HeadingPolicy, prepared, id.ReaderMode, id.DecisionProvider, id.MultiHop, s.DecisionRoute, s.DecisionConfigured, s.RecallReranking, s.MultiHop, id.Model, id.EmbeddingModel, id.EmbeddingDimensions, id.PromptHash, roster}
+	if r.PreparedTopics != nil {
+		projection = append(projection, id.Condition, r.PreparedTopics.Digest)
+	}
+	b, _ := json.Marshal(projection)
 	header := bytesHash(b)
 	return func(i int) string { return bytesHash(fmt.Appendf(nil, "%s:%d", header, i)) }
 }

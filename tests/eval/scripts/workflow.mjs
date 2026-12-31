@@ -7,11 +7,11 @@ import { execFile, spawn, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { buildBootableSeed, extractSeed, verifySeedFiles, restoreSeed, dumpSeed, sealSeed, verifySeedCredentialExclusions, seedReference, resolveSeedImage, seedVerificationReason, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
+import { hashFile, buildBootableSeed, extractSeed, verifySeedFiles, restoreSeed, dumpSeed, sealSeed, verifySeedCredentialExclusions, seedReference, resolveSeedImage, seedVerificationReason, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, scoringRoster, sha256, aggregate, retrievalPasses, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
 import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
-import { topicComparison, topicSummary } from "./topic-comparison.mjs";
+import { topicLabel, topicPreparation, reserveTopicStartup } from "./seed-topics.mjs";
 import { evaluationSummary } from "./report.mjs";
 
 const label = "io.dense-mem.eval.run";
@@ -116,10 +116,10 @@ export function location(env, scoring = false) {
   if (!/^[a-z0-9_]+$/.test(dataset || "")) throw new Error("Invalid dataset job identity");
   const seedBuildID = env.EVAL_LOCAL_SEED_ID;
   if (seedBuildID && (env.GITHUB_ACTIONS === "true" || !/^local-[a-f0-9]{32}$/.test(seedBuildID) || !path.isAbsolute(env.EVAL_LOCAL_SEED_ROOT || ""))) throw new Error("Invalid local seed runtime identity");
-  const arm = env.EVAL_TOPIC_ARM;
-  if (arm && (env.EVAL_TOPIC_BASELINE !== "true" || !scoring || seedBuildID || !["off", "enabled", "probes"].includes(arm) ||
-      (arm === "probes") !== (dataset === "topic_probes"))) throw new Error("Invalid Topic workload identity");
-  const condition = scoring ? arm || "off" : "";
+  if (env.EVAL_TOPIC_ARM !== undefined || env.EVAL_TOPIC_BASELINE !== undefined) throw new Error("Retired Topic workload");
+  const enabled = dispatch.checkbox(env.EVAL_TOPICS_ENABLED);
+  if (enabled && (env.EVAL_MODE !== "live" || seedBuildID)) throw new Error("Topic reads require live scoring");
+  const condition = scoring ? (enabled ? "enabled" : "off") : "";
   const pass = env.EVAL_RETRIEVAL_PASS || "";
   if (pass && (!scoring || seedBuildID || env.EVAL_PHASE !== "retrieval" || !retrievalPasses.includes(pass))) throw new Error("Invalid retrieval pass identity");
   const runID = `${seedBuildID || env.GITHUB_RUN_ID}-${dataset}${condition ? "-" + condition : ""}${pass ? "-" + pass : ""}`;
@@ -251,12 +251,12 @@ export async function setup(env, options = {}) {
   const pass = env.EVAL_RETRIEVAL_PASS;
   const fixed = pass?.includes("-fixed-");
   const profile = pass?.split("-")[0];
-  const backfill = operation === "backfill-headings";
+  const topicBuild = operation === "prepare-topics";
+  const backfill = operation === "backfill-headings" || topicBuild;
   const preparing = operation === "prepare" || operation === "bootstrap";
   const { signal, intakeProof = false, skipAISecurityReview = false, resumable = false } = options;
   const seedImage = options.seedImage ?? env.EVAL_SEED_IMAGE ?? "";
-  const probes = paths.condition === "probes";
-  const bootable = !preparing && !intakeProof && !probes;
+  const bootable = !preparing && !intakeProof;
   const seedOptions = { intakeProof: intakeProof && !preparing, bootable, allowLocal: fixture || operation === "verify-seed" };
   signal?.throwIfAborted();
   if (paths.seedBuildID && (env.EVAL_MODE !== "live" || (!preparing && !backfill && operation !== "verify-seed"))) throw new Error("Local runtime permits only public seed preparation and restore verification");
@@ -295,7 +295,7 @@ export async function setup(env, options = {}) {
   const registry = JSON.parse(registryBytes);
   registryMatrix(registry);
   const dataset = registry.datasets.find((row) => row.id === paths.dataset);
-  if (!dataset && !probes && operation !== "bootstrap") throw new Error("Dataset is not registered");
+  if (!dataset && operation !== "bootstrap") throw new Error("Dataset is not registered");
   const dataDir = options.dataDirectory || path.join(paths.directory, "data");
   const outputDir = path.join(paths.directory, "public");
   const seedDir = options.seedDirectory || options.exportDirectory || path.join(paths.directory, "seed");
@@ -313,10 +313,9 @@ export async function setup(env, options = {}) {
   }
   if (selection.reader_mode) {
     manifest.scoring_set = dispatch.scoringSet(env.EVAL_SCORING_SET, true, selection);
-    if (!probes) manifest.question_ids = scoringRoster(dataset, manifest.scoring_set).question_ids;
+    manifest.question_ids = scoringRoster(dataset, manifest.scoring_set).question_ids;
   }
   if (checkpoint) manifest.resume_scope = checkpoint.scope;
-  if (env.EVAL_TOPIC_ARM) manifest.topic_baseline = true;
   if (paths.condition) manifest.condition = paths.condition;
   if (operation === "run") manifest.answer_workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
   if (!fixture && !intakeProof && (backfill || operation === "verify-seed" || operation === "prepare" ||
@@ -332,8 +331,8 @@ export async function setup(env, options = {}) {
   startupStep("manifest_write", () => save(paths.manifestFile, manifest));
   const prefix = `densemem-eval-${paths.runID}`;
   const state = { runID: paths.runID, source: env.EVAL_SOURCE_REVISION, image: env.EVAL_IMAGE, network: `${prefix}-network`, volume: `${prefix}-postgres`, containers: [`${prefix}-server`, `${prefix}-postgres`, `${prefix}-seed`, ...(fixture || fixed ? [`${prefix}-provider`] : [])], environment: {} };
-  const password = fixture || refreshing || probes ? secret() : env.DENSE_MEM_EVAL_DATABASE_PASSWORD;
-  const apiKey = options.apiKey || (fixture || probes ? secret() : env.DENSE_MEM_EVAL_TEAM_API_KEY);
+  const password = fixture || refreshing ? secret() : env.DENSE_MEM_EVAL_DATABASE_PASSWORD;
+  const apiKey = options.apiKey || (fixture ? secret() : env.DENSE_MEM_EVAL_TEAM_API_KEY);
   const controlToken = secret();
   for (const value of [password, apiKey, controlToken]) mask(value, env);
   state.environment = { EVAL_DATABASE_PASSWORD: password, EVAL_CONTROL_TOKEN: controlToken, EVAL_API_KEY: apiKey, EVAL_SERVER_CONTAINER: `${prefix}-server`, DENSE_MEM_EVAL_API_KEY: fixture || offline || pass ? secret() : env.DENSE_MEM_EVAL_API_KEY, DENSE_MEM_EVAL_EMBED_API_KEY: fixture || offline || fixed ? secret() : env.DENSE_MEM_EVAL_EMBED_API_KEY };
@@ -355,12 +354,15 @@ export async function setup(env, options = {}) {
     const started = Date.now();
     try {
       seed = await verifySeedFiles(inputSeedDir, preparing ? "bootstrap" : paths.dataset, manifest.registry_sha256, expectedRows, { ...seedOptions, diagnostic });
-      if (manifest.heading_policy && bootable && !backfill) {
+      if (manifest.heading_policy && bootable && (!backfill || topicBuild)) {
         const labels = JSON.parse(docker(["image", "inspect", seedImage]))[0].Config.Labels;
         manifest.expected_headings = verifiedPreparation(labels, seed, manifest.heading_policy).proof;
+        manifest.prepared_topics = topicPreparation(labels, seed, manifest.expected_headings, manifest.condition === "enabled",
+          labels[topicLabel] === undefined ? undefined : await hashFile(path.join(inputSeedDir, "NOTICE.md")));
+        if (topicBuild && manifest.prepared_topics) throw new Error("Topic parent has already been prepared");
         if (operation === "run") {
           const pin = JSON.parse(env.EVAL_PINNED_SEEDS || "{}")[paths.dataset];
-          if (pin?.image !== seedImage || !isDeepStrictEqual(pin.headings, manifest.expected_headings)) {
+          if (pin?.image !== seedImage || !isDeepStrictEqual(pin.topics, manifest.prepared_topics) || !isDeepStrictEqual(pin.headings, manifest.expected_headings)) {
             throw Object.assign(new Error("Frozen seed selection changed"), { code: "seed_heading_pin_changed" });
           }
         }
@@ -371,16 +373,15 @@ export async function setup(env, options = {}) {
       throw error;
     }
   }
-  if (!probes && (!preparing || intakeProof || skipAISecurityReview) && !seed) throw new Error("Runner evaluation requires a verified seed");
-  const checkpointIdentity = { ...(backfill ? { operation, version: 2, policy: manifest.heading_policy, model: manifest.model, base_release: manifest.base_release } : { version: 1 }), run_id: paths.runID, volume: state.volume, source_revision: manifest.source_revision, image: manifest.image, registry_sha256: manifest.registry_sha256,
+  if ((!preparing || intakeProof || skipAISecurityReview) && !seed) throw new Error("Runner evaluation requires a verified seed");
+  const checkpointIdentity = { ...(backfill ? { operation, version: topicBuild ? 3 : 2, policy: manifest.heading_policy, model: manifest.model, base_release: manifest.base_release } : { version: 1 }), run_id: paths.runID, volume: state.volume, source_revision: manifest.source_revision, image: manifest.image, registry_sha256: manifest.registry_sha256,
     bootstrap_image: seedImage, scope: seed?.scope, skip_ai_security_review: skipAISecurityReview };
   if (checkpoint && !isDeepStrictEqual(checkpoint, checkpointIdentity)) throw new Error("Seed checkpoint identity differs from the pinned build and bootstrap");
   if (intakeProof) manifest.base_release = seed.base_release;
   if (skipAISecurityReview) save(path.join(paths.directory, "seed-admission-scope.json"), seed.scope);
   progress("source_validation");
   if (operation !== "bootstrap") {
-    if (probes) fs.mkdirSync(dataDir, { mode: 0o700 });
-    else if (fixture) { fs.mkdirSync(dataDir, { mode: 0o700, recursive: true }); for (const source of [dataset.corpus, dataset.questions]) fs.copyFileSync(path.join("tests/eval/fixtures", source.path), path.join(dataDir, source.path)); }
+    if (fixture) { fs.mkdirSync(dataDir, { mode: 0o700, recursive: true }); for (const source of [dataset.corpus, dataset.questions]) fs.copyFileSync(path.join("tests/eval/fixtures", source.path), path.join(dataDir, source.path)); }
     else {
       if (pass && pass !== "b-live-1") {
         const original = location({ ...env, EVAL_RETRIEVAL_PASS: "b-live-1" }, true);
@@ -419,6 +420,7 @@ export async function setup(env, options = {}) {
   const migration = bootstrapMigration(seed, checkpoint, state, pgEnv);
   if (migration) startupStep("bootstrap_migration", () => docker(migration));
   if (seed) Object.assign(state.environment, { EVAL_TEAM_ID: seed.scope.team_id, EVAL_CREDENTIAL_ID: seed.scope.credential_id });
+  if (bootable && seed) reserveTopicStartup(docker, prefix + "-postgres", topicBuild && Boolean(checkpoint));
   if (operation === "verify-seed" && !manifest.heading_policy) guardSeedVerification(docker, prefix + "-postgres");
   if (manifest.heading_policy && bootable) {
     state.environment.EVAL_RUNTIME_PASSWORD = secret();
@@ -477,7 +479,7 @@ export async function setup(env, options = {}) {
   const startupLogs = spawnSync("docker", ["logs", `${prefix}-server`], { encoding: "utf8", maxBuffer: 64 << 20 });
   if (startupLogs.status !== 0) throw new Error("Runner startup timing capture failed");
   Object.assign(manifest.timings_ms, startupTimings(startupLogs.stdout + startupLogs.stderr, Date.now()));
-  if (!seed && !probes) {
+  if (!seed) {
     const team = await control(state, "POST", "/teams", { name: "public-rag-evaluation" });
     state.environment.EVAL_TEAM_ID = team.id;
     save(paths.stateFile, state);
@@ -540,7 +542,7 @@ export async function cleanup(env, { retainVolume = false, scoring = false } = {
   for (const file of ["server.env", "postgres.env"]) { const target = path.join(paths.directory, file); if (fs.existsSync(target)) fs.unlinkSync(target); }
   if (paths.condition && (env.EVAL_RETRIEVAL_PASS || fs.existsSync(path.join(paths.directory, "public", "scores.json")))) {
     const receipt = { run_id: paths.runID, complete: true };
-    if (env.EVAL_TOPIC_ARM) receipt.scores_sha256 = sha256(fs.readFileSync(path.join(paths.directory, "public", "scores.json")));
+    if (fs.existsSync(path.join(paths.directory, "public", "scores.json"))) receipt.scores_sha256 = sha256(fs.readFileSync(path.join(paths.directory, "public", "scores.json")));
     save(path.join(paths.directory, "public", "cleanup.json"), receipt);
   }
   delete state.environment; save(paths.stateFile, state);
@@ -583,9 +585,10 @@ export async function main(mode, env = process.env, signal) {
   const controls = live ? select(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP, env.EVAL_DECISION_PROVIDER) :
     { reader_mode: "single+multiple", multi_hop: false };
   const scoringSet = dispatch.scoringSet(env.EVAL_SCORING_SET, live, controls);
-  const baseline = dispatch.topicBaseline(env.EVAL_TOPIC_BASELINE, live, scoringSet, controls, env.EVAL_ANSWER_WORKERS);
-  if (baseline && !["matrix", "pin-seeds", "aggregate"].includes(mode) && !env.EVAL_TOPIC_ARM) throw new Error("Missing Topic workload");
-  if (baseline && env.EVAL_HEADING_POLICY !== "remember.heading.v1") throw new Error("Topic comparison requires prepared headings");
+  if (env.EVAL_TOPIC_BASELINE !== undefined || env.EVAL_TOPIC_ARM !== undefined) throw new Error("Retired Topic workload");
+  const topics = dispatch.checkbox(env.EVAL_TOPICS_ENABLED);
+  if (topics && (!live || env.EVAL_HEADING_POLICY !== "remember.heading.v1")) throw new Error("Topics require live prepared seeds");
+  const condition = topics ? "enabled" : "off";
   if (scoringSet === "smoke-10" && !env.EVAL_HEADING_POLICY) throw new Error("Smoke requires prepared headings");
   rejectRetiredSelectors(env);
   if ((env.EVAL_PHASE && env.EVAL_PHASE !== "answers") || env.EVAL_RETRIEVAL_PASS || env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {
@@ -599,10 +602,6 @@ export async function main(mode, env = process.env, signal) {
     const matrix = { include: datasets.map(dataset => ({
       dataset: dataset.id, roster_sha256: live ? scoringRoster(dataset, scoringSet).roster_sha256 : undefined,
     })) };
-    if (baseline) {
-      matrix.include = matrix.include.flatMap(row => ["off", "enabled"].map(arm => ({ ...row, arm })));
-      matrix.include.push({ dataset: "topic_probes", arm: "probes" });
-    }
     const maxParallel = Math.floor(20 / workers);
     fs.appendFileSync(env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\nanswer_workers=${workers}\nmax_parallel=${maxParallel}\n`);
     if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `Answer workers per job: ${workers}. Concurrent jobs: up to ${maxParallel}.\n`);
@@ -617,7 +616,7 @@ export async function main(mode, env = process.env, signal) {
       const reference = seedReference(id, env.EVAL_SEED_VERSION || "latest");
       const name = `seed-pin-${env.GITHUB_RUN_ID}-${id}-off`;
       const directory = path.join(env.RUNNER_TEMP, name);
-      const details = { run_id: env.GITHUB_RUN_ID, dataset: id, condition: "off", reference,
+      const details = { run_id: env.GITHUB_RUN_ID, dataset: id, condition, reference,
         source_revision: env.EVAL_SOURCE_REVISION, image: env.EVAL_IMAGE, expected_registry_sha256: registryHash, expected_rows: corpus.rows };
       const started = Date.now();
       let failure = "registry_lookup_failed";
@@ -633,9 +632,11 @@ export async function main(mode, env = process.env, signal) {
         extractSeed(docker, image, directory, name, name, bootable);
         failure = "seed_verification_failed";
         const seed = await verifySeedFiles(directory, id, registryHash, corpus.rows, { ...bootable, diagnostic: details });
-        const headings = env.EVAL_HEADING_POLICY ? verifiedPreparation(
-          JSON.parse(docker(["image", "inspect", image]))[0].Config.Labels, seed, env.EVAL_HEADING_POLICY).proof : undefined;
-        images[id] = { image, headings, ...(baseline && { canonical: seed.canonical_sha256, mapping: seed.mapping_sha256, search: seed.search_sha256 }) };
+        const labels = JSON.parse(docker(["image", "inspect", image]))[0].Config.Labels;
+        const headings = env.EVAL_HEADING_POLICY ? verifiedPreparation(labels, seed, env.EVAL_HEADING_POLICY).proof : undefined;
+        const prepared = topicPreparation(labels, seed, headings, topics,
+          labels[topicLabel] === undefined ? undefined : await hashFile(path.join(directory, "NOTICE.md")));
+        images[id] = { image, headings, topics: prepared };
         process.stdout.write(`${JSON.stringify({ level: "INFO", event: "eval_seed_pinned", ...details, elapsed_ms: Date.now() - started })}\n`);
       } catch (error) {
         if (failure === "seed_verification_failed") failure = seedVerificationReason(error);
@@ -696,15 +697,14 @@ export async function main(mode, env = process.env, signal) {
         process.stderr.write("One evaluation cleanup receipt could not be read. Its scores remain available.\n");
       }
       const owned = clean?.complete === true && clean.run_id === report?.identity?.run_id;
-      reports.push({ ...report, owned_cleanup: owned && (!baseline || clean.scores_sha256 === hash),
-        ...(baseline && { scores_sha256: hash }) });
+      reports.push({ ...report, owned_cleanup: owned && clean.scores_sha256 === hash,
+        scores_sha256: hash });
     }
     const source = env.EVAL_SOURCE_REVISION;
     const image = env.EVAL_IMAGE;
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
-    const summarize = baseline ? topicComparison : aggregate;
-    const report = summarize({ ...registry, datasets }, reports, {
-      ...controls, live, scoring_set: scoringSet, headingPolicy: env.EVAL_HEADING_POLICY, runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
+    const report = aggregate({ ...registry, datasets }, reports, {
+      ...controls, live, condition, scoring_set: scoringSet, headingPolicy: env.EVAL_HEADING_POLICY, runID: env.GITHUB_RUN_ID, source, image, pr: env.EVAL_PR_NUMBER,
       registryHash: sha256(fs.readFileSync(registryPath)), answerWorkers: workers,
       pins: live ? JSON.parse(env.EVAL_PINNED_SEEDS || "{}") ?? {} : undefined,
     });
@@ -717,10 +717,10 @@ export async function main(mode, env = process.env, signal) {
     if (env.EVAL_IMAGE_REVISION) {
       report.image_revision = env.EVAL_IMAGE_REVISION;
       report.requested_image = env.EVAL_REQUESTED_IMAGE;
-      report.scoring_method = baseline ? "topics" : live ? "shared" : "fixtures";
+      report.scoring_method = live ? "shared" : "fixtures";
     }
     if (live) report.seed_version = seedVersion;
-    report.full_public_campaign = !baseline && live && scoringSet === "full" && datasets.length === registry.datasets.length;
+    report.full_public_campaign = live && scoringSet === "full" && datasets.length === registry.datasets.length;
     console.info("evaluation_results", JSON.stringify({ run_id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
       download: env.EVAL_DOWNLOAD_OUTCOME, dataset_jobs: env.EVAL_DATASET_RESULT, complete: report.complete,
       scoring_set: report.scoring_set, completed: report.completed_answers, expected: report.expected_answers,
@@ -728,7 +728,7 @@ export async function main(mode, env = process.env, signal) {
         expected: row.expected, unavailable: Boolean(row.unavailable), cleanup: row.owned_cleanup })) }));
     fs.mkdirSync(path.join(root, "aggregate"), { recursive: true }); save(path.join(root, "aggregate/comparison.json"), report);
     const heading = live ? datasets.map(({ id }) => id).join(", ") : "Synthetic fixtures";
-    const markdown = baseline ? topicSummary(report) : evaluationSummary(report, { heading, source, image, workers });
+    const markdown = evaluationSummary(report, { heading, source, image, workers });
     fs.appendFileSync(env.GITHUB_STEP_SUMMARY, markdown);
     if (!report.complete) {
       process.exitCode = 1;
@@ -848,6 +848,12 @@ export async function runBinary(operation, { paths, state }, env = process.env, 
     if (shutdown) return;
     child.kill(childSignal);
     process.stdout.write(`${JSON.stringify({ level: "INFO", event: "eval_runner_stop_requested", run_id: paths.runID, dataset: paths.dataset, cause, signal: childSignal })}\n`);
+    // Topic builders own the pause and drain in a cancellation-independent
+    // context. Stopping their server here would race that control request.
+    if (operation === "prepare-topics") {
+      shutdown = Promise.resolve(true);
+      return;
+    }
     shutdown = (async () => {
       const name = `densemem-eval-${paths.runID}-server`;
       const deadline = Date.now() + 120_000;

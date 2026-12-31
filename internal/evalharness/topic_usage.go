@@ -45,8 +45,9 @@ type topicReceipt struct {
 	matched       bool
 }
 type topicBatch struct {
-	stage    *TopicUsage
-	receipts []topicReceipt
+	ledgerHash string
+	stage      *TopicUsage
+	receipts   []topicReceipt
 }
 
 func (b *topicBatch) match(d Dispatch) bool {
@@ -122,7 +123,7 @@ func (n *Native) readBatches(ctx context.Context, t *TopicReport, name string) e
  AND coalesce(request_identity->>'policy','') <> 'evidence_equivalence'))) partial,
  coalesce(sum(reported_input),0) input,coalesce(sum(reported_output),0) output,
  count(*) FILTER(WHERE call_kind LIKE '%:regeneration' OR call_kind LIKE '%:retry') regenerations,
- jsonb_agg(jsonb_build_object('assessment',assessment_id,'attempt',attempt,'participants',participants,
+ jsonb_agg(jsonb_build_object('assessment',assessment_id,'attempt',attempt,'participants',participants,'call_kind',call_kind,
  'request_identity',request_identity,'input',reported_input,'output',reported_output) ORDER BY a.admitted_at,a.assessment_id,a.attempt) receipts
  FROM topic_maintenance_attempts a WHERE a.batch_id=b.batch_id AND NOT canceled_before_dispatch
  ) a WHERE (b.team_id,b.shared_space_id,b.space_generation)=($1::uuid,$2::uuid,$3::bigint)`, n.Scope.TeamID, n.Scope.SpaceID, n.Scope.Generation)
@@ -163,7 +164,7 @@ func (n *Native) readBatches(ctx context.Context, t *TopicReport, name string) e
 		u.Unreconciled += open
 		u.Regenerations += regenerated
 		u.Retries += retries
-		batch := &topicBatch{stage: u}
+		batch := &topicBatch{stage: u, ledgerHash: bytesHash(append([]byte(kind+":"), raw...))}
 		if err = json.Unmarshal(raw, &batch.receipts); err != nil || int64(len(batch.receipts)) != calls {
 			return errors.New("invalid maintenance exchange identities")
 		}

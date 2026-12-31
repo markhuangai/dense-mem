@@ -1,3 +1,4 @@
+import { reserveTopicStartup } from "./seed-topics.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -47,6 +48,16 @@ test("provider-free prepared seed boots, migrates once and rejects independent h
   }));
   const pg = await boot(postgresImage);
   sql(pg, fs.readFileSync(new URL("testdata/heading-seed.sql", import.meta.url), "utf8"));
+  sql(pg, `CREATE TABLE topic_maintenance_state(singleton boolean, paused boolean);
+    INSERT INTO topic_maintenance_state VALUES(true,false);
+    CREATE TABLE app_config(key text PRIMARY KEY,value text);
+    INSERT INTO app_config VALUES ('TOPIC_MAINTENANCE_ENABLED','true');`);
+  assert.throws(() => reserveTopicStartup(docker, pg, false));
+  assert.equal(sql(pg, "SELECT paused FROM topic_maintenance_state"), "f");
+  reserveTopicStartup(docker, pg, true);
+  reserveTopicStartup(docker, pg, false);
+  assert.equal(sql(pg, "SELECT paused FROM topic_maintenance_state"), "t");
+  // Keep the admission state through both bootable image exports.
   // Keep the original boot fixture intact. Exercise the production query
   // with a maintenance receipt inserted after a higher ordinary version.
   const entry = 20261226010001;
@@ -66,6 +77,11 @@ test("provider-free prepared seed boots, migrates once and rejects independent h
     assert.notEqual(retired.steps, before.steps);
     assert.throws(() => verifyHistory(before, retired), /history changed/);
     verifyHistory(retired, migrationHistory(pg));
+    assert.deepEqual(migrationHistory(pg, before), retired);
+    // A changed earlier row must block resume even if the latest version matches.
+    sql(pg, "UPDATE goose_db_version SET is_applied=false WHERE id=1");
+    assert.throws(() => migrationHistory(pg, before), /changed parent history/);
+    assert.equal(sql(pg, "SELECT paused FROM topic_maintenance_state"), "t");
     histories.push(retired);
   }
   assert.notEqual(histories[0].steps, histories[1].steps);
@@ -101,6 +117,7 @@ test("provider-free prepared seed boots, migrates once and rejects independent h
     assert.equal(labels[preparationLabel], initialLabels[preparationLabel]);
     assert.deepEqual(verifiedPreparation(labels, actual, proof.policy).proof, proof);
     const id = await boot(current.image);
+    reserveTopicStartup(docker, id, false);
     verifyHistory(current.history, migrationHistory(id));
     assert.equal(sql(id, "SELECT NOT EXISTS(SELECT FROM pg_roles WHERE rolname='eval_runtime') AND to_regnamespace('eval_guard') IS NULL AND NOT EXISTS(SELECT FROM pg_event_trigger WHERE evtname='eval_heading_install')"), "t");
     for (const table of excludedSeedData) assert.equal(sql(id, "SELECT count(*) FROM " + table), "0");

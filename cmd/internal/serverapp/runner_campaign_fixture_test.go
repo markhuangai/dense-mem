@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/http/middleware"
 	knowledgepg "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/provider/structured"
 	"github.com/markhuangai/dense-mem/internal/recall"
 	recallpg "github.com/markhuangai/dense-mem/internal/recall/postgres"
@@ -69,6 +71,27 @@ func newRunnerServiceFixture(t *testing.T) *runnerServiceFixture {
 
 func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServiceFixture {
 	t.Helper()
+	return runnerFixtureWithDecision(t, version, true, false, nil)
+}
+
+type runnerRecallTraffic struct {
+	multiHop                           bool
+	rerank, decisionHop, generationHop atomic.Int32
+}
+
+func (p *runnerRecallTraffic) Decide(ctx context.Context, req modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
+	switch req.Workload {
+	case "recall_reranking":
+		p.rerank.Add(1)
+	case observability.AIOperationRecallAssessment:
+		p.decisionHop.Add(1)
+	}
+	// Reuse the deterministic provider answers, never its settings snapshot.
+	return new(headingDecisionProvider).Decide(ctx, req)
+}
+
+func runnerFixtureWithDecision(t *testing.T, version int64, configured, failAssignment bool, traffic *runnerRecallTraffic) *runnerServiceFixture {
+	t.Helper()
 	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, version)
 	t.Cleanup(cleanup)
 	ctx := context.Background()
@@ -86,9 +109,15 @@ func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServ
 	require.True(t, ok)
 	search := searchpg.NewStore(app, rls)
 	audit := auditapp.New(auditpg.NewStore(app, rls))
-	configuration := settings.NewAppConfigServiceWithDecisions(settingspg.NewAppConfigRepository(app, rls), nil, settings.DecisionSettingsOptions{
-		Provider: domain.DecisionProviderStatus{Configured: true, Provider: "openai", Model: "gpt-6-luna", MaxInputTokens: 32000, MaxQuestionInputTokens: 32000},
-	})
+	providerStatus := domain.DecisionProviderStatus{Provider: "disabled"}
+	if configured {
+		providerStatus = domain.DecisionProviderStatus{Configured: true, Provider: "openai", Model: "gpt-6-luna", MaxInputTokens: 32000, MaxQuestionInputTokens: 32000}
+	}
+	configuration := settings.NewAppConfigServiceWithDecisions(settingspg.NewAppConfigRepository(app, rls), audit, settings.DecisionSettingsOptions{Provider: providerStatus})
+	if traffic != nil && traffic.multiHop {
+		_, err := configuration.UpdateRecallSettings(ctx, "true", "control", "", "")
+		require.NoError(t, err)
+	}
 	_, err := configuration.UpdateTopicMaintenanceSettings(ctx, map[string]string{domain.AppConfigTopicMaintenanceEnabled: "true", domain.AppConfigTopicMaintenanceModel: "runner-ontology", domain.AppConfigTopicMaintenanceContextWindow: "300000", domain.AppConfigTopicMaintenanceConcurrency: "4", domain.AppConfigTopicMaintenanceTeamConcurrency: "4"}, "control", "", "")
 	require.NoError(t, err)
 	topicStore := topicpg.NewStore(app, rls)
@@ -105,6 +134,15 @@ func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServ
 		}
 		if err := json.NewDecoder(r.Body).Decode(&envelope); err != nil || len(envelope.Messages) < 2 {
 			http.Error(w, "invalid provider request", 400)
+			return
+		}
+		if traffic != nil && envelope.Format.Schema.Name == observability.AIOperationRecallAssessment {
+			traffic.generationHop.Add(1)
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"round\":1,\"option\":\"sufficient\"}"}}]}`)
+			return
+		}
+		if failAssignment && envelope.Format.Schema.Name == "topic_assignment_v1" {
+			http.Error(w, "controlled assignment failure", http.StatusBadRequest)
 			return
 		}
 		body, err := runnerTopicProcessResponse(envelope.Format.Schema.Name, []byte(envelope.Messages[1].Content))
@@ -131,13 +169,27 @@ func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServ
 	recallStore := recallpg.NewStore(app, rls, search, recallpg.LoadRecallEvidenceConflictRecords).
 		WithOrganizationReader(func() recallpg.OrganizationReader { return topicStore.NewRecallReader() }).
 		WithTopics(topicStore.NewTopicReader())
-	reader := recall.NewRecallService(recall.RecallDependencies{Search: recallStore, Provider: embedder, TopicMaintenanceConfig: configuration})
+	deps := recall.RecallDependencies{Search: recallStore, Provider: embedder, TopicMaintenanceConfig: configuration}
+	if traffic != nil {
+		deps.DecisionSettings = configuration
+		deps.Hop = recallHopConfig(config.Config{AIVerifierModel: "runner-ontology"}, transport, limits, nil, configuration.RecallMultiHopEnabled)
+		deps.Hop.Decision = providerStatus
+		if configured {
+			deps.Decisions = traffic
+		}
+	}
+	reader := recall.NewRecallService(deps)
 	reg, err := registry.BuildActive(registry.Dependencies{RememberBindings: registry.RememberBindings{Service: writer}, RecallBindings: registry.RecallBindings{Service: reader}})
 	require.NoError(t, err)
 	e := echo.New()
 	e.POST("/mcp", handler.NewMCPHandler(reg, nil).HandlePost)
 	mcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCtx := requestctx.WithActor(r.Context(), actor)
+		if traffic != nil {
+			callCtx = requestctx.WithRecallReadAuthority(requestctx.WithAuthenticationVerified(callCtx), func(context.Context) (requestctx.Actor, error) {
+				return actor, nil
+			})
+		}
 		callCtx = middleware.SetPrincipalForTest(callCtx, &middleware.Principal{TeamID: teamID, OwnerID: actor.OwnerID, Grants: actor.Grants, AllowedSpaces: actor.AllowedSpaces})
 		callCtx = middleware.SetResolvedTeamIDForTest(callCtx, teamID)
 		e.ServeHTTP(w, r.WithContext(callCtx))
@@ -148,6 +200,15 @@ func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServ
 	require.NoError(t, err)
 	client := &evalharness.HTTPClient{BaseURL: mcp.URL, APIKey: "fixture", Client: mcp.Client()}
 	native := &evalharness.Native{DB: pool, Scope: evalharness.Scope{TeamID: teamID.String(), CredentialID: ownerID.String()}, ControlURL: control.URL, ControlToken: "runner-control", Client: client}
+	if traffic != nil {
+		native.RuntimeLogs = func(context.Context) error {
+			native.ServerUsage = map[string]evalharness.UsageTotals{
+				"recall_reranking":           {Attempts: int(traffic.rerank.Load())},
+				"recall_evidence_assessment": {Attempts: int(traffic.decisionHop.Load())},
+			}
+			return nil
+		}
+	}
 	require.NoError(t, native.ResolveScope(ctx))
 	manifest := evalharness.Manifest{ImportWorkers: 10, Model: "runner-ontology", ContextWindowTokens: 300000, EmbeddingModel: model, EmbeddingDimensions: dimensions}
 	return &runnerServiceFixture{admin: admin, native: native, manifest: manifest, mcp: mcp, control: control, maintenance: maintenance,

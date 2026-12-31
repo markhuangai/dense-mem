@@ -117,6 +117,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
     "",
     ...selectionLines(report),
     ...(report.reader_mode && report.seed_version ? [`- Requested seed version: ${label(report.seed_version)}`] : []),
+    `- Topic reads: ${report.condition === "enabled" ? "on" : "off"}`,
     ...(report.reader_mode ? [`- Readers: ${["single", "single+multiple"].includes(report.reader_mode) ? report.reader_mode : unavailable}. Requested multi-hop: ${report.multi_hop ? "on" : "off"}.`] : []), "",
     ...singleReaderLines(report.datasets, !report.recall_trial),
     "| Dataset | Policy | Status | Completed / expected | Failed | Missing | R@1 | R@5 | R@10 | All support | EM | F1 | Cited gold | Reported tokens (in / out / total) |",
@@ -163,7 +164,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
   if (!split) {
     lines.push("", "| Dataset | Scoring (s) | Capture sink (s) | Runtime log preservation (s) |", "| --- | ---: | ---: | ---: |");
     for (const { dataset, timings_ms: timings } of report.datasets) {
-      lines.push(`| ${label(dataset)} | ${seconds(timings?.ontology_off_scoring)} | ${seconds(timings?.capture_sink_ms)} | ${seconds(timings?.runtime_log_capture)} |`);
+      lines.push(`| ${label(dataset)} | ${seconds(timings?.topics_enabled_scoring ?? timings?.ontology_off_scoring)} | ${seconds(timings?.capture_sink_ms)} | ${seconds(timings?.runtime_log_capture)} |`);
     }
   }
   if (split) {

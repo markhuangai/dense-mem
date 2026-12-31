@@ -66,7 +66,8 @@ func ReadManifest(path string) (Manifest, error) {
 	if err := readJSON(path, &manifest); err != nil {
 		return manifest, err
 	}
-	backfill := manifest.Operation == "backfill-headings"
+	topicBuild := manifest.Operation == "prepare-topics"
+	backfill := manifest.Operation == "backfill-headings" || topicBuild
 	if manifest.SeedBuildID == "" {
 		if err := RequireRunner(); err != nil {
 			return manifest, err
@@ -101,7 +102,7 @@ func ReadManifest(path string) (Manifest, error) {
 		(!backfill && manifest.Operation != "verify-seed" && manifest.Operation != "prepare" && (manifest.Operation != "run" || manifest.Phase != "answers"))) {
 		return manifest, errors.New("invalid seed heading policy")
 	}
-	needsProof := !manifest.TopicProbes() && manifest.HeadingPolicy != "" && (manifest.Operation == "verify-seed" || manifest.Operation == "run")
+	needsProof := manifest.HeadingPolicy != "" && (topicBuild || manifest.Operation == "verify-seed" || manifest.Operation == "run")
 	if proof := manifest.ExpectedHeadings; needsProof != (proof != nil) || (proof != nil && (proof.Policy != manifest.HeadingPolicy || !digestPattern.MatchString(proof.Digest) ||
 		!digestPattern.MatchString(proof.Contract) || !digestPattern.MatchString(proof.Generation) || proof.Vectors <= 0 || proof.Titles+proof.Generated <= 0 || proof.Proof() != *proof)) {
 		return manifest, errors.New("missing or incompatible frozen heading proof")
@@ -139,12 +140,12 @@ func ReadManifest(path string) (Manifest, error) {
 	if manifest.Operation == "run" && manifest.Mode == "live" && manifest.Phase == "answers" {
 		provider := os.Getenv("EVAL_DECISION_PROVIDER")
 		if provider == "" {
-			provider = "default"
+			provider = "absent"
 		}
 		if manifest.DecisionProvider == "" && os.Getenv("EVAL_DECISION_PROVIDER") == "" {
-			manifest.DecisionProvider = "default"
+			manifest.DecisionProvider = "absent"
 		}
-		if provider != manifest.DecisionProvider || (provider != "default" && provider != "absent" && provider != "configured") {
+		if provider != manifest.DecisionProvider || (provider != "absent" && provider != "configured") {
 			return manifest, errors.New("decision_provider differs from the requested scoring job")
 		}
 		requested := os.Getenv("EVAL_READER_MODE")
@@ -170,9 +171,9 @@ func ReadManifest(path string) (Manifest, error) {
 		if manifest.ScoringSet != set || (set != scoringFull && set != scoringQuick && set != scoringSmoke) {
 			return manifest, errors.New("scoring_set differs from the requested scoring job or is invalid")
 		}
-		if set == scoringSmoke && (manifest.ReaderMode != readerSingle || manifest.DecisionProvider != "configured" ||
+		if set == scoringSmoke && (manifest.ReaderMode != readerSingle ||
 			!manifest.MultiHopEnabled() || manifest.HeadingPolicy == "") {
-			return manifest, errors.New("smoke requires live single-turn answers with configured Decisions, multi-hop and prepared headings")
+			return manifest, errors.New("smoke requires live single-turn answers with multi-hop and prepared headings")
 		}
 		manifest.PlannedRosterSHA256 = os.Getenv("EVAL_ROSTER_SHA256")
 	} else if manifest.ReaderMode != "" || manifest.MultiHop != nil || manifest.DecisionProvider != "" {
@@ -187,12 +188,32 @@ func ReadManifest(path string) (Manifest, error) {
 	if manifest.Mode != "live" && manifest.Mode != "fixtures" {
 		return manifest, errors.New("invalid runner campaign mode")
 	}
-	if manifest.TopicBaseline != (os.Getenv("EVAL_TOPIC_BASELINE") == "true") || manifest.TopicBaseline && !manifest.validTopicArm() {
-		return manifest, errors.New("invalid Topic comparison identity or settings")
+	if os.Getenv("EVAL_TOPIC_ARM") != "" || os.Getenv("EVAL_TOPIC_BASELINE") != "" {
+		return manifest, errors.New("retired Topic selector")
 	}
-	if (manifest.Operation == "run" && manifest.Condition != scoringCondition && !manifest.TopicBaseline) ||
-		(manifest.Operation != "run" && manifest.Condition != "") {
-		return manifest, errors.New("scored evaluation requires topic maintenance to be disabled")
+	if manifest.PreparedTopics != nil && (!needsProof || topicBuild || !manifest.PreparedTopics.valid()) {
+		return manifest, errors.New("invalid prepared Topic proof")
+	}
+	if topicBuild && (manifest.BaseRelease != "v2.9.9" || manifest.Dataset != os.Getenv("EVAL_DATASET") || os.Getenv("EVAL_TOPICS_ENABLED") != "") {
+		return manifest, errors.New("invalid local Topic preparation inputs")
+	}
+	if manifest.Operation == "run" {
+		want := scoringCondition
+		switch os.Getenv("EVAL_TOPICS_ENABLED") {
+		case "true":
+			if manifest.Mode != "live" || manifest.Phase != "answers" || manifest.PreparedTopics == nil {
+				return manifest, errors.New("topic reads require a prepared live seed")
+			}
+			want = topicEnabled
+		case "", "false":
+		default:
+			return manifest, errors.New("invalid Topic setting")
+		}
+		if manifest.Condition != want {
+			return manifest, errors.New("topic condition differs from requested dataset job")
+		}
+	} else if manifest.Condition != "" {
+		return manifest, errors.New("unexpected scoring condition")
 	}
 	if manifest.RunID != manifest.DatasetRunID() {
 		return manifest, errors.New("manifest does not belong to this dataset job")
@@ -221,7 +242,7 @@ func ReadManifest(path string) (Manifest, error) {
 	} else if manifest.ImportWorkers != 0 {
 		return manifest, errors.New("scored evaluation has no import workers")
 	}
-	if manifest.SeedDir == "" || (manifest.Operation == "run" && manifest.Mode == "live" && !manifest.TopicProbes() && !seedImagePattern.MatchString(manifest.SeedImage)) {
+	if manifest.SeedDir == "" || (manifest.Operation == "run" && manifest.Mode == "live" && !seedImagePattern.MatchString(manifest.SeedImage)) {
 		return manifest, errors.New("immutable seed identity and directory are required")
 	}
 	hostedParent := manifest.SeedBuildID == "" && manifest.Mode == "live" && seedImagePattern.MatchString(manifest.SeedImage)
@@ -248,7 +269,7 @@ func (m Manifest) effectiveAnswerWorkers() int {
 }
 
 func (m Manifest) PostgresRuntimeImage() string {
-	if (m.Operation == "run" || m.Operation == "verify-seed" || m.Operation == "backfill-headings") && m.SeedImage != "" {
+	if (m.Operation == "run" || m.Operation == "verify-seed" || m.Operation == "backfill-headings" || m.Operation == "prepare-topics") && m.SeedImage != "" {
 		return m.SeedImage
 	}
 	return PostgresImage

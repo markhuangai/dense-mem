@@ -223,3 +223,34 @@ func TestTopicEmbeddingLocalDeadline(t *testing.T) {
 		require.Equal(t, missing, u.UnknownTimeouts == 1, "synthetic diagnostic log: %s", logs.String())
 	}
 }
+
+func TestLiveDecisionRoutesIncludeFollowups(t *testing.T) {
+	for _, tc := range []struct {
+		setting, reason, route string
+		mismatch               bool
+	}{
+		{"configured", "provider_enabled", "decision", false},
+		{"configured", "task_disabled", "decision", true},
+		{"configured", "provider_enabled", "generation", true},
+		{"absent", "provider_absent", "generation", false},
+		{"absent", "provider_enabled", "generation", true},
+		{"absent", "provider_absent", "decision", true},
+	} {
+		ctx := context.WithValue(t.Context(), searchLogKey{}, &searchLogs{answers: true, decisionProvider: tc.setting})
+		c := evalharness.NewConsoleCapture(io.Discard, nil, evalharness.NewRunnerCredentialProtector(), "route")
+		first := "provider_enabled"
+		if tc.setting == "absent" {
+			first = "provider_absent"
+		}
+		lines := `{"msg":"recall_decision_route","correlation_id":"initial","reason":"` + first + `"}
+{"msg":"recall_decision_route","correlation_id":"followup","reason":"` + tc.reason + `"}
+{"msg":"recall_hop_assessment_attempt","correlation_id":"followup","operation_id":"op","exchange_id":"ex","attempt":1,"lookup":1,"route":"` + tc.route + `","outcome":"failed"}
+`
+		err := logReader(ctx, strings.NewReader(lines), c, map[string]evalharness.UsageTotals{})
+		if tc.mismatch {
+			require.ErrorContains(t, err, "route differs")
+		} else {
+			require.NoError(t, err)
+		}
+	}
+}

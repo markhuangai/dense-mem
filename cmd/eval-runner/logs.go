@@ -268,7 +268,10 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				Route, Outcome  string
 				Lookup, Attempt int
 			}
-			if json.Unmarshal([]byte(line), &hop) == nil && (hop.Route == "decision" || hop.Route == "generation") && record.Exchange != "" && record.Operation != "" {
+			if err := json.Unmarshal([]byte(line), &hop); err != nil || (timings.decisionProvider == "configured" && hop.Route != "decision") || (timings.decisionProvider == "absent" && hop.Route != "generation") {
+				return errors.New("observed hop route differs from requested Decision API setting")
+			}
+			if (hop.Route == "decision" || hop.Route == "generation") && record.Exchange != "" && record.Operation != "" {
 				capture.RecordStage(timingCorrelation(record.Correlation), evalharness.StageObservation{Stage: "hop_assessment", Route: hop.Route, Attempt: hop.Attempt, Lookup: hop.Lookup, Exchange: hashBytes([]byte(record.Exchange)), Operation: hashBytes([]byte(record.Operation)), Failed: hop.Outcome != "validated"})
 			}
 		}

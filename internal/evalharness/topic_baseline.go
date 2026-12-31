@@ -5,33 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
-	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 )
 
 const topicEnabled = "enabled"
 
-func (m Manifest) TopicProbes() bool { return m.TopicBaseline && m.Condition == "probes" }
-
-func (m Manifest) validTopicArm() bool {
-	if m.HeadingPolicy != knowledge.HeadingPolicy || m.Operation != "run" || m.SeedBuildID != "" || m.Mode != "live" || m.Phase != "answers" || m.ScoringSet != scoringQuick ||
-		m.ReaderMode != readerSingle || m.DecisionProvider != "configured" || !m.MultiHopEnabled() || m.AnswerWorkers != 4 ||
-		m.Condition != os.Getenv("EVAL_TOPIC_ARM") || m.Dataset != os.Getenv("EVAL_DATASET") || m.SourceRevision != os.Getenv("EVAL_SOURCE_REVISION") ||
-		m.Image != os.Getenv("EVAL_IMAGE") || m.SeedImage != os.Getenv("EVAL_SEED_IMAGE") || os.Getenv("GITHUB_JOB") != "datasets" {
-		return false
-	}
-	if m.TopicProbes() {
-		return m.Dataset == "topic_probes" && m.SeedImage == "" && m.QuestionIDs == nil && m.PlannedRosterSHA256 == ""
-	}
-	return (m.Condition == scoringCondition || m.Condition == topicEnabled) && m.Dataset != "topic_probes" && len(m.QuestionIDs) == 100 && digestPattern.MatchString(m.PlannedRosterSHA256)
-}
+func (m Manifest) TopicProbes() bool { return m.Condition == "probes" }
 
 type InitialSources struct {
 	Recall5  float64 `json:"recall_at_5"`
@@ -151,19 +136,6 @@ func settled(s topic.MaintenanceStatus) bool {
 		s.ActiveWork == 0 && s.Usage.UnreconciledAttempts == 0
 }
 
-func (n *Native) organize(ctx context.Context, m Manifest, t *TopicReport, phase string) error {
-	if n.legacyMaintenance {
-		return errors.New("topic measurement requires current maintenance schema")
-	}
-	if err := n.configureTopics(ctx, m, true); err != nil {
-		return err
-	}
-	if err := n.resumeAndSettle(ctx, m, t, phase); err != nil {
-		return err
-	}
-	return n.Pause(ctx)
-}
-
 func (n *Native) resumeAndSettle(ctx context.Context, m Manifest, t *TopicReport, phase string) (err error) {
 	p := t.phase(phase)
 	start := time.Now()
@@ -172,9 +144,11 @@ func (n *Native) resumeAndSettle(ctx context.Context, m Manifest, t *TopicReport
 	}
 	defer func() {
 		// On deadline keep the last verified observation. A partial ledger cannot certify settlement.
-		snapshot, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer cancel()
-		err = errors.Join(err, n.readBatches(snapshot, t, phase))
+		if m.Operation != "prepare-topics" {
+			snapshot, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			err = errors.Join(err, n.readBatches(snapshot, t, phase))
+		}
 		p.measure(elapsedMS(start), p.Items)
 		p.Settled = err == nil
 	}()
@@ -187,6 +161,11 @@ func (n *Native) resumeAndSettle(ctx context.Context, m Manifest, t *TopicReport
 		t.recordStatus(s)
 		if !s.Enabled || s.Paused || s.ConfigurationError != "" {
 			return errors.New("topic scheduler unavailable")
+		}
+		if m.Operation == "prepare-topics" {
+			if err = n.checkTopicFailures(ctx, s, m.ModelDeadline); err != nil {
+				return errors.Join(err, n.logTopicBlock(ctx, m, t, phase, start, err))
+			}
 		}
 		if s.Window != nil {
 			if err = nativeTopicMaintenancePolicy(s, m, n.Scope.TeamID); err != nil {
@@ -223,7 +202,11 @@ func (n *Native) resumeAndSettle(ctx context.Context, m Manifest, t *TopicReport
 }
 
 func (t *TopicReport) checkPolicy(s topic.MaintenanceStatus) error {
-	raw, err := json.Marshal(s.Window.Policy)
+	policy := s.Window.Policy
+	// Administrative pause/resume updates the config timestamp. Compare the
+	// effective values here and retain the original window in the seed digest.
+	policy.SettingsVersion = ""
+	raw, err := json.Marshal(policy)
 	if err != nil {
 		return err
 	}
@@ -233,52 +216,4 @@ func (t *TopicReport) checkPolicy(s topic.MaintenanceStatus) error {
 	}
 	t.Policy, t.Concurrency = hash, s.Window.Policy.MaxConcurrency
 	return nil
-}
-
-// VerifySeed still guards both restores. Only this post-admission boundary
-// permits organization, never a change to the published Evidence or search.
-func (n *Native) frozenTopics(ctx context.Context, m Manifest, corpus []CorpusItem, t *TopicReport) (NativeObservation, error) {
-	_, _, _, o, err := verifySeedContent(ctx, m, corpus, n.Client, n)
-	if err != nil {
-		return o, err
-	}
-	s := o.TopicMaintenance
-	if !settled(s) || !s.Paused || o.ActiveBatches != 0 || o.ActivePreparations != 0 || o.Unreconciled != 0 || o.ForeignWork != 0 || o.ForeignSources != 0 {
-		return o, errors.New("topic maintenance is not settled and drained")
-	}
-	if err = nativeTopicMaintenancePolicy(s, m, n.Scope.TeamID); err != nil {
-		return o, err
-	}
-	if err = t.checkPolicy(s); err != nil {
-		return o, err
-	}
-	if err = n.topicDecisions(ctx, t); err != nil {
-		return o, err
-	}
-	search := o.Search
-	if search.Contract == nil || search.Contract.Model != m.EmbeddingModel || search.Contract.Dimensions != m.EmbeddingDimensions || search.Status != "converged" || search.Expected != search.Current || search.Drifted != 0 {
-		return o, errors.New("search drift during Topic measurement")
-	}
-	tx, err := n.systemTx(ctx)
-	if err != nil {
-		return o, err
-	}
-	defer tx.Rollback()
-	var hash string
-	err = tx.QueryRowContext(ctx, `WITH rows AS (
- SELECT 'topic' k,to_jsonb(t)::text v FROM topics t WHERE (team_id,shared_space_id,space_generation)=($1::uuid,$2::uuid,$3::bigint)
- UNION ALL SELECT 'membership',to_jsonb(m)::text FROM topic_memberships m WHERE (team_id,shared_space_id,space_generation)=($1,$2,$3)
- UNION ALL SELECT 'equivalence',to_jsonb(e)::text FROM evidence_equivalences e WHERE (team_id,shared_space_id,space_generation)=($1,$2,$3)
- UNION ALL SELECT 'vector',encode(sha256(convert_to(to_jsonb(v)::text,'UTF8')),'hex') FROM topic_embeddings v WHERE (team_id,shared_space_id,space_generation)=($1,$2,$3)
- ) SELECT encode(sha256(convert_to(coalesce(string_agg(k||v,'' ORDER BY k,v),''),'UTF8')),'hex') FROM rows`, n.Scope.TeamID, n.Scope.SpaceID, n.Scope.Generation).Scan(&hash)
-	if err != nil {
-		return o, err
-	}
-	before := t.State
-	t.recordStatus(s)
-	if t.Frozen != "" && (t.Frozen != hash || before != t.State) {
-		return o, errors.New("topic state changed during scoring")
-	}
-	t.Frozen = hash
-	return o, nil
 }

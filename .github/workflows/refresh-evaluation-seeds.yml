@@ -15,7 +15,7 @@ on:
         description: Local build receipt identity
         type: string
       candidate:
-        description: Verified local builder request
+        description: Verified local candidate or five-dataset Topic promotion request
         type: string
 
 permissions:
@@ -113,7 +113,7 @@ jobs:
     if: >-
       !cancelled() && github.run_attempt == 1 && needs.admit.result == 'success' &&
       ((needs.admit.outputs.operation == 'refresh' && needs.migrate.result == 'success') ||
-       (needs.admit.outputs.operation == 'local' && needs.migrate.result == 'skipped'))
+       ((needs.admit.outputs.operation == 'local' || needs.admit.outputs.operation == 'topics') && needs.migrate.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     concurrency:

@@ -24,8 +24,8 @@ import (
 )
 
 func TestTopicMeasurementAdmission(t *testing.T) {
-	m := Manifest{TopicBaseline: true, Mode: "live", Phase: "answers", Operation: "run", Version: 1, Condition: "enabled", Dataset: "hotpotqa", WorkflowRunID: "42", SourceRevision: strings.Repeat("d", 40), Image: "ghcr.io/markhuangai/dense-mem@sha256:" + strings.Repeat("e", 64), SeedImage: "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("f", 64), RegistryHash: strings.Repeat("a", 64), ScoringSet: scoringQuick, ReaderMode: readerSingle, DecisionProvider: "configured", MultiHop: new(true), AnswerWorkers: 4, QuestionIDs: make([]string, 100), Model: "dense-mem-testing", ContextWindowTokens: 500000, EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536, DataDir: "data", OutputDir: "public", SeedDir: "seed", ModelDeadline: time.Now().Add(time.Hour)}
-	for k, v := range map[string]string{"GITHUB_ACTIONS": "true", "GITHUB_JOB": "datasets", "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1", "RUNNER_ENVIRONMENT": "github-hosted", "EVAL_TOPIC_BASELINE": "true", "EVAL_SCORING_SET": m.ScoringSet, "EVAL_READER_MODE": "single", "EVAL_MULTI_HOP": "true", "EVAL_DECISION_PROVIDER": "configured", "EVAL_IMAGE": m.Image, "EVAL_SOURCE_REVISION": m.SourceRevision} {
+	m := Manifest{Mode: "live", Phase: "answers", Operation: "run", Version: 1, Condition: "enabled", Dataset: "hotpotqa", WorkflowRunID: "42", SourceRevision: strings.Repeat("d", 40), Image: "ghcr.io/markhuangai/dense-mem@sha256:" + strings.Repeat("e", 64), SeedImage: "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("f", 64), RegistryHash: strings.Repeat("a", 64), ScoringSet: scoringQuick, ReaderMode: readerSingle, DecisionProvider: "configured", MultiHop: new(true), AnswerWorkers: 4, QuestionIDs: make([]string, 100), Model: "dense-mem-testing", ContextWindowTokens: 500000, EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536, DataDir: "data", OutputDir: "public", SeedDir: "seed", ModelDeadline: time.Now().Add(time.Hour)}
+	for k, v := range map[string]string{"GITHUB_ACTIONS": "true", "GITHUB_JOB": "datasets", "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1", "RUNNER_ENVIRONMENT": "github-hosted", "EVAL_TOPICS_ENABLED": "true", "EVAL_SCORING_SET": m.ScoringSet, "EVAL_READER_MODE": "single", "EVAL_MULTI_HOP": "true", "EVAL_DECISION_PROVIDER": "configured", "EVAL_IMAGE": m.Image, "EVAL_SOURCE_REVISION": m.SourceRevision} {
 		t.Setenv(k, v)
 	}
 	file := filepath.Join(t.TempDir(), "manifest.json")
@@ -35,48 +35,37 @@ func TestTopicMeasurementAdmission(t *testing.T) {
 		_, err := ReadManifest(file)
 		return err
 	}
-	for _, arm := range []string{"off", "enabled", "probes"} {
-		m.Condition = arm
-		roster := strings.Repeat("c", 64)
-		m.HeadingPolicy = "remember.heading.v1"
-		m.ExpectedHeadings = &HeadingMeasurement{Policy: m.HeadingPolicy, Digest: roster, Contract: roster, Generation: roster, Titles: 1, Vectors: 1}
-		if arm == "probes" {
-			m.Dataset = "topic_probes"
-			m.SeedImage = ""
-			m.QuestionIDs = nil
-			roster = ""
-			m.ExpectedHeadings = nil
-		}
-		t.Setenv("EVAL_TOPIC_ARM", arm)
-		t.Setenv("EVAL_DATASET", m.Dataset)
-		t.Setenv("EVAL_SEED_IMAGE", m.SeedImage)
-		t.Setenv("EVAL_ROSTER_SHA256", roster)
-		require.NoError(t, read(m))
-		bad := m
-		bad.HeadingPolicy = ""
-		bad.ExpectedHeadings = nil
-		require.Error(t, read(bad))
-		if arm != "probes" {
+	roster := strings.Repeat("c", 64)
+	m.HeadingPolicy = "remember.heading.v1"
+	m.ExpectedHeadings = &HeadingMeasurement{Policy: m.HeadingPolicy, Digest: roster, Contract: roster, Generation: roster, Titles: 1, Vectors: 1}
+	m.PreparedTopics = &TopicProof{Version: 1, Notice: strings.Repeat("a", 64), Digest: roster, Eligible: 100, Assigned: 98, Uncategorized: 2, Policy: roster}
+	t.Setenv("EVAL_ROSTER_SHA256", roster)
+	t.Setenv("EVAL_DATASET", m.Dataset)
+	t.Setenv("EVAL_SEED_IMAGE", m.SeedImage)
+	for _, route := range []string{"absent", "configured"} {
+		t.Setenv("EVAL_DECISION_PROVIDER", route)
+		m.DecisionProvider = route
+		for _, arm := range []string{"off", "enabled"} {
+			m.Condition = arm
+			t.Setenv("EVAL_TOPICS_ENABLED", map[string]string{"off": "false", "enabled": "true"}[arm])
+			require.NoError(t, read(m))
+			bad := m
+			bad.PreparedTopics = nil
+			if arm == "enabled" {
+				require.Error(t, read(bad))
+			} else {
+				require.NoError(t, read(bad))
+			}
+			bad = m
+			bad.Condition = "probes"
+			require.Error(t, read(bad))
 			bad = m
 			bad.ExpectedHeadings = nil
 			require.Error(t, read(bad))
 		}
-		bad = m
-		bad.AnswerWorkers = 5
-		require.Error(t, read(bad))
-		bad = m
-		bad.Condition = "on"
-		require.Error(t, read(bad))
-		bad = m
-		bad.TopicBaseline = false
-		require.Error(t, read(bad))
-		bad = m
-		bad.SeedImage = ""
-		if arm == "probes" {
-			bad.SeedImage = "unexpected"
-		}
-		require.Error(t, read(bad))
 	}
+	t.Setenv("EVAL_TOPIC_ARM", "enabled")
+	require.Error(t, read(m))
 }
 
 func TestTopicCoverageIncludesUncategorizedButNeverBlockedWork(t *testing.T) {
@@ -136,7 +125,8 @@ func TestTopicWireAccountingPreservesMultiplicityAndUncertainty(t *testing.T) {
 }
 
 func TestTopicRecoveryKeepsInitialScoresWithoutReader(t *testing.T) {
-	m := Manifest{TopicBaseline: true, Condition: topicEnabled, Phase: "answers", Mode: "live", Operation: "run", RunID: "42-popqa-enabled", Dataset: "popqa", ReaderMode: readerSingle, DecisionProvider: "configured", MultiHop: new(true), OutputDir: filepath.Join(t.TempDir(), "public")}
+	m := Manifest{Condition: topicEnabled, Phase: "answers", Mode: "live", Operation: "run", RunID: "42-popqa-enabled", Dataset: "popqa", ReaderMode: readerSingle, DecisionProvider: "configured", MultiHop: new(true), OutputDir: filepath.Join(t.TempDir(), "public")}
+	m.PreparedTopics = &TopicProof{Version: 1, Notice: strings.Repeat("a", 64), Eligible: 1, Assigned: 1, Digest: strings.Repeat("c", 64), Policy: strings.Repeat("d", 64)}
 	q := []Question{{ID: "one"}}
 	r := NewReport(m, 1, 1)
 	r.Identity.CanonicalHash = strings.Repeat("c", 64)
@@ -231,7 +221,7 @@ func TestTopicClientRequestsStaySeparateFromProviders(t *testing.T) {
 	}}})
 	require.Equal(t, &TopicUsage{Logical: 1, Requests: 2, Failures: 1, Timeouts: 1, Retries: 1}, report.phase("scoring").stage("recall"))
 
-	report = newTopicReport(Manifest{TopicBaseline: true, Condition: "probes"})
+	report = newTopicReport(Manifest{Condition: "probes"})
 	p := probeWorkload{Native: &Native{Client: &HTTPClient{Capture: &Capture{}}}, report: report}
 	p.observe(t.Context(), "replay", MemoryCall{Tool: "remember"}, nil)
 	require.EqualValues(t, 1, report.phase("replay").stage("remember").Requests)
@@ -279,7 +269,7 @@ func TestTopicProbeHTTPContracts(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	client := &HTTPClient{BaseURL: server.URL, Client: server.Client(), APIKey: "fixture", Capture: &Capture{}}
-	report := newTopicReport(Manifest{TopicBaseline: true, Condition: "probes"})
+	report := newTopicReport(Manifest{Condition: "probes"})
 	p := probeWorkload{Native: &Native{Client: client}, report: report, definition: "wrong"}
 	require.ErrorContains(t, p.editMemberTopic(t.Context()), "unavailable")
 	p.definition = "atlas"
@@ -342,7 +332,7 @@ func TestTopicProbePersistsCaptureFailure(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
 	for _, reason := range []string{"runtime_log_collection_failed", "chunk_hash_mismatch"} {
-		m := Manifest{TopicBaseline: true, Condition: "probes", OutputDir: t.TempDir()}
+		m := Manifest{Condition: "probes", OutputDir: t.TempDir()}
 		c := NewConsoleCapture(&bytes.Buffer{}, nil, NewRunnerCredentialProtector("synthetic-control"), "fixture")
 		// Fail the first control call before any model or database access.
 		n := &Native{DB: &sql.DB{}, ControlURL: server.URL, Client: &HTTPClient{Client: server.Client(), Capture: c},
@@ -373,4 +363,63 @@ func TestTopicReaderSkippedBeforeDispatch(t *testing.T) {
 		{QuestionID: "failed-reader", AnswerAttempts: []ProviderAttempt{{Error: "failed", UsageState: "unavailable"}}},
 	}})
 	require.Equal(t, &TopicUsage{Logical: 2, Skipped: 1, Requests: 1, Failures: 1, Unknown: 1}, report.phase("scoring").stage("reader"))
+}
+
+func TestTopicCaptureRequiredAcrossResume(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "public")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	makeReport := func(phase string, matched bool) *TopicReport {
+		r := newTopicReport(Manifest{})
+		r.batches["batch"] = &topicBatch{stage: r.phase(phase).stage("assignment"), ledgerHash: bytesHash([]byte("ledger")), receipts: []topicReceipt{{matched: matched}}}
+		return r
+	}
+	prior := makeReport("prior", false)
+	require.Error(t, makeReport("catch_up", false).VerifyPreparationCapture(dir))
+	require.Error(t, prior.verifyPriorCapture(dir))
+	require.NoError(t, makeReport("catch_up", true).VerifyPreparationCapture(dir))
+	require.NoError(t, prior.verifyPriorCapture(dir))
+	require.NoError(t, prior.VerifyPreparationCapture(dir))
+	changed := makeReport("prior", false)
+	changed.batches["batch"].ledgerHash = bytesHash([]byte("different"))
+	require.Error(t, changed.verifyPriorCapture(dir))
+}
+
+func TestTopicFailureDiagnostics(t *testing.T) {
+	const secret = "private-test-token-123456789"
+	var logs bytes.Buffer
+	n := Native{Scope: Scope{TeamID: "scope-A"}, Client: &HTTPClient{Capture: NewConsoleCapture(&logs, nil, NewRunnerCredentialProtector(secret), "job")}}
+	m := Manifest{RunID: "job", SeedBuildID: "build-43", Dataset: "hotpotqa"}
+	report := newTopicReport(m)
+	report.State.Counts.Eligible = 50
+	failure := &topicWorkBlocked{work: topic.WorkItem{TeamID: "scope-A", RunID: "maintenance-run", BatchID: "blocked-batch", Stage: "community", Attempts: new(2), Reason: "timeout " + secret}}
+	require.NoError(t, n.logTopicBlock(t.Context(), m, report, "catch_up", time.Now(), failure))
+	for _, field := range []string{"topic_preparation_blocked", "build-43", "hotpotqa", "scope-A", "elapsed_ms", "eligible", "maintenance-run", "blocked-batch", "attempts", "request_id", "timeout", "pause and drain"} {
+		require.Contains(t, logs.String(), field)
+	}
+	require.NotContains(t, logs.String(), secret)
+	require.Contains(t, logs.String(), `"request_id":null`)
+	require.Contains(t, logs.String(), `"request_id_omission":"no_scoped_batch"`)
+	logs.Reset()
+	failure.work.TeamID = "scope-B"
+	require.NoError(t, n.logTopicBlock(t.Context(), m, report, "catch_up", time.Now(), failure))
+	require.NotContains(t, logs.String(), "blocked-batch")
+	require.NotContains(t, logs.String(), "scope-B")
+	require.Contains(t, logs.String(), `"request_id_omission":"no_scoped_batch"`)
+}
+
+func TestPreparedNoticeDriftBeforeAndAfterScoring(t *testing.T) {
+	dir := t.TempDir()
+	m := Manifest{SeedDir: dir, PreparedTopics: &TopicProof{Notice: bytesHash([]byte("original"))}}
+	n := new(Native)
+	for _, enabled := range []bool{false, true} {
+		for _, content := range []string{"", "changed"} {
+			if content != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "NOTICE.md"), []byte(content), 0600))
+			}
+			require.ErrorContains(t, n.verifyTopicProof(t.Context(), m, NativeObservation{}, enabled), "notice missing or changed")
+			if content != "" {
+				require.NoError(t, os.Remove(filepath.Join(dir, "NOTICE.md")))
+			}
+		}
+	}
 }

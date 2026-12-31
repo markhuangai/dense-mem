@@ -20,6 +20,12 @@ import (
 //go:embed maintenance_snapshot.sql
 var MaintenanceSnapshotSQL string
 
+// Topic seeds before participant accounting still use the Topic control API.
+// Their snapshot query must not reference columns added after their checkpoint.
+//
+//go:embed pre_participant_snapshot.sql
+var preParticipantSnapshotSQL string
+
 //go:embed legacy_maintenance_snapshot.sql
 var legacyMaintenanceSnapshotSQL string
 
@@ -52,6 +58,7 @@ func (n *Native) TakeRetrievalSeed() *RetrievalSeed {
 type Native struct {
 	retrieval           *RetrievalSeed
 	legacyMaintenance   bool
+	preParticipant      bool
 	DB                  *sql.DB
 	Scope               Scope
 	ControlURL          string
@@ -155,18 +162,22 @@ func (n *Native) ResolveScope(ctx context.Context) error {
 	}
 	defer tx.Rollback()
 	var currentLayout, legacyLayout bool
+	var receiptColumns int
 	err = tx.QueryRowContext(ctx, `SELECT a.legacy_owner_id::text,m.id::text,m.generation,
 		to_regclass('public.topic_maintenance_batches') IS NOT NULL,
-		to_regclass('public.ontology_maintenance_batches') IS NOT NULL
+		to_regclass('public.ontology_maintenance_batches') IS NOT NULL,
+        (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('public.topic_maintenance_attempts')
+          AND NOT attisdropped AND attname IN ('participants','call_kind'))
 		FROM ownership_aliases a JOIN memory_spaces m ON m.team_id=a.team_id AND m.kind='team_shared' AND m.lifecycle_state='active'
-		WHERE a.team_id=$1::uuid AND a.credential_id=$2::uuid`, n.Scope.TeamID, n.Scope.CredentialID).Scan(&n.Scope.OwnerID, &n.Scope.SpaceID, &n.Scope.Generation, &currentLayout, &legacyLayout)
+		WHERE a.team_id=$1::uuid AND a.credential_id=$2::uuid`, n.Scope.TeamID, n.Scope.CredentialID).Scan(&n.Scope.OwnerID, &n.Scope.SpaceID, &n.Scope.Generation, &currentLayout, &legacyLayout, &receiptColumns)
 	if err != nil {
 		return err
 	}
-	if currentLayout == legacyLayout {
+	if currentLayout == legacyLayout || receiptColumns == 1 {
 		return errors.New("dataset runtime maintenance layout is incompatible")
 	}
 	n.legacyMaintenance = legacyLayout
+	n.preParticipant = currentLayout && receiptColumns == 0
 	return nil
 }
 
@@ -290,6 +301,8 @@ func (n *Native) Snapshot(ctx context.Context) (NativeObservation, error) {
 	snapshotSQL := MaintenanceSnapshotSQL
 	if n.legacyMaintenance {
 		snapshotSQL = legacyMaintenanceSnapshotSQL
+	} else if n.preParticipant {
+		snapshotSQL = preParticipantSnapshotSQL
 	}
 	if err = tx.QueryRowContext(ctx, snapshotSQL, n.Scope.TeamID, n.Scope.OwnerID, n.Scope.SpaceID, n.Scope.Generation, n.Scope.CredentialID).Scan(&raw); err != nil {
 		return observation, err

@@ -1,3 +1,4 @@
+import { topicLabels, topicPreparation, topicLabel } from "./seed-topics.mjs";
 import fs from "node:fs";
 import { pinParents, verifySmoke, checkParentRelease } from "./heading-backfill.mjs";
 import { preparationLabels, verifiedPreparation } from "./seed-headings.mjs";
@@ -10,7 +11,7 @@ import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { configuration, resolveEvaluationImage, requireEvaluationImportSupport, sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
-import { seedBuildRequest, seedBuildVersion, requireLocalVersion, resolveLocalSeedSource, seedReference, resolveSeedImage, dumpSeed, sealSeed, buildBootableSeed, publishSeed, lockLocalSeedFile, verifySeedCredentialExclusions, verifySeedFiles, hashFile, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
+import { seedBuildRequest, seedBuildVersion, requireLocalVersion, resolveSeedBuildSource, resolveLocalSeedSource, seedReference, resolveSeedImage, dumpSeed, sealSeed, buildBootableSeed, publishSeed, lockLocalSeedFile, verifySeedCredentialExclusions, verifySeedFiles, hashFile, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { setup, cleanup, diagnostics, docker, location, runBinary, seedSecrets, saveRuntimeJSON as save } from "./workflow.mjs";
 
 const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -18,7 +19,7 @@ const notice = () => `# Public evaluation seed\n\nSource: osunlp/HippoRAG_2 at 5
 const localSettings = ["DENSE_MEM_EVAL_API_KEY", "DENSE_MEM_EVAL_EMBED_API_KEY", "DENSE_MEM_EVAL_VERIFIER_URL", "DENSE_MEM_EVAL_TEAM_API_KEY", "DENSE_MEM_EVAL_DATABASE_PASSWORD"];
 
 export function localSeedRequest(args, registry) {
-  const { values } = parseArgs({ args, options: { pr: { type: "string" }, "backfill-headings": { type: "boolean" },
+  const { values } = parseArgs({ args, options: { pr: { type: "string" }, "prepare-topics": { type: "boolean" }, "backfill-headings": { type: "boolean" },
     "parent-release": { type: "string" }, "promote-after-smoke": { type: "string" }, dataset: { type: "string" }, workers: { type: "string" }, "skip-ai-security-check": { type: "boolean" }, resume: { type: "string" } } });
   if (values.resume !== undefined) {
     const smoke = values["promote-after-smoke"];
@@ -29,6 +30,10 @@ export function localSeedRequest(args, registry) {
   const pr = values.pr === undefined ? undefined : Number(values.pr);
   if (pr !== undefined && (!/^[1-9][0-9]*$/.test(values.pr) || !Number.isSafeInteger(pr))) throw new Error("Seed build --pr must be a valid pull request number");
   if (values["promote-after-smoke"] !== undefined) throw new Error("Seed publication requires the staged build ID");
+  if (values["prepare-topics"]) {
+    if (!pr || values["parent-release"] !== "v2.9.9" || Object.keys(values).length !== 3) throw new Error("Topic preparation requires --pr and --parent-release v2.9.9 only");
+    return { topics: true, pr, parentRelease: "v2.9.9", dataset: seedBuildRequest(registry, "all", 20).dataset, workers: 0, skipAISecurityReview: false };
+  }
   if (values["backfill-headings"] || values["parent-release"] !== undefined) {
     if (!values["backfill-headings"] || !/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(values["parent-release"]) ||
         values.workers !== undefined || values.dataset !== undefined || values["skip-ai-security-check"]) {
@@ -48,7 +53,7 @@ export function savedSeedRequest(receipt, id, registry, registryHash) {
   if (receipt?.variant !== undefined || receipt?.parents !== undefined) {
     throw new Error("Checkpoint belongs to retired ontology preparation");
   }
-  const backfill = receipt?.resume_version === 2;
+  const backfill = [2, 3].includes(receipt?.resume_version);
   if ((!backfill && receipt?.resume_version !== 1) || receipt.build_id !== id || receipt.registry_sha256 !== registryHash ||
       (receipt.pr !== null && (!Number.isSafeInteger(receipt.pr) || receipt.pr < 1)) ||
       !Array.isArray(receipt.datasets) || typeof receipt.skip_ai_security_review !== "boolean") {
@@ -56,7 +61,7 @@ export function savedSeedRequest(receipt, id, registry, registryHash) {
   }
   seedReference("bootstrap", receipt.version);
   if (backfill) {
-    const args = ["--backfill-headings", "--parent-release", receipt.parent_release];
+    const args = [receipt.resume_version === 3 ? "--prepare-topics" : "--backfill-headings", "--parent-release", receipt.parent_release];
     if (receipt.pr) args.push("--pr", String(receipt.pr));
     const request = localSeedRequest(args, registry);
     if (receipt.workers !== 0 || receipt.skip_ai_security_review || receipt.bootstrap_image ||
@@ -137,7 +142,7 @@ export async function withOwnedRuntime(env, action, { resumable = false } = {}) 
   } finally {
     try {
       const paths = location(env);
-      const retainVolume = failed && resumable && fs.existsSync(paths.checkpointFile);
+      const retainVolume = failed && resumable && hasPendingCheckpoint(paths);
       await cleanup(env, { retainVolume });
       if (retainVolume) process.stdout.write(`Resume the saved seed build with --resume ${paths.seedBuildID}.\n`);
     } catch (error) {
@@ -148,6 +153,10 @@ export async function withOwnedRuntime(env, action, { resumable = false } = {}) 
 }
 
 const verifiedExportFile = (paths) => path.join(paths.directory, "verified-export.json");
+
+export function hasPendingCheckpoint(paths) {
+  return fs.existsSync(paths.checkpointFile) && !fs.existsSync(verifiedExportFile(paths));
+}
 
 export async function verifiedSeedExport(paths, build, prepare) {
   const verified = verifiedExportFile(paths);
@@ -223,34 +232,59 @@ function headingLabels(runtime, seed, parent, original) {
 }
 
 async function backfillSeedExport(env, signal, options, parent) {
-  const runtime = await setup(env, { ...options, operation: "backfill-headings", signal,
-    beforeStartup: pg => verifyHistory(parent.history, migrationHistory(pg)) });
+  const topics = Boolean(parent.heading);
+  const operation = topics ? "prepare-topics" : "backfill-headings";
+  const runtime = await setup(env, { ...options, operation, signal,
+    beforeStartup: pg => {
+      if (topics && hasPendingCheckpoint(location(env))) migrationHistory(pg, parent.history);
+      else verifyHistory(parent.history, migrationHistory(pg));
+    } });
   const { manifest, seedDir, paths } = runtime;
   const pg = "densemem-eval-" + paths.runID + "-postgres";
   const original = read(path.join(seedDir, "seed.json"));
   if (original.schema_version !== parent.history.version || manifest.seed_image !== parent.image ||
       await hashFile(path.join(seedDir, "NOTICE.md")) !== parent.notice) throw new Error("Seed build parent schema, notice or digest changed");
-  await runBinary("backfill-headings", runtime, env, signal);
+  await runBinary(operation, runtime, env, signal);
   // The runner has drained the owned server. The logical archive excludes
   // cluster roles and privileges. Remove disposable trigger definitions too.
   guardSeedVerification(docker, pg, true);
-  const history = migrationHistory(pg);
-  verifyHistory(parent.history, history);
+  const history = migrationHistory(pg, topics ? parent.history : undefined);
+  if (!topics) verifyHistory(parent.history, history);
   const file = path.join(seedDir, "seed.json");
-  save(file, { ...original, version: 1, source_revision: manifest.source_revision, base_release: manifest.base_release });
+  save(file, topics ? { ...original, version: 1, schema_version: history.version } : { ...original, version: 1, source_revision: manifest.source_revision, base_release: manifest.base_release });
   dumpSeed(docker, pg, seedDir, { peer: true });
   const seed = await sealSeed(seedDir);
   const imported = parent.imported;
-  const labels = headingLabels(runtime, seed, parent.image, imported);
+  const labels = topics ? topicLabels(seed, parent, manifest, read(path.join(manifest.output_dir, "topic-preparation.json"))) :
+    headingLabels(runtime, seed, parent.image, imported);
   const receipt = verifiedPreparation(labels, seed, manifest.heading_policy);
-  verifyImport({ ...original, source_revision: imported.source_revision, base_release: imported.base_release },
+  if (topics) verifyImport(original, { ...seed, version: original.version });
+  else verifyImport({ ...original, source_revision: imported.source_revision, base_release: imported.base_release },
     { ...seed, version: original.version, ...receipt.original_import });
   const bootableImage = await buildBootableSeed(docker, pg, seedDir, seedSecrets(runtime.state), labels);
   await roundTrip(runtime, env, "verify-seed", signal, { ...options, bootableImage, history });
   return { seed, bootableImage };
 }
 
-async function buildDataset(env, build, signal, beforePublication, skipAISecurityReview) {
+export function verifyStagedDataset(receipt, build, dataset, published) {
+  const parent = build.heading_parents?.[dataset];
+  if (!published || receipt.image !== published || receipt.version !== build.version ||
+      receipt.dataset !== dataset || receipt.source_revision !== build.source_revision) {
+    throw new Error("Seed build completed dataset receipt differs from its dated image");
+  }
+  if (parent && (receipt.previous !== parent.image || (build.staged[dataset] && !isDeepStrictEqual(receipt, build.staged[dataset])))) {
+    throw new Error("Seed build staged predecessor or receipt changed");
+  }
+}
+
+export function saveTopicStage(file, candidate, image, build) {
+  const receipt = { ...candidate, image, source_revision: build.source_revision };
+  verifyStagedDataset(receipt, build, candidate.dataset, image);
+  save(file, receipt);
+  return receipt;
+}
+
+async function buildDataset(env, build, signal, beforePublication, skipAISecurityReview, prepareOnly = false) {
   const paths = location(env);
   const version = build.version;
   const dataset = paths.dataset;
@@ -259,23 +293,33 @@ async function buildDataset(env, build, signal, beforePublication, skipAISecurit
   if (fs.existsSync(finished)) {
     const receipt = read(finished);
     const published = await resolveSeedImage(seedReference(dataset, version), {});
-    if (!published || receipt.image !== published || receipt.version !== version || receipt.dataset !== dataset || receipt.source_revision !== build.source_revision) {
-      throw new Error("Seed build completed dataset receipt differs from its dated image");
-    }
-    if (parent && (receipt.previous !== parent.image || (build.staged[dataset] && !isDeepStrictEqual(receipt, build.staged[dataset])))) {
-      throw new Error("Seed build staged predecessor or receipt changed");
-    }
+    verifyStagedDataset(receipt, build, dataset, published);
     await cleanup(env);
     process.stdout.write(`${JSON.stringify({ event: parent ? "seed_already_staged" : "seed_already_published", ...receipt })}\n`);
     return receipt;
   }
   return withOwnedRuntime(env, async () => {
-    const checkpoint = fs.existsSync(paths.checkpointFile);
+    const checkpoint = hasPendingCheckpoint(paths);
     await cleanup(env, { retainVolume: checkpoint });
     const { directory, seed, bootableImage, previousLatest } = await verifiedSeedExport(paths, build, async exportDirectory => {
       const options = { skipAISecurityReview, resumable: true, exportDirectory, dataDirectory: path.join(paths.directory, "data") };
+      if (parent?.heading && !prepareOnly) throw new Error("Missing cold restore receipt before Topic staging");
       return parent ? backfillSeedExport(env, signal, options, parent) : prepareSeedExport(env, signal, options);
     });
+    if (parent?.heading) {
+      const labels = JSON.parse(docker(["image", "inspect", bootableImage]))[0].Config.Labels;
+      const headings = verifiedPreparation(labels, seed, "remember.heading.v1").proof;
+      const topics = topicPreparation(labels, seed, headings, true, parent.notice);
+      const lineage = JSON.parse(labels[topicLabel]);
+      if (previousLatest !== parent.image || lineage.parent !== parent.image || lineage.worker.revision !== build.source_revision ||
+          lineage.worker.image !== build.image || labels["io.dense-mem.eval.headings"] !== parent.heading ||
+          parent.notice !== await hashFile(path.join(directory, "NOTICE.md"))) throw new Error("Topic build provenance changed");
+      const candidate = { dataset, version, previous: previousLatest, config: bootableImage, topics, headings };
+      if (prepareOnly) return candidate;
+      const image = await publishSeed(docker, directory, dataset, version, {}, beforePublication,
+        { runID: paths.runID, previousLatest, bootableImage }, { github, stageOnly: true });
+      return saveTopicStage(finished, candidate, image, build);
+    }
     if (seed.source_revision !== build.source_revision || seed.base_release !== env.EVAL_BASE_RELEASE ||
         (parent ? previousLatest !== parent.image : seed.import_workers !== build.workers || (seed.ai_security_review === "skipped") !== skipAISecurityReview)) throw new Error("Seed build verified export differs from the pinned build settings");
     const preparation = parent && verifiedPreparation(JSON.parse(docker(["image", "inspect", bootableImage]))[0].Config.Labels, seed, "remember.heading.v1");
@@ -329,24 +373,59 @@ export async function main(args, settings = process.env) {
   } finally { unlock(); }
 }
 
-export async function localSeedSource(client, pr, revision, expected) {
-  const current = await resolveLocalSeedSource(client, pr, revision);
+export async function localSeedSource(client, pr, revision, expected, topicParent) {
+  const current = await resolveLocalSeedSource(client, pr, revision, topicParent);
   if (expected && !isDeepStrictEqual(current, expected)) throw new Error("Seed build source or worker changed");
   return current;
 }
 
+export async function prepareTopicBatch(datasets, prepare, signal, validate, stage) {
+  if (datasets.length !== 5 || new Set(datasets).size !== 5 || !datasets.includes("hotpotqa")) throw new Error("Missing Topic pilot or sibling");
+  // Only the operator can stop the whole build. Keep the lock until each
+  // dataset has saved its verified export or preserved its own checkpoint.
+  for (const group of [["hotpotqa"], datasets.filter(id => id !== "hotpotqa")]) {
+    signal.throwIfAborted();
+    // The pilot can take hours. Recheck the worker and every parent before
+    // admitting either group to paid preparation.
+    await validate();
+    signal.throwIfAborted();
+    const results = await Promise.allSettled(group.map(async id => prepare(id)));
+    signal.throwIfAborted();
+    const failed = results.flatMap((result, i) => result.status === "rejected" ? [group[i]] : []);
+    if (failed.length) {
+      throw new AggregateError(results.filter(r => r.status === "rejected").map(r => r.reason),
+        "Seed build failed for " + failed.join(", ") + ". Inspect the private diagnostics before resuming. No new uploads started.");
+    }
+  }
+  for (const dataset of datasets) {
+    signal.throwIfAborted();
+    await stage(dataset);
+  }
+}
+
 async function runSeedBuild({ id, directory, request, registryHash, rows, saved, receipt, smoke }, settings) {
+  if (request.topics && smoke) {
+    const candidates = request.dataset.map(dataset => {
+      const item = saved.staged[dataset];
+      if (!item || item.dataset !== dataset || item.previous !== saved.heading_parents[dataset].image) throw new Error("Incomplete Topic batch");
+      return { dataset, image: item.image, config: item.config, previous: item.previous };
+    });
+    await requestPromotion({ directory, runID: id }, saved, { operation: "topics", smoke, version: saved.version, candidates }, new AbortController().signal);
+    return candidates;
+  }
   const env = localSeedEnvironment(settings, request.workers);
   const checkout = () => {
     if (command("git", ["status", "--porcelain", "--untracked-files=no"])) throw new Error("Seed building requires a clean tracked checkout");
     return command("git", ["rev-parse", "HEAD"]);
   };
-  const source = await localSeedSource(github, request.pr, checkout(), saved?.source_identity);
+  const topicParent = request.topics ? request.parentRelease : undefined;
+  const source = await localSeedSource(github, request.pr, checkout(), saved?.source_identity, topicParent);
   if (!request.parentRelease || smoke) {
     const { data: workflow } = await github.request("GET " + publisher);
     if (workflow.state !== "active" || workflow.path !== ".github/workflows/refresh-evaluation-seeds.yml") throw new Error("Seed publication requires an active main publisher");
   }
-  const { data: release } = await github.request("GET " + repository + "/releases/tags/" + source.baseRelease);
+  const suffix = source.baseRelease;
+  const { data: release } = await github.request("GET " + repository + "/releases/tags/" + suffix);
   const { data: pkg } = await github.request("GET /users/markhuangai/packages/container/dense-mem-eval-postgres");
   if (pkg.visibility !== "public") throw new Error("Seed publication requires a public dense-mem-eval-postgres package");
   try {
@@ -359,13 +438,13 @@ async function runSeedBuild({ id, directory, request, registryHash, rows, saved,
   requireEvaluationImportSupport(inspected, { skipAISecurityReview: request.skipAISecurityReview });
   const image = resolveEvaluationImage(source.preview?.image ?? source.image, "markhuangai/dense-mem", inspected);
   if (image.revision !== source.sourceRevision) throw new Error("Local seed runtime differs from the selected source revision");
-  if (saved && (saved.image !== image.image || saved.source_revision !== source.sourceRevision || saved.checkout_revision !== source.checkoutRevision || !saved.version.endsWith("-" + source.baseRelease))) {
+  if (saved && (saved.image !== image.image || saved.source_revision !== source.sourceRevision || saved.checkout_revision !== source.checkoutRevision || !saved.version.endsWith("-" + suffix))) {
     throw new Error("Seed build checkpoint source or trusted image changed");
   }
-  const version = saved?.version ?? seedBuildVersion(source.baseRelease);
+  const version = saved?.version ?? seedBuildVersion(suffix);
   requireLocalVersion(version, release);
   const parents = request.parentRelease ? await pinParents(github, request, source, version, saved, { directory, id, rows, registryHash }) : null;
-  const build = { ...(parents ? { resume_version: 2, heading_parents: parents, parent_release: request.parentRelease, staged: saved?.staged ?? {} } : { resume_version: 1 }), build_id: id, registry_sha256: registryHash, pr: request.pr ?? null, image: image.image,
+  const build = { ...(parents ? { resume_version: request.topics ? 3 : 2, heading_parents: parents, parent_release: request.parentRelease, staged: saved?.staged ?? {} } : { resume_version: 1 }), build_id: id, registry_sha256: registryHash, pr: request.pr ?? null, image: image.image,
     source_revision: source.sourceRevision, checkout_revision: source.checkoutRevision, version, source_identity: source, dispatcher: source.dispatcher,
     workers: request.workers, datasets: request.dataset, skip_ai_security_review: request.skipAISecurityReview, bootstrap_image: saved?.bootstrap_image };
   save(receipt, build);
@@ -377,18 +456,39 @@ async function runSeedBuild({ id, directory, request, registryHash, rows, saved,
     save(path.join(directory, "build-failure.json"), { message: error.message, diagnostic: error.diagnostic });
     throw new Error("Could not build the seed helper in Docker. Inspect the private build-failure.json receipt");
   }
-  Object.assign(env, { EVAL_LOCAL_SEED_ID: id, EVAL_LOCAL_SEED_ROOT: directory, EVAL_SOURCE_REVISION: source.sourceRevision, EVAL_IMAGE: image.image, EVAL_BASE_RELEASE: source.baseRelease, EVAL_RUNNER_BINARY: binary });
+  Object.assign(env, { EVAL_LOCAL_SEED_ID: id, EVAL_LOCAL_SEED_ROOT: directory, EVAL_SOURCE_REVISION: source.sourceRevision, EVAL_IMAGE: image.image, EVAL_BASE_RELEASE: suffix, EVAL_RUNNER_BINARY: binary });
   const controller = new AbortController();
   const stop = () => controller.abort();
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, stop);
   const beforePublication = async () => {
     controller.signal.throwIfAborted();
-    const current = await localSeedSource(github, request.pr, checkout(), source);
-    if (parents) checkParentRelease(current, release, request.parentRelease);
+    const current = await localSeedSource(github, request.pr, checkout(), source, topicParent);
+    if (request.topics) {
+      const validated = await resolveSeedBuildSource(github, request.pr, checkout(), undefined, topicParent);
+      if (validated.image !== source.image || validated.sourceRevision !== source.sourceRevision) throw new Error("Topic worker validation changed");
+      const latest = (await github.request("GET " + repository + "/releases/latest")).data;
+      checkParentRelease(current, latest, suffix);
+      for (const dataset of request.dataset) {
+        if (await resolveSeedImage(seedReference(dataset), {}) !== parents[dataset].image) throw new Error("Topic parent changed");
+      }
+    } else if (parents) checkParentRelease(current, release, request.parentRelease);
     controller.signal.throwIfAborted();
   };
   const datasetEnv = (dataset, seedImage = "") => ({ ...env, EVAL_DATASET: dataset, EVAL_SEED_IMAGE: seedImage, EVAL_MODEL_DEADLINE_EPOCH: String(Math.floor(Date.now() / 1000) + 330 * 60) });
   try {
+    if (request.topics) {
+      const prepare = async dataset => {
+        const parent = parents[dataset];
+        const candidate = await buildDataset(datasetEnv(dataset, parent.image), { ...build, rows }, controller.signal, beforePublication, false, true);
+        process.stdout.write(JSON.stringify({ event: "topic_seed_verified", dataset, topics: candidate.topics }) + "\n");
+      };
+      await prepareTopicBatch(request.dataset, prepare, controller.signal, beforePublication, async dataset => {
+        await beforePublication();
+        build.staged[dataset] = await buildDataset(datasetEnv(dataset, parents[dataset].image), { ...build, rows }, controller.signal, beforePublication, false);
+        save(receipt, build);
+      });
+      return Object.values(build.staged);
+    }
     await beforePublication();
     if (parents) {
       if (smoke) {
@@ -507,8 +607,11 @@ async function requestPromotion(paths, build, candidate, signal) {
     if (checkPublicationRun(run, id, requestID, actor) === true) {
       const { data } = await github.request("GET " + endpoint + "/attempts/1/jobs");
       const jobs = data.jobs.filter(job => job.name === "Publish verified evaluation seeds");
-      if (jobs.length !== 1 || jobs[0].conclusion !== "success" || await resolveSeedImage(seedReference(candidate.dataset), {}) !== candidate.image) {
-        throw new Error("Seed publication job or alias readback differs from the request");
+      if (jobs.length !== 1 || jobs[0].conclusion !== "success") throw new Error("Seed publication job failed");
+      for (const item of candidate.candidates ?? [candidate]) {
+        for (const tag of ["latest", candidate.version]) if (await resolveSeedImage(seedReference(item.dataset, tag), {}) !== item.image) {
+          throw new Error("Seed publication job or alias readback differs from the request");
+        }
       }
       return;
     }

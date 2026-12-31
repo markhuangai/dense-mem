@@ -249,8 +249,8 @@ func testRecoverCurrentDataset(t *testing.T, mode string, quick bool) {
 		require.NoError(t, os.WriteFile(file, body, 0600))
 		t.Chdir(checkout)
 		manifest.Mode, manifest.Phase, manifest.ReaderMode = "live", "answers", mode
-		manifest.DecisionProvider = "default"
-		t.Setenv("EVAL_DECISION_PROVIDER", "default")
+		manifest.DecisionProvider = "configured"
+		t.Setenv("EVAL_DECISION_PROVIDER", "configured")
 		manifest.MultiHop = new(false)
 		manifest.SeedImage = "ghcr.io/markhuangai/dense-mem-eval-postgres@" + manifest.SeedImage
 		t.Setenv("EVAL_READER_MODE", mode)

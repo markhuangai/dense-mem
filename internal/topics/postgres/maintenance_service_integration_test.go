@@ -892,6 +892,20 @@ func testSparseDecisionSize(t *testing.T, mode string, count int) {
 		require.Len(t, groups.Records, 1)
 		require.ElementsMatch(t, sources[:3], groups.Records[0].Group.Members)
 		drainMaintenance(t, service)
+		if mode == "split generative" {
+			observation, _ := runnerMaintenanceSnapshot(t, f)
+			require.NotEmpty(t, observation.ProviderAttempts)
+			for _, attempt := range observation.ProviderAttempts {
+				require.True(t, attempt.Terminal)
+			}
+			damaged := snapshotWithMissingEquivalence(t, f)
+			require.Len(t, damaged.ProviderAttempts, len(observation.ProviderAttempts))
+			missing := false
+			for _, attempt := range damaged.ProviderAttempts {
+				missing = missing || !attempt.Terminal
+			}
+			require.True(t, missing)
+		}
 		require.EqualValues(t, 38, screen.Load())
 		require.EqualValues(t, 1, verify.Load())
 		return

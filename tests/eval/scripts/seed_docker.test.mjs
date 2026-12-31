@@ -1,3 +1,4 @@
+import { reserveTopicStartup } from "./seed-topics.mjs";
 import { reserveHeadingStartup, verifyHeadingRole } from "./heading-admission.mjs";
 import assert from "node:assert/strict";
 import { randomUUID, randomBytes } from "node:crypto";
@@ -118,6 +119,16 @@ test("production seed exporter preserves data, excludes payloads and protects re
   const wrongPassword = spawnSync("docker", ["exec", boot, "sh", "-ec", 'PGPASSWORD=wrong psql -XAt -h 127.0.0.1 -U densemem -d densemem -c "select 1"'], { encoding: "utf8", timeout: 5000 });
   assert.equal(wrongPassword.status, 2);
   assert.match(wrongPassword.stderr, /password authentication failed/);
+  bootSQL(`CREATE TABLE topic_maintenance_state(singleton boolean, paused boolean);
+    INSERT INTO topic_maintenance_state VALUES(true,false);
+    CREATE TABLE app_config(key text PRIMARY KEY,value text);
+    INSERT INTO app_config VALUES ('TOPIC_MAINTENANCE_ENABLED','true');`);
+  assert.throws(() => reserveTopicStartup(docker, boot, false));
+  assert.equal(bootSQL("SELECT paused FROM topic_maintenance_state"), "f");
+  reserveTopicStartup(docker, boot, true);
+  reserveTopicStartup(docker, boot, false);
+  assert.equal(bootSQL("SELECT paused FROM topic_maintenance_state"), "t");
+  bootSQL("DROP TABLE topic_maintenance_state, app_config");
   await reserveHeadingStartup(docker, boot, randomBytes(32).toString("base64url"));
   assert.equal(bootSQL("SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname='eval_runtime'"), "t");
   assert.equal(bootSQL("SELECT pg_try_advisory_lock(hashtext('dense-mem.heading.v1'))"), "f");

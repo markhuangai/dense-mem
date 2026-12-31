@@ -35,9 +35,6 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 	// The pinned image name alone doesn't attest its working startup command:
 	// require the production Dockerfile command and the workflow's scoring DB command.
 	entry := "seed-postgres-entrypoint.sh"
-	if m.TopicProbes() {
-		entry = "docker-entrypoint.sh"
-	}
 	if app.Path != "/app/docker-entrypoint.sh" || !slices.Equal(app.Args, []string{"/app/server"}) ||
 		pg.Path != entry || !slices.Equal(pg.Args, []string{"postgres", "-c", "max_connections=100"}) {
 		return nil, refused
@@ -91,7 +88,7 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 		if policy != "remember.heading.v1" || revision == "" || revision != setting("EVAL_IMAGE_REVISION") || (head != "" && head != revision) {
 			return nil, refused
 		}
-		if !m.TopicProbes() {
+		{
 			if err != nil || len(decoded) != 32 || runtimePassword == password {
 				return nil, refused
 			}
@@ -99,7 +96,7 @@ func bindHopControl(m evalharness.Manifest, setting func(string) string, app, pg
 			required["POSTGRES_PASSWORD"] = runtimePassword
 		}
 	}
-	if m.DecisionProvider == "absent" {
+	if m.DecisionProvider == "absent" || m.Operation == "prepare-topics" {
 		for _, entry := range app.Config.Env {
 			if strings.HasPrefix(entry, "AI_DECISION_") {
 				return nil, refused

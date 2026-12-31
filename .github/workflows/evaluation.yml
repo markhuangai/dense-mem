@@ -15,7 +15,7 @@ on:
       mode:
         required: true
         type: string
-      topic_baseline:
+      enable_topics:
         type: boolean
         default: false
       scoring_set:
@@ -27,9 +27,9 @@ on:
       reader_mode:
         type: string
         default: single
-      decision_provider:
-        type: string
-        default: default
+      enable_decision_api:
+        type: boolean
+        default: false
       multi_hop:
         type: boolean
         default: true
@@ -90,12 +90,12 @@ permissions:
 
 env:
   EVAL_DATASET_SELECTION: ${{ inputs.dataset_selection }}
-  EVAL_TOPIC_BASELINE: ${{ inputs.topic_baseline }}
+  EVAL_TOPICS_ENABLED: ${{ inputs.enable_topics }}
   EVAL_PHASE: answers
   EVAL_SCORING_SET: ${{ inputs.scoring_set }}
   EVAL_HEADING_POLICY: ${{ inputs.heading_policy }}
   EVAL_READER_MODE: ${{ inputs.reader_mode }}
-  EVAL_DECISION_PROVIDER: ${{ inputs.decision_provider }}
+  EVAL_DECISION_PROVIDER: ${{ inputs.enable_decision_api && 'configured' || 'absent' }}
   EVAL_MULTI_HOP: ${{ inputs.multi_hop }}
   EVAL_REQUESTED_IMAGE: ${{ inputs.requested_image }}
   EVAL_IMAGE_REVISION: ${{ inputs.image_revision }}
@@ -184,7 +184,7 @@ jobs:
       packages: read
       pull-requests: read
     if: github.run_attempt == 1
-    name: ${{ inputs.mode == 'fixtures' && 'Prepare and score synthetic off seed' || format('Evaluate {0} Topics {1}', matrix.dataset, matrix.arm || 'off') }}
+    name: ${{ inputs.mode == 'fixtures' && 'Prepare and score synthetic off seed' || format('Evaluate {0} Topics {1}', matrix.dataset, inputs.enable_topics && 'enabled' || 'off') }}
     needs: registry
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -197,7 +197,6 @@ jobs:
       EVAL_SEED_VERSION: ${{ needs.registry.outputs.seed_version }}
       EVAL_ANSWER_WORKERS: ${{ needs.registry.outputs.answer_workers }}
       EVAL_DATASET: ${{ matrix.dataset }}
-      EVAL_TOPIC_ARM: ${{ matrix.arm }}
       EVAL_ROSTER_SHA256: ${{ matrix.roster_sha256 }}
       EVAL_SOURCE_PR: ${{ inputs.pr_number }}
       EVAL_PINNED_SEEDS: ${{ needs.registry.outputs.seed_images }}
@@ -220,7 +219,7 @@ jobs:
       - *checkout-source
       - *setup-node
       - name: Require verified seed pin
-        if: inputs.mode == 'live' && matrix.arm != 'probes' && env.EVAL_SEED_IMAGE == ''
+        if: inputs.mode == 'live' && env.EVAL_SEED_IMAGE == ''
         run: |
           echo "::error::Selected ontology-off seed could not be pinned. See the registry job."
           exit 1
@@ -255,7 +254,7 @@ jobs:
           DENSE_MEM_EVAL_EMBED_URL: ${{ secrets.eval-embedding-url }}
           DENSE_MEM_EVAL_API_KEY: ${{ secrets.eval-api-key }}
           DENSE_MEM_EVAL_EMBED_API_KEY: ${{ secrets.eval-embedding-api-key }}
-          DENSE_MEM_EVAL_DECISION_API_KEY: ${{ inputs.mode == 'live' && inputs.decision_provider != 'absent' && secrets.eval-decision-api-key || '' }}
+          DENSE_MEM_EVAL_DECISION_API_KEY: ${{ inputs.mode == 'live' && inputs.enable_decision_api && secrets.eval-decision-api-key || '' }}
           DENSE_MEM_EVAL_TEAM_API_KEY: ${{ secrets.eval-team-api-key }}
           DENSE_MEM_EVAL_DATABASE_PASSWORD: ${{ secrets.eval-database-password }}
         run: exec node tests/eval/scripts/workflow.mjs run
@@ -274,8 +273,8 @@ jobs:
         if: always() && steps.authorization.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.topic_baseline && format('evaluation-topics-{0}-{1}', matrix.dataset, matrix.arm) || format('evaluation-{0}{1}-off', inputs.scoring_set == 'smoke-10' && 'smoke-' || inputs.scoring_set == 'quick-100' && 'quick-' || '', matrix.dataset) }}
-          path: ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-${{ matrix.arm || 'off' }}/public/**/*.json
+          name: ${{ format('evaluation-{0}{1}-{2}', inputs.scoring_set == 'smoke-10' && 'smoke-' || inputs.scoring_set == 'quick-100' && 'quick-' || '', matrix.dataset, inputs.enable_topics && 'enabled' || 'off') }}
+          path: ${{ runner.temp }}/dense-mem-eval-${{ github.run_id }}-${{ matrix.dataset }}-${{ inputs.enable_topics && 'enabled' || 'off' }}/public/**/*.json
           retention-days: 90
           if-no-files-found: warn
 
@@ -298,7 +297,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: ${{ inputs.topic_baseline && 'evaluation-topics-*' || 'evaluation-*-off' }}
+          pattern: ${{ inputs.enable_topics && 'evaluation-*-enabled' || 'evaluation-*-off' }}
           path: ${{ runner.temp }}/evaluation-reports
       - name: Aggregate frozen dataset reports
         id: aggregate
@@ -317,7 +316,7 @@ jobs:
         if: always() && steps.authorization.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.topic_baseline && 'evaluation-topics-comparison' || inputs.scoring_set == 'smoke-10' && 'evaluation-smoke-comparison' || inputs.scoring_set == 'quick-100' && 'evaluation-quick-comparison' || 'evaluation-comparison' }}
+          name: ${{ inputs.scoring_set == 'smoke-10' && 'evaluation-smoke-comparison' || inputs.scoring_set == 'quick-100' && 'evaluation-quick-comparison' || 'evaluation-comparison' }}
           path: ${{ runner.temp }}/evaluation-reports/aggregate/comparison.json
           retention-days: 90
           if-no-files-found: error

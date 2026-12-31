@@ -103,7 +103,7 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 				}
 			}
 		}
-		if manifest.TopicBaseline != (report.Topics != nil) {
+		if !reflect.DeepEqual(manifest.PreparedTopics, report.PreparedTopics) {
 			return false
 		}
 		identity := report.Identity

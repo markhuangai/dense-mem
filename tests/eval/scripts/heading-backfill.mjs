@@ -60,7 +60,8 @@ export async function pinParents(github, request, source, version, saved, { dire
       const imported = Object.hasOwn(labels, preparationLabel)
         ? verifiedPreparation(labels, seed, "remember.heading.v1").original_import
         : { source_revision: seed.source_revision, base_release: seed.base_release };
-      parents[dataset] = { image, version: dated, history, imported, notice: await hashFile(path.join(extracted, "NOTICE.md")) };
+      if (request.topics && (!labels[preparationLabel] || labels["io.dense-mem.eval.topics"] !== undefined)) throw new Error("Expected a heading-only parent");
+      parents[dataset] = { ...(request.topics && { heading: labels[preparationLabel] }), image, version: dated, history, imported, notice: await hashFile(path.join(extracted, "NOTICE.md")) };
     } finally {
       fs.rmSync(extracted, { recursive: true });
     }
@@ -80,11 +81,11 @@ export function checkSmokeReport(report, run, build) {
       run.run_attempt !== 1 || run.status !== "completed" || run.conclusion !== "success" ||
       run.head_sha !== build.checkout_revision || run.actor?.login !== build.dispatcher ||
       run.head_repository?.full_name !== "markhuangai/dense-mem" || String(run.id) !== String(report.workflow_run_id) ||
-      report.scoring_method !== "shared" || report.answer_workers !== 4 ||
+      report.condition !== (build.topics ? "enabled" : "off") || report.scoring_method !== "shared" || report.answer_workers !== 4 ||
       (build.pr && report.requested_image !== "test-" + build.pr) ||
       report.scoring_set !== "smoke-10" || report.smoke !== true || report.full_public_campaign !== false || report.complete !== true ||
       report.source_revision !== build.checkout_revision || report.image !== build.image || report.image_revision !== build.source_revision ||
-      report.seed_version !== build.version || report.decision_provider !== "configured" || report.reader_mode !== "single" ||
+      report.seed_version !== build.version || report.decision_provider !== (build.topics ? "absent" : "configured") || report.reader_mode !== "single" ||
       report.multi_hop !== true || report.expected_answers !== build.datasets.length * 10 || report.completed_answers !== report.expected_answers ||
       report.datasets?.length !== build.datasets.length) throw new Error("Seed publication requires a successful matching live smoke");
   for (const dataset of build.datasets) {
@@ -92,6 +93,13 @@ export function checkSmokeReport(report, run, build) {
     const staged = build.staged?.[dataset];
     if (!staged || !imagePattern.test(staged.image) || !row?.complete || row.owned_cleanup !== true ||
         row.expected !== 10 || row.completed !== 10 || row.identity?.scoring_set !== "smoke-10" || row.identity.seed_image !== staged.image ||
+        row.identity.condition !== report.condition || row.identity.decision_provider !== report.decision_provider ||
+        row.identity.run_id !== `${run.id}-${dataset}-${report.condition}` || row.identity.reader_mode !== "single" ||
+        row.identity.smoke !== true || row.identity.multi_hop !== true || row.server_settings?.multi_hop !== true ||
+        (build.topics && (!staged.topics || !isDeepStrictEqual(row.prepared_topics, staged.topics) ||
+          row.server_settings?.decision_route !== "absent" || row.server_settings.recall_reranking !== false ||
+          row.server_settings.decision_configured !== false ||
+          row.server_usage?.recall_reranking?.attempts || row.server_usage?.recall_evidence_assessment?.attempts)) ||
         !isDeepStrictEqual(row.headings, staged.headings) || !/^[a-f0-9]{64}$/.test(row.headings?.digest)) {
       throw new Error("Seed publication smoke differs from staged " + dataset);
     }

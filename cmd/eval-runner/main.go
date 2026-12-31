@@ -48,8 +48,8 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		}
 		return evalharness.FreezeIntakeProofInputs("tests/eval/datasets.json", args[1])
 	}
-	if len(args) != 2 || (args[0] != "validate" && args[0] != "prepare" && args[0] != "run" && args[0] != "bootstrap" && args[0] != "backfill-headings" && args[0] != "verify-seed" && args[0] != "recover") {
-		return errors.New("usage: eval-runner validate|bootstrap|prepare|backfill-headings|verify-seed|run|recover EXECUTION_MANIFEST; workflow-internal only except local seed preparation")
+	if len(args) != 2 || (args[0] != "validate" && args[0] != "prepare" && args[0] != "run" && args[0] != "bootstrap" && args[0] != "backfill-headings" && args[0] != "prepare-topics" && args[0] != "verify-seed" && args[0] != "recover") {
+		return errors.New("usage: eval-runner validate|bootstrap|prepare|backfill-headings|prepare-topics|verify-seed|run|recover EXECUTION_MANIFEST; workflow-internal only except local seed preparation")
 	}
 	if args[0] == "run" || args[0] == "recover" {
 		if err := evalharness.RequireRunner(); err != nil {
@@ -95,15 +95,6 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	registry, err := evalharness.ReadRegistry(registryPath)
 	if err != nil {
 		return err
-	}
-	if manifest.TopicProbes() {
-		if args[0] == "validate" {
-			return nil
-		}
-		if args[0] != "run" {
-			return errors.New("invalid Topic probe operation")
-		}
-		return runTopicProbes(ctx, manifest, console, logger, protector)
 	}
 	dataset, err := registry.Dataset(manifest.Dataset)
 	if err != nil {
@@ -191,7 +182,7 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		capture.Replay = replay
 		defer func() { native.TakeRetrievalSeed(); replay.seed = nil; capture.Replay = nil }()
 	}
-	logs := &searchLogs{multiHop: needsHopControl(manifest) && manifest.MultiHopEnabled(), pass: manifest.Pass, replay: replay, collect: manifest.Phase == "retrieval", answers: manifest.Phase != "retrieval"}
+	logs := &searchLogs{decisionProvider: manifest.DecisionProvider, multiHop: needsHopControl(manifest) && manifest.MultiHopEnabled(), pass: manifest.Pass, replay: replay, collect: manifest.Phase == "retrieval", answers: manifest.Phase != "retrieval"}
 	native.RuntimeLogs = func(ctx context.Context) error {
 		requireUsage := manifest.ResumeScope == nil
 		if manifest.Operation == "run" {
@@ -248,17 +239,26 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	if args[0] == "verify-seed" {
 		return native.SeedHeadings(ctx, manifest, corpus)
 	}
-	if args[0] == "backfill-headings" {
+	if args[0] == "backfill-headings" || args[0] == "prepare-topics" {
 		build, cancel := context.WithCancel(ctx)
 		defer cancel()
 		finish := startResourceMonitor(build, cancel, database, manifest, capture)
-		err := native.SeedHeadings(build, manifest, corpus)
+		var err error
+		if args[0] == "prepare-topics" {
+			err = native.PrepareTopics(build, manifest, corpus)
+		} else {
+			err = native.SeedHeadings(build, manifest, corpus)
+		}
 		err = errors.Join(err, finish())
 		shutdown, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer stop()
 		// Keep the preparation error first even if drain or capture also fails.
 		err = errors.Join(err, stopRuntime(shutdown, manifest.RunID, false))
-		return errors.Join(err, runtimeLogs(shutdown, manifest.RunID, capture, native.ServerUsage, false, true))
+		logsErr := runtimeLogs(shutdown, manifest.RunID, capture, native.ServerUsage, false, true)
+		if logsErr == nil && args[0] == "prepare-topics" && capture.Topics != nil {
+			logsErr = capture.Topics.VerifyPreparationCapture(manifest.OutputDir)
+		}
+		return errors.Join(err, logsErr)
 	}
 	transport := evalharness.AnswerTransport{URL: os.Getenv("DENSE_MEM_EVAL_VERIFIER_URL"), Key: os.Getenv("DENSE_MEM_EVAL_API_KEY"), Client: &http.Client{Timeout: 5 * time.Minute}, Capture: capture}
 	report, err := evalharness.Run(ctx, manifest, corpus, questions, client, transport, native)

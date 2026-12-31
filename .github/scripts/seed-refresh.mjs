@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { seedGitHubPages } from "./seed-validation.mjs";
+import { topicPreparation, topicLabel } from "../../tests/eval/scripts/seed-topics.mjs";
+import { checkSmokeReport } from "../../tests/eval/scripts/heading-backfill.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -5,9 +9,9 @@ import { RegistryClient } from "./oci-registry-client.cjs";
 import { oneSuccess, jobsThroughAttempt } from "./prerelease-history.cjs";
 import { workflowEvents } from "./workflow-events.cjs";
 import { registryMatrix, requireRunner, resolveEvaluationImage, sha256 } from "./evaluation-policy.mjs";
-import { currentSeedVersion, extractSeed, hashFile, requireLocalVersion, resolveSeedBuildSource, seedBuildVersion, seedReference, seedRepository, verifySeedFiles } from "./evaluation-seeds.mjs";
+import { validatedSeedPreview, currentSeedVersion, extractSeed, hashFile, requireLocalVersion, resolveSeedBuildSource, seedBuildVersion, seedReference, seedRepository, verifySeedFiles } from "./evaluation-seeds.mjs";
 import { docker } from "../../tests/eval/scripts/workflow.mjs";
-import { preparationLabel } from "../../tests/eval/scripts/seed-headings.mjs";
+import { preparationLabel, verifiedPreparation } from "../../tests/eval/scripts/seed-headings.mjs";
 import { refreshLabels, saveCandidate } from "../../tests/eval/scripts/refresh-seeds.mjs";
 
 const repo = "markhuangai/dense-mem";
@@ -42,6 +46,15 @@ export function dispatchRequest(inputs) {
   if (release_run && !candidate && !request_id && /^[1-9]\d*$/.test(release_run) && Number.isSafeInteger(Number(release_run))) return { run: Number(release_run) };
   if (release_run || !candidate || !/^[0-9a-f]{64}$/.test(request_id || "")) throw new Error("Select exactly one seed publication operation");
   const local = JSON.parse(candidate);
+  if (local.operation === "topics") {
+    if (!Number.isSafeInteger(local.pr) || local.pr < 1 || !/^[a-f0-9]{40}$/.test(local.checkout) ||
+        !/^[1-9]\d*$/.test(local.smoke) || !local.version?.endsWith("-v2.9.9") ||
+        !Array.isArray(local.candidates) || local.candidates.length !== datasets.length ||
+        datasets.some(dataset => !local.candidates.some(c => c.dataset === dataset && pinned.test(c.image) &&
+          pinned.test(c.previous) && configID.test(c.config) && c.image !== c.previous))) throw new Error("Invalid Topic promotion batch");
+    seedReference("hotpotqa", local.version);
+    return { topics: local };
+  }
   if (!datasets.includes(local.dataset) || !local.version || local.version === "latest" || !pinned.test(local.image) ||
       (local.previous !== null && !pinned.test(local.previous)) || !configID.test(local.config) ||
       !/^[0-9a-f]{40}$/.test(local.checkout) || (local.pr !== null && (!Number.isSafeInteger(local.pr) || local.pr < 1))) {
@@ -126,6 +139,7 @@ export async function freezeBatch(github, client, release) {
     same(dataset, labels["io.dense-mem.eval.dataset"], "Dated seed dataset differs");
   }
   const recovered = Boolean(parents);
+  const topicGenerations = new Set();
   parents ??= {};
   for (const dataset of datasets) {
     const latest = await resolve(client, dataset);
@@ -135,13 +149,16 @@ export async function freezeBatch(github, client, release) {
     const version = await currentSeedVersion(github, dataset, image);
     if (!version || version.split("-")[0] >= release.version.split("-")[0]) throw new Error("Missing, ambiguous or newer parent for " + dataset);
     same(image, await resolve(client, dataset, version), "Prior dated tag moved for " + dataset);
+    const labels = await client.labels(image.replace(seedRepository, client.image), "linux/amd64");
+    topicGenerations.add(labels[topicLabel] === undefined ? null : version);
+    if (topicGenerations.size > 1) throw new Error("Incomplete Topic alias batch");
     if (recovered) same({ image, version }, parents[dataset], "Original seed identity changed");
     else parents[dataset] = { image, version };
   }
   return { batch: { release, parents }, existing };
 }
 
-export async function promoteAliases(client, github, candidates, log) {
+export async function promoteAliases(client, github, candidates, log, topicRelease) {
   const pending = new Set(candidates.map(item => item.dataset));
   const changed = [], held = [];
   async function check(item) {
@@ -161,6 +178,14 @@ export async function promoteAliases(client, github, candidates, log) {
     for (const item of candidates) {
       const { dataset, image } = item;
       if (await check(item)) {
+        // Stable publication can advance independently of main during smoke
+        // and image verification. Only an already started batch may continue.
+        if (topicRelease) {
+          const get = async endpoint => (await github.request("GET /repos/" + repo + endpoint)).data;
+          const current = await authorizeTopicParent(get, client, { version: item.version, candidates });
+          same([topicRelease.id, topicRelease.tag_name, topicRelease.published_at],
+            [current.id, current.tag_name, current.published_at], "Topic parent release changed before publication");
+        }
         await client.runRegctl(["image", "copy", image.replace(seedRepository, client.image), ref(client, dataset)]);
         same(image, await resolve(client, dataset), "Latest readback failed for " + dataset);
         changed.push(dataset);
@@ -213,6 +238,7 @@ async function publishBatch(github, context, selection, client, expected, log) {
       docker(["load", "--quiet", "--input", archive(dataset)], { timeout: 20 * 60_000 });
       const loaded = JSON.parse(docker(["image", "inspect", image]))[0];
       same(image, loaded.Id, "Unverified seed image");
+      same(receipt.topics, loaded.Config.Labels[topicLabel], "Unexpected Topic preparation");
       same(receipt.preparation, loaded.Config.Labels[preparationLabel], "Unexpected heading preparation");
       for (const [key, value] of Object.entries(refreshLabels(batch, dataset, history))) same(value, loaded.Config.Labels[key], "Unexpected seed label " + key);
       fs.unlinkSync(archive(dataset));
@@ -252,7 +278,7 @@ export async function execute({ github, context, core }, stage) {
     } else {
       const selection = await request(github, context);
       if (stage === "admit") {
-        if (!selection.local) {
+        if (!selection.local && !selection.topics) {
           const release = await stableRelease(github, context, selection);
           const frozen = await freezeBatch(github, client, release);
           const recovering = Object.values(frozen.existing).some(Boolean);
@@ -262,9 +288,12 @@ export async function execute({ github, context, core }, stage) {
           core.setOutput("frozen", JSON.stringify(frozen));
           core.setOutput("matrix", JSON.stringify({ dataset: datasets }));
         }
-        core.setOutput("operation", selection.local ? "local" : "refresh");
+        core.setOutput("operation", selection.topics ? "topics" : selection.local ? "local" : "refresh");
       } else if (stage === "publish") {
-        if (selection.local) {
+        if (selection.topics) {
+          const { candidates, release } = await authorizeTopics(github, context, client, selection.topics);
+          await promoteAliases(client, github, candidates, log, release);
+        } else if (selection.local) {
           await authorizeLocal(github, context, client, selection.local);
           await promoteAliases(client, github, [selection.local], log);
         } else await publishBatch(github, context, selection, client, JSON.parse(process.env.FROZEN), log);
@@ -274,5 +303,92 @@ export async function execute({ github, context, core }, stage) {
   } catch (error) {
     log("seed_stage_failed", { level: "ERROR", outcome: "failure", reason: error.message });
     throw error;
+  }
+}
+
+// Once a promotion has moved an alias, stable refresh must wait for that
+// exact batch to finish. A new batch still needs the current stable parent.
+export async function authorizeTopicParent(get, client, batch) {
+  let continuing = false;
+  for (const item of batch.candidates) {
+    same(item.image, await resolve(client, item.dataset, batch.version), "Dated Topic candidate moved");
+    const latest = await resolve(client, item.dataset);
+    if (latest === item.image) continuing = true;
+    else same(item.previous, latest, "Latest predecessor changed for " + item.dataset);
+  }
+  const release = await get(continuing ? "/releases/tags/v2.9.9" : "/releases/latest");
+  if (release.tag_name !== "v2.9.9" || release.draft || release.prerelease || !release.published_at) {
+    throw new Error("Topic parent release superseded");
+  }
+  return release;
+}
+
+// Validate a merged preview from its immutable publisher receipt. Its mutable
+// test tag and the feature branch may both be gone by the time this job runs.
+async function authorizeTopics(github, context, client, batch) {
+  const get = async endpoint => (await github.request("GET /repos/" + repo + endpoint)).data;
+  const pull = await get("/pulls/" + batch.pr);
+  const main = (await get("/branches/main")).commit.sha;
+  if (!pull.merged || pull.head.sha !== batch.checkout || pull.user.login !== context.actor ||
+      pull.base.ref !== "main" || pull.head.repo?.full_name !== repo || !pull.merge_commit_sha) throw new Error("Missing merged Topic builder");
+  const merge = pull.merge_commit_sha;
+  if (!["ahead", "identical"].includes((await get("/compare/" + merge + "..." + main)).status) ||
+      (await get("/git/commits/" + merge)).tree.sha !== (await get("/git/commits/" + batch.checkout)).tree.sha) {
+    throw new Error("Merged tree differs from the tested Topic builder");
+  }
+  const { image } = await validatedSeedPreview(github, pull, main, merge);
+  const release = await authorizeTopicParent(get, client, batch);
+  const parentVersion = seedBuildVersion(release.tag_name, new Date(release.published_at));
+  if (batch.version <= parentVersion) throw new Error("Topic build predates parent");
+  const run = await get("/actions/runs/" + batch.smoke);
+  if (String(run.id) !== batch.smoke || run.head_sha !== batch.checkout || run.head_branch !== pull.head.ref) throw new Error("Wrong Topic smoke source");
+  const artifacts = await seedGitHubPages(github, "/repos/" + repo + "/actions/runs/" + batch.smoke + "/artifacts", "artifacts");
+  const matches = artifacts.filter(a => a.name === "evaluation-smoke-comparison");
+  if (matches.length !== 1 || matches[0].expired || matches[0].size_in_bytes > 32 << 20) throw new Error("Missing or ambiguous Topic smoke evidence");
+  const { data } = await github.rest.actions.downloadArtifact({ ...context.repo, artifact_id: matches[0].id, archive_format: "zip" });
+  const zip = Buffer.from(data);
+  same(matches[0].digest, "sha256:" + sha256(zip), "Smoke artifact checksum differs");
+  const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, "topic-promotion-"));
+  const staged = {};
+  try {
+    const archive = path.join(dir, "comparison.zip");
+    fs.writeFileSync(archive, zip);
+    const report = JSON.parse(execFileSync("unzip", ["-p", archive, "comparison.json"], { maxBuffer: 32 << 20 }));
+    for (const item of batch.candidates) {
+      const { dataset, previous, config } = item;
+      same(item.image, await resolve(client, dataset, batch.version), "Dated Topic candidate moved");
+      same(previous, await resolve(client, dataset, parentVersion), "Topic predecessor moved");
+      const parent = await client.labels(previous.replace(seedRepository, client.image), "linux/amd64");
+      const lineage = JSON.parse(parent["io.dense-mem.eval.refresh"]);
+      same(release.id, lineage.release.id, "Wrong stable release");
+      same(parentVersion, lineage.release.version, "Wrong stable generation");
+      same(dataset, parent["io.dense-mem.eval.dataset"], "Wrong predecessor dataset");
+      const destination = path.join(dir, dataset);
+      fs.mkdirSync(destination);
+      const runID = process.env.GITHUB_RUN_ID;
+      extractSeed(docker, item.image, destination, "topic-candidate-" + runID + "-" + dataset, runID, { bootable: true });
+      const inspected = JSON.parse(docker(["image", "inspect", item.image]))[0];
+      same(config, inspected.Id, "Topic config differs");
+      const labels = inspected.Config.Labels;
+      same(parent[preparationLabel], labels[preparationLabel], "Heading lineage changed");
+      const rows = registry.datasets.find(entry => entry.id === dataset).corpus.rows;
+      const seed = await verifySeedFiles(destination, dataset, sha256(registryBytes), rows, { bootable: true });
+      const headings = verifiedPreparation(labels, seed, "remember.heading.v1").proof;
+      const notice = await hashFile(path.join(destination, "NOTICE.md"));
+      const topics = topicPreparation(labels, seed, headings, true, notice);
+      const parentDir = path.join(dir, "parent-" + dataset);
+      extractSeed(docker, previous, parentDir, "topic-parent-" + runID + "-" + dataset, runID, { bootable: true });
+      same(await hashFile(path.join(parentDir, "NOTICE.md")), notice, "Topic notice differs from its parent");
+      const receipt = JSON.parse(labels[topicLabel]);
+      same([previous, batch.checkout, image], [receipt.parent, receipt.worker.revision, receipt.worker.image], "Wrong Topic worker or parent");
+      staged[dataset] = { image: item.image, headings, topics };
+    }
+    checkSmokeReport(report, run, { topics: true, datasets, staged, image, version: batch.version, pr: batch.pr,
+      dispatcher: context.actor, checkout_revision: batch.checkout, source_revision: batch.checkout });
+    same(main, (await get("/branches/main")).commit.sha, "Main changed during publication");
+    const candidates = batch.candidates.map(({ dataset, image, previous, config }) => ({ dataset, image, previous, config, version: batch.version }));
+    return { candidates, release };
+  } finally {
+    fs.rmSync(dir, { recursive: true });
   }
 }

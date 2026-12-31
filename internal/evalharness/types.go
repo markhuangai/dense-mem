@@ -52,7 +52,7 @@ type HostQuestion struct {
 }
 
 type Manifest struct {
-	TopicBaseline        bool                `json:"topic_baseline,omitempty"`
+	PreparedTopics       *TopicProof         `json:"prepared_topics,omitempty"`
 	DecisionProvider     string              `json:"decision_provider,omitempty"`
 	BoundSource          bool                `json:"bound_source,omitempty"`
 	ExpectedHeadings     *HeadingMeasurement `json:"expected_headings,omitempty"`

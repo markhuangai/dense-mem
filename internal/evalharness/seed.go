@@ -117,7 +117,9 @@ func ReadSeed(dir string) (SeedMetadata, KnowledgeMapping, error) {
 
 func VerifySeed(ctx context.Context, manifest Manifest, corpus []CorpusItem, client *HTTPClient, native *Native) (SeedMetadata, KnowledgeMapping, map[string]CanonicalEvidence, NativeObservation, error) {
 	seed, mapping, canonical, observation, err := verifySeedContent(ctx, manifest, corpus, client, native)
-	if err == nil {
+	if err == nil && manifest.PreparedTopics != nil {
+		err = native.verifyTopicProof(ctx, manifest, observation, false)
+	} else if err == nil {
 		err = verifySeedCondition(native, manifest, observation)
 	}
 	if err == nil && manifest.Phase == "retrieval" && manifest.Operation == "run" {

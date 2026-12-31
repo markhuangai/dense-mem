@@ -13,6 +13,8 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
+	"github.com/markhuangai/dense-mem/internal/topics"
+	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 )
@@ -31,7 +33,66 @@ func runnerMaintenanceSnapshot(t *testing.T, f *ontologyFixture) (evalharness.Na
 	return observation, raw
 }
 
+// Hide exactly one receipt from the real snapshot query on this connection.
+// Rollback removes the projection without mutating the append-only outcomes.
+func snapshotWithMissingEquivalence(t *testing.T, f *ontologyFixture) evalharness.NativeObservation {
+	t.Helper()
+	ctx := t.Context()
+	pool, err := f.admin.DB()
+	require.NoError(t, err)
+	tx, err := pool.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE evidence_equivalence_outcomes ON COMMIT DROP AS
+ SELECT * FROM public.evidence_equivalence_outcomes WHERE ctid IS DISTINCT FROM (
+ SELECT e.ctid FROM public.evidence_equivalence_outcomes e JOIN topic_maintenance_attempts a
+ ON e.operation_key='equivalence:'||a.batch_id::text||':'||a.participants[1]
+ WHERE e.team_id=$1::uuid
+ ORDER BY cardinality(a.participants) DESC,e.operation_key LIMIT 1)`, f.team)
+	require.NoError(t, err)
+	var hidden int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM public.evidence_equivalence_outcomes)-
+ (SELECT count(*) FROM pg_temp.evidence_equivalence_outcomes)`).Scan(&hidden))
+	require.Equal(t, 1, hidden)
+	var raw []byte
+	require.NoError(t, tx.QueryRowContext(ctx, evalharness.MaintenanceSnapshotSQL, f.team, f.owners[0], f.space, f.generation, f.credentials[0].ID).Scan(&raw))
+	var observed evalharness.NativeObservation
+	require.NoError(t, json.Unmarshal(raw, &observed))
+	return observed
+}
+
 func TestRunnerCampaignTerminalUnknownUsageAndReceiptIdentity(t *testing.T) {
+	t.Run("overlapping generative pairs require a merge or an assessment", func(t *testing.T) {
+		d := newConsolidationDeferral(t, 3)
+		limits := maintenanceFixtureLimits()
+		transport := communityPlacementTransport(func(ctx context.Context, req modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+			if err := modelprovider.NotifyAdmission(ctx); err != nil {
+				return modelprovider.StructuredResult{}, err
+			}
+			return modelprovider.StructuredResult{Content: `{"equivalent":true}`}, nil
+		})
+		service := topics.NewMaintenanceService(topics.MaintenanceDependencies{
+			Repository: d.f.store, Config: maintenanceSettings(t, d.f), Consolidation: d.f.store,
+			Placement: topics.CommunityAssessor{Transport: transport, Limits: limits}, ProviderTimeout: time.Minute,
+			Organizer: func(model string, capacity int64, _ assessment.AttemptAccounting) *topics.Service {
+				return topics.NewService(nil, assessment.NewProvider(nil, model, limits, int(capacity)))
+			},
+		})
+		progress, err := service.RunTurn(t.Context())
+		require.NoError(t, err)
+		require.True(t, progress)
+		require.Len(t, d.assessments(t), 1)
+		observed, _ := runnerMaintenanceSnapshot(t, d.f)
+		require.Greater(t, len(observed.ProviderAttempts), 1)
+		for _, a := range observed.ProviderAttempts {
+			require.True(t, a.Terminal)
+		}
+		require.NoError(t, d.f.admin.Exec("DELETE FROM topic_consolidation_assessments WHERE team_id=?::uuid", d.f.team).Error)
+		missing, _ := runnerMaintenanceSnapshot(t, d.f)
+		for _, a := range missing.ProviderAttempts {
+			require.False(t, a.Terminal)
+		}
+	})
 	t.Run("explicit Decision zero output", func(t *testing.T) {
 		x := newFinalizationFixture(t)
 		pool, err := x.f.admin.DB()

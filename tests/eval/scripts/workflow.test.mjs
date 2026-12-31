@@ -174,7 +174,7 @@ test("manual evaluation withholds all live settings and credentials from fixture
     "eval-embedding-url": "'https://api.openai.com/v1'",
     "eval-api-key": "secrets.DENSE_MEM_EVAL_API_KEY",
     "eval-embedding-api-key": "secrets.DENSE_MEM_EVAL_EMBED_API_KEY",
-    "eval-decision-api-key": "inputs.decision_provider != 'absent' && secrets.DENSE_MEM_EVAL_DECISION_API_KEY",
+    "eval-decision-api-key": "inputs.enable_decision_api && secrets.DENSE_MEM_EVAL_DECISION_API_KEY",
     "eval-team-api-key": "secrets.DENSE_MEM_EVAL_TEAM_API_KEY",
     "eval-database-password": "secrets.DENSE_MEM_EVAL_DATABASE_PASSWORD",
   };
@@ -189,7 +189,7 @@ test("manual evaluation withholds all live settings and credentials from fixture
   assert.equal(datasets.env.EVAL_SOURCE_PR, "${{ inputs.pr_number }}");
   assert.equal(datasets.env.EVAL_PR_NUMBER, undefined);
   const score = runStep(datasets, "exec node tests/eval/scripts/workflow.mjs run");
-  assert.equal(score.env.DENSE_MEM_EVAL_DECISION_API_KEY, "${{ inputs.mode == 'live' && inputs.decision_provider != 'absent' && secrets.eval-decision-api-key || '' }}");
+  assert.equal(score.env.DENSE_MEM_EVAL_DECISION_API_KEY, "${{ inputs.mode == 'live' && inputs.enable_decision_api && secrets.eval-decision-api-key || '' }}");
   assert.equal(JSON.stringify(workflow.jobs).match(/secrets\.eval-decision-api-key/g)?.length, 1);
   const authorization = datasets.steps.findIndex(step => step.id === "authorization");
   assert.ok(authorization >= 0 && authorization < datasets.steps.indexOf(score));
@@ -223,14 +223,18 @@ test("main accepts both modes without PR lookups and checks both dispatch actors
   const dispatchSet = (inputs, mode = "live") => run(github, { ...context, payload: { inputs } }, { ...env, INPUT_MODE: mode });
   await dispatchSet({ scoring_set: "quick-100" });
   await dispatchSet({ scoring_set: "quick-100", ...both, multi_hop: "false" });
-  await dispatchSet({ scoring_set: "smoke-10", decision_provider: "configured" });
+  for (const scoring_set of ["smoke-10", "quick-100", "full"]) {
+    for (const enable_topics of [true, false]) for (const enable_decision_api of [true, false]) {
+      await dispatchSet({ scoring_set, enable_topics, enable_decision_api });
+    }
+  }
   await dispatchSet({ scoring_set: "full" }, "fixtures");
   for (const fields of [{ smoke: "true" }, { smoke: false }, { scoring_set: "100" }, { scoring_set: "" },
-    { scoring_set: "smoke-10" }, { scoring_set: "smoke-10", decision_provider: "configured", multi_hop: "false" }]) {
+    { topic_baseline: false }, { decision_provider: "configured" }, { scoring_set: "smoke-10", multi_hop: "false" }]) {
     await assert.rejects(dispatchSet(fields), /retired|scoring_set|Smoke requires/);
   }
   for (const scoring_set of ["quick-100", "smoke-10"]) {
-    await assert.rejects(dispatchSet({ scoring_set, decision_provider: "configured" }, "fixtures"), /Fixtures require|Smoke requires/);
+    await assert.rejects(dispatchSet({ scoring_set, enable_decision_api: true }, "fixtures"), /Fixtures require|Smoke requires/);
   }
   for (const multi_hop of [true, "true", undefined]) {
     const request = { ...context, payload: { inputs: { ...both, multi_hop } } };
@@ -347,7 +351,7 @@ test("live scoring configures the same OpenAI Decisions route for every image an
   const env = { ...valid, EVAL_MODE: "live", EVAL_PHASE: "answers" };
   for (const image of ["test-1100", "v3.0.0-rc.1", "v3.0.0"]) {
     for (const key of [valid.DENSE_MEM_EVAL_EMBED_API_KEY, valid.DENSE_MEM_EVAL_API_KEY, "decision-canary"]) {
-      const scoring = { ...env, EVAL_REQUESTED_IMAGE: image, DENSE_MEM_EVAL_DECISION_API_KEY: key };
+      const scoring = { ...env, EVAL_DECISION_PROVIDER: "configured", EVAL_REQUESTED_IMAGE: image, DENSE_MEM_EVAL_DECISION_API_KEY: key };
       const server = serverEnvironment({ ...configuration(scoring), decisions: decisionEnvironment(scoring, "run") }, env);
       assert.deepEqual(Object.fromEntries(Object.entries(server).filter(([name]) => name.startsWith("AI_DECISION_"))), {
         AI_DECISION_PROVIDER: "openai", AI_DECISION_API_URL: "https://api.openai.com/v1",
@@ -369,7 +373,7 @@ test("a missing or invalid Decision key stops live setup before Docker without d
   const env = { ...valid, ...hostedTest, EVAL_MODE: "live", EVAL_DATASET: "hotpotqa", EVAL_SEED_IMAGE: seedPin, RUNNER_TEMP: os.tmpdir(),
     DENSE_MEM_EVAL_TEAM_API_KEY: "team-canary", DENSE_MEM_EVAL_DATABASE_PASSWORD: "db-canary", GITHUB_TOKEN: "git-canary" };
   for (const key of [undefined, "", " padded-canary", "a\nb", "a\rb", "a\0b", "team-canary", "db-canary", "git-canary"]) {
-    await assert.rejects(main("run", { ...env, DENSE_MEM_EVAL_DECISION_API_KEY: key }), {
+    await assert.rejects(main("run", { ...env, EVAL_DECISION_PROVIDER: "configured", DENSE_MEM_EVAL_DECISION_API_KEY: key }), {
       reason: "decision_api_key", message: "Live scoring requires a valid Decision API key",
     });
   }
@@ -493,7 +497,7 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(workflow.env.EVAL_PHASE, "answers");
   const results = workflowJob(workflow, "aggregate");
   const download = results.steps.find(step => step.id === "download");
-  assert.equal(download.with.pattern, "${{ inputs.topic_baseline && 'evaluation-topics-*' || 'evaluation-*-off' }}");
+  assert.equal(download.with.pattern, "${{ inputs.enable_topics && 'evaluation-*-enabled' || 'evaluation-*-off' }}");
   assert.match(datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name, /matrix.dataset/);
   assert.equal(download.with["run-id"], undefined);
   const aggregateStep = runStep(results, "workflow.mjs aggregate");
@@ -506,12 +510,21 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.deepEqual(Object.values(caller.jobs).filter(job => job.uses === "./.github/workflows/evaluation.yml"), [evaluation]);
   assert.equal(call.mode, "${{ inputs.mode }}");
   assert.deepEqual(inputs.reader_mode.options, ["single", "single+multiple"]);
-  for (const [key, value] of [["decision_provider", "default"], ["reader_mode", "single"], ["multi_hop", true], ["scoring_set", "full"], ["topic_baseline", false]]) {
+  for (const [key, value] of [["reader_mode", "single"], ["multi_hop", true], ["scoring_set", "full"]]) {
     assert.equal(inputs[key].default, value);
     assert.equal(workflow.on.workflow_call.inputs[key].default, value);
     assert.equal(call[key], "${{ inputs." + key + " }}");
     assert.equal(workflow.env["EVAL_" + key.toUpperCase()], call[key]);
   }
+  for (const key of ["enable_topics", "enable_decision_api"]) {
+    for (const form of [inputs, workflow.on.workflow_call.inputs]) {
+      assert.equal(form[key].default, false);
+      assert.equal(form[key].type, "boolean");
+    }
+    assert.equal(call[key], "${{ inputs." + key + " }}");
+  }
+  assert.equal(inputs.topic_baseline, undefined);
+  assert.equal(inputs.decision_provider, undefined);
   assert.equal(Object.hasOwn(inputs, "recall_trial"), false);
   assert.equal(call.evaluation_policy, undefined);
   assert.equal(evaluation.permissions["pull-requests"], "read");
@@ -561,7 +574,7 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(comparisonUpload.with["retention-days"], 90);
   assert.match(comparisonUpload.with.name, /smoke-10.*evaluation-smoke-comparison.*quick-100.*evaluation-quick-comparison.*evaluation-comparison/);
   assert.match(datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name,
-    /evaluation-topics-.*evaluation-.*-off.*smoke-10.*smoke-.*quick-100.*quick-.*matrix.dataset/);
+    /evaluation-.*smoke-10.*smoke-.*quick-100.*quick-.*matrix.dataset.*enable_topics.*enabled.*off/);
   const scoring = datasets.steps.filter(step => step.run?.includes("workflow.mjs run"));
   assert.equal(scoring.length, 1);
   assert.equal(scoring[0].id, "score");
@@ -707,7 +720,7 @@ test("a complete single-dataset run keeps its actual denominator and proves clea
   const fixture = frozenReport(registry.datasets[0]);
   fs.writeFileSync(path.join(artifact, "scores.json"), JSON.stringify(fixture));
   const cleanupReceipt = path.join(artifact, "cleanup.json");
-  fs.writeFileSync(cleanupReceipt, JSON.stringify({ run_id: fixture.identity.run_id, complete: true }));
+  fs.writeFileSync(cleanupReceipt, JSON.stringify({ run_id: fixture.identity.run_id, complete: true, scores_sha256: sha256(JSON.stringify(fixture)) }));
   const env = { ...hostedTest, ...successfulJobs, EVAL_MODE: "live", EVAL_READER_MODE: "single+multiple", EVAL_DATASET_SELECTION: '{"hotpotqa":true}', RUNNER_TEMP: directory,
     EVAL_SOURCE_REVISION: campaign.source, EVAL_IMAGE: campaign.image, EVAL_ANSWER_WORKERS: "10",
     EVAL_PINNED_SEEDS: JSON.stringify({ hotpotqa: { image: seedPin } }), GITHUB_STEP_SUMMARY: path.join(directory, "summary") };
@@ -736,6 +749,7 @@ test("a complete single-dataset run keeps its actual denominator and proves clea
   partial.completed_answers = 1998;
   Object.assign(partial.comparison_matrix[1], { completed: 998, failed: 2 });
   fs.writeFileSync(path.join(artifact, "scores.json"), JSON.stringify(partial));
+  fs.writeFileSync(cleanupReceipt, JSON.stringify({ run_id: partial.identity.run_id, complete: true, scores_sha256: sha256(JSON.stringify(partial)) }));
   fs.writeFileSync(env.GITHUB_STEP_SUMMARY, "");
   await main("aggregate", env);
   const scoringFailure = JSON.parse(fs.readFileSync(resultPath));
@@ -753,6 +767,7 @@ test("a complete single-dataset run keeps its actual denominator and proves clea
   zero.scores = [];
   for (const axis of zero.comparison_matrix) Object.assign(axis, { completed: 0, missing: axis.expected });
   fs.writeFileSync(path.join(artifact, "scores.json"), JSON.stringify(zero));
+  fs.writeFileSync(cleanupReceipt, JSON.stringify({ run_id: zero.identity.run_id, complete: true, scores_sha256: sha256(JSON.stringify(zero)) }));
   fs.writeFileSync(env.GITHUB_STEP_SUMMARY, "");
   await main("aggregate", env);
   assert.equal(JSON.parse(fs.readFileSync(resultPath)).completed_answers, 0);
@@ -783,7 +798,6 @@ test("aggregate renders and publishes output only for a verified complete public
     const folder = path.join(work, `evaluation-${row.id}-off`);
     fs.mkdirSync(folder, { recursive: true });
     const result = frozenReport(row);
-    fs.writeFileSync(path.join(folder, "cleanup.json"), JSON.stringify({ run_id: result.identity.run_id, complete: true }));
     if (index === 0) {
       result.capture_complete = false;
       result.capture_failure = { phase: "log capture", kind: "runtime_log", sequence: 37, reason: "enqueue_interrupted" };
@@ -792,6 +806,7 @@ test("aggregate renders and publishes output only for a verified complete public
         reported_input_tokens: 0, reported_output_tokens: 0, reported_total_tokens: 0 });
       Object.assign(multiTurn, { provider_calls: 1_200, usage_unreconciled: 200 });
     }
+    fs.writeFileSync(path.join(folder, "cleanup.json"), JSON.stringify({ run_id: result.identity.run_id, complete: true, scores_sha256: sha256(JSON.stringify(result)) }));
     if (index !== 1) fs.writeFileSync(path.join(folder, "scores.json"), JSON.stringify(result));
   }
   await main("aggregate", { ...inputs, EVAL_DATASET_RESULT: "failure" });
@@ -811,7 +826,12 @@ test("aggregate renders and publishes output only for a verified complete public
   assert.match(summary, /hotpotqa \| 7\.00 \| 0\.08 \| 2\.70/);
   assert.equal(fs.existsSync(inputs.GITHUB_OUTPUT), false);
   for (const row of registry.datasets.slice(0, 2)) {
-    fs.writeFileSync(path.join(work, `evaluation-${row.id}-off`, "scores.json"), JSON.stringify(frozenReport(row)));
+    const folder = path.join(work, `evaluation-${row.id}-off`);
+    const scores = JSON.stringify(frozenReport(row));
+    fs.writeFileSync(path.join(folder, "scores.json"), scores);
+    fs.writeFileSync(path.join(folder, "cleanup.json"), JSON.stringify({
+      run_id: JSON.parse(scores).identity.run_id, complete: true, scores_sha256: sha256(scores),
+    }));
   }
   for (const [change, reason, count] of [
     [{ EVAL_DOWNLOAD_OUTCOME: "failure" }, /artifact download did not succeed/, null],
@@ -868,7 +888,12 @@ test("aggregate renders and publishes output only for a verified complete public
     result.scores = result.scores.filter(score => score.policy === "single");
     result.comparison_matrix = result.comparison_matrix.slice(0, 1);
     result.expected_answers = result.completed_answers = row.questions.rows;
-    fs.writeFileSync(path.join(work, `evaluation-${row.id}-off`, "scores.json"), JSON.stringify(result));
+    const folder = path.join(work, `evaluation-${row.id}-off`);
+    const scores = JSON.stringify(result);
+    fs.writeFileSync(path.join(folder, "scores.json"), scores);
+    fs.writeFileSync(path.join(folder, "cleanup.json"), JSON.stringify({
+      run_id: JSON.parse(scores).identity.run_id, complete: true, scores_sha256: sha256(scores),
+    }));
   }
   await main("aggregate", inputs);
   const current = numeric();
@@ -1076,11 +1101,15 @@ test("refresh admission recovers original predecessors and rejects stale or spli
   };
   const candidates = datasets.map((dataset, index) => {
     const previous = image(index + 1);
+    labels.set(previous, {});
     digests.set(seedReference(dataset), previous);
     digests.set(seedReference(dataset, prior), previous);
     versions.push({ name: previous.split("@")[1], metadata: { container: { tags: [dataset + "-" + prior] } } });
     return { dataset, previous, version: release.version, image: image(index + 10) };
   });
+  labels.set(candidates[0].previous, { "io.dense-mem.eval.topics": "{}" });
+  await assert.rejects(freezeBatch(github, client, release), /Incomplete Topic alias batch/);
+  labels.set(candidates[0].previous, {});
   const { batch } = await freezeBatch(github, client, release);
   const jobs = [{ name: "admit", status: "completed", conclusion: "success" },
     { name: "Migrate " + datasets[0] + " " + sha256(JSON.stringify(batch)), conclusion: "failure" }];
@@ -1722,8 +1751,8 @@ test("live jobs enforce the Decision and multi-hop reader restriction before set
   for (const mode of ["matrix", "pin-seeds", "run"]) {
     await assert.rejects(main(mode, { ...hostedTest, EVAL_MODE: "live", EVAL_READER_MODE: "single+multiple", EVAL_MULTI_HOP: "true" }), /reader_mode=single.*multi_hop=false/);
   }
-  assert.deepEqual(dispatch.liveScoringSelection("single", true), { decision_provider: "default", reader_mode: "single", multi_hop: true });
-  assert.deepEqual(dispatch.liveScoringSelection("single+multiple", false), { decision_provider: "default", reader_mode: "single+multiple", multi_hop: false });
+  assert.deepEqual(dispatch.liveScoringSelection("single", true), { decision_provider: "absent", reader_mode: "single", multi_hop: true });
+  assert.deepEqual(dispatch.liveScoringSelection("single+multiple", false), { decision_provider: "absent", reader_mode: "single+multiple", multi_hop: false });
 });
 
 test("reports retain every historical reader and hop combination, including missing data", () => {
@@ -1812,6 +1841,9 @@ test("a reader timeout preserves verified shared initial retrieval credit", t =>
 });
 
 test("explicit live routing keeps Decision secrets out of absent scoring and rejects drift", () => {
+  const limits = serverEnvironment({ ...configuration(valid), importWorkers: 0 }, {});
+  assert.equal(limits.AI_VERIFIER_MAX_CONCURRENCY, "4");
+  assert.equal(limits.AI_API_EMBEDDING_MAX_CONCURRENCY, "2");
   const env = { EVAL_MODE: "live", EVAL_DECISION_PROVIDER: "absent", DENSE_MEM_EVAL_DECISION_API_KEY: "synthetic-canary" };
   assert.deepEqual(decisionEnvironment(env, "run"), {});
   assert.throws(() => decisionEnvironment({...env, EVAL_DECISION_PROVIDER: "other"}, "run"));
@@ -1948,7 +1980,7 @@ test("Quick aggregates original source IDs once per question without issuing a f
       const folder = path.join(directory, "evaluation-reports", "evaluation-quick-" + report.identity.dataset + "-off");
       fs.mkdirSync(folder, { recursive: true });
       fs.writeFileSync(path.join(folder, "scores.json"), JSON.stringify(report));
-      fs.writeFileSync(path.join(folder, "cleanup.json"), JSON.stringify({ run_id: report.identity.run_id, complete: true }));
+      fs.writeFileSync(path.join(folder, "cleanup.json"), JSON.stringify({ run_id: report.identity.run_id, complete: true, scores_sha256: sha256(JSON.stringify(report)) }));
     }
     const options = { ...env, EVAL_READER_MODE: both ? "single+multiple" : "single", EVAL_MULTI_HOP: String(!both) };
     for (const count of [1, 5]) {
@@ -2065,7 +2097,7 @@ test("live smoke requires ten ordered questions per selected pack and can only p
     bindInitial(report);
     const folder = path.join(directory, "evaluation-reports", "evaluation-smoke-" + row.id + "-off");
     fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(path.join(folder, "cleanup.json"), JSON.stringify({ run_id: report.identity.run_id, complete: true }));
+    fs.writeFileSync(path.join(folder, "cleanup.json"), JSON.stringify({ run_id: report.identity.run_id, complete: true, scores_sha256: sha256(JSON.stringify(report)) }));
     fs.writeFileSync(path.join(folder, "scores.json"), JSON.stringify(report));
     return report;
   });
@@ -2074,7 +2106,7 @@ test("live smoke requires ten ordered questions per selected pack and can only p
     EVAL_REQUESTED_IMAGE: "test-42", EVAL_HEADING_POLICY: policy, EVAL_PINNED_SEEDS: JSON.stringify(opts.pins),
     EVAL_SEED_VERSION: "20261225T031020000Z-v2.9.8", GITHUB_STEP_SUMMARY: path.join(directory, "summary"), GITHUB_OUTPUT: path.join(directory, "output") };
   for (const delta of [{ EVAL_MODE: "fixtures" }, { EVAL_MULTI_HOP: "false" }, { EVAL_DECISION_PROVIDER: "default" }, { EVAL_HEADING_POLICY: "" }]) {
-    await assert.rejects(main("matrix", { ...env, ...delta }), /Smoke requires/);
+    await assert.rejects(main("matrix", { ...env, ...delta }), /Smoke requires|Select configured/);
   }
   await main("matrix", env);
   await main("aggregate", env);
@@ -2087,6 +2119,38 @@ test("live smoke requires ten ordered questions per selected pack and can only p
   const build = { checkout_revision: revision, source_revision: revision, dispatcher: "owner", version: env.EVAL_SEED_VERSION, image, pr: 42,
     datasets: registry.datasets.map(d => d.id), staged: opts.pins };
   checkSmokeReport(aggregateReport, run, build);
+  const topicBuild = { ...structuredClone(build), topics: true, version: "20261230T031020000Z-v2.9.9" };
+  const topicReports = structuredClone(reports);
+  for (const row of topicReports) {
+    const id = row.identity.dataset;
+    Object.assign(row.identity, { condition: "enabled", decision_provider: "absent", run_id: `${run.id}-${id}-enabled` });
+    row.server_settings = { decision_route: "absent", decision_configured: false, recall_reranking: false, multi_hop: true };
+    row.prepared_topics = topicBuild.staged[id].topics = { version: 1, eligible: 100, assigned: 99, uncategorized: 1,
+      digest: "a".repeat(64), notice_sha256: "c".repeat(64), policy_sha256: "d".repeat(64) };
+    for (const score of row.scores) score.condition = "enabled";
+    for (const axis of row.comparison_matrix) axis.condition = "enabled";
+    bindInitial(row);
+  }
+  const prepared = aggregate(registry, topicReports, { ...opts, condition: "enabled", decision_provider: "absent", pins: topicBuild.staged });
+  Object.assign(prepared, { scoring_method: "shared", full_public_campaign: false, image_revision: revision,
+    requested_image: "test-42", seed_version: topicBuild.version });
+  assert.equal(prepared.complete, true);
+  checkSmokeReport(prepared, run, topicBuild);
+  assert.throws(() => checkSmokeReport(prepared, run, build));
+  assert.throws(() => checkSmokeReport(aggregateReport, run, topicBuild));
+  for (const mutate of [
+    row => { row.identity.decision_provider = "configured"; },
+    row => { row.identity.run_id = `${run.id}-${row.dataset}-off`; },
+    row => { row.identity.multi_hop = false; },
+    row => { row.identity.smoke = false; },
+    row => { row.identity.reader_mode = "single+multiple"; },
+    row => { delete row.server_settings.multi_hop; },
+    row => { row.prepared_topics.digest = "b".repeat(64); },
+  ]) {
+    const drift = structuredClone(prepared);
+    mutate(drift.datasets[0]);
+    assert.throws(() => checkSmokeReport(drift, run, topicBuild), /differs from staged/);
+  }
   const mixed = structuredClone(aggregateReport);
   mixed.datasets[0].identity.scoring_set = "quick-100";
   assert.throws(() => checkSmokeReport(mixed, run, build), /differs from staged/);
@@ -2106,23 +2170,17 @@ test("live smoke requires ten ordered questions per selected pack and can only p
   assert.equal(aggregate(registry, reports, opts).complete, false);
 });
 
-test("Topic opt-in fixes controls, isolates jobs and retains a single roster", async t => {
+test("each Topic selection produces one job with the same roster", async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "topic-matrix-"));
   t.after(() => fs.rmSync(root, { recursive: true }));
-  const env = { ...hostedTest, EVAL_MODE: "live", EVAL_TOPIC_BASELINE: "true", EVAL_HEADING_POLICY: "remember.heading.v1", EVAL_SCORING_SET: "quick-100",
-    EVAL_DECISION_PROVIDER: "configured", EVAL_MULTI_HOP: "true", EVAL_READER_MODE: "single", EVAL_ANSWER_WORKERS: "4",
+  const env = { ...hostedTest, EVAL_MODE: "live", EVAL_HEADING_POLICY: "remember.heading.v1", EVAL_SCORING_SET: "quick-100",
     EVAL_DATASET_SELECTION: '{"hotpotqa":true}', GITHUB_OUTPUT: path.join(root, "out"), RUNNER_TEMP: root };
-  await main("matrix", env);
-  const [{ include }] = fs.readFileSync(env.GITHUB_OUTPUT, "utf8").split("\n").slice(0, 1).map(s => JSON.parse(s.slice(7)));
-  assert.deepEqual(include.map(row => row.arm), ["off", "enabled", "probes"]);
-  assert.equal(include[0].roster_sha256, include[1].roster_sha256);
-  const paths = include.map(row => location({ ...env, EVAL_DATASET: row.dataset, EVAL_TOPIC_ARM: row.arm }, true));
-  assert.equal(new Set(paths.map(p => p.directory)).size, 3);
-  for (const overrides of [{ EVAL_HEADING_POLICY: "" }, { EVAL_MODE: "fixtures" }, { EVAL_ANSWER_WORKERS: "5" }, { EVAL_MULTI_HOP: "false" },
-    { EVAL_SCORING_SET: "smoke-10" }, { EVAL_SCORING_SET: "full" }, { EVAL_DECISION_PROVIDER: "absent" }]) {
-    await assert.rejects(main("matrix", { ...env, ...overrides }));
-  }
+  for (const flag of ["false", "true"]) await main("matrix", { ...env, EVAL_TOPICS_ENABLED: flag });
+  const matrices = fs.readFileSync(env.GITHUB_OUTPUT, "utf8").split("\n").filter(s => s.startsWith("matrix=")).map(s => JSON.parse(s.slice(7)));
+  assert.equal(matrices[0].include.length, 1);
+  assert.deepEqual(matrices[0], matrices[1]);
   assert.throws(() => location({ ...env, EVAL_TOPIC_ARM: "probes", EVAL_DATASET: "hotpotqa" }, true));
+  await assert.rejects(main("matrix", { ...env, EVAL_TOPICS_ENABLED: "true", EVAL_HEADING_POLICY: "" }));
 });
 
 test("Topic pairing requires matching complete inputs while allowing changed retrieval", () => {

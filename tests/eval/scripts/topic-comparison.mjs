@@ -80,7 +80,7 @@ function probeEvidence({ probes, phases }) {
 export function topicComparison(registry, reports, plan) {
   if (plan.headingPolicy !== "remember.heading.v1") throw new Error("Topic comparison requires prepared headings");
   const [off, enabled] = arms.map(condition => aggregate(registry,
-    reports.filter(r => r.identity?.condition === condition), { ...plan, condition }));
+    reports.filter(r => r.identity?.condition === condition), { ...plan, condition, archivedPair: true }));
   const select = (id, condition) => {
     const matches = reports.filter(r => r.identity?.dataset === id && r.identity.condition === condition);
     return matches.length === 1 ? matches[0] : null;

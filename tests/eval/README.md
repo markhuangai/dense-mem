@@ -250,7 +250,7 @@ not archived dispatches. Distinct locked question IDs stay distinct
 even when their text matches.
 
 **Use workflow from** selects the workflow and runner source. `image`
-selects the runtime. Live scoring defaults to configured Decisions. With multi-hop enabled, the
+selects the runtime. Both live checkboxes default off. With multi-hop enabled, the
 workflow rejects `single+multiple` before starting any dataset. Choose
 `reader_mode=single` or disable multi-hop to use both readers.
 
@@ -259,14 +259,17 @@ workflow rejects `single+multiple` before starting any dataset. Choose
 - `multi_hop=true` lets the server make up to two grounded lookups inside
   each Recall. Set it to `false` to disable them for either reader selection.
 
-| Example | `decision_provider` | `multi_hop` | Initial Recall |
+| Example | `enable_decision_api` | `multi_hop` | Initial Recall |
 | --- | --- | --- | --- |
-| A | `absent` | `false` | Hybrid retrieval only |
-| B | `absent` | `true` | Hybrid retrieval and generative hop assessment |
-| C | `configured` | `false` | Hybrid retrieval and Decision reranking |
-| D | `configured` | `true` | Decision reranking and Decision hop assessment |
+| A | `false` | `false` | Hybrid retrieval only |
+| B | `false` | `true` | Hybrid retrieval and generative hop assessment |
+| C | `true` | `false` | Hybrid retrieval and Decision reranking |
+| D | `true` | `true` | Decision reranking and Decision hop assessment |
 
-Choose one row per request. All four use managed embeddings. Explicit C and D require effective reranking on. The default selection (`default`) uses the configured provider and honors the saved reranking preference. Turning off reranking leaves Decision hop assessment available. Select `absent` to omit the Decision credential and use generation for hops. The runner verifies the selected route and hop setting before preparation and checks them again at scoring.
+With Decisions checked, the evaluator enables reranking on the disposable
+server and uses the live API for eligible ranking and hop assessments.
+Unchecked runs omit the Decision key and can still use generative hops.
+Saved production preferences have no effect on these runs.
 
 Fixtures always use both readers with hopping disabled. Archived trials
 remain available for offline analysis only.
@@ -307,8 +310,8 @@ remaining 900 questions too. Seed startup and verification still take time.
 
 For a separately requested preflight, replace the retired `-f smoke=true`
 with `-f scoring_set=smoke-10`. Choose a heading-capable image, prepared seeds,
-`reader_mode=single`, `decision_provider=configured` and `multi_hop=true`.
-Only a matching five-seed Smoke result can support heading seed promotion.
+`reader_mode=single` and `multi_hop=true`. Ordinary smoke accepts either Decision setting.
+Heading promotion still requires Topics off and Decisions on for all five seeds.
 Both samples are excluded from full benchmark receipts. For `mode=fixtures`,
 leave the set at `full` to run the seven synthetic questions.
 
@@ -343,9 +346,7 @@ leaves its selected dataset incomplete. Other verified datasets can finish.
 Each scoring job starts its pinned PostgreSQL image in fresh writable storage.
 Dense-Mem applies pending migrations. Before and after scoring, the runner
 verifies the locked inputs, authenticated scope, row counts, source mappings,
-canonical and search fingerprints, and embedding contract. Both comparison jobs start with Topic maintenance
-disabled and drained, zero organized sources and zero maintenance attempts.
-Ordinary scoring keeps that state throughout.
+canonical and search fingerprints, and embedding contract. Every restored seed starts with Topic maintenance disabled, paused and drained.
 
 The seed image build creates the schema, loads memory spaces before rows whose
 checks resolve shared-space identity, then restores remaining data and indexes
@@ -364,73 +365,61 @@ questions and two policies. The provider is local to the GitHub-hosted job.
 
 ### Compare Topic automation
 
-Leave **Compare Topics** (`topic_baseline`) off for ordinary scoring. For a
-separately authorized measurement select `mode=live`, `topic_baseline=true`,
-`scoring_set=quick-100`, `reader_mode=single`, `decision_provider=configured`,
-`multi_hop=true` and four answer workers. Choose the agreed datasets. Use
-the latest eligible instrumented production image and record the workflow
-revision separately. A preview or a passing PR alone does not establish
-release availability.
+**Enable Topic assignment** (`enable_topics`) and **Enable Decision API**
+(`enable_decision_api`) both default off. Each live dispatch scores one
+condition per dataset. To compare Topics, request two runs with the same
+dated seed digests, image, reader, hop setting, Decision setting, workers
+and question roster. Change only `enable_topics`. Check the reported
+`condition`, `prepared_topics` and `server_settings` on both runs.
 
-The workflow resolves the image and each selected seed once. It starts two
-isolated jobs per dataset and one disposable write and repair job. At most
-five jobs run concurrently. Quick selects 100 questions per dataset while
-the entire seed still needs organization. The two scoring jobs use the
-same ordered questions, canonical Evidence, mappings, search and frozen
-headings. Both require a seed with verified `remember.heading.v1` headings.
-The enabled job lets normal scheduling finish assignment, vectors,
-consolidation, placement and equivalence. It pauses admission, checks that
-in-flight work drained and keeps Topic reads enabled. Valid uncategorized
-Evidence counts separately. Both scoring jobs reject heading generation.
+Topics on uses prepared Topic links and equivalence grouping. Topics off
+keeps ordinary retrieval and headings. Seeds without Topic preparation
+work only with Topics off. The evaluator checks prepared data in either
+mode and keeps maintenance paused. Missing or changed proofs stop scoring.
+There is no live catch-up or write probe.
 
-Each job allows 330 minutes for model work within 360 minutes. If organization
-stalls, inspect the last numeric `progress.json` and any terminal report for
-coverage, pending or failed work and usage. Enabled scoring requires full
-convergence. An interruption, changed inputs, capture gap or missing cleanup
-leaves the comparison incomplete. Recovery only preserves existing work.
-Never retry without a new authorization.
+### Build a prepared Topic batch
 
-The separate `topic_probes` job uses real providers on synthetic data. It
-compares ordinary searches, a unique alias, direct membership and judged
-paraphrases. It checks a completed empty maintenance command, makes a
-material manager edit, searches immediately and again after reassessment,
-then checks an unrelated new Topic. A stale assignment can remain visible.
-Use the last stale and first repaired observation times together with the
-intentional pause. The job also measures a new shared write, replay, new-key
-duplicate, attempted semantic reuse and private write. A live model can
-choose a different outcome. An unverified case cannot certify a baseline.
+After review, CI and production E2E pass on the exact PR head, use the
+dedicated local Docker seed environment and run
 
-Open `evaluation-topics-comparison` and the `evaluation-topics-<dataset>-<arm>`
-artifacts. Keep this sample separate from full benchmark and seed-promotion
-receipts.
+```sh
+node tests/eval/scripts/local-seeds.mjs --prepare-topics --pr "$pr" --parent-release v2.9.9
+```
 
-- Compare per-question first Recall at five and ten, complete gold source
-  coverage at ten, exact match and F1. Wins and losses are from the enabled
-  job's perspective. Check denominators and degraded results. The disabled
-  direct filter is unavailable. Only the judged probes have labels for
-  repeated meanings in separate result slots.
-- Read `topic_baseline.phases` in each job's scores. Phase wall time includes
-  waits. Throughput uses items over wall time. Inspect Remember and Recall
-  latency distributions alongside their sample sizes. The reader is billed
-  separately when costs are reported. The `recall`, `recall_memory` and
-  `remember` stages count client requests. Keep them separate from provider
-  requests, which include retries. A replay can have one client request and
-  zero provider requests. Check `unknown_timeouts` for missing responses
-  without clear timeout evidence. A partition request can also provide a heading.
-  Distinct heading calls appear separately on fresh writes. Do not add
-  runtime log totals to durable maintenance totals. Cached tokens are a
-  subset of input. Check missing, partial, unmatched and unreconciled counts
-  and the number of priced requests. No price is inferred.
-- For diagnosis, match the run, phase and timestamps to protected
-  `topic_progress`, tool correlations, batch and provider events. Verify
-  effective settings, attempts, status, timeouts and explicit omissions.
-  Leave raw text, keys and provider exchanges out of public results.
-- Before artifacts expire, preserve the authorized numeric rows and summaries
-  with the issue. Record image and seed digests, image and runner SHAs,
-  question IDs in order, probe version, models, settings, concurrency,
-  overlapping load, run links, report hashes and limitations. Agree on
-  acceptable latency and quality changes before comparing the cleanup.
-  Match the same controls on the next build.
+The builder checks the five stable parents, migrates copies to schema v3
+and preserves heading labels and import provenance. The dated tag suffix
+identifies the parent release. Use a v3-compatible reader. HotpotQA goes
+first. A passing cold restore admits four parallel builds. Each uses up to
+four generation and two embedding requests at once, including native retries.
+The complete catch-up covers assignment, vectors, consolidation, placement
+and equivalence. Each dataset needs at least 98% direct membership among
+distinct eligible Evidence, with 99% as the target. Every other item must
+be explicitly uncategorized.
+
+If HotpotQA fails, the other builds stay idle. After it passes, a failure
+pauses and drains only the affected dataset. The others finish independently.
+The command waits for all four, names every failed dataset and withholds
+uploads if any failed. An operator interrupt still stops the whole build.
+
+Keep the private checkpoints and verified exports on the same Docker daemon.
+After reviewing the failure and authorizing recovery, use `--resume "$build_id"`
+with the original checkout and credentials. The builder rechecks completed
+exports without repeating their provider work. A stored terminal failure
+requires a separate repair decision. Resume never retries or skips it.
+
+After all five cold restores pass, the builder stages dated tags. Separately
+request Smoke 10 from the PR branch using its preview and that dated suffix.
+Select all five datasets, Topics on, Decisions off, single reader, multi-hop
+on and four workers. After 50/50 answers, verified capture and cleanup and
+human merge, request the queued promotion from a compatible checkout with
+
+```sh
+node tests/eval/scripts/local-seeds.mjs --resume "$build_id" --promote-after-smoke "$run_id"
+```
+
+Only the trusted main publisher moves aliases. If publication is interrupted,
+review the changed, held and pending tags before requesting recovery.
 
 ## Prove seed intake before a push
 
@@ -600,8 +589,7 @@ checkpoints private. A runner loss or failed upload can leave a dataset unavaila
 
 Read the Actions summary for counts, retrieval and answer scores, available
 usage and timing by dataset and policy. Both numeric uploads request 90 days. Check actual expiry in Actions. The Full `evaluation-<dataset>-off` artifact contains selected
-reader scores and its cleanup receipt. The `-off` suffix refers to topic
-maintenance and says nothing about hopping. `evaluation-comparison` contains only the current aggregate.
+reader scores and its cleanup receipt. The suffix is `-enabled` for prepared Topic reads and `-off` otherwise. `evaluation-comparison` contains only the current aggregate.
 Quick uses `evaluation-quick-<dataset>-off` and `evaluation-quick-comparison`.
 Smoke uses `evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison`.
 Recovery checks the same ordered question IDs against the workflow matrix.
@@ -625,9 +613,7 @@ visible against the full selected denominator. Keep protected logs and vectors p
 
 Each configured live dataset server uses OpenAI Decisions at `https://api.openai.com/v1`
 with `gpt-6-luna`, 32,000 input tokens per request and question, a ten-second
-timeout and concurrency four. Recall reranking defaults on for both readers.
-An explicit off preference in **Service settings → Model decisions → Recall
-reranking** takes precedence. The evaluator leaves Decision preferences intact.
+timeout and concurrency four. The evaluator verifies effective reranking before and after scoring.
 
 Before scoring, the runner verifies the disposable server and database,
 sets **Multi-hop Recall** through its private Control Portal and independently

@@ -45,13 +45,20 @@ func TestRunnerCampaignConditionsAndCapture(t *testing.T) {
 		f.native.Client.Capture = &evalharness.Capture{}
 		require.NoError(t, f.native.ProbeStorageForTest(t.Context()))
 	})
-	for _, scenario := range []string{"verified", "topics settled", "topics stalled", "answer 524", "active ontology at restore", "ontology changed during scoring", "terminal capture failed", "terminal protection failed"} {
+	for _, scenario := range []string{"verified", "topics settled", "topics absent", "topics absent off", "topics absent followup", "topics failed assignment", "topics stalled", "answer 524", "active ontology at restore", "ontology changed during scoring", "terminal capture failed", "terminal protection failed"} {
 		t.Run(scenario, func(t *testing.T) { testRunnerOffCampaign(t, scenario) })
 	}
 }
 
 func testRunnerOffCampaign(t *testing.T, scenario string) {
-	f := newRunnerServiceFixture(t)
+	absent := strings.HasPrefix(scenario, "topics absent")
+	followup := scenario == "topics absent followup"
+	failedAssignment := scenario == "topics failed assignment"
+	var traffic *runnerRecallTraffic
+	if absent || scenario == "topics settled" {
+		traffic = &runnerRecallTraffic{multiHop: !followup}
+	}
+	f := runnerFixtureWithDecision(t, 0, !absent, failedAssignment, traffic)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	setOntology := func(value string) error {
@@ -71,6 +78,23 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 	var calls atomic.Int32
 	var initialPackets [2]evalharness.MemoryCall
 	var transport modelprovider.StructuredTransport = runnerAnswerTransport(func(_ context.Context, request modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+		for _, message := range request.Messages {
+			if strings.Contains(message.Content, "private-gold-answer-canary") {
+				return modelprovider.StructuredResult{}, errors.New("gold answer leaked into provider input")
+			}
+		}
+		var input struct {
+			Policy string                   `json:"policy"`
+			Calls  []evalharness.MemoryCall `json:"memory_calls"`
+		}
+		// Use the initial packet for the final citation. The follow-up excludes
+		// the only Evidence already returned by the initial Recall.
+		if len(request.Messages) < 2 || json.Unmarshal([]byte(request.Messages[1].Content), &input) != nil || len(input.Calls) != 1 {
+			return modelprovider.StructuredResult{}, errors.New("answer did not receive one initial memory packet")
+		}
+		if followup && input.Policy == "multi_turn" && len(request.Messages) == 2 {
+			return modelprovider.StructuredResult{Content: `{"action":"recall","query":"Project Alpha database","topic_id":"","evidence_id":"","answer":"","citations":[]}`}, nil
+		}
 		position := calls.Add(1) - 1
 		if position >= int32(len(initialPackets)) {
 			return modelprovider.StructuredResult{}, errors.New("unexpected extra answer call")
@@ -79,17 +103,6 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 			if err := setOntology("true"); err != nil {
 				return modelprovider.StructuredResult{}, err
 			}
-		}
-		for _, message := range request.Messages {
-			if strings.Contains(message.Content, "private-gold-answer-canary") {
-				return modelprovider.StructuredResult{}, errors.New("gold answer leaked into provider input")
-			}
-		}
-		var input struct {
-			Calls []evalharness.MemoryCall `json:"memory_calls"`
-		}
-		if err := json.Unmarshal([]byte(request.Messages[len(request.Messages)-1].Content), &input); err != nil || len(input.Calls) != 1 {
-			return modelprovider.StructuredResult{}, errors.New("answer did not receive one initial memory packet")
 		}
 		initialPackets[position] = input.Calls[0]
 		results, ok := input.Calls[0].Result["results"].([]any)
@@ -108,6 +121,7 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 	seed, err := evalharness.Prepare(ctx, manifest, corpus, f.native.Client, f.native)
 	require.NoError(t, err)
 	runnerSealSyntheticSeed(t, manifest.SeedDir, seed)
+	require.NoError(t, os.WriteFile(filepath.Join(manifest.SeedDir, "NOTICE.md"), []byte("synthetic seed"), 0600))
 	manifest.ImportWorkers, manifest.Condition = 0, "off"
 	if scenario == "active ontology at restore" {
 		require.NoError(t, setOntology("true"))
@@ -151,7 +165,10 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 		transport = evalharness.AnswerTransport{URL: server.URL, Key: key, Client: server.Client(), Capture: capture}
 	}
 	if strings.HasPrefix(scenario, "topics ") {
-		manifest.TopicBaseline, manifest.Condition = true, "enabled"
+		if failedAssignment {
+			manifest.SeedBuildID = "local-" + strings.Repeat("1", 32)
+		}
+		manifest.Condition = "enabled"
 		manifest.Mode, manifest.Phase = "live", "answers"
 		manifest.DecisionProvider, manifest.ReaderMode, manifest.MultiHop = "configured", "single", new(false)
 		if scenario == "topics stalled" {
@@ -175,6 +192,13 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 					}
 					if !s.Paused && s.Enabled && (!s.CoverageComplete || (s.LatestRun != nil && s.LatestRun.Kind == "run" && s.LatestRun.Status == "pending")) {
 						if _, err = f.maintenance.RunTurn(ctx); err != nil {
+							if failedAssignment {
+								status, statusErr := f.maintenance.Status(ctx)
+								if statusErr == nil && status.Counts.Failed == 1 {
+									finished <- nil
+									return
+								}
+							}
 							finished <- err
 							return
 						}
@@ -182,18 +206,82 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 				}
 			}()
 		}
+		proof, prepErr := f.native.PrepareTopicFixture(ctx, manifest)
+		if failedAssignment {
+			require.ErrorContains(t, prepErr, "assignment failure has no retry")
+			require.Zero(t, calls.Load())
+			require.True(t, f.snapshot(t).TopicMaintenance.Paused)
+			verifyTopicFailureLog(t, f, manifest, logs.Bytes())
+			return
+		}
+		if scenario == "topics stalled" {
+			require.ErrorIs(t, prepErr, context.DeadlineExceeded)
+			require.Zero(t, calls.Load())
+			require.FileExists(t, filepath.Join(manifest.OutputDir, "progress.json"))
+			require.True(t, f.snapshot(t).TopicMaintenance.Paused)
+			return
+		}
+		require.NoError(t, prepErr)
+		manifest.PreparedTopics = &proof
+		disabled := manifest
+		disabled.Condition = "off"
+		_, _, _, _, checkErr := evalharness.VerifySeed(ctx, disabled, corpus, f.native.Client, f.native)
+		require.NoError(t, checkErr)
+		invalid := proof
+		invalid.Digest = strings.Repeat("0", 64)
+		disabled.PreparedTopics = &invalid
+		_, _, _, _, checkErr = evalharness.VerifySeed(ctx, disabled, corpus, f.native.Client, f.native)
+		require.Error(t, checkErr)
+		manifest.MultiHop = &traffic.multiHop
+		if absent {
+			manifest.DecisionProvider = "absent"
+			if followup {
+				manifest.ReaderMode = "single+multiple"
+			}
+			if scenario == "topics absent off" {
+				manifest.Condition = "off"
+				verifyColdTopics(t, ctx, f, manifest, corpus, true)
+			}
+		} else {
+			verifyColdTopics(t, ctx, f, manifest, corpus, false)
+			require.NoError(t, f.native.Control(ctx, http.MethodPatch, "/config/decisions", map[string]any{"items": []map[string]string{{"key": domain.AppConfigDecisionReranking, "value": "false"}}}, nil))
+		}
+		require.False(t, f.snapshot(t).TopicMaintenance.Enabled)
 	}
 	providerCalls := f.provider.calls
 	report, err := evalharness.Run(ctx, manifest, corpus, questions, f.native.Client, transport, f.native)
 	require.Equal(t, providerCalls, f.provider.calls, "scoring never imports the corpus again")
-	if scenario == "topics settled" {
+	if scenario == "topics settled" || absent {
 		require.NoError(t, err)
 		require.True(t, report.Complete)
-		require.True(t, report.Topics.State.Paused && report.Topics.State.Enabled && report.Topics.State.Coverage)
-		require.NotEmpty(t, report.Topics.Frozen)
+		require.Equal(t, manifest.PreparedTopics, report.PreparedTopics)
+		require.Empty(t, report.NativeMeasurements)
+		require.True(t, f.snapshot(t).TopicMaintenance.Paused)
 		require.Equal(t, seed.CanonicalHash, report.Identity.CanonicalHash)
-		require.Equal(t, "enabled", report.Scores[0].Condition)
-		require.NotEmpty(t, report.Topics.Phases["catch_up"].Stages)
+		require.Equal(t, manifest.Condition, report.Scores[0].Condition)
+		require.Equal(t, !absent, *report.ServerSettings.RecallReranking)
+		require.Contains(t, report.ServerUsage, "recall_reranking")
+		require.Contains(t, report.ServerUsage, "recall_evidence_assessment")
+		if absent {
+			require.Equal(t, "absent", report.ServerSettings.DecisionRoute)
+			require.Zero(t, report.ServerUsage["recall_reranking"].Attempts)
+			require.Zero(t, report.ServerUsage["recall_evidence_assessment"].Attempts)
+			if followup {
+				require.Zero(t, traffic.generationHop.Load())
+				require.Len(t, report.Scores, 2)
+				require.Equal(t, "multi_turn", report.Scores[0].Policy)
+				require.Len(t, report.Scores[0].Followups, 1)
+				call := report.Scores[0].Followups[0]
+				require.Equal(t, "recall_memory", call.Tool)
+				require.False(t, call.Failed)
+			} else {
+				require.EqualValues(t, 1, traffic.generationHop.Load())
+			}
+			return
+		}
+		require.Positive(t, report.ServerUsage["recall_reranking"].Attempts)
+		require.Equal(t, 1, report.ServerUsage["recall_evidence_assessment"].Attempts)
+		require.Zero(t, traffic.generationHop.Load())
 		_, err = f.maintenance.Command(ctx, domain.TopicMaintenanceCommand{Action: "resume", OperationKey: uuid.NewString()}, "", "")
 		require.NoError(t, err)
 		before := f.snapshot(t).TopicMaintenance
@@ -206,15 +294,19 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 		require.Equal(t, "completed", after.LatestRun.Status)
 		require.Zero(t, after.LatestRun.CompletedBatches)
 		require.NoError(t, f.native.Pause(ctx))
-		return
-	}
-	if scenario == "topics stalled" {
-		require.Error(t, err)
-		require.False(t, report.Complete)
-		require.Zero(t, calls.Load())
-		require.Empty(t, report.Scores)
-		require.False(t, report.Topics.Phases["catch_up"].Settled)
-		require.FileExists(t, filepath.Join(manifest.OutputDir, "progress.json"))
+		require.NoError(t, setOntology("false"))
+		// A manual run changes the ledger even when it spends no tokens.
+		// Run has already drained and closed its scoring capture.
+		var verifyLogs bytes.Buffer
+		capture := evalharness.NewConsoleCapture(&verifyLogs, nil, f.native.Client.Capture.Protector, manifest.RunID)
+		f.native.Client.Capture = capture
+		_, _, _, _, err = evalharness.VerifySeed(ctx, manifest, corpus, f.native.Client, f.native)
+		require.ErrorContains(t, err, "prepared Topics differ from pinned proof")
+		require.Nil(t, capture.FirstFailure())
+		require.Contains(t, verifyLogs.String(), `"kind":"seed_verification_failed"`)
+		require.Contains(t, verifyLogs.String(), "prepared Topics differ from pinned proof")
+		require.NotContains(t, verifyLogs.String(), f.native.ControlToken)
+		require.NotContains(t, verifyLogs.String(), f.native.Client.APIKey)
 		return
 	}
 	require.Len(t, f.snapshot(t).ProviderAttempts, 0)
@@ -633,4 +725,69 @@ func verifyRunner524Console(t *testing.T, logs []byte, run string, secrets ...st
 		require.Equal(t, "scheduled", reasons[attempt])
 		require.Greater(t, waits[attempt], 1000.0)
 	}
+}
+
+// The operator must be able to identify the failed exchange from the protected
+// event alone. Use the ledger only as an independent oracle for the assertions.
+func verifyTopicFailureLog(t *testing.T, f *runnerServiceFixture, m evalharness.Manifest, logs []byte) {
+	t.Helper()
+	var event struct {
+		Level   string `json:"level"`
+		Kind    string `json:"kind"`
+		Payload struct {
+			Build       string                 `json:"build_id"`
+			Run         string                 `json:"run_id"`
+			Dataset     string                 `json:"dataset"`
+			Scope       evalharness.Scope      `json:"scope"`
+			Stage       string                 `json:"stage"`
+			Maintenance string                 `json:"maintenance_run_id"`
+			Batch       string                 `json:"batch_id"`
+			Request     string                 `json:"request_id"`
+			Omission    string                 `json:"request_id_omission"`
+			Attempts    int                    `json:"attempts"`
+			Elapsed     float64                `json:"elapsed_ms"`
+			State       evalharness.TopicState `json:"state"`
+			Cause       string                 `json:"cause"`
+			Action      string                 `json:"action"`
+		} `json:"payload"`
+	}
+	matches := 0
+	for _, line := range bytes.Split(logs, []byte("\n")) {
+		if !bytes.Contains(line, []byte(`"kind":"topic_preparation_blocked"`)) {
+			continue
+		}
+		require.NoError(t, json.Unmarshal(line, &event))
+		matches++
+	}
+	require.Equal(t, 1, matches)
+	require.Equal(t, "DEBUG", event.Level)
+	require.Equal(t, "topic_preparation_blocked", event.Kind)
+	p := event.Payload
+	require.Equal(t, m.SeedBuildID, p.Build)
+	require.Equal(t, m.RunID, p.Run)
+	require.Equal(t, m.Dataset, p.Dataset)
+	require.Equal(t, f.native.Scope, p.Scope)
+	require.Equal(t, "assignment", p.Stage)
+	require.Positive(t, p.Elapsed)
+	require.EqualValues(t, 1, p.State.Counts.Eligible)
+	require.EqualValues(t, 1, p.State.Counts.Failed)
+	require.Contains(t, p.Action, "pause and drain this dataset")
+	require.Empty(t, p.Omission)
+	require.NotEmpty(t, p.Request)
+	require.NotContains(t, string(logs), f.native.ControlToken)
+	var run, batch, request, reason string
+	var attempts int
+	err := f.native.DB.QueryRowContext(t.Context(), `SELECT b.run_id::text,b.batch_id::text,a.assessment_id::text,s.reason,count(*) OVER()
+ FROM topic_maintenance_sources s JOIN topic_maintenance_batches b ON b.batch_id=s.assignment_batch_id
+ JOIN topic_maintenance_attempts a USING(batch_id)
+ WHERE s.team_id=$1::uuid AND s.status='failed' AND b.batch_kind='assignment'
+ AND s.source_id=ANY(a.participants) AND a.reconciled_at IS NOT NULL
+ ORDER BY a.admitted_at DESC LIMIT 1`, f.native.Scope.TeamID).Scan(&run, &batch, &request, &reason, &attempts)
+	require.NoError(t, err)
+	require.Equal(t, run, p.Maintenance)
+	require.Equal(t, batch, p.Batch)
+	require.Equal(t, request, p.Request)
+	require.Equal(t, attempts, p.Attempts)
+	require.NotEmpty(t, reason)
+	require.Contains(t, p.Cause, reason)
 }

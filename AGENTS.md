@@ -188,6 +188,10 @@
   stable promotion and release creation. Only its queued publisher updates
   dataset latest tags, including requests from the local builder. Bootstrap
   stays local.
+- Prepare Topics only in the verified local seed builder. Scoring reads
+  prepared data while maintenance stays paused. Topic promotion requires
+  a separately requested five-dataset Topics-on, Decisions-off Smoke 10 on
+  dated images and human merge before the queued main publisher runs.
 - Generated evaluation seeds, suites, downloaded datasets, imports, runtime
   databases, run outputs, and comparison artifacts stay in ignored local paths.
   Commit generators, source locks, provenance, validation, scoring, and required

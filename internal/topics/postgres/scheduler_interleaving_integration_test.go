@@ -223,6 +223,25 @@ func TestTopicMaintenanceFiveStageInterleaving(t *testing.T) {
 		require.Equal(t, batches, actual, "database reconciliation should not create empty assessment batches")
 		require.True(t, after.CoverageComplete)
 	}
+	// Each exchange needs all its participants, even after its window expires.
+	for _, loss := range []struct{ stage, query string }{
+		{"assignment", `DELETE FROM topic_assignment_outcomes WHERE ctid=(SELECT o.ctid FROM topic_assignment_outcomes o JOIN topic_maintenance_attempts a ON a.batch_id=o.operation_id AND o.evidence_id::text=ANY(a.participants) WHERE o.team_id=?::uuid ORDER BY cardinality(a.participants) DESC LIMIT 1)`},
+		{"community", `DELETE FROM community_placement_outcomes WHERE ctid=(SELECT o.ctid FROM community_placement_outcomes o JOIN topic_maintenance_attempts a ON a.batch_id=o.operation_id AND o.topic_id::text=ANY(a.participants) WHERE o.team_id=?::uuid ORDER BY cardinality(a.participants) DESC LIMIT 1)`},
+	} {
+		beforeLoss, _ := runnerMaintenanceSnapshot(t, f)
+		lost := f.admin.Exec(loss.query, f.team)
+		require.NoError(t, lost.Error)
+		require.EqualValues(t, 1, lost.RowsAffected, loss.stage)
+		afterLoss, _ := runnerMaintenanceSnapshot(t, f)
+		require.Len(t, afterLoss.ProviderAttempts, len(beforeLoss.ProviderAttempts))
+		rejected := false
+		for i, a := range afterLoss.ProviderAttempts {
+			if beforeLoss.ProviderAttempts[i].Terminal && !a.Terminal {
+				rejected = true
+			}
+		}
+		require.True(t, rejected, loss.stage)
+	}
 }
 
 func TestOntologyMaintenanceParallelSchedulerFillsAvailableSlots(t *testing.T) {

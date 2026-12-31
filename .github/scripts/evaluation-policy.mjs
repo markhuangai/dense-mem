@@ -415,7 +415,8 @@ export function initialAssignment(report) {
     id.image, id.registry_sha256, id.dataset, id.seed_image, id.canonical_sha256, id.heading_policy ?? "",
     report.headings?.digest ?? "", id.reader_mode, id.decision_provider, id.multi_hop, s?.decision_route,
     s?.decision_configured, s?.recall_reranking, s?.multi_hop, id.model, id.embedding_model,
-    id.embedding_dimensions, id.prompt_sha256, report.initial_recall.roster_sha256]);
+    id.embedding_dimensions, id.prompt_sha256, report.initial_recall.roster_sha256,
+    ...(report.prepared_topics ? [id.condition, report.prepared_topics.digest] : [])]);
   return ordinal => sha256(header + ":" + ordinal);
 }
 
@@ -446,8 +447,8 @@ function verifiedInitial(report) {
 }
 
 export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, pr, scoring_set = "full", headingPolicy = "",
-    decision_provider = "default", reader_mode = "single", multi_hop = true, live = true, condition = "off" }) {
-  if (condition !== "off" && (condition !== "enabled" || headingPolicy !== "remember.heading.v1" || !dispatch.topicBaseline(true, live, scoring_set, { reader_mode, multi_hop, decision_provider }, String(answerWorkers)))) throw new Error("Invalid Topic comparison condition");
+    decision_provider = "default", reader_mode = "single", multi_hop = true, live = true, condition = "off", archivedPair = false }) {
+  if (condition !== "off" && (condition !== "enabled" || !live || headingPolicy !== "remember.heading.v1")) throw new Error("Invalid prepared Topic condition");
   dispatch.scoringSet(scoring_set, live, { reader_mode, multi_hop, decision_provider });
   const smoke = scoring_set === "smoke-10";
   if (smoke && !headingPolicy) throw new Error("Smoke requires prepared headings");
@@ -489,6 +490,11 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
           !Number.isSafeInteger(proof.vectors) || proof.vectors < 1 || !/^[a-f0-9]{64}$/.test(proof.digest || "")) {
         return unavailable("heading preparation or identity incomplete");
       }
+    }
+    const topics = pins?.[id]?.topics;
+    if ((condition === "enabled" && !topics && !archivedPair) || !isDeepStrictEqual(topics, report.prepared_topics) ||
+        (decision_provider === "absent" && (report.server_usage?.recall_reranking?.attempts || report.server_usage?.recall_evidence_assessment?.attempts))) {
+      return unavailable("prepared Topics or Decision route differs from plan");
     }
     const matrix = report.comparison_matrix;
     if (report.expected_answers !== expected || report.corpus_rows !== corpus.rows ||
@@ -533,6 +539,7 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     configs.add(JSON.stringify([settings?.decision_configured, settings?.recall_reranking, identity.model, identity.embedding_model, identity.embedding_dimensions, identity.context_window_tokens, identity.scoring_policy, identity.prompt_sha256]));
     return {
       ...plan, completed: report.completed_answers, complete, identity, matrix, source_metrics: metrics,
+      ...(topics && { prepared_topics: topics }),
       server_settings: { decision_route: ["absent", "openai/gpt-6-luna"].includes(settings?.decision_route) ? settings.decision_route : null,
         ...Object.fromEntries(["decision_configured", "recall_reranking", "multi_hop", "expansion"].map(key =>
         [key, typeof report.server_settings?.[key] === "boolean" ? report.server_settings[key] : null])) },

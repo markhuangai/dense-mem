@@ -45,14 +45,12 @@ GitHub requires write access to dispatch or rerun a workflow. A rerun uses the o
 
 The manual evaluator pins the requested image by digest and records its
 revision separately from the workflow source. It never waits for PR checks.
-The workflow verifies the source and both administrators. Live scoring defaults to OpenAI Decisions. Select `decision_provider=absent`
-to omit the Decision credential or `configured` to require effective reranking.
-See the [four input examples](../../tests/eval/README.md#run-an-evaluation).
-The optional [Topic comparison](../../tests/eval/README.md#compare-topic-automation)
-uses live Quick with one reader, configured Decisions, multi-hop and four
-workers. It adds a separately restored enabled job per dataset and an isolated
-write workload. The ordinary off path remains the default. Neither the
-comparison nor its partial results can produce a benchmark or promotion receipt.
+The workflow verifies the source and both administrators. Both live checkboxes default off.
+**Enable Decision API** forces live reranking and applicable hop decisions.
+**Enable Topic assignment** reads verified prepared Topics while background
+work stays paused. For a [Topic comparison](../../tests/eval/README.md#compare-topic-automation),
+request two matching runs. The [local builder](../../tests/eval/README.md#build-a-prepared-topic-batch)
+stages dated images before a separate smoke and post-merge batch promotion.
 Both numeric uploads request 90 days of retention. Each disposable server must confirm the requested
 `multi_hop` setting (default `true`). With multi-hop on, live runs require
 `reader_mode=single`. Choose `scoring_set=full` (default) for all 1,000 questions
@@ -397,7 +395,7 @@ The local builder runs the historical worker. The stable refresh preserves
 the proof on both boots. Live jobs [verify frozen coverage](../../tests/eval/README.md#measuring-search-headings)
 without generating headings. For a separate manual preflight, replace
 `smoke=true` with `scoring_set=smoke-10`. It scores the first ten questions
-per selected dataset with one reader, configured Decisions and multi-hop
+per selected dataset with one reader and multi-hop
 enabled. It keeps its 30-minute model deadline and separate smoke artifacts.
 Only a completed Full run across all five datasets can update the baseline. Every run and
 retry needs an explicit request. PR validation never dispatches this workflow.
