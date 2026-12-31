@@ -52,12 +52,12 @@ func TestRunUpTimeoutRollsBackBlockedMigrationAndReleasesLock(t *testing.T) {
 			_, err = blockerTx.Exec(`LOCK TABLE app_config IN ACCESS SHARE MODE`)
 			require.NoError(t, err)
 
-			before := v3History(t, db, storagepostgres.V3DeletionVersion+1)
+			before := v3History(t, db, storagepostgres.V3LocalHistoryVersion+1)
 			err = runBlockedMigrationUntilDeadline(t, sqlDB, func(parent context.Context) error {
 				return RunUp(parent, db, timeout, newRecordingLogger())
 			})
 			require.Error(t, err)
-			require.Equal(t, before, v3History(t, db, storagepostgres.V3DeletionVersion+1))
+			require.Equal(t, before, v3History(t, db, storagepostgres.V3LocalHistoryVersion+1))
 			require.True(t, errors.Is(err, context.DeadlineExceeded), "migration error = %v, want context deadline exceeded", err)
 			require.False(t, migrationTimeoutProbeExists(t, sqlDB), "timed-out migration must roll back its probe row")
 
@@ -91,12 +91,12 @@ func TestRunDownTimeoutRollsBackBlockedMigration(t *testing.T) {
 	_, err = blockerTx.Exec(`LOCK TABLE app_config IN ACCESS SHARE MODE`)
 	require.NoError(t, err)
 
-	before := v3History(t, db, storagepostgres.V3DeletionVersion+1)
+	before := v3History(t, db, storagepostgres.V3LocalHistoryVersion+1)
 	err = runBlockedMigrationUntilDeadline(t, sqlDB, func(parent context.Context) error {
 		return RunDown(parent, db, migrationTestOperationTimeout, newRecordingLogger())
 	})
 	require.Error(t, err)
-	require.Equal(t, before, v3History(t, db, storagepostgres.V3DeletionVersion+1))
+	require.Equal(t, before, v3History(t, db, storagepostgres.V3LocalHistoryVersion+1))
 	require.True(t, errors.Is(err, context.DeadlineExceeded), "migration error = %v, want context deadline exceeded", err)
 	require.True(t, migrationTimeoutProbeExists(t, sqlDB), "timed-out rollback must restore its probe row")
 

@@ -38,8 +38,6 @@ let upgradeSearchCalls = 0;
 let rerankingQueryCalls = 0;
 const chatRequests = [];
 const gatewayEnabled = process.env.DENSE_MEM_E2E_GATEWAY_HEADERS === "1";
-const transferEmbeddings = process.env.DENSE_MEM_E2E_TRANSFER_EMBEDDINGS === "1";
-let invalidTransferEmbeddings = false;
 const onboardingFixture = process.env.DENSE_MEM_E2E_ONBOARDING_FIXTURE === "1";
 let onboardingMode = "incompatible";
 const gatewayCredential = "Bearer synthetic-gateway-acceptance-credential";
@@ -113,16 +111,6 @@ const server = createServer(async (request, response) => {
     }
     onboardingMode = payload.mode;
     sendJSON(response, 200, { mode: onboardingMode });
-    return;
-  }
-
-  if (transferEmbeddings && request.method === "POST" && request.url === "/transfer-fixture") {
-    if (typeof payload?.invalid !== "boolean") {
-      sendJSON(response, 400, { error: "invalid transfer fixture mode" });
-      return;
-    }
-    invalidTransferEmbeddings = payload.invalid;
-    sendJSON(response, 200, { invalid: invalidTransferEmbeddings });
     return;
   }
 
@@ -297,9 +285,9 @@ const server = createServer(async (request, response) => {
       if (response.destroyed) return;
     }
     const embeddingStarted = performance.now();
-    if (transferEmbeddings || onboardingFixture) {
+    if (onboardingFixture) {
       if (!Number.isSafeInteger(dimensions) || dimensions < 1 || dimensions > 4096 || inputs.some((input) => typeof input !== "string")) {
-        sendJSON(response, 400, { error: { message: "invalid deterministic transfer embedding request" } });
+        sendJSON(response, 400, { error: { message: "invalid deterministic onboarding embedding request" } });
         return;
       }
       const data = inputs.map((input, index) => {
@@ -308,8 +296,7 @@ const server = createServer(async (request, response) => {
         const length = Math.sqrt(embedding.reduce((sum, value) => sum + value * value, 0));
         return { object: "embedding", index, embedding: embedding.map((value) => value / length) };
       });
-      if (invalidTransferEmbeddings) data.pop();
-      recordTiming(embeddingTiming, invalidTransferEmbeddings ? "transfer_fixture_incomplete" : "transfer_fixture_completed", { sequence, item_count: inputs.length, elapsed_ms: performance.now() - embeddingStarted });
+      recordTiming(embeddingTiming, "onboarding_fixture_completed", { sequence, item_count: inputs.length, elapsed_ms: performance.now() - embeddingStarted });
       sendJSON(response, 200, { object: "list", model: payload.model, data, usage: { prompt_tokens: inputs.reduce((total, input) => total + Math.ceil(input.length / 4), 0), total_tokens: inputs.reduce((total, input) => total + Math.ceil(input.length / 4), 0) } });
       return;
     }

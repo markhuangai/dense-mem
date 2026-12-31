@@ -8,8 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	access "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -30,48 +33,85 @@ func TestV3RecallRetirement(t *testing.T) {
 	v3Startup(t, fresh, domain.V3Fresh)
 	absent(fresh)
 
-	s.verifyPendingSourceTransfer(t)
-
-	// A hold on a transferred archive protects the related destination event.
+	// Verify Trace after retiring feedback on a historical copy.
 	const mappedName = "retire_mapped"
 	mapped := s.open(t, mappedName, "")
 	StopAtV3Entry(t, mapped)
 	trace := s.addImportedMapping(t, mappedName, mapped)
+	verifyDirectory := seedDirectorySource(t, mapped)
 	s.setup(t, mappedName, `SET LOCAL app.tx_mode='system';
  INSERT INTO recall_feedback_events(recall_id,team_id,space_id,space_generation,query)
  SELECT 'mapped',team_id,destination_space_id,destination_generation,'private canary'
  FROM private_memory_migration_records WHERE source_table='evidence_fragments';
- INSERT INTO team_transfer_copies(job_id,team_id,space_id,generation,peer_id,local_hold,state)
- SELECT f.job_id,m.team_id,m.source_space_id,m.source_generation,gen_random_uuid(),true,'active'
- FROM private_memory_migration_records m JOIN team_transfer_fences f USING(team_id)
- WHERE m.source_table='evidence_fragments'`)
-	require.ErrorContains(t, storage.RunUp(ctx, mapped), "reconcile retained or unaccounted Recall copies")
-	// Even empty staging is bound to the old inventory until disposal completes.
-	s.setup(t, mappedName, `UPDATE team_transfer_copies SET local_hold=false;
- INSERT INTO team_transfer_privacy_operations(id,job_id,kind,generation,request_hash,phase,body)
- SELECT gen_random_uuid(),job_id,'staging_disposal',generation,repeat('c',64),'approval_required','{}'
- FROM team_transfer_copies`)
-	require.ErrorContains(t, storage.RunUp(ctx, mapped), "pending staging disposal")
-	// An erasure of the mapped source affects the destination capture.
-	s.setup(t, mappedName, `DELETE FROM team_transfer_privacy_operations WHERE request_hash=repeat('c',64);
- INSERT INTO team_transfer_privacy_operations(id,job_id,kind,space_id,generation,request_hash,phase,body)
- SELECT gen_random_uuid(),job_id,'erasure',space_id,generation,repeat('b',64),'approval_required','{}'
- FROM team_transfer_copies`)
-	require.ErrorContains(t, storage.RunUp(ctx, mapped), "affected transfer erasures")
-	// After staging disposal, a partial restore can omit a copy even when
-	// the stored inventory and privacy history survived.
-	s.setup(t, mappedName, `DELETE FROM team_transfer_privacy_operations WHERE request_hash=repeat('b',64);
- UPDATE team_transfer_jobs SET body=jsonb_set(body,'{review,inventory,categories}',
- (body#>'{review,inventory,categories}') || '[{"name":"recall_feedback_events","rows":1}]'::jsonb)
- WHERE phase='completed'`)
-	require.ErrorContains(t, storage.RunUp(ctx, mapped), "reconcile retained or unaccounted Recall copies")
-	// Restore the historical ID. Its payload was already erased, so the ID
-	// counts toward completeness without creating a live disposal obligation.
-	s.setup(t, mappedName, `INSERT INTO team_transfer_record_copies(job_id,copy_id,section,current_key_hash,space_id,space_generation,state)
- SELECT job_id,repeat('a',64),1,repeat('a',64),space_id,generation,'disposed' FROM team_transfer_copies`)
+ -- Both sources are archived, but only one pause is temporary.
+ INSERT INTO teams(name,status) VALUES('paused','archived');
+ -- Seal one local order and an invalid direct archive request after capture.
+ DO $$
+ DECLARE team uuid; actor uuid:=gen_random_uuid(); member uuid:=gen_random_uuid();
+ BEGIN
+  SELECT id INTO STRICT team FROM teams WHERE name='released';
+  INSERT INTO actor_identities(id,kind,team_id) VALUES(actor,'api_client',team);
+  INSERT INTO team_memberships(id,team_id,actor_identity_id) VALUES(member,team,actor);
+  UPDATE memory_spaces SET generation=2 WHERE team_id=team AND kind='private';
+  INSERT INTO recall_feedback_events(recall_id,team_id,space_id,space_generation,query)
+   SELECT id::text,team,id,generation,'historical' FROM memory_spaces WHERE team_id=team AND kind='private';
+  UPDATE memory_spaces SET lifecycle_state='sealed',generation=3,sealed_at=now(),migration_archive=(owner_membership_id=member)
+   WHERE team_id=team AND kind='private';
+  INSERT INTO private_memory_erasure_operations(team_id,space_id,space_kind,action,actor_class,reason_code,
+    idempotency_scope_hash,request_hash,target_generation,status,last_error_code,fence)
+   SELECT team,s.id,'private','erase_private','control',CASE WHEN s.migration_archive THEN 'archive' ELSE state END,
+    encode(sha256(convert_to(s.id::text||state,'UTF8')),'hex'),repeat('a',64),2,state,
+    CASE WHEN s.migration_archive THEN 'transfer_peer_pending' ELSE '' END,4
+   FROM memory_spaces s CROSS JOIN unnest(ARRAY['queued','failed']) state
+   WHERE s.team_id=team AND s.kind='private' AND (NOT s.migration_archive OR state='queued');
+  UPDATE teams SET status='archived' WHERE id=team;
+ END $$;
+ WITH pairing AS (
+  INSERT INTO team_transfer_pairings(id,direction,body,expires_at)
+  VALUES(gen_random_uuid(),'source','{}',now()) RETURNING id
+ ), jobs AS (
+  INSERT INTO team_transfer_jobs(id,pairing_id,team_id,direction,phase,body,expires_at)
+  SELECT gen_random_uuid(),p.id,t.id,'source',CASE t.name WHEN 'paused' THEN 'interrupted' ELSE 'completed' END,'{}',now()
+  FROM pairing p CROSS JOIN teams t WHERE t.name IN ('paused','released') RETURNING id,team_id
+ )
+ INSERT INTO team_transfer_fences(team_id,job_id,direction,state)
+ SELECT j.team_id,j.id,'source',t.name FROM jobs j JOIN teams t ON t.id=j.team_id;
+ INSERT INTO team_transfer_privacy_operations(id,job_id,local_operation_id,owner_membership_id,space_id,
+    generation,request_hash,phase,body)
+ SELECT gen_random_uuid(),f.job_id,o.id,s.owner_membership_id,s.id,1,o.request_hash,'prepared',
+    '{"local_inventory":{"generation":1}}'
+ FROM private_memory_erasure_operations o JOIN memory_spaces s ON s.id=o.space_id
+ JOIN team_transfer_fences f ON f.team_id=o.team_id WHERE o.reason_code='queued'`)
+	// A different local generation cannot authorize clearance. The original
+	// peer generation stays at one even when the verified local target is two.
+	require.ErrorContains(t, storage.RunUp(ctx, mapped), "complete affected erasures before retirement")
+	s.setup(t, mappedName, `UPDATE team_transfer_privacy_operations SET body=jsonb_set(body,'{local_inventory,generation}','2')`)
 	v3Startup(t, mapped, domain.V3Fresh)
 	absent(mapped)
 	trace()
+	verifyDirectory()
+	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(ctx, mapped, func(tx *gorm.DB) error {
+		var active []string
+		if err := tx.Raw("SELECT name FROM teams WHERE status='active' ORDER BY name").Scan(&active).Error; err != nil {
+			return err
+		}
+		require.Equal(t, []string{"imported", "paused"}, active)
+		var archived bool
+		if err := tx.Raw("SELECT status='archived' AND deleted_at IS NULL FROM teams WHERE name='released'").Row().Scan(&archived); err != nil {
+			return err
+		}
+		require.True(t, archived)
+		var orders bool
+		if err := tx.Raw(`SELECT count(*)=3 AND bool_and(CASE reason_code
+   WHEN 'archive' THEN status='failed' AND last_error_code='archive_target' AND fence=5
+   WHEN 'failed' THEN status='failed' AND target_generation=2
+   WHEN 'queued' THEN status='queued' AND target_generation=2 ELSE false END)
+   FROM private_memory_erasure_operations`).Row().Scan(&orders); err != nil {
+			return err
+		}
+		require.True(t, orders)
+		return nil
+	}))
 	const name = "retire_populated"
 	db := s.open(t, name, "")
 	f := v3Checkpoint(t, db, false)
@@ -197,39 +237,46 @@ func TestV3RecallRetirement(t *testing.T) {
 	require.Equal(t, before, preservedData(t, restored, false))
 }
 
-func (s schemaCluster) verifyPendingSourceTransfer(t *testing.T) {
-	ctx := t.Context()
-	// ReceiveConfirmation records a source job before ApprovePause creates a fence.
-	// That job alone still depends on the old inventory, even with no feedback.
-	const sourceName = "retire_source"
-	source := s.open(t, sourceName, "")
-	StopAtV3Entry(t, source)
-	s.setup(t, sourceName, `SET LOCAL app.tx_mode='system';
- WITH team AS (INSERT INTO teams(id,name) VALUES(gen_random_uuid(),'source') RETURNING id),
- pairing AS (INSERT INTO team_transfer_pairings(id,direction,body,expires_at)
-   VALUES(gen_random_uuid(),'source','{}',now()+interval '1 hour') RETURNING id,expires_at)
- INSERT INTO team_transfer_jobs(id,pairing_id,team_id,direction,phase,body,expires_at)
- SELECT gen_random_uuid(),pairing.id,team.id,'source','awaiting_source_approval',
-        '{"review":{"destination_name":"private transfer canary"}}',pairing.expires_at FROM team,pairing`)
-	var isolated bool
-	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(ctx, source, func(tx *gorm.DB) error {
-		return tx.Raw(`SELECT (SELECT count(*) FROM team_transfer_jobs)=1
- AND NOT EXISTS (SELECT FROM recall_feedback_events)
- AND NOT EXISTS (SELECT FROM team_transfer_fences)
- AND NOT EXISTS (SELECT FROM team_transfer_fragments)
- AND NOT EXISTS (SELECT FROM team_transfer_validated_rows)`).Row().Scan(&isolated)
-	}))
-	require.True(t, isolated)
-	_, before := s.dump(t, sourceName, "--format=plain")
-	failure := newProgressLog(t)
-	const recovery = "finish transfer recovery and staging disposal on compatible peers"
-	require.ErrorContains(t, RunUp(ctx, source, time.Minute, failure.logger), recovery)
-	assertV3Failure(t, failure, "preflight", "v3_recall_retirement", "v3_fresh/20261226010001", "not_started")
-	records := fmt.Sprint(failure.records(t))
-	require.Contains(t, records, recovery)
-	require.NotContains(t, records, "private transfer canary")
-	_, after := s.dump(t, sourceName, "--format=plain")
-	require.Empty(t, schemaDiff(t, before, after))
-	s.setup(t, sourceName, `UPDATE team_transfer_jobs SET phase='aborted' WHERE phase='awaiting_source_approval'`)
-	v3Startup(t, source, domain.V3Fresh)
+// A released team must stay archived without blocking the same user's grants
+// on another team in the next directory reconciliation.
+func seedDirectorySource(t *testing.T, db *gorm.DB) func() {
+	t.Helper()
+	ctx, rls := t.Context(), storage.NewRLS()
+	sso := access.NewSSORepository(db, rls)
+	provider := domain.SSOProvider{Name: "directory", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://issuer.example.test", ClientID: "browser", GroupsScopes: []string{}, Enabled: true}
+	require.NoError(t, sso.CreateProvider(ctx, &provider))
+	directory := access.NewDirectoryIdentityRepository(db, rls)
+	entitlement := domain.DirectoryRoleEntitlement{Role: "member", Scopes: []string{"read"}}
+	connector := domain.DirectoryConnector{ProviderID: provider.ID, Status: domain.DirectoryConnectorActive, GroupPattern: "^(?P<team>.+)(?P<role>Reader)$",
+		RoleEntitlements: map[string]domain.DirectoryRoleEntitlement{"Reader": entitlement}, MaxAutoTeams: 5, CredentialVersion: 1}
+	require.NoError(t, directory.CreateDirectoryConnector(ctx, &connector))
+	user, err := directory.UpsertDirectoryUser(ctx, domain.DirectoryUser{ConnectorID: connector.ID, ExternalID: "member", UserName: "member@example.test", Active: true})
+	require.NoError(t, err)
+	group, err := directory.UpsertDirectoryGroup(ctx, domain.DirectoryGroup{ConnectorID: connector.ID, ExternalID: "readers", DisplayName: "releasedReader", Active: true})
+	require.NoError(t, err)
+	require.NoError(t, directory.ReplaceDirectoryGroupMembers(ctx, connector.ID, group.ID, []uuid.UUID{user.ID}))
+	team := uuid.New()
+	plan := domain.DirectoryReconcilePlan{ConnectorID: connector.ID, ProviderID: provider.ID, DirectoryIdentityIDs: []uuid.UUID{user.IdentityID},
+		Bindings:      []domain.DirectoryBindingAction{{GroupID: group.ID, GroupExternalID: group.ExternalID, TeamID: team, TeamName: "released", CreateTeam: true, Origin: domain.DirectoryBindingCreated, Entitlement: entitlement}},
+		ProfileGrants: []domain.DirectoryProfileGrant{{IdentityID: user.IdentityID, TeamID: team, Subject: user.ExternalID, GroupExternalID: group.ExternalID, Entitlement: entitlement}}}
+	require.NoError(t, directory.ApplyDirectoryReconcilePlan(ctx, plan))
+	return func() {
+		t.Helper()
+		var other uuid.UUID
+		require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
+			return tx.Raw("SELECT id FROM teams WHERE name='paused' AND status='active'").Row().Scan(&other)
+		}))
+		service := accessservice.NewDirectoryIdentityService(directory, accessservice.DirectoryIdentityConfig{})
+		next := domain.DirectoryGroup{ExternalID: "other", DisplayName: "pausedReader", Active: true}
+		_, err := service.UpsertGroupWithMembers(ctx, connector.ID, next, []uuid.UUID{user.ID})
+		require.NoError(t, err)
+		entitled, err := sso.DirectoryMembershipEntitled(ctx, provider.ID, user.IdentityID, other, next.ExternalID)
+		require.NoError(t, err)
+		require.True(t, entitled)
+		memberships, err := sso.ListTeamMembershipsForIdentity(ctx, user.IdentityID)
+		require.NoError(t, err)
+		require.Len(t, memberships, 1)
+		require.Equal(t, other, memberships[0].Membership.TeamID)
+		require.Equal(t, []string{"read"}, memberships[0].Membership.Grants)
+	}
 }

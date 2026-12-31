@@ -7,30 +7,28 @@ DENSE_MEM_CI_BOOTSTRAP_POSTGRES_PASSWORD="dense-mem-e2e-bootstrap-password"
 export DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER DENSE_MEM_CI_BOOTSTRAP_POSTGRES_PASSWORD
 
 compose_server_environment_value() {
-  local field="$1" server_service="${2:-server}"
+  local field="$1"
   ci_compose config --format json |
     node -e '
 let input = "";
 const field = process.argv[1];
-const serverService = process.argv[2];
 process.stdin.on("data", (chunk) => { input += chunk; });
 process.stdin.on("end", () => {
   try {
-    const value = JSON.parse(input).services?.[serverService]?.environment?.[field];
+    const value = JSON.parse(input).services?.server?.environment?.[field];
     if (typeof value !== "string" || value.length === 0 || /[\r\n]/.test(value)) process.exit(1);
     process.stdout.write(value);
   } catch {
     process.exit(1);
   }
 });
-' "$field" "$server_service"
+' "$field"
 }
 
 wait_for_postgres_service() {
-  local postgres_service="${1:-postgres}"
   # The image's temporary bootstrap server accepts sockets before initialization finishes.
   for _ in $(seq 1 90); do
-    if ci_compose exec -T "$postgres_service" sh -ec \
+    if ci_compose exec -T postgres sh -ec \
       'pg_isready -h 127.0.0.1 -U "${POSTGRES_USER}" -d "${POSTGRES_DB}"' \
       >/dev/null 2>&1; then
       return 0
@@ -46,10 +44,10 @@ validate_postgres_identifier() {
 }
 
 provision_postgres_runtime_role() {
-  local runtime_user runtime_password runtime_database role_state server_service="${2:-server}" postgres_service="${3:-postgres}"
-  runtime_user="$(compose_server_environment_value POSTGRES_USER "$server_service")"
-  runtime_password="$(compose_server_environment_value POSTGRES_PASSWORD "$server_service")"
-  runtime_database="${1:-$(compose_server_environment_value POSTGRES_DB "$server_service")}"
+  local runtime_user runtime_password runtime_database role_state
+  runtime_user="$(compose_server_environment_value POSTGRES_USER)"
+  runtime_password="$(compose_server_environment_value POSTGRES_PASSWORD)"
+  runtime_database="${1:-$(compose_server_environment_value POSTGRES_DB)}"
   validate_postgres_identifier "$runtime_user"
   validate_postgres_identifier "$runtime_database"
   [[ -n "$runtime_password" ]] || fail "POSTGRES_PASSWORD is required for runtime role provisioning"
@@ -62,7 +60,7 @@ provision_postgres_runtime_role() {
     -e "DENSE_MEM_RUNTIME_POSTGRES_USER=$runtime_user" \
     -e "DENSE_MEM_RUNTIME_POSTGRES_PASSWORD=$runtime_password" \
     -e "DENSE_MEM_RUNTIME_POSTGRES_DB=$runtime_database" \
-    "$postgres_service" sh -ec \
+    postgres sh -ec \
       'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$DENSE_MEM_RUNTIME_POSTGRES_DB" \
       -v runtime_user="$DENSE_MEM_RUNTIME_POSTGRES_USER" \
       -v runtime_password="$DENSE_MEM_RUNTIME_POSTGRES_PASSWORD" \
@@ -95,7 +93,7 @@ SQL
   role_state="$(
     ci_compose exec -T \
       -e "PGPASSWORD=$runtime_password" \
-      "$postgres_service" psql -X -v ON_ERROR_STOP=1 -At -F '|' \
+      postgres psql -X -v ON_ERROR_STOP=1 -At -F '|' \
       -h 127.0.0.1 -U "$runtime_user" -d "$runtime_database" \
       -c "
         SELECT
@@ -228,24 +226,24 @@ start_recovered_candidate() {
   if [[ -n "${3:-}" ]]; then options=(--file "$3"); fi
   ci_compose "${options[@]}" up -d --wait --wait-timeout 300 server >/dev/null || fail "V3 failed to open the recovered database"
   verify_upgrade_image "$(git -C "$source_dir" rev-parse HEAD)"
-  verify_postgres_runtime_migration_state server postgres "$database"
+  verify_postgres_runtime_migration_state "$database"
   [[ "$(identity_postgres_scalar "SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind='v3_upgrade' AND status='compatible'" "$database")" == 1 ]] ||
     fail "V3 did not publish the upgrade receipt on the recovered database"
 }
 
 verify_postgres_runtime_migration_state() {
-  local expected_version=20261230121500
+  local expected_version=20261231135819
   if [[ "$DENSE_MEM_IMAGE" == ghcr.io/markhuangai/dense-mem@sha256:4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f ]]; then
     expected_version=2026080603
   fi
-  local runtime_user runtime_password runtime_database migration_state server_service="${1:-server}" postgres_service="${2:-postgres}"
-  runtime_user="$(compose_server_environment_value POSTGRES_USER "$server_service")"
-  runtime_password="$(compose_server_environment_value POSTGRES_PASSWORD "$server_service")"
-  runtime_database="${3:-$(compose_server_environment_value POSTGRES_DB "$server_service")}"
+  local runtime_user runtime_password runtime_database migration_state
+  runtime_user="$(compose_server_environment_value POSTGRES_USER)"
+  runtime_password="$(compose_server_environment_value POSTGRES_PASSWORD)"
+  runtime_database="${1:-$(compose_server_environment_value POSTGRES_DB)}"
   migration_state="$(
     ci_compose exec -T \
       -e "PGPASSWORD=$runtime_password" \
-      "$postgres_service" psql -X -v ON_ERROR_STOP=1 -At -F '|' \
+      postgres psql -X -v ON_ERROR_STOP=1 -At -F '|' \
       -h 127.0.0.1 -U "$runtime_user" -d "$runtime_database" \
       -c "
         SELECT
@@ -645,7 +643,7 @@ recover_public_base_url() {
     WHERE key='SSO_PUBLIC_BASE_URL'" "$fixture_database" >/dev/null || fail "legacy public URL fixture repair failed"
   ci_compose --file "$probe_compose" up -d --wait --wait-timeout 300 redis prometheus server >/dev/null ||
     fail "public URL recovery failed to start the server"
-  verify_postgres_runtime_migration_state server postgres "$fixture_database"
+  verify_postgres_runtime_migration_state "$fixture_database"
 }
 
 run_feature_storage_startup_matrix() {

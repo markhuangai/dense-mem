@@ -105,24 +105,6 @@ func maintenanceSourcePage(tx *gorm.DB, fence scope, kind topic.SourceKind, curs
 	return result, rows.Err()
 }
 
-// RestoreTransferredSeeds records only successful seed fingerprints, never
-// neighbor completion or host scheduling. Empty source fingerprints force
-// ordinary paged discovery to verify the live mapped Evidence before reuse.
-func RestoreTransferredSeeds(tx *gorm.DB, team string) error {
-	return tx.Exec(`INSERT INTO topic_maintenance_sources(team_id,shared_space_id,space_generation,source_kind,source_id,source_version,equivalence_status,equivalence_fingerprint)
- SELECT DISTINCT ON (o.shared_space_id,o.space_generation,d.item->>'id')
- o.team_id,o.shared_space_id,o.space_generation,'evidence',d.item->>'id',1,'uninitialized',d.item->>'fingerprint'
- FROM evidence_equivalence_outcomes o
- CROSS JOIN LATERAL jsonb_array_elements(o.body->'sources') d(item)
- WHERE o.team_id=?::uuid AND o.body->'result'->>'current'='true'
- AND COALESCE(o.body->'result'->>'failure_code','')=''
- AND o.operation_key ~ '^equivalence:[0-9a-f-]{36}:[0-9a-f-]{36}$'
- AND split_part(o.operation_key,':',3)=d.item->>'id'
- AND d.item->>'kind'='evidence' AND d.item->>'version'='1' AND d.item->>'fingerprint'<>''
- ORDER BY o.shared_space_id,o.space_generation,d.item->>'id',o.created_at DESC,o.operation_key
- ON CONFLICT DO NOTHING`, team).Error
-}
-
 func knownMaintenanceSources(tx *gorm.DB, fence scope, handles []topic.SourceHandle) (map[string]int64, error) {
 	known := make(map[string]int64, len(handles))
 	if len(handles) == 0 {

@@ -21,22 +21,21 @@ type headingPass struct {
 	model string
 }
 
-// Imported originals must never be submitted to a new provider on the
-// strength of an ordinary search rebuild approval.
+// A historical source may lack permission to send the original to a provider.
+// Apply the same restriction at revalidation as at discovery.
 const headingSources = ` FROM remember_submitted_items i
  JOIN teams t ON t.id=i.team_id AND t.status='active' AND t.deleted_at IS NULL
  JOIN memory_spaces s ON s.team_id=i.team_id AND s.id=i.space_id AND s.generation=i.space_generation
    AND s.lifecycle_state='active' AND NOT s.migration_archive
  JOIN ownership_aliases owner ON owner.team_id=i.team_id AND owner.legacy_owner_id=i.owner_profile_id
  JOIN team_memberships m ON m.team_id=i.team_id AND m.actor_identity_id=owner.canonical_identity_id
-   AND m.status='active' AND NOT m.transfer_access_denied AND m.sso_entitlement_status<>'denied'
+   AND m.status='active' AND m.sso_entitlement_status<>'denied'
  JOIN actor_identities a ON a.id=m.actor_identity_id AND a.active
  LEFT JOIN remember_headings h ON h.team_id=i.team_id AND h.source_item_id=i.source_item_id
  WHERE ((s.kind='private' AND s.owner_membership_id=m.id AND 'read'=ANY(m.maximum_grants))
  OR (s.kind='team_shared' AND 'write'=ANY(m.maximum_grants)))
  AND (m.sso_provider_id IS NULL OR EXISTS(SELECT FROM sso_providers sp WHERE sp.id=m.sso_provider_id AND sp.enabled AND sp.retired_at IS NULL AND m.sso_entitlement_status='active'))
- AND NOT EXISTS(SELECT FROM team_transfer_fences f WHERE f.team_id=i.team_id AND f.state<>'aborted'
- AND (f.state<>'active' OR h.local_heading_intake IS NOT TRUE))
+ AND h.reason IS DISTINCT FROM 'provider_not_authorized'
  AND EXISTS(SELECT FROM remember_item_partitions p WHERE p.team_id=i.team_id AND p.source_item_id=i.source_item_id AND p.partition_index=1)`
 
 // Seek over the immutable provenance PK first. Only the selected keys may
@@ -111,7 +110,7 @@ func (r *Store) WithHeadingPass(ctx context.Context, model string, visit func(co
 			if err := rows.Err(); err != nil {
 				return err
 			}
-			// Advance past the entire due page even when transfer or permission
+			// Advance past the entire due page even when permission
 			// checks exclude every key. A short page wraps to the oldest retry.
 			if len(keys) >= 5 && keys[4].Priority {
 				last := keys[4]
@@ -239,7 +238,7 @@ func (r *Store) WithHeadingPass(ctx context.Context, model string, visit func(co
 	return
 }
 
-// ApprovePause takes the exclusive side of this team lock. Hold the shared
+// Team deletion takes the exclusive side of this team lock. Hold the shared
 // side on the pinned worker session, without a transaction during provider I/O.
 func (p *headingPass) withTeamAdmission(ctx context.Context, team string, due bool, fn func() error) (err error) {
 	if !due {

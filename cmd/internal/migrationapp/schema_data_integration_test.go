@@ -99,7 +99,6 @@ func seedSchemaData(t *testing.T, db *gorm.DB) schemaData {
  INSERT INTO evidence_lifecycle_events(team_id,lifecycle_operation_id,target_fragment_id,owner_profile_id,action,space_id,space_generation,target_occurrence_id)
  SELECT team_id,lifecycle_operation_id,?,owner_profile_id,action,space_id,space_generation,? FROM retired`, team, owner, owner, a.TeamSharedSpaceID, retired.Evidence[0].FragmentID, retired.Evidence[0].FragmentID).Error
 	}))
-	// Historical writers predate the transfer lock used by today's repository.
 	f.erasure = uuid.New()
 	require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 		if err := tx.Exec(`INSERT INTO private_memory_legal_holds(team_id,space_id,reason_code,actor_class) VALUES(?,?,'fixture-hold','control')`, team, a.MemorySpaceID).Error; err != nil {
@@ -130,7 +129,7 @@ func seedOriginalSpans(t *testing.T, db *gorm.DB) {
 }
 
 // Compare complete immutable rows. The added nullable replacement link is
-// absent in v2.8.0 and the transfer denial flag defaults to false later.
+// absent in v2.8.0. The historical denial field defaults to false.
 // Apply those expectations before merging the actual fields so drift fails.
 func preservedData(t *testing.T, db *gorm.DB, spans bool) map[string]string {
 	t.Helper()

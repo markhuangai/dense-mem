@@ -95,7 +95,6 @@ func (s *Store) currentAssignment(tx *gorm.DB, fence scope, slice assignment.Sli
 		}
 	}
 	// Resolve only membership retirements published by an automatic merge.
-	// Both the original outcome and these publications survive team transfer.
 	resolved := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		for hops := 0; memberships[id].Retired; hops++ {

@@ -519,10 +519,8 @@ test("real Go coverage parts retain cross-package and testless execution and rej
   writeFixture(fixture, "internal/diagnosticonly/value.go", "package diagnosticonly\nfunc FailureCapture() int { return 17 }\nfunc AssessmentWitness() int { return 19 }\n");
   writeFixture(fixture, "internal/parallelonly/value.go", "package parallelonly\nfunc Value() int { return 23 }\n");
   writeFixture(fixture, "internal/semanticonly/value.go", "package semanticonly\nfunc Hierarchy() int { return 27 }\nfunc Publication() int { return 29 }\n");
-  writeFixture(fixture, "internal/transferonly/value.go", "package transferonly\nfunc Consent() int { return 31 }\n");
   const targets = {
     "internal/topics/postgres": ["TestOntologyMaintenanceCohort", "TestOntologyCoverageFailureWitnesses", "TestOntologyMaintenanceParallelClaimsAndLimits", "TestOntologyMaintenanceParallelSchedulerExecution", "TestOntologyMaintenanceRevalidationRecovery", "TestOntologyManagementTopicPublication", "TestOntologyManagementTopicDependencies", "TestOntologyManagementTopicRollbackAndPins", "TestOntologyManagementTopicRacesAndIsolation"],
-    "internal/transfer/postgres": ["TestTeamTransferPrivacyConsent"],
     "internal/storage/postgres": ["TestEvidenceOnlyPostgresUpgrade"],
     "cmd/internal/migrationapp": ["TestEvidenceOnlyPostgresMigrationDiagnostics"],
     "internal/recall/postgres": ["TestEvidenceOnlyPostgresTopics", "TestRecallAccuracyCohort"],
@@ -543,7 +541,6 @@ test("real Go coverage parts retain cross-package and testless execution and rej
     const diagnosticImport = names.some((name) => name.startsWith("TestOntologyCoverage") || name.startsWith("TestOntologyFailureCapture")) ? '; "example.com/fixture/internal/diagnosticonly"' : "";
     const parallelImport = names.some((name) => name.startsWith("TestOntologyMaintenanceParallel")) ? '; "example.com/fixture/internal/parallelonly"' : "";
     const semanticImport = names.some((name) => (name.startsWith("TestOntologySemantic") || name.startsWith("TestOntologyManagementTopic"))) ? '; "example.com/fixture/internal/semanticonly"' : "";
-    const transferImport = names.some((name) => name.startsWith("TestTeamTransfer")) ? '; "example.com/fixture/internal/transferonly"' : "";
     const tests = names.map((name) => {
       let expression = name.includes("DecisionSettings") ? "decisiononly.Settings() != 13" : name.includes("DecisionWorkflow") ? "decisiononly.Workflow() != 11" : "Value() != 8";
       if (name === "TestOntologyCoverageFailureWitnesses") expression = "diagnosticonly.AssessmentWitness() != 19";
@@ -551,7 +548,6 @@ test("real Go coverage parts retain cross-package and testless execution and rej
       if (name.startsWith("TestOntologyManagementTopic")) expression = "semanticonly.Hierarchy() != 27";
       if (name === "TestOntologySemanticPublicationLogOnlyDiagnostics") expression = "semanticonly.Publication() != 29";
       if (name.startsWith("TestOntologyMaintenanceParallel")) expression = "parallelonly.Value() != 23";
-      if (name.startsWith("TestTeamTransfer")) expression = "transferonly.Consent() != 31";
       return `func ${name}(t *testing.T) { record(t); if ${expression} { t.Fatal("cross-package execution") } }`;
     });
     const record = `func record(t *testing.T) {
@@ -564,7 +560,7 @@ test("real Go coverage parts retain cross-package and testless execution and rej
       if closeErr != nil { t.Fatal(closeErr) }
       if os.Getenv("COVERAGE_FAILURE_TEST") == t.Name() { t.Fatal("requested fixture failure") }
     }`;
-    writeFixture(fixture, `${directory}/value_test.go`, `//go:build integration\n\npackage fixture\nimport ("os"; "testing"${decisionImport}${diagnosticImport}${parallelImport}${semanticImport}${transferImport})\n${record}\n${tests.join("\n")}\n`);
+    writeFixture(fixture, `${directory}/value_test.go`, `//go:build integration\n\npackage fixture\nimport ("os"; "testing"${decisionImport}${diagnosticImport}${parallelImport}${semanticImport})\n${record}\n${tests.join("\n")}\n`);
   }
   writeFixture(fixture, "cmd/e2e/go.mod", "module example.com/fixture/cmd/e2e\n\ngo 1.26\n");
   writeFixture(fixture, "cmd/e2e/value.go", "package e2e\nfunc Value() int { return 3 }\n");
@@ -589,7 +585,6 @@ test("real Go coverage parts retain cross-package and testless execution and rej
   assert.match(readFixture(join(outputDir, "postgres/go-postgres-complete.raw")), /fixture\/internal\/parallelonly\/value.go:[^\n]+ 0$/m);
   assert.match(readFixture(join(outputDir, "core/postgres-support/go-postgres-parallel.raw")), /fixture\/internal\/parallelonly\/value.go:[^\n]+ [1-9][0-9]*$/m);
   assert.match(readFixture(join(outputDir, "core/postgres-support/profiles.sha256")), /go-postgres-parallel.raw/);
-  assert.match(readFixture(join(outputDir, "postgres/go-postgres-complete.raw")), /fixture\/internal\/transferonly\/value.go:[^\n]+ [1-9]/m);
   for (const line of [2, 3]) assert.match(readFixture(join(outputDir, "postgres/go-postgres-complete.raw")), new RegExp(`fixture/internal/diagnosticonly/value.go:${line}\\.[^\\n]+ [1-9]`, "m"));
   assert.doesNotMatch(readFixture(join(outputDir, "postgres/profiles.sha256")), /go-(audit|session|evidence-only)-complete/);
   for (const line of [2, 3]) assert.match(readFixture(join(outputDir, "core/postgres-support/go-session-complete.raw")), new RegExp(`fixture/internal/decisiononly/value.go:${line}\\.[^\\n]+ [1-9]`, "m"));

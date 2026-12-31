@@ -24,11 +24,12 @@ func TestV3RetentionMeasurement(t *testing.T) {
 		db := s.open(t, "fresh", "")
 		empty := RetentionSnapshot(t, t.Context(), db)
 		require.Nil(t, empty.Tables["goose_db_version"])
-		v3Startup(t, db, domain.V3Fresh)
+		storage.StopAtDeletionForTest(t, db)
 		fresh := RetentionSnapshot(t, t.Context(), db)
 		require.Zero(t, fresh.Tables["private_memory_migration_records"].Rows)
 		require.Zero(t, fresh.Writers)
 		trace := s.addImportedMapping(t, "fresh", db)
+		v3Startup(t, db, domain.V3Fresh)
 		inventory := RetentionSnapshot(t, t.Context(), db)
 		require.Len(t, inventory.Mappings, 2)
 		for i, g := range inventory.Mappings {

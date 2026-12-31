@@ -183,7 +183,7 @@ func TestSSOCompleteLoginCreatesSession(t *testing.T) {
 		{"identity", func(r *ssoRepositoryStub) { r.upsertIdentityErr = failed }, failed},
 		{"unprovisioned identity", func(r *ssoRepositoryStub) { r.upsertIdentityErr = accesscontract.ErrDirectoryIdentityNotProvisioned }, ErrSSOAccessDenied},
 		{"membership write", func(r *ssoRepositoryStub) { r.upsertProfileErrors[teamID] = failed }, failed},
-		{"imported membership", func(r *ssoRepositoryStub) { r.upsertProfileErrors[teamID] = accesscontract.ErrImportedMembershipDenied }, ErrSSOAccessDenied},
+		{"revoked membership", func(r *ssoRepositoryStub) { r.upsertProfileErrors[teamID] = accesscontract.ErrMembershipRevoked }, ErrSSOAccessDenied},
 		{"membership read", func(r *ssoRepositoryStub) { r.listTeamProfilesErr = failed }, failed},
 		{"session write", func(r *ssoRepositoryStub) { r.createSessionErr = failed }, failed},
 	} {

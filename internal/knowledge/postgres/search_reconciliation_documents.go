@@ -182,12 +182,11 @@ func markSearchDocumentNotRequired(ctx context.Context, tx *gorm.DB, document kn
 	return result.RowsAffected == 1, result.Error
 }
 
-func completeCanonicalSearchDocument(
+func completeMissingCanonicalSearchDocument(
 	ctx context.Context,
 	tx *gorm.DB,
 	contract *knowledgecontract.ActiveSearchContract,
 	document knowledgecontract.SearchDocumentEmbedding,
-	replaceCurrent bool,
 ) (bool, error) {
 	if strings.TrimSpace(document.SourceKind) == "" {
 		return false, errors.New("search: missing reconciliation source kind")
@@ -278,14 +277,14 @@ func completeCanonicalSearchDocument(
 		  AND space_generation IS NOT DISTINCT FROM NULLIF(?, 0)::bigint
 		  AND search_state <> 'not_required'
 		  AND (
-		      ? OR search_state <> 'current'
+		      search_state <> 'current'
 		      OR embedding IS NULL
 		      OR vector_dims(embedding) <> embedding_dimensions
 		  )
 	`, vector, loaded.TeamID, loaded.SearchDocumentID, loaded.OwnerProfileID,
 		loaded.SourceVersion, loaded.ProjectionFormat, loaded.ProjectionGenerationID,
 		loaded.DocumentVersion, document.DocumentHash, loaded.EmbeddingContractID,
-		loaded.EmbeddingDimensions, loaded.SpaceID, loaded.SpaceGeneration, replaceCurrent)
+		loaded.EmbeddingDimensions, loaded.SpaceID, loaded.SpaceGeneration)
 	if updated.Error != nil {
 		return false, updated.Error
 	}

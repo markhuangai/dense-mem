@@ -69,15 +69,15 @@ func RetentionSnapshot(t *testing.T, ctx context.Context, db *gorm.DB) Retention
 		if out.Tables["private_memory_migration_state"] == nil {
 			return nil
 		}
-		var fresh bool
-		if err := tx.Raw("SELECT EXISTS(SELECT FROM v2_compatibility_markers WHERE marker_kind='v3_fresh')").Row().Scan(&fresh); err != nil {
+		var fresh, local bool
+		if err := tx.Raw("SELECT EXISTS(SELECT FROM v2_compatibility_markers WHERE marker_kind='v3_fresh'), to_regclass('public.historical_team_origins') IS NOT NULL").Row().Scan(&fresh, &local); err != nil {
 			return err
 		}
 		origin := domain.V3Upgrade
 		if fresh {
 			origin = domain.V3Fresh
 		}
-		// Validate the activated jobs, fences, counts and local receipts in
+		// Verify the historical origin and local receipts in
 		// the very snapshot used to distinguish imports from local moves.
 		if err := storage.VerifyV3Lineage(ctx, tx.Statement.ConnPool, origin); err != nil {
 			return err
@@ -89,8 +89,11 @@ func RetentionSnapshot(t *testing.T, ctx context.Context, db *gorm.DB) Retention
 			FROM private_memory_migration_state WHERE singleton`).Row().Scan(&out.Writers, &out.Shown, &out.Truncated, &out.ActiveHolds); err != nil {
 			return err
 		}
-		if err := tx.Raw(`SELECT EXISTS(SELECT FROM team_transfer_fences f WHERE f.team_id=m.team_id
-				AND f.direction='destination' AND f.state='active') AS imported,
+		origins := `(SELECT team_id FROM team_transfer_fences WHERE direction='destination' AND state='active')`
+		if local {
+			origins = "historical_team_origins"
+		}
+		if err := tx.Raw(`SELECT EXISTS(SELECT FROM ` + origins + ` f WHERE f.team_id=m.team_id) AS imported,
 				m.sealed, m.purged_at IS NOT NULL AS purged, m.supporting_copy AS supporting,
 				count(*) AS rows, sum(pg_column_size(m))::bigint AS estimated_row_bytes
 			FROM private_memory_migration_records m GROUP BY 1,2,3,4 ORDER BY 1,2,3,4`).Scan(&out.Mappings).Error; err != nil {
@@ -145,6 +148,14 @@ func AdvanceToV3Integrity(t *testing.T, db *gorm.DB) {
 func AdvanceToV3OAuthRetirement(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	stopAfterNextCommit(t, db, storage.V3OAuthRetirementVersion)
+}
+
+// AdvanceToV3Deletion reaches the last prefix before the local history step.
+func AdvanceToV3Deletion(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	stopAfterNextCommit(t, db, storage.V3RecallRetirementVersion)
+	stopAfterNextCommit(t, db, storage.V3AuditRetentionVersion)
+	stopAfterNextCommit(t, db, storage.V3DeletionVersion)
 }
 
 func stopAfterNextCommit(t *testing.T, db *gorm.DB, want int64) {

@@ -35,7 +35,7 @@ func TestOnboardingProviderTestRequiresExplicitAuthorizedEmptyObject(t *testing.
 		csrfHash string
 		expires  time.Time
 	})}
-	identity := access.NewControlIdentityService(sessions, nil, access.ControlIdentityConfig{ControlToken: token})
+	identity := access.NewControlIdentityService(sessions, nil, access.ControlIdentityConfig{})
 	session, err := identity.CreateTokenSession(t.Context(), token)
 	require.NoError(t, err)
 	e := echo.New()

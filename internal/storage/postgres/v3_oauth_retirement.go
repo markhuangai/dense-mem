@@ -46,7 +46,7 @@ func externalOAuthAffected(ctx context.Context, tx *sql.Tx) (bool, error) {
 
 // External authority was installation-wide. A switch at an unchanged base
 // would otherwise reactivate old team-key and employee authorizations.
-// Released source teams are permanently archived and write-fenced.
+// At this historical step, released sources are still archived and fenced.
 func retireExternalOAuth(ctx context.Context, tx *sql.Tx, e *installation) error {
 	affected, err := externalOAuthAffected(ctx, tx)
 	if err != nil || !affected {

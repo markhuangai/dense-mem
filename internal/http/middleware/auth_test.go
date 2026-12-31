@@ -28,10 +28,6 @@ type mockCredentialRepository struct {
 	touchLastUsedMu       sync.Mutex
 }
 
-func (r *mockCredentialRepository) GetRevocationTarget(ctx context.Context, team, id uuid.UUID) (*domain.Credential, error) {
-	return r.GetByIDForTeam(ctx, team, id)
-}
-
 func (m *mockCredentialRepository) CreateCredential(ctx context.Context, key *domain.Credential) error {
 	return nil
 }

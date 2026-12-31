@@ -236,7 +236,9 @@ func captureAuthFailureBody(c *echo.Context) (string, domain.SecurityRequestCapt
 		state.State, state.Reason = "unavailable", reason
 		return "", state
 	}
-	if c.Path() == "/instance-transfer/v1" || (req.URL != nil && (req.URL.Path == "/instance-transfer/v1" || strings.HasPrefix(req.URL.Path, "/control/api/team-transfers/"))) {
+	// Old clients can still reach the authenticated catch-all after their
+	// endpoint is retired. Never store a stale credential or archive payload.
+	if req.URL != nil && (req.URL.Path == "/instance-transfer/v1" || strings.HasPrefix(req.URL.Path, "/control/api/team-transfers/")) {
 		return unavailable("team_transfer_payload")
 	}
 	if req.Body == nil || req.Body == http.NoBody || req.ContentLength == 0 {
