@@ -158,7 +158,7 @@ function TeamManagementInventory({
     if (!credential || credential.role !== "member") {
       return;
     }
-    if (!await confirm({ title: "Regenerate API key?", description: `Regenerate the API key for credential "${credential.name}"? The current key will stop working.`, confirmLabel: "Regenerate API key", destructive: true })) {
+    if (!await confirm({ title: `Rotate ${credential.name}?`, description: "The old secret will stop working. All browsers and apps connected with this key will need to reconnect. Its notes and permissions will stay the same.", confirmLabel: "Rotate key", destructive: true })) {
       return;
     }
     setRotatingCredentialId(credentialId);
@@ -183,7 +183,7 @@ function TeamManagementInventory({
     if (!credential || credential.role !== "member") {
       return;
     }
-    if (!await confirm({ title: "Delete?", description: `Delete credential "${credential.name}"?`, confirmLabel: "Delete", destructive: true })) {
+    if (!await confirm({ title: `Permanently delete ${credential.name}?`, description: "The key and its connections will stop working now. Its own private notes will be permanently erased. Transfer review or a copy hold may delay completion. The owner’s SSO notes, shared memory and other keys will remain.", confirmLabel: "Delete key and erase its notes", destructive: true })) {
       return;
     }
     setDeletingCredentialId(credentialId);
@@ -249,12 +249,15 @@ function TeamManagementInventory({
         <ResponsiveInspector compact title={`New credential · ${session.team.name}`} open={editor === "create"} restoreFocus={() => (generatedKey.current ?? createButton.current)?.focus()} onOpenChange={(open) => {
           if (!open && !creating) void transition(() => setEditor(undefined));
         }}>
+        <p>Team-managed key · {session.team.name}. This key has its own private notes and cannot read anyone’s SSO notes. It keeps working when its creator leaves.</p>
         <ManagedCredentialCreateForm
           disabled={loading || creating}
           onCreate={async (input) => {
             setCreating(true);
             try {
-              const created = await api.createTeamCredential(input);
+              const created = await api.createTeamCredential({
+                ...input, expected_team_id: session.team.id, expected_membership_id: session.membership.membership_id,
+              });
               setCreatedCredential(created);
               setEditor(undefined);
               await loadCredentials();
@@ -452,6 +455,7 @@ function ManagedCredentialRow({
   useUnsavedChanges(draftName !== credential.name);
   const trimmedDraft = draftName.trim();
   const isMember = credential.role === "member";
+  const canEdit = isMember && credential.management !== "personal";
   const busy = saving || savingScopes || rotating || deleting;
   const unchanged = trimmedDraft === credential.name;
 
@@ -462,19 +466,20 @@ function ManagedCredentialRow({
   return (
     <TableRow hidden={hidden} inert={hidden}>
       <TableCell>
+        {credential.management === "personal" && <small>Personal · owner managed</small>}
         <div className="credential-name-cell">
           <Input
             aria-label={`Credential name ${credential.name}`}
             value={draftName}
-            disabled={!isMember}
+            disabled={!canEdit}
             onChange={(event) => setDraftName(event.target.value)}
           />
           <Button variant="ghost" size="icon"
             className="icon-button"
             type="button"
             aria-label={`Save credential ${credential.name}`}
-            title={isMember ? "Save credential" : "Managed from control portal"}
-            disabled={!isMember || busy || unchanged || trimmedDraft.length === 0}
+            title={canEdit ? "Save credential" : "Managed by the owner or Control"}
+            disabled={!canEdit || busy || unchanged || trimmedDraft.length === 0}
             onClick={() => onRename(credential.id, draftName)}
           >
             <Pencil size={16} aria-hidden="true" />
@@ -486,7 +491,7 @@ function ManagedCredentialRow({
         <CredentialPermissionCheckboxes
           scopes={credential.scopes}
           forceWrite={credential.role === "manager"}
-          disabled={!isMember || busy}
+          disabled={!canEdit || busy}
           ariaLabel={`Permissions for ${credential.name}`}
           className="compact"
           onChange={(scopes) => onScopesChange(credential.id, normalizeCredentialScopes(scopes))}
@@ -501,8 +506,8 @@ function ManagedCredentialRow({
             className="icon-button"
             type="button"
             aria-label={`Regenerate API key for credential ${credential.name}`}
-            title={isMember ? "Regenerate key" : "Managed from control portal"}
-            disabled={!isMember || busy}
+            title={canEdit ? "Regenerate key" : "Managed by the owner or Control"}
+            disabled={!canEdit || busy}
             onClick={() => onRotate(credential.id)}
           >
             <RefreshCw size={16} aria-hidden="true" />

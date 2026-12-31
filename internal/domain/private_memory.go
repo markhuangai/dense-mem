@@ -20,6 +20,7 @@ type PrivateMemoryErasureAction string
 const (
 	PrivateMemoryErase            PrivateMemoryErasureAction = "erase_private"
 	PrivateMemoryRetireCredential PrivateMemoryErasureAction = "retire_credential"
+	PrivateMemoryRetireMembership PrivateMemoryErasureAction = "retire_membership"
 	PrivateMemoryRetentionPurge   PrivateMemoryErasureAction = "retention_purge"
 )
 
@@ -72,4 +73,13 @@ type PrivateMemoryRetentionRun struct {
 
 type PrivateMemorySpaceMetadata struct {
 	Space MemorySpace
+}
+
+// PersonalCleanup is the employee-facing projection. Target space IDs,
+// worker diagnostics and transfer topology never leave the service.
+type PersonalCleanup struct {
+	CredentialID uuid.UUID  `json:"credential_id"`
+	OperationID  *uuid.UUID `json:"operation_id,omitempty"`
+	Status       string     `json:"status"`
+	CanRetry     bool       `json:"can_retry"`
 }

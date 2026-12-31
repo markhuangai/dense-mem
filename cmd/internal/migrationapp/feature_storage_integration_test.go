@@ -114,14 +114,14 @@ func TestFeatureStoragePostgresRestrictedRuntimeReceipt(t *testing.T) {
 
 	// A subsequent statement can fail after admission. The protected log
 	// must identify the failed step without exposing its SQL or values.
-	before := v3History(t, db, postgres.V3DeletionVersion+1)
+	before := v3History(t, db, postgres.V3CleanupVersion+1)
 	require.NoError(t, admin.Exec("INSERT INTO app_config(key,value) VALUES ('fixture_next','reserved')").Error)
 	failure := newProgressLog(t)
 	err = RunUp(ctx, db, 0, failure.logger)
 	require.ErrorContains(t, err, "SQLSTATE 23505")
 	require.NotContains(t, err.Error(), "fixture_next")
-	assertV3Failure(t, failure, "apply_sql", "v3_migration", "v3_upgrade/20261230121500", "unknown")
-	require.Equal(t, before, v3History(t, db, postgres.V3DeletionVersion+1))
+	assertV3Failure(t, failure, "apply_sql", "v3_migration", "v3_upgrade/20261230194715", "unknown")
+	require.Equal(t, before, v3History(t, db, postgres.V3CleanupVersion+1))
 	require.NoError(t, admin.Exec("DELETE FROM app_config WHERE key='fixture_next' AND value='reserved'").Error)
 	require.NoError(t, RunUp(ctx, db, 0, logs))
 	assertNextMigration(t, db)

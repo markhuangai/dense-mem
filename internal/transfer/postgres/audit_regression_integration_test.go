@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"log/slog"
 	"net/url"
 	"os"
@@ -219,7 +220,7 @@ func TestTeamTransferCredentialVerifierAdmission(t *testing.T) {
 			ctx := t.Context()
 			if !test.valid {
 				require.True(t, test.verifier != key.KeyHash)
-				rotated, err := accesspg.NewCredentialRepository(a.App, a.RLS, nil).RotateForTeam(ctx, team, key.ID, test.verifier, key.KeyPrefix, key.KeySuffix, key.ExpiresAt)
+				rotated, err := accesspg.NewCredentialRepository(a.App, a.RLS, nil).RotateForTeam(ctx, team, key.ID, test.verifier, key.KeyPrefix, key.KeySuffix, key.ExpiresAt, accesscontract.Rotation{Revision: key.KeyRevision})
 				require.NoError(t, err)
 				require.NotNil(t, rotated)
 			}
@@ -831,7 +832,7 @@ func assertTransferSearch(t *testing.T, f *transferDatabaseFixture, key *domain.
 	team := key.TeamID.String()
 	ctx := requestctx.WithActor(t.Context(), requestctx.Actor{
 		TeamID: key.TeamID, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID,
-		CredentialID: &key.ID, AuthMethod: "api_key", Role: key.Role, Grants: key.Scopes, AllowedSpaces: key.MemorySpaces(),
+		CredentialID: &key.ID, KeyRevision: key.KeyRevision, ReadRevision: key.ReadRevision, AuthMethod: "api_key", Role: key.Role, Grants: key.Scopes, AllowedSpaces: key.MemorySpaces(),
 	})
 	contract, err := f.Search.GetActiveSearchContract(ctx)
 	require.NoError(t, err)

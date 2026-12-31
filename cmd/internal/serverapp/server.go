@@ -240,6 +240,9 @@ func runActiveServer(
 	ssoService := accessApplication.SSOService
 	portalSessionService := accessApplication.PortalSessionService
 	directoryIdentityService := accessApplication.DirectoryIdentity
+	if err := directoryIdentityService.ResumeMembershipChecks(startupCtx); err != nil {
+		return fmt.Errorf("resume directory membership checks: %w", err)
+	}
 	controlIdentityService := accessApplication.ControlIdentity
 	privateMemoryService, err := preparePrivateMemoryService(
 		startupCtx, privateMemoryRepo, appConfigService, backend.cleanupRepo, auditService, logger,

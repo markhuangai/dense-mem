@@ -152,7 +152,7 @@ func TestRecallAccuracyIsolation(t *testing.T) {
 	for owner, credential := range f.credentials {
 		ctx := requestctx.WithActor(context.Background(), requestctx.Actor{
 			TeamID: credential.TeamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID, MembershipID: credential.MembershipID,
-			CredentialID: &credential.ID, AuthMethod: "api_key", Role: "member", Grants: []string{"read", "write"},
+			CredentialID: &credential.ID, KeyRevision: credential.KeyRevision, ReadRevision: credential.ReadRevision, AuthMethod: "api_key", Role: "member", Grants: []string{"read", "write"},
 			AllowedSpaces: []domain.MemorySpaceAccess{{ID: credential.MemorySpaceID, Kind: domain.MemorySpacePrivate, Generation: credential.MemorySpaceGeneration}},
 		})
 		ingest, err := f.knowledge.CreateIngestForTest(ctx, knowledge.CreateIngestInput{TeamID: f.team, OwnerProfileID: f.owners[owner],

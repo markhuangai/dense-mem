@@ -220,7 +220,7 @@ func (r *store) ReceivePrivacyState(ctx context.Context, job transfer.Job, state
 	if scope.Kind == privacycontract.TransferStagingDisposal && (scope.SpaceID != nil || scope.OwnerMembershipID != nil || scope.Generation != 0 || scope.RetireSpace || scope.TargetCredentialID != nil || scope.LegacySourceSpaceID != nil) {
 		return nil, transfer.ErrDenied
 	}
-	if scope.Kind == privacycontract.TransferErasure && (scope.SpaceID == nil || *scope.SpaceID == uuid.Nil || scope.Generation < 1 || scope.RetireSpace && (scope.TargetCredentialID == nil || *scope.TargetCredentialID == uuid.Nil || scope.OwnerMembershipID == nil)) {
+	if scope.Kind == privacycontract.TransferErasure && (scope.SpaceID == nil || *scope.SpaceID == uuid.Nil || scope.Generation < 1 || scope.RetireSpace && (scope.TargetCredentialID != nil && *scope.TargetCredentialID == uuid.Nil || scope.OwnerMembershipID == nil || *scope.OwnerMembershipID == uuid.Nil)) {
 		return nil, transfer.ErrDenied
 	}
 	if state.CopyAfter != "" && !privacyHash(state.CopyAfter) || state.CopyInventory != "" && !privacyHash(state.CopyInventory) || state.CopyDone && state.CopyInventory == "" {

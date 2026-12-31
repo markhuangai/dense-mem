@@ -531,6 +531,18 @@ func TestControlPortalProfileAndKeyFlows(t *testing.T) {
 	require.Len(t, profiles.profiles, 2)
 
 	profileID := profiles.profiles[1].ID
+	for _, endpoint := range []struct{ method, suffix string }{
+		{http.MethodPost, ""}, {http.MethodPatch, "/" + uuid.NewString()}, {http.MethodPost, "/" + uuid.NewString() + "/rotate"},
+	} {
+		for _, invalid := range []string{`{"read_owner_notes":true}`, `{"management":"personal"}`, `{"name":"first","name":"second"}`, `{} {}`} {
+			request := httptest.NewRequest(endpoint.method, "/control/api/teams/"+profileID.String()+"/credentials"+endpoint.suffix, strings.NewReader(invalid))
+			request.Header.Set("Authorization", "Bearer secret")
+			request.Header.Set("Content-Type", "application/json")
+			rejected := httptest.NewRecorder()
+			server.ServeHTTP(rejected, request)
+			require.Equal(t, http.StatusUnprocessableEntity, rejected.Code, invalid)
+		}
+	}
 	keyBody := `{"rate_limit":120,"scopes":["read"]}`
 	req = httptest.NewRequest(http.MethodPost, "/control/api/teams/"+profileID.String()+"/credentials", strings.NewReader(keyBody))
 	req.Header.Set("Authorization", "Bearer secret")

@@ -203,11 +203,7 @@ func TestSSOPrivateMemoryErasureAllowsTeamReadOnly(t *testing.T) {
 	e.HTTPErrorHandler = httperr.ErrorHandler
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
-			ctx := httpmw.SetPrincipalForTest(c.Request().Context(), &httpmw.Principal{
-				TeamID: teamID, IdentityID: identityID, OwnerID: identityID,
-				AuthMethod: "sso_session", Grants: []string{"read"},
-			})
-			c.SetRequest(c.Request().WithContext(ctx))
+			fixture.authenticate(c)
 			return next(c)
 		}
 	})
@@ -217,7 +213,7 @@ func TestSSOPrivateMemoryErasureAllowsTeamReadOnly(t *testing.T) {
 		httpmw.RequireScopes("read"),
 		httpmw.BindAndValidateStrict[dto.PrivateMemoryErasureRequest](privateMemoryErasureBodyKey))
 	e.DELETE("/ui/api/sso/credentials/:credentialId", handler.deleteSSOCredential,
-		httpmw.RequireScopes("write"),
+		httpmw.RequireScopes("read"),
 		httpmw.BindAndValidateStrict[dto.PrivateMemoryErasureRequest](privateMemoryErasureBodyKey))
 
 	for _, test := range []struct {
@@ -225,7 +221,7 @@ func TestSSOPrivateMemoryErasureAllowsTeamReadOnly(t *testing.T) {
 		wantStatus int
 	}{
 		{path: "/ui/api/sso/private-memory", wantStatus: http.StatusAccepted},
-		{path: "/ui/api/sso/credentials/" + credentialID.String(), wantStatus: http.StatusForbidden},
+		{path: "/ui/api/sso/credentials/" + credentialID.String(), wantStatus: http.StatusAccepted},
 	} {
 		req := httptest.NewRequest(http.MethodDelete, test.path, strings.NewReader(`{"acknowledge_irreversible":true}`))
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -237,7 +233,7 @@ func TestSSOPrivateMemoryErasureAllowsTeamReadOnly(t *testing.T) {
 		require.Equal(t, test.wantStatus, rec.Code, test.path)
 	}
 	require.Equal(t, identityID, stub.profileIdentityID)
-	require.Equal(t, uuid.Nil, stub.credentialID)
+	require.Equal(t, credentialID, stub.credentialID)
 }
 
 func TestOwnerErasureStatusOmitsControlIdentifiers(t *testing.T) {
@@ -326,7 +322,7 @@ func TestSSOOwnerPrivateMemoryErasureHTTPContract(t *testing.T) {
 		`{"acknowledge_irreversible":true}`,
 		fixture.sessionToken,
 	)
-	setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
+	fixture.authenticate(c)
 	c.Request().Header.Set("Idempotency-Key", "profile-request-1")
 
 	handler := httpmw.BindAndValidateStrict[dto.PrivateMemoryErasureRequest](privateMemoryErasureBodyKey)(fixture.handler.eraseSSOPrivateMemory)
@@ -633,4 +629,11 @@ func privateMemoryHTTPTestOperation(teamID, credentialID uuid.UUID) *domain.Priv
 		TargetGeneration: &generation, Status: domain.PrivateMemoryErasureQueued,
 		DeletedCounts: map[string]int64{}, RequestedAt: now, UpdatedAt: now,
 	}
+}
+
+func (*privateMemoryHTTPServiceStub) ListPersonalCleanup(context.Context, uuid.UUID, uuid.UUID, int, int) ([]domain.PersonalCleanup, error) {
+	return nil, nil
+}
+func (*privateMemoryHTTPServiceStub) RetryPersonalCleanup(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, privacyservice.PrivateMemoryCommand) (*domain.PrivateMemoryErasureOperation, error) {
+	return nil, nil
 }

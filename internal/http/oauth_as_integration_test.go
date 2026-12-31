@@ -611,21 +611,23 @@ func (c *oauthIntegrationClient) beginConsent(t *testing.T, in oauthIntegrationA
 func (c *oauthIntegrationClient) authorizeWithTeamKey(t *testing.T, in oauthIntegrationAuthorization) (string, string) {
 	t.Helper()
 	pending := c.beginConsent(t, in)
+	preview := c.consentJSON(t, pending.path+"/preview-key", pending.csrf, map[string]string{"team_key": in.teamKey})
+	require.Equal(t, nethttp.StatusOK, preview.status, string(preview.body))
+	var previewBody struct {
+		Data struct {
+			PreviewID string   `json:"preview_id"`
+			TeamID    string   `json:"team_id"`
+			Scopes    []string `json:"scopes"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(preview.body, &previewBody))
+	require.NotEmpty(t, previewBody.Data.PreviewID)
 	if in.preview {
-		preview := c.consentJSON(t, pending.path+"/preview-key", pending.csrf, map[string]string{"team_key": in.teamKey})
-		require.Equal(t, nethttp.StatusOK, preview.status, string(preview.body))
-		var previewBody struct {
-			Data struct {
-				TeamID string   `json:"team_id"`
-				Scopes []string `json:"scopes"`
-			} `json:"data"`
-		}
-		require.NoError(t, json.Unmarshal(preview.body, &previewBody))
 		require.Equal(t, in.teamID.String(), previewBody.Data.TeamID)
 		require.Equal(t, []string{accessservice.CredentialScopeRead, accessservice.CredentialScopeWrite}, previewBody.Data.Scopes)
 	}
 
-	approved := c.consentJSON(t, pending.path+"/approve", pending.csrf, map[string]string{"method": accessservice.OAuthApprovalTeamKey, "team_key": in.teamKey})
+	approved := c.consentJSON(t, pending.path+"/approve", pending.csrf, map[string]string{"method": accessservice.OAuthApprovalTeamKey, "team_key": in.teamKey, "preview_id": previewBody.Data.PreviewID})
 	require.Equal(t, nethttp.StatusOK, approved.status, string(approved.body))
 	var approval struct {
 		Data struct {

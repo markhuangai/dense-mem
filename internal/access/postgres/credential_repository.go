@@ -58,6 +58,12 @@ func (r *credentialRepository) CreateCredential(ctx context.Context, credential 
 	}
 	teamID := credential.GetTeamID()
 	name := credential.Name
+	if credential.Class == "" {
+		credential.Class = domain.TeamCredential
+		if credential.OwnerIdentityID != nil {
+			credential.Class = domain.PersonalCredential
+		}
+	}
 
 	now := time.Now().UTC()
 	credential.CreatedAt = now
@@ -70,12 +76,15 @@ func (r *credentialRepository) CreateCredential(ctx context.Context, credential 
 	var membershipID uuid.UUID
 	var created *domain.Credential
 
-	err := r.rls.WithTeamTx(ctx, r.db, teamID.String(), func(tx *gorm.DB) error {
-		if err := ensureActiveTeamForMutation(ctx, tx, teamID.String()); err != nil {
+	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := setActiveSSOTeamMutationScope(ctx, tx, teamID.String()); err != nil {
+			return err
+		}
+		if err := authorizeIssuanceTx(ctx, tx, credential); err != nil {
 			return err
 		}
 		if err := tx.Exec(`
-			INSERT INTO actor_identities (id, kind, team_id, display_name, active, created_at, updated_at)
+            INSERT INTO actor_identities (id, kind, team_id, display_name, active, created_at, updated_at)
 			VALUES ($1, 'api_client', $2, $3, true, $4, $4)
 		`, credential.ID, teamID, name, now).Error; err != nil {
 			return err
@@ -102,13 +111,14 @@ func (r *credentialRepository) CreateCredential(ctx context.Context, credential 
 		if err := tx.Exec(`
 			INSERT INTO credentials (
 				id, actor_identity_id, owner_identity_id, team_id, kind, key_hash, key_prefix,
-				key_suffix, name, scopes, rate_limit, status, expires_at, created_at, updated_at
+				key_suffix, name, scopes, rate_limit, status, expires_at, created_at, updated_at,
+                management_class, owner_membership_id, read_owner_notes, issued_by_membership_id
 			) VALUES (
 				$1, $1, $2, $3, 'api_key', $4, $5, NULLIF($6, ''), $7, $8, $9,
-				'active', $10, $11, $11
+				'active', $10, $11, $11, $12, NULLIF($13::uuid,'00000000-0000-0000-0000-000000000000'::uuid), $14, $15
 			)
 		`, credential.ID, credential.OwnerIdentityID, teamID, credential.KeyHash, keyPrefix, keySuffix, name,
-			pq.Array(credential.Scopes), credential.RateLimit, credential.ExpiresAt, now).Error; err != nil {
+			pq.Array(credential.Scopes), credential.RateLimit, credential.ExpiresAt, now, credential.Class, credential.OwnerMembershipID, credential.ReadOwnerNotes, issuerMembership(ctx)).Error; err != nil {
 			return err
 		}
 		if err := tx.Exec(`
@@ -173,11 +183,11 @@ func (r *credentialRepository) ListByTeam(ctx context.Context, teamID uuid.UUID,
 				JOIN ownership_aliases alias
 				  ON alias.team_id = c.team_id
 				 AND alias.canonical_identity_id = c.actor_identity_id
-				 AND alias.credential_id = c.id
+				 AND alias.credential_id = c.id AND alias.membership_id=membership.id
 				JOIN teams t ON t.id = c.team_id
 				LEFT JOIN actor_identities owner_actor ON owner_actor.id = c.owner_identity_id
 				LEFT JOIN team_memberships owner_membership
-				  ON owner_membership.actor_identity_id = c.owner_identity_id
+				  ON owner_membership.actor_identity_id = c.owner_identity_id AND owner_membership.id=c.owner_membership_id
 				 AND owner_membership.team_id = c.team_id
 				LEFT JOIN sso_identities owner_sso ON owner_sso.id = c.owner_identity_id
 				WHERE c.team_id = $1
@@ -252,8 +262,7 @@ func (r *credentialRepository) GetTeamSharedSpaceID(ctx context.Context, teamID 
 
 // GetActiveByID retrieves the current authorization metadata for a standard
 // API credential team without loading credential material. The stable team ID remains
-// valid across in-place credential rotation, while revocation and team state are
-// checked on every portal-cookie request.
+// remains stable across rotation. A matching revision is required for every browser request.
 func (r *credentialRepository) GetActiveByID(ctx context.Context, id uuid.UUID) (*domain.Credential, error) {
 	var canonicalKey *domain.Credential
 
@@ -276,7 +285,7 @@ func (r *credentialRepository) RevokeForTeam(ctx context.Context, teamID, id uui
 	var rowsAffected int64
 	var revokedGrants []domain.OAuthGrantRevocation
 	err := r.rls.WithTeamTx(ctx, r.db, teamID.String(), func(tx *gorm.DB) error {
-		if err := ensureCredentialRevocationTeamTx(ctx, tx, teamID); err != nil {
+		if _, err := storagepostgres.LockCredentialRevocationTeamTx(ctx, tx, teamID); err != nil {
 			return err
 		}
 		res := tx.Exec(`
@@ -350,11 +359,15 @@ func (r *credentialRepository) UpdateNameForTeam(ctx context.Context, teamID, id
 		if err := ensureActiveTeamForMutation(ctx, tx, teamID.String()); err != nil {
 			return err
 		}
+		if err := storagepostgres.LockManagedCredentialTx(ctx, tx, teamID, id, []string{"read"}); err != nil {
+			return err
+		}
 		res := tx.Exec(`
 			UPDATE credentials
 			SET name = $1,
 			    updated_at = $2
 			WHERE id = $3 AND team_id = $4 AND kind = 'api_key' AND status <> 'disabled'
+              AND management_class='team'
 		`, name, now, id, teamID)
 		if res.Error != nil {
 			return res.Error
@@ -387,6 +400,7 @@ func (r *credentialRepository) UpdateRoleForTeam(ctx context.Context, teamID, id
 			UPDATE credentials
 			SET scopes = $1, updated_at = $2
 			WHERE id = $3 AND team_id = $4 AND kind = 'api_key' AND status <> 'disabled'
+              AND management_class='team'
 		`, pq.Array(scopes), now, id, teamID)
 		if res.Error != nil {
 			return res.Error
@@ -421,10 +435,14 @@ func (r *credentialRepository) UpdateScopesForTeam(ctx context.Context, teamID, 
 		if err := ensureActiveTeamForMutation(ctx, tx, teamID.String()); err != nil {
 			return err
 		}
+		if err := storagepostgres.LockManagedCredentialTx(ctx, tx, teamID, id, scopes); err != nil {
+			return err
+		}
 		res := tx.Exec(`
 			UPDATE credentials
 			SET scopes = $1, updated_at = $2
 			WHERE id = $3 AND team_id = $4 AND kind = 'api_key' AND status <> 'disabled'
+              AND management_class='team'
 		`, pq.Array(scopes), now, id, teamID)
 		if res.Error != nil {
 			return res.Error
@@ -452,33 +470,41 @@ func (r *credentialRepository) UpdateScopesForTeam(ctx context.Context, teamID, 
 }
 
 // RotateForTeam replaces one credential's bearer secret without changing its identity.
-func (r *credentialRepository) RotateForTeam(ctx context.Context, teamID, id uuid.UUID, keyHash, keyPrefix, keySuffix string, expiresAt *time.Time) (*domain.Credential, error) {
+func (r *credentialRepository) RotateForTeam(ctx context.Context, teamID, id uuid.UUID, keyHash, keyPrefix, keySuffix string, expiresAt *time.Time, rotation accesscontract.Rotation) (*domain.Credential, error) {
 	now := time.Now().UTC()
 	var credential *domain.Credential
 	var revokedGrants []domain.OAuthGrantRevocation
-	err := r.rls.WithTeamTx(ctx, r.db, teamID.String(), func(tx *gorm.DB) error {
-		if err := ensureActiveTeamForMutation(ctx, tx, teamID.String()); err != nil {
+	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := setActiveSSOTeamMutationScope(ctx, tx, teamID.String()); err != nil {
+			return err
+		}
+		if err := authorizeRotationTx(ctx, tx, teamID, id, rotation); err != nil {
 			return err
 		}
 		res := tx.Exec(`
 			UPDATE credentials
-			SET key_hash = $1,
+			SET key_hash = $1, key_revision=key_revision+1,
 			    key_prefix = $2,
 			    key_suffix = NULLIF($3, ''),
 			    expires_at = $4,
 			    last_used_at = NULL,
 			    updated_at = $5
 			WHERE id = $6 AND team_id = $7 AND kind = 'api_key'
-			  AND status = 'active' AND revoked_at IS NULL
-		`, keyHash, keyPrefix, keySuffix, expiresAt, now, id, teamID)
+			  AND status = 'active' AND revoked_at IS NULL AND key_revision=$8
+              AND ((management_class='team' AND $9::uuid IS NULL) OR
+                   (management_class='personal' AND owner_membership_id=$9::uuid))
+		`, keyHash, keyPrefix, keySuffix, expiresAt, now, id, teamID, rotation.Revision, rotationOwner(rotation))
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
 			return nil
 		}
+		if err := storagepostgres.EndCredentialLoginsTx(tx, teamID, id); err != nil {
+			return err
+		}
 		var err error
-		revokedGrants, err = storagepostgres.RevokeOAuthGrantFamiliesInTeamTx(tx, storagepostgres.OAuthGrantSelector{TeamID: &teamID, CredentialID: &id}, domain.OAuthRevokedKeyRotated, now)
+		revokedGrants, err = storagepostgres.RevokeOAuthGrantFamiliesTx(tx, storagepostgres.OAuthGrantSelector{TeamID: &teamID, CredentialID: &id}, domain.OAuthRevokedKeyRotated, now)
 		if err != nil {
 			return err
 		}
@@ -488,6 +514,13 @@ func (r *credentialRepository) RotateForTeam(ctx context.Context, teamID, id uui
 		}
 		if credential == nil {
 			return gorm.ErrRecordNotFound
+		}
+		if rotation.Audit.ID != "" {
+			if credential.MemorySpaceID != uuid.Nil {
+				space := credential.MemorySpaceID.String()
+				rotation.Audit.MemorySpaceID = &space
+			}
+			return storagepostgres.InsertAuditEntryTx(ctx, tx, rotation.Audit)
 		}
 		return nil
 	})
@@ -517,6 +550,9 @@ func replaceLegacyMembershipGrants(tx *gorm.DB, membershipID uuid.UUID, scopes [
 const credentialAuthenticationGrantsSelect = `ARRAY(
 	SELECT DISTINCT scope FROM unnest(c.scopes) AS scope
 	WHERE c.status = 'active' AND c.revoked_at IS NULL
+      AND (c.management_class='team' OR (c.management_class='personal' AND scope='read'
+            AND owner_membership.id=c.owner_membership_id))
+
 	  AND (c.expires_at IS NULL OR c.expires_at > now())
 	  AND membership.status = 'active' AND scope = ANY(membership.maximum_grants)
 	  AND NOT membership.transfer_access_denied
@@ -527,15 +563,53 @@ const credentialAuthenticationGrantsSelect = `ARRAY(
 
 const credentialMemoryGrantsSelect = `ARRAY(
  SELECT scope FROM unnest(` + credentialAuthenticationGrantsSelect + `) AS scope
- WHERE c.owner_identity_id IS NULL OR scope=ANY(dense_mem_sso_memory_grants(c.team_id,c.owner_identity_id))
+ WHERE c.management_class='team' OR scope=ANY(dense_mem_sso_memory_grants(c.team_id,c.owner_identity_id))
  ORDER BY scope
 )`
+
+// Consent changes invalidate in-flight reads. Only key rotation ends browser logins.
+const credentialBindingSelect = `c.management_class, c.key_revision, c.read_revision, c.read_owner_notes,
+    COALESCE(c.owner_membership_id::text,''),
+    COALESCE((SELECT id::text FROM memory_spaces
+        WHERE c.management_class='personal' AND c.read_owner_notes
+          AND team_id=c.team_id AND owner_membership_id=owner_membership.id
+          AND owner_membership.id=c.owner_membership_id AND kind='private' AND lifecycle_state='active'),''),
+    COALESCE((SELECT generation FROM memory_spaces
+        WHERE c.management_class='personal' AND c.read_owner_notes
+          AND team_id=c.team_id AND owner_membership_id=owner_membership.id
+          AND owner_membership.id=c.owner_membership_id AND kind='private' AND lifecycle_state='active'),0)`
+
+type credentialBinding struct {
+	membership, space string
+	generation        int64
+}
+
+func (b credentialBinding) apply(c *domain.Credential) error {
+	if b.membership != "" {
+		id, err := uuid.Parse(b.membership)
+		if err != nil {
+			return err
+		}
+		c.OwnerMembershipID = id
+	}
+	if b.space == "" {
+		return nil
+	}
+	id, err := uuid.Parse(b.space)
+	if err != nil || b.generation < 1 || c.Class != domain.PersonalCredential || !c.ReadOwnerNotes ||
+		c.OwnerIdentityID == nil || c.OwnerMembershipID == uuid.Nil || c.OwnerMembershipID == c.MembershipID {
+		return errors.New("invalid private read binding")
+	}
+	c.OwnerRead = domain.OwnerRead{MembershipID: c.OwnerMembershipID,
+		Space: domain.MemorySpaceAccess{ID: id, Kind: domain.MemorySpacePrivate, Generation: b.generation}}
+	return nil
+}
 
 const credentialHydrationSelect = `
 		c.id, c.actor_identity_id, membership.id, alias.legacy_owner_id,
 		c.team_id, COALESCE(t.name, ''), COALESCE(c.key_suffix, ''), c.name, c.scopes,
 		` + credentialMemoryGrantsSelect + `,
-		CASE WHEN membership.team_admin THEN 'manager' ELSE 'member' END, c.rate_limit,
+		CASE WHEN c.management_class='team' AND membership.team_admin THEN 'manager' ELSE 'member' END, c.rate_limit,
 		c.last_used_at, c.expires_at, c.created_at, c.revoked_at,
 		COALESCE(c.owner_identity_id::text, ''),
 		COALESCE(owner_membership.sso_provider_id::text, ''),
@@ -544,6 +618,7 @@ const credentialHydrationSelect = `
 		COALESCE(owner_membership.sso_entitlement_status, ''),
 		owner_membership.sso_last_entitlement_checked_at,
 		owner_membership.sso_last_login_at,
+            ` + credentialBindingSelect + `,
 			COALESCE((SELECT id::text FROM memory_spaces WHERE team_id = c.team_id AND owner_membership_id = membership.id AND kind = 'private' AND lifecycle_state = 'active'), ''),
 			COALESCE((
 				SELECT memory_space.generation
@@ -569,6 +644,7 @@ const credentialHydrationSelect = `
 `
 
 type credentialHydrationState struct {
+	binding                                          credentialBinding
 	credential                                       domain.Credential
 	ownerIdentityID, ssoProviderID                   string
 	memorySpaceID, teamSharedSpaceID                 string
@@ -601,6 +677,8 @@ func (s *credentialHydrationState) scan(rows *sql.Rows) error {
 		&s.credential.SSOEntitlementStatus,
 		&s.credential.SSOLastEntitlementCheckedAt,
 		&s.credential.SSOLastLoginAt,
+		&s.credential.Class, &s.credential.KeyRevision, &s.credential.ReadRevision, &s.credential.ReadOwnerNotes,
+		&s.binding.membership, &s.binding.space, &s.binding.generation,
 		&s.memorySpaceID,
 		&s.memorySpaceGeneration,
 		&s.teamSharedSpaceID,
@@ -611,6 +689,9 @@ func (s *credentialHydrationState) scan(rows *sql.Rows) error {
 func (s *credentialHydrationState) result() (*domain.Credential, error) {
 	s.credential.OwnerIdentityID = parseOptionalUUID(s.ownerIdentityID)
 	s.credential.SSOProviderID = parseOptionalUUID(s.ssoProviderID)
+	if err := s.binding.apply(&s.credential); err != nil {
+		return nil, err
+	}
 	if err := applyCredentialMemoryFields(&s.credential, s.memorySpaceID, s.memorySpaceGeneration, s.teamSharedSpaceID, s.teamSharedSpaceGeneration); err != nil {
 		return nil, err
 	}
@@ -657,11 +738,11 @@ const credentialByIDForTeamQuery = `
 		JOIN ownership_aliases alias
 		  ON alias.team_id = c.team_id
 		 AND alias.canonical_identity_id = c.actor_identity_id
-		 AND alias.credential_id = c.id
+		 AND alias.credential_id = c.id AND alias.membership_id=membership.id
 		JOIN teams t ON t.id = c.team_id
 		LEFT JOIN actor_identities owner_actor ON owner_actor.id = c.owner_identity_id
 		LEFT JOIN team_memberships owner_membership
-		  ON owner_membership.actor_identity_id = c.owner_identity_id
+		  ON owner_membership.actor_identity_id = c.owner_identity_id AND owner_membership.id=c.owner_membership_id
 		 AND owner_membership.team_id = c.team_id
 		LEFT JOIN sso_identities owner_sso ON owner_sso.id = c.owner_identity_id
 		WHERE c.id = $1 AND c.team_id = $2 AND c.kind = 'api_key' AND c.status <> 'disabled'
@@ -685,14 +766,15 @@ const ssoOwnedCredentialQuery = `
 		JOIN ownership_aliases alias
 		  ON alias.team_id = c.team_id
 		 AND alias.canonical_identity_id = c.actor_identity_id
-		 AND alias.credential_id = c.id
+		 AND alias.credential_id = c.id AND alias.membership_id=membership.id
 		JOIN teams t ON t.id = c.team_id
 		LEFT JOIN actor_identities owner_actor ON owner_actor.id = c.owner_identity_id
 		LEFT JOIN team_memberships owner_membership
-		  ON owner_membership.actor_identity_id = c.owner_identity_id
+		  ON owner_membership.actor_identity_id = c.owner_identity_id AND owner_membership.id=c.owner_membership_id
 		 AND owner_membership.team_id = c.team_id
 		LEFT JOIN sso_identities owner_sso ON owner_sso.id = c.owner_identity_id
 		WHERE c.team_id = $1 AND c.owner_identity_id = $2
+          AND c.management_class='personal' AND owner_membership.id=c.owner_membership_id
 		  AND c.kind = 'api_key' AND c.status = 'active' AND c.revoked_at IS NULL
 		  AND t.status = 'active' AND t.deleted_at IS NULL
 `

@@ -54,6 +54,23 @@ func TestSafeRedirectPathRejectsBrowserNormalizedTricks(t *testing.T) {
 }
 
 func TestSSOClaimAndGroupHelpers(t *testing.T) {
+	for _, tc := range []struct {
+		claims   string
+		complete bool
+	}{
+		{`{"groups":[],"roles":[]}`, true},
+		{`{"groups":["finance"],"roles":[]}`, true},
+		{`{"groups":["finance"]}`, false},
+		{`{"groups":["finance"],"roles":null}`, false},
+		{`{"groups":["finance"],"roles":[42]}`, false},
+		{`{"groups":[],"roles":[],"hasgroups":true}`, false},
+		{`{"groups":[],"roles":[],"_claim_names":{"groups":"src1"}}`, false},
+	} {
+		var raw map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(tc.claims), &raw))
+		require.Equal(t, tc.complete, completeGroupClaims(raw, []string{"groups", "roles"}), tc.claims)
+	}
+
 	raw := map[string]json.RawMessage{
 		"email":         json.RawMessage(`"ada@example.com"`),
 		"groups":        json.RawMessage(`["g2","g1","g1"]`),
@@ -200,6 +217,35 @@ func TestNormalizeSSOProviderAndMapping(t *testing.T) {
 	require.Error(t, normalizeSSOGroupMapping(&invalidMapping))
 	invalidMapping = domain.SSOGroupMapping{ProviderID: uuid.New(), TeamID: uuid.New(), GroupID: "group-a", Role: "owner"}
 	require.Error(t, normalizeSSOGroupMapping(&invalidMapping))
+}
+
+func TestGroupResolverRejectsPartialPages(t *testing.T) {
+	for _, tc := range []struct{ name, link, body string }{
+		{"link", `</second>; rel="next"`, `["engineering"]`},
+		{"links", `</before>; rel=prev, </second>; REL = next`, `["engineering"]`},
+		{"mixed", `</second>; rel="alternate next"`, `["engineering"]`},
+		{"hal", "", `{"_links":{"next":{"href":"/second"}},"_embedded":{"groups":["engineering"]}}`},
+		{"jsonapi", "", `{"links":{"next":"/second"},"groups":["engineering"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/second" {
+					t.Error("unexpected pagination request")
+					_, _ = w.Write([]byte(`["finance"]`))
+					return
+				}
+				if tc.link != "" {
+					w.Header().Set("Link", tc.link)
+				}
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			resolver := &HTTPSSOGroupResolver{HTTPClient: server.Client()}
+			groups, err := resolver.ResolveGroups(t.Context(), domain.SSOProvider{Kind: domain.SSOProviderKindGenericOIDC, GroupsEndpoint: server.URL + "/users/{subject}/groups"}, "user", "test")
+			require.ErrorContains(t, err, "groups_incomplete")
+			require.Empty(t, groups)
+		})
+	}
 }
 
 func TestHTTPSSOGroupResolverResolveGroups(t *testing.T) {

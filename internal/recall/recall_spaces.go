@@ -79,7 +79,7 @@ func (s *recallService) recallAcrossSpaces(ctx context.Context, req recallExecut
 		executed = append(executed, branch)
 		branchResult, err := s.recallWithExecution(withRecallBranch(ctx, branch), req)
 		if err != nil {
-			if _, hop := ctx.Value(hopTraceKey{}).(hopTrace); hop && errors.Is(err, requestctx.ErrRecallReadRecheck) {
+			if errors.Is(err, requestctx.ErrRecallReadRecheck) {
 				return nil, err
 			}
 			if branch.Kind == domain.MemorySpaceTeamShared || branch.Kind == "" {
@@ -270,7 +270,7 @@ func maxInt(a, b int) int {
 }
 
 func recallBranches(actor requestctx.Actor) []domain.MemorySpaceAccess {
-	branches := append([]domain.MemorySpaceAccess(nil), actor.AllowedSpaces...)
+	branches := actor.ReadableSpaces()
 	if len(branches) == 0 {
 		branches = []domain.MemorySpaceAccess{{Kind: domain.MemorySpaceTeamShared}}
 	}

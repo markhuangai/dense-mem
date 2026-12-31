@@ -157,8 +157,8 @@ describe("Team credential name filters", () => {
     expect(name).toHaveValue("Unfinished rename");
     await user.type(filter, "production billing");
     await user.click(screen.getByRole("button", { name: `Regenerate API key for credential ${credential.name}` }));
-    const rotation = await screen.findByRole("alertdialog", { name: "Regenerate API key?" });
-    await user.click(within(rotation).getByRole("button", { name: "Regenerate API key" }));
+    const rotation = await screen.findByRole("alertdialog", { name: /^Rotate .+\?$/ });
+    await user.click(within(rotation).getByRole("button", { name: "Rotate key" }));
     expect(await screen.findByRole("textbox", { name: "Generated API key" })).toBeVisible();
     await waitFor(() => expect(screen.getByRole("button", { name: `Save credential ${credential.name}` })).toBeEnabled());
     expect(filter).toHaveValue("production billing");

@@ -356,6 +356,7 @@ func (s *DirectoryIdentityService) DeactivateUser(ctx context.Context, connector
 		return err
 	}
 	user.Active = false
+	user.ExplicitRemoval = true
 	_, err = s.UpsertUser(ctx, connectorID, *user)
 	return err
 }
@@ -467,6 +468,7 @@ func (s *DirectoryIdentityService) DeactivateGroup(ctx context.Context, connecto
 		return err
 	}
 	group.Active = false
+	group.ExplicitRemoval = true
 	_, err = s.UpsertGroup(ctx, connectorID, *group)
 	return err
 }
@@ -652,6 +654,10 @@ func buildDirectoryReconcilePlan(snapshot domain.DirectoryConnectorSnapshot) (do
 		if mappings := manualMappings[groupExternalID]; len(mappings) > 0 {
 			plan.DisableDirectoryGroupIDs = append(plan.DisableDirectoryGroupIDs, groupExternalID)
 			for _, mapping := range mappings {
+				// Even a paused manual binding suppresses auto-provisioning.
+				if !mapping.Enabled || mapping.RetiredAt != nil {
+					continue
+				}
 				addDirectoryGroupGrants(grants, group, mapping.TeamID, groupExternalID, domain.DirectoryRoleEntitlement{Role: mapping.Role, Scopes: mapping.Scopes})
 			}
 			continue
@@ -960,4 +966,25 @@ func uniqueDirectoryStrings(values []string) []string {
 		result = append(result, value)
 	}
 	return result
+}
+
+// ResumeMembershipChecks rebuilds the plan from the committed directory
+// revision. An interrupted PATCH never replays a stale membership list.
+func (s *DirectoryIdentityService) ResumeMembershipChecks(ctx context.Context) error {
+	source, ok := s.repo.(interface {
+		PendingMembershipChecks(context.Context) ([]uuid.UUID, error)
+	})
+	if !ok {
+		return errors.New("directory reconciliation inventory unavailable")
+	}
+	ids, err := source.PendingMembershipChecks(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err = s.reconcile(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

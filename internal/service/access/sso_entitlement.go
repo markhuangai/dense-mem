@@ -107,7 +107,8 @@ func (s *SSOService) ValidateCredential(ctx context.Context, credential *domain.
 	if err != nil {
 		return nil, err
 	}
-	if current == nil {
+	if current == nil || credential.KeyRevision != current.KeyRevision || credential.ReadRevision != current.ReadRevision ||
+		credential.OwnerMembershipID != current.OwnerMembershipID {
 		return nil, ErrSSOAccessDenied
 	}
 	credential.Scopes = intersectSSOGrants(credential.Scopes, current.EffectiveMemoryGrants)
@@ -216,7 +217,8 @@ func (s *SSOService) validateSSOEntitlement(ctx context.Context, subject ssoEnti
 			return nil, ssoVerificationFailure(*provider, subject.Subject, cache, "unavailable", "entitlement_check_unavailable")
 		}
 		providerCtx, cancel := s.providerContext(ctx, runtime)
-		groups, lookupErr := s.resolveGroups(providerCtx, runtime, *provider, subject.Subject, "")
+		groups, complete, lookupErr := s.groupSnapshot(providerCtx, runtime, *provider, subject.Subject, "")
+		check.CompleteGroups = complete
 		stopped := ssoRenewalInterruption(providerCtx, lookupErr)
 		cancel()
 		if stopped != nil {

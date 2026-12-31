@@ -115,7 +115,7 @@ describe("UserPortalApp", () => {
     expect(sessionStorage.getItem("denseMem.userApiKey")).toBeNull();
     await userEvent.click(screen.getByRole("link", { name: "My credentials" }));
 
-    expect(await screen.findByRole("button", { name: /regenerate key/i })).toBeDisabled();
+    expect(await screen.findByRole("button", { name: /rotate key/i })).toBeDisabled();
   });
 
   it("hides usage telemetry for read-only keys", async () => {
@@ -198,8 +198,8 @@ describe("UserPortalApp", () => {
     render(<UserPortalApp />);
     await expectCurrentWorkspace("Research Team");
     await userEvent.click(screen.getByRole("link", { name: "My credentials" }));
-    await userEvent.click(await screen.findByRole("button", { name: /regenerate key/i }));
-    await userEvent.click(screen.getByRole("button", { name: "Regenerate key" }));
+    await userEvent.click(await screen.findByRole("button", { name: /rotate key/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Rotate key" }));
 
     expect(await screen.findByDisplayValue("dm_new_plaintext")).toHaveAccessibleName("Generated API key");
     await userEvent.click(screen.getByRole("button", { name: /copy api key/i }));
@@ -297,7 +297,7 @@ describe("UserPortalApp", () => {
     ));
 
     await userEvent.click(screen.getByRole("button", { name: /regenerate api key for credential Reader Updated/i }));
-    await userEvent.click(screen.getByRole("button", { name: "Regenerate API key" }));
+    await userEvent.click(screen.getByRole("button", { name: "Rotate key" }));
     expect(await screen.findByDisplayValue("dm_member_rotated")).toBeInTheDocument();
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -307,7 +307,7 @@ describe("UserPortalApp", () => {
     });
 
     await userEvent.click(screen.getByRole("button", { name: /delete credential Reader Updated/i }));
-    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete key and erase its notes" }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         expect.stringContaining(`/ui/api/team/credentials/${memberCredential.id}`),
@@ -361,7 +361,7 @@ describe("UserPortalApp", () => {
     await waitFor(() => expect(screen.queryByText("Old team result")).not.toBeInTheDocument());
     expect(screen.getByLabelText("Keyword")).toHaveValue("");
     expect(window.location.href).not.toContain("private");
-    expect(screen.queryByRole("link", { name: "My credentials" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "My credentials" })).toBeInTheDocument();
   });
 
   it("does not request manager data on a restricted deep link", async () => {
@@ -452,7 +452,7 @@ describe("UserPortalApp", () => {
     const switchedConnection = screen.getByRole("dialog", { name: "Connect to Dense-Mem" });
     await userEvent.click(within(switchedConnection).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(switchedConnection).not.toBeInTheDocument());
-    expect(screen.queryByRole("link", { name: "My credentials" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "My credentials" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Team" })).toBeInTheDocument();
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -465,6 +465,37 @@ describe("UserPortalApp", () => {
       );
     });
     expect(sessionStorage.getItem("denseMem.userApiKey")).toBeNull();
+  });
+
+  it("recovers a committed deletion after a lost response and browser reload", async () => {
+    const { initial, switched } = ssoSessions(baseSession);
+    const requests = mockSSOUserFetch({ ...initial, personal_credentials: [memberCredential] }, switched, { loseDelete: true });
+    const first = render(<UserPortalApp />);
+    await expectCurrentWorkspace("Research Team");
+    await userEvent.click(screen.getByRole("link", { name: "My credentials" }));
+    await userEvent.click(screen.getByRole("button", { name: "Permanently delete" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete key and erase its notes" }));
+    await screen.findByRole("alert");
+    first.unmount();
+    render(<UserPortalApp />);
+    await expectCurrentWorkspace("Research Team");
+    await userEvent.click(screen.getByRole("link", { name: "My credentials" }));
+    expect(screen.queryByRole("button", { name: "Permanently delete" })).toBeNull();
+    const retry = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "Retry erasure" }));
+      await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Retry erasure" }));
+    };
+    await retry();
+    await screen.findByText(/Refresh before retrying/);
+    await userEvent.click(screen.getByRole("button", { name: "Refresh cleanup" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Retry erasure" })).toBeEnabled());
+    await retry();
+    await screen.findByText(/Cleanup requested/);
+    expect(requests.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1);
+    const keys = requests.mock.calls.filter(([url]) => String(url).endsWith("/op-1/retry"))
+      .map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+    expect(keys[0]).toBeTruthy();
+    expect(keys).toEqual([keys[0], keys[0]]);
   });
 
   it("shows effective SSO and API-key capabilities independently of declared grants", async () => {
@@ -523,6 +554,8 @@ describe("UserPortalApp", () => {
     await userEvent.click(screen.getByRole("link", { name: "My credentials" }));
     await userEvent.click(await screen.findByRole("button", { name: "New API key" }));
     await userEvent.type(screen.getByLabelText("Credential name", { selector: "#sso-personal-credential-name" }), "First key");
+    expect(screen.getByRole("button", { name: /create api key/i })).toBeDisabled();
+    await userEvent.selectOptions(screen.getByLabelText(/May this key read your private/), "no");
     await userEvent.click(screen.getByRole("button", { name: /create api key/i }));
 
     const generated = await screen.findByDisplayValue("dm_sso_personal_plaintext");
@@ -533,7 +566,7 @@ describe("UserPortalApp", () => {
         expect.objectContaining({
           method: "POST",
           credentials: "include",
-          body: expect.stringContaining(`"scopes":["read","write"]`),
+          body: expect.stringContaining(`"scopes":["read"]`),
         }),
       );
     });
@@ -543,14 +576,16 @@ describe("UserPortalApp", () => {
     const secondName = screen.getByLabelText("Credential name", { selector: "#sso-personal-credential-name" });
     await userEvent.type(secondName, "Second key");
     expect(screen.queryByLabelText("Memory binding")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /create api key/i })).toBeDisabled();
+    await userEvent.selectOptions(screen.getByLabelText(/May this key read your private/), "no");
     await userEvent.click(screen.getByRole("button", { name: /create api key/i }));
     expect((await screen.findAllByText("Second key")).length).toBeGreaterThan(0);
     expect(screen.queryByLabelText("Credential name")).toBeNull();
     const secondCredential = screen.getByRole("button", { name: /Second key/ });
     await userEvent.click(secondCredential);
 
-    await userEvent.click(screen.getByRole("button", { name: /regenerate key/i }));
-    await userEvent.click(screen.getByRole("button", { name: "Regenerate key" }));
+    await userEvent.click(screen.getByRole("button", { name: /rotate key/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Rotate key" }));
     expect(await screen.findByDisplayValue("dm_sso_personal_rotated")).toBeInTheDocument();
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -558,17 +593,17 @@ describe("UserPortalApp", () => {
         expect.objectContaining({ method: "POST", credentials: "include" }),
       );
     });
-    await userEvent.click(screen.getByRole("button", { name: "Revoke key" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Revoke API key?" });
-    expect(dialog).toHaveTextContent("Revoke Second key? This key will stop working immediately.");
-    expect(dialog).toHaveTextContent("This also queues permanent erasure of only this key’s private memory.");
+    await userEvent.click(screen.getByRole("button", { name: "Permanently delete" }));
+    const dialog = await screen.findByRole("alertdialog", { name: /^Permanently delete .+\?$/ });
+    expect(dialog).toHaveTextContent("Permanently delete Second key?");
+    expect(dialog).toHaveTextContent("Its own private notes will be permanently erased.");
     expect(dialog).not.toHaveTextContent("First key");
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(0);
     expect(screen.getByRole("button", { name: /Second key/ })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Revoke key" }));
-    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke key and erase memory" }));
+    await userEvent.click(screen.getByRole("button", { name: "Permanently delete" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete key and erase its notes" }));
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         "/ui/api/sso/credentials/88888888-8888-4888-8888-888888888888",
@@ -580,7 +615,7 @@ describe("UserPortalApp", () => {
     expect(screen.queryByText("Second key")).not.toBeInTheDocument();
   });
 
-  it("keeps SSO read-only owned API key rotation and revocation disabled", async () => {
+  it("allows a team reader to rotate and retire their own personal key", async () => {
     const { initial, switched } = ssoSessions(baseSession);
     mockSSOUserFetch(initial, switched);
 
@@ -589,13 +624,22 @@ describe("UserPortalApp", () => {
     await expectCurrentWorkspace("Research Team");
     await userEvent.click(screen.getByRole("link", { name: "My credentials" }));
     await userEvent.click(await screen.findByRole("button", { name: "New API key" }));
+    expect(screen.getByRole("button", { name: /create api key/i })).toBeDisabled();
+    await userEvent.selectOptions(screen.getByLabelText(/May this key read your private/), "no");
     await userEvent.click(screen.getByRole("button", { name: /create api key/i }));
 
     const generated = await screen.findByDisplayValue("dm_sso_personal_plaintext");
     await waitFor(() => expect(generated).toHaveFocus());
-    expect(screen.getByRole("button", { name: /regenerate key/i })).toBeDisabled();
-    // The revoke route requires the write grant, which this membership lacks.
-    expect(screen.getByRole("button", { name: /revoke key/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /rotate key/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /permanently delete/i })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Allow reading my notes" }));
+    const consent = await screen.findByRole("alertdialog");
+    expect(consent).toHaveTextContent("including apps and browsers already connected");
+    expect(consent).toHaveTextContent("Your key stays the same");
+    await userEvent.click(within(consent).getByRole("button", { name: "Allow reading my notes" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop access" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Stop access" }));
+    expect(await screen.findByRole("button", { name: "Allow reading my notes" })).toBeEnabled();
   });
 });
 
@@ -752,8 +796,10 @@ function mockUserFetch(session: UserSession, credentials: UserCredential[] = [],
   return fetchMock;
 }
 
-function mockSSOUserFetch(initial: UserSession, switched: UserSession, options: { logoutStatus?: number } = {}) {
+function mockSSOUserFetch(initial: UserSession, switched: UserSession, options: { logoutStatus?: number; loseDelete?: boolean } = {}) {
   let current = initial;
+  let removed = false;
+  let retries = 0;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
@@ -768,6 +814,20 @@ function mockSSOUserFetch(initial: UserSession, switched: UserSession, options: 
       current = switched;
       return jsonResponse({ data: current });
     }
+    if (url.startsWith("/ui/api/private-memory/erasures?")) return jsonResponse({ data: removed ? [
+      { credential_id: memberCredential.id, operation_id: "op-1", status: retries < 2 ? "failed" : "queued", can_retry: retries < 2 },
+    ] : [] });
+    if (url.endsWith("/op-1/retry") && method === "POST") {
+      if (++retries === 1) throw new TypeError("connection closed");
+      return jsonResponse({ data: {} });
+    }
+    if (url.endsWith("/private-memory") && method === "PATCH") {
+      const key = current.personal_credentials.find((item) => item.id === url.split("/").at(-2))!;
+      const body = JSON.parse(String(init?.body));
+      const changed = { ...key, read_revision: body.read_revision + 1, read_owner_notes: body.read_owner_notes };
+      current = { ...current, personal_credentials: current.personal_credentials.map((item) => item.id === key.id ? changed : item) };
+      return jsonResponse({ data: changed });
+    }
     if (url === "/ui/api/sso/credentials" && method === "POST") {
       const body = JSON.parse(String(init?.body));
       const createdID = current.personal_credentials.length === 0
@@ -777,6 +837,7 @@ function mockSSOUserFetch(initial: UserSession, switched: UserSession, options: 
         ...memberCredential,
         team_id: current.team.id,
         id: createdID,
+        read_revision: 1, read_owner_notes: body.read_owner_notes,
         name: body.name,
         key_suffix: "own123",
         scopes: body.scopes,
@@ -798,6 +859,10 @@ function mockSSOUserFetch(initial: UserSession, switched: UserSession, options: 
     if (url.includes("/ui/api/sso/credentials/") && method === "DELETE") {
       const credentialID = url.split("/").at(-1);
       current = { ...current, personal_credentials: current.personal_credentials.filter((credential) => credential.id !== credentialID) };
+      if (options.loseDelete) {
+        removed = true;
+        throw new TypeError("connection closed");
+      }
       return jsonResponse({ data: { status: "revoked" } });
     }
     if (url === "/ui/api/sso/logout" && method === "POST") {

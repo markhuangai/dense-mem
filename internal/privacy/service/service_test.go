@@ -1085,3 +1085,10 @@ func TestPrivateMemoryErasureEventsReachConsoleAndSinkContentFree(t *testing.T) 
 		require.NoError(t, json.Unmarshal(line, &fields), "console output must be JSON")
 	}
 }
+
+func (*privateMemoryRepositoryStub) ListPersonalCleanup(context.Context, uuid.UUID, uuid.UUID, int, int) ([]domain.PersonalCleanup, error) {
+	return nil, nil
+}
+func (*privateMemoryRepositoryStub) RetryPersonalCleanup(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, string) (*domain.PrivateMemoryErasureOperation, error) {
+	return nil, nil
+}

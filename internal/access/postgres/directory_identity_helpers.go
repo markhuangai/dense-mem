@@ -27,7 +27,7 @@ func directoryConnectorProvisioningTx(tx *gorm.DB, connectorID uuid.UUID, forUpd
 func bumpDirectoryConnectorReconcileVersionTx(tx *gorm.DB, connectorID uuid.UUID, now time.Time) error {
 	res := tx.Exec(`
 		UPDATE sso_directory_connectors
-		SET reconcile_version = reconcile_version + 1,
+		SET reconcile_version = reconcile_version + 1,pending_membership_check=(status='active'),
 		    updated_at = $1
 		WHERE id = $2
 	`, now, connectorID)

@@ -629,3 +629,20 @@ func stringValue(value *domain.MemorySpaceKind) string {
 	}
 	return string(*value)
 }
+
+func (s *PrivateMemoryService) ListPersonalCleanup(ctx context.Context, team, identity uuid.UUID, limit, offset int) ([]domain.PersonalCleanup, error) {
+	return s.repository.ListPersonalCleanup(ctx, team, identity, limit, offset)
+}
+func (s *PrivateMemoryService) RetryPersonalCleanup(ctx context.Context, team, identity, operation uuid.UUID, cmd PrivateMemoryCommand) (*domain.PrivateMemoryErasureOperation, error) {
+	key, reason, err := validatePrivateMemoryCommand(cmd, "retry_erasure")
+	if err != nil {
+		return nil, err
+	}
+	scope := privacycontract.Hash("personal_retry", team.String(), identity.String(), operation.String(), key)
+	request := privacycontract.Hash("personal_retry", team.String(), identity.String(), operation.String(), reason)
+	result, err := s.repository.RetryPersonalCleanup(ctx, team, identity, operation, scope, request)
+	if err == nil {
+		s.wakeWorker()
+	}
+	return result, err
+}

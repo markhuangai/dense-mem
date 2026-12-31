@@ -83,11 +83,11 @@ func hopAttribution(ctx context.Context) (string, string, int, int) {
 // Check the scope before the initial query or its provider dispatch can emit any
 // content, and again before returning even when the optional policy was skipped.
 func (h *hopRun) recheckRequest(ctx context.Context) error {
-	if !requestctx.AuthenticationVerifiedFromContext(ctx) || len(h.actor.AllowedSpaces) == 0 {
+	if !requestctx.AuthenticationVerifiedFromContext(ctx) || len(h.actor.ReadableSpaces()) == 0 {
 		return requestctx.ErrRecallReadDenied
 	}
 	checked := 0
-	for _, space := range h.actor.AllowedSpaces {
+	for _, space := range h.actor.ReadableSpaces() {
 		if h.request.TopicIDs != nil && space.Kind != domain.MemorySpaceTeamShared {
 			continue
 		}

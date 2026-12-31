@@ -299,9 +299,9 @@ describe("UserPortalApp cookie sessions", () => {
     render(<UserPortalApp />);
     await expectCurrentWorkspace(initial.team.name);
     await userEvent.click(screen.getByRole("link", { name: "My credentials" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Regenerate key" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Regenerate API key?" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Regenerate key" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Rotate key" }));
+    const dialog = await screen.findByRole("alertdialog", { name: /^Rotate .+\?$/ });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Rotate key" }));
     refreshing = true;
     await userEvent.click(screen.getByRole("button", { name: "Refresh session" }));
     await waitFor(() => expect(requestCount(calls, "GET /ui/api/session")).toBe(2));

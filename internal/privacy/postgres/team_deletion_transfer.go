@@ -16,32 +16,11 @@ func inventoryLocalTransferCopies(tx *gorm.DB, team uuid.UUID) error {
 	if err := validateTransferPrivacyStorageTx(tx); err != nil {
 		return err
 	}
-	// Feedback and diagnostics can expire after the snapshot. Their
-	// immutable mapping remains authoritative even after the row is gone.
-	// The outcome sections have the same recall key as their feedback.
+	// Include space-less staging records as well as every live local copy.
 	if err := tx.Exec(`CREATE TEMP TABLE local_purge_copies ON COMMIT DROP AS
- WITH mapped AS (
- SELECT m.destination_space_id AS space_id, section.name,
- dense_mem_transfer_copy_key(section.name,m.destination_key) AS key_hash
- FROM private_memory_migration_records m
- LEFT JOIN archive_rows a ON a.record_id=m.record_id
- LEFT JOIN archive_rows parent ON a.disposition='child' AND parent.unit=a.unit
-  AND parent.destination=a.destination AND parent.relation_name='evidence_conflict_cases'
- CROSS JOIN LATERAL unnest(CASE WHEN m.source_table='recall_feedback_events'
- THEN ARRAY['recall_feedback_events','recall_outcomes','recall_rerank_outcomes']
- ELSE ARRAY[m.source_table] END) section(name)
- WHERE m.team_id=$1 AND m.completed AND (
- (m.sealed AND coalesce(parent.disposition,a.disposition) IS DISTINCT FROM 'human')
- OR (m.supporting_copy AND EXISTS(SELECT FROM deletion_writers w WHERE NOT w.human AND w.member=ANY(m.original_membership_ids))))
- ), copies AS (
- SELECT c.*,j.body#>'{review,inventory,categories}'->c.section->>'name' AS relation_name
- FROM team_transfer_record_copies c JOIN team_transfer_jobs j ON c.job_id=j.id
- WHERE j.team_id=$1 AND c.state<>'disposed')
- SELECT c.job_id,c.copy_id,c.space_id FROM copies c
- WHERE c.space_id IS NULL OR c.relation_name='private_memory_legal_holds'
- OR EXISTS (SELECT FROM retiring_spaces r WHERE r.space_id=c.space_id)
- OR EXISTS (SELECT FROM mapped m WHERE m.space_id=c.space_id AND m.name=c.relation_name AND m.key_hash=c.current_key_hash)
- OR EXISTS (SELECT FROM private_memory_purge_rows p WHERE dense_mem_transfer_copy_key(p.table_name,p.row_key)=c.current_key_hash)`, team).Error; err != nil {
+ SELECT c.job_id,c.copy_id,c.space_id FROM team_transfer_record_copies c
+ JOIN team_transfer_jobs j ON j.id=c.job_id
+ WHERE j.team_id=$1 AND c.state<>'disposed'`, team).Error; err != nil {
 		return err
 	}
 	var unresolved bool

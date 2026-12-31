@@ -27,24 +27,12 @@ func (r *PrivateMemoryRepositoryImpl) GetOwnerOperation(ctx context.Context, tea
 		query := privateMemoryOperationSelect + ` WHERE id = $1 AND team_id = $2 AND false`
 		args := []any{operationID, teamID}
 		if identityID != nil {
-			query = privateMemoryOperationSelect + `
-				WHERE operation.id = $1
-				  AND operation.team_id = $2
-				  AND (
-					EXISTS (
-						SELECT 1 FROM memory_spaces AS space
-						WHERE space.id = operation.space_id
-						  AND space.team_id = operation.team_id
-						  AND space.owner_membership_id IN (SELECT id FROM team_memberships WHERE team_id = operation.team_id AND actor_identity_id = $3)
-					)
-					OR EXISTS (
-						SELECT 1 FROM credentials AS credential
-						WHERE credential.id = operation.target_credential_id
-						  AND credential.team_id = operation.team_id
-						  AND credential.owner_identity_id = $3
-					)
-				  )
-			`
+			query = privateMemoryOperationSelect + ` WHERE operation.id=$1 AND operation.team_id=$2 AND EXISTS(
+              SELECT FROM memory_spaces s JOIN team_memberships h ON h.team_id=s.team_id
+               AND h.actor_identity_id=$3 AND h.ended_at IS NULL AND h.status='active' AND NOT h.transfer_access_denied
+               WHERE s.id=operation.space_id AND s.team_id=operation.team_id AND
+                (s.owner_membership_id=h.id OR (s.private_employee_membership_id=h.id
+                  AND operation.target_credential_id=s.private_key_id)))`
 			args = append(args, *identityID)
 		} else if credentialID != nil {
 			query = privateMemoryOperationSelect + `
@@ -352,6 +340,9 @@ func (r *PrivateMemoryRepositoryImpl) ClaimNext(ctx context.Context, workerID st
 	if lease <= 0 {
 		lease = defaultPrivateMemoryLease
 	}
+	if err := r.admitRetirement(ctx); err != nil {
+		return nil, err
+	}
 	now := r.currentTime()
 	leaseUntil := now.Add(lease)
 	var operation *domain.PrivateMemoryErasureOperation
@@ -510,25 +501,18 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 			return err
 		}
 		if operation.RetireSpace {
-			if operation.TargetCredentialID == nil {
-				return ErrPrivateMemoryManifest
-			}
-			var disabled bool
-			err := tx.WithContext(ctx).Raw(`
-				SELECT status = 'disabled'
-				FROM credentials
-				WHERE id = $1 AND team_id = $2
-			`, *operation.TargetCredentialID, operation.TeamID).Row().Scan(&disabled)
-			switch {
-			case errors.Is(err, sql.ErrNoRows):
-				return ErrPrivateMemoryClaimLost
-			case err != nil:
+			released, err := releasedRetirementTx(tx, space, transferScope)
+			if err != nil {
 				return err
-			case !disabled:
-				return ErrPrivateMemoryClaimLost
+			}
+			if released {
+				if !sameTransferOwner(operation.TargetCredentialID, transferScope.TargetCredentialID) {
+					return ErrPrivateMemoryManifest
+				}
+			} else if err := verifyRetirementTx(tx, space, operation.TargetCredentialID, operation.Action); err != nil {
+				return err
 			}
 		}
-
 		if err := tx.WithContext(ctx).Exec(`SELECT set_config('app.private_erasure_space_id', $1, true), set_config('app.private_erasure_operation_id', $2, true)`,
 			space.ID.String(), operation.ID.String()).Error; err != nil {
 			return err
@@ -592,10 +576,14 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 			return err
 		}
 		now := r.currentTime()
+		retire, err := finishRetirementTx(tx, operation)
+		if err != nil {
+			return err
+		}
 		lifecycle := domain.MemorySpaceActive
 		var retiredAt any
 		var sealedAt any
-		if operation.RetireSpace {
+		if retire {
 			lifecycle = domain.MemorySpaceRetired
 			retiredAt = now
 			sealedAt = now

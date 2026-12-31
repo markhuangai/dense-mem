@@ -46,6 +46,19 @@ func failure(reason string) error { return &contract.SSOLookupError{Reason: reas
 func denied(reason string) error  { return &contract.SSOLookupError{Reason: reason, Denied: true} }
 
 func (r *reader) ResolveGroups(ctx context.Context, provider domain.SSOProvider, subject string) ([]string, error) {
+	groups, _, err := r.ResolveGroupSnapshot(ctx, provider, subject)
+	return groups, err
+}
+
+// A disabled assignment may become active again. It denies its current
+// grant but cannot prove the user left a team.
+func (r *reader) ResolveGroupSnapshot(ctx context.Context, provider domain.SSOProvider, subject string) ([]string, bool, error) {
+	complete := true
+	groups, err := r.readGroups(ctx, provider, subject, &complete)
+	return groups, complete && err == nil, err
+}
+
+func (r *reader) readGroups(ctx context.Context, provider domain.SSOProvider, subject string, complete *bool) ([]string, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
@@ -177,6 +190,7 @@ func (r *reader) ResolveGroups(ctx context.Context, provider domain.SSOProvider,
 			}
 			seen[assignment.Id] = true
 			if assignment.State == z.State_STATE_INACTIVE {
+				*complete = false
 				continue
 			}
 			if assignment.State != z.State_STATE_ACTIVE {

@@ -100,21 +100,28 @@ func (r *Store) QueueTransferPrivacyTx(ctx context.Context, tx *gorm.DB, scope p
 		set_config('app.private_memory_requested_space_id',?,true),set_config('app.private_memory_action','request',true)`, scope.ID.String(), scope.JobID.String(), space.ID.String()).Error; err != nil {
 		return nil, err
 	}
-	if scope.RetireSpace {
-		if scope.TargetCredentialID == nil {
-			return nil, ErrPrivateMemoryManifest
+	released, err := releasedRetirementTx(tx, space, &scope)
+	if err != nil {
+		return nil, err
+	}
+	if scope.RetireSpace && !released && scope.TargetCredentialID == nil {
+		if err = verifyRetirementTx(tx, space, nil, domain.PrivateMemoryRetireMembership); err != nil {
+			return nil, err
 		}
+	}
+	if scope.RetireSpace && !released && scope.TargetCredentialID != nil {
 		var owns bool
-		if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM credentials credential JOIN team_memberships membership
-			ON membership.team_id=credential.team_id AND membership.actor_identity_id=credential.actor_identity_id
-			WHERE credential.id=? AND credential.team_id=? AND credential.kind='api_key' AND membership.id=?)`,
-			*scope.TargetCredentialID, scope.TeamID, scope.OwnerMembershipID).Row().Scan(&owns); err != nil {
+		if err := tx.Raw(`SELECT EXISTS(SELECT FROM memory_spaces s WHERE s.id=$1 AND s.team_id=$2
+            AND s.owner_membership_id=$3 AND s.private_key_id=$4 AND NOT EXISTS(SELECT FROM credentials c
+            WHERE c.id=$4 AND (c.team_id<>s.team_id OR NOT EXISTS(SELECT FROM team_memberships m
+            WHERE m.id=s.owner_membership_id AND m.actor_identity_id=c.actor_identity_id))))`,
+			space.ID, scope.TeamID, scope.OwnerMembershipID, *scope.TargetCredentialID).Row().Scan(&owns); err != nil {
 			return nil, err
 		}
 		if !owns {
 			return nil, ErrPrivateMemoryNotFound
 		}
-		if _, _, err := retireCredentialTx(ctx, tx, scope.TeamID, *scope.TargetCredentialID, r.currentTime(), &privacycontract.CredentialDeletionAuditInput{ActorRole: "control"}); err != nil {
+		if _, _, err := retireCredentialTx(ctx, tx, scope.TeamID, *scope.TargetCredentialID, r.currentTime(), &privacycontract.CredentialDeletionAuditInput{ActorRole: "control"}, false); err != nil {
 			return nil, err
 		}
 		var attached *uuid.UUID
@@ -134,12 +141,53 @@ func (r *Store) QueueTransferPrivacyTx(ctx context.Context, tx *gorm.DB, scope p
 	action := domain.PrivateMemoryErase
 	if scope.RetireSpace {
 		action = domain.PrivateMemoryRetireCredential
+		if scope.TargetCredentialID == nil {
+			action = domain.PrivateMemoryRetireMembership
+		}
 	}
 	operation, err := queuePrivateMemorySpaceTx(ctx, tx, space, queuePrivateMemoryInput{Action: action, ActorClass: domain.PrivateMemoryActorControl,
-		ReasonCode: "transfer_copy_privacy", TargetCredentialID: scope.TargetCredentialID, LegacySourceSpaceID: scope.LegacySourceSpaceID, RetireSpace: scope.RetireSpace,
+		TransferScope: &scope, ReasonCode: "transfer_copy_privacy", TargetCredentialID: scope.TargetCredentialID, LegacySourceSpaceID: scope.LegacySourceSpaceID, RetireSpace: scope.RetireSpace,
 		IdempotencyScopeHash: privacycontract.Hash("transfer-privacy", scope.ID.String()), RequestHash: scope.RequestHash})
 	if err != nil {
 		return nil, err
 	}
 	return &operation.ID, nil
+}
+
+// A released source cannot observe a later departure on the destination.
+// Authenticate the precise approved copy and its original local custody
+// without changing the source credential or its frozen membership.
+func releasedRetirementTx(tx *gorm.DB, space *domain.MemorySpace, scope *privacycontract.TransferPrivacyScope) (bool, error) {
+	if scope == nil || !scope.RetireSpace {
+		return false, nil
+	}
+	if scope.SpaceID == nil || *scope.SpaceID != space.ID || space.TeamID != scope.TeamID ||
+		space.OwnerMembershipID == nil || !sameTransferOwner(scope.OwnerMembershipID, space.OwnerMembershipID) {
+		return false, ErrPrivateMemoryManifest
+	}
+	var released, authorized bool
+	err := tx.Raw(`SELECT EXISTS(SELECT FROM team_transfer_fences WHERE team_id=$1 AND direction='source' AND state='released'),
+ EXISTS(SELECT FROM team_transfer_fences f JOIN team_transfer_privacy_operations p ON p.job_id=f.job_id
+ JOIN team_memberships m ON m.team_id=f.team_id AND m.id=$4
+ JOIN memory_spaces s ON s.team_id=m.team_id AND s.owner_membership_id=m.id AND s.id=$3
+ WHERE f.team_id=$1 AND f.direction='source' AND f.state='released' AND f.job_id=$2
+ AND p.id=$5 AND p.space_id=s.id AND NOT s.migration_archive AND s.kind='private'
+ AND p.body->>'local_approved'='true' AND p.body#>>'{scope,retire_space}'='true'
+ AND p.body#>>'{scope,owner_membership_id}'=m.id::text
+ AND (p.body#>>'{scope,generation}')::bigint=$7
+ AND (p.body#>>'{scope,target_credential_id}')::uuid IS NOT DISTINCT FROM $6::uuid
+ AND ((m.sso_provider_id IS NOT NULL AND $6::uuid IS NULL AND s.private_key_id IS NULL)
+ OR (m.sso_provider_id IS NULL AND $6::uuid IS NOT NULL AND
+ (s.private_key_id=$6 OR (s.private_key_id IS NULL AND EXISTS(
+ SELECT FROM credentials k JOIN ownership_aliases a ON a.team_id=k.team_id AND a.credential_id=k.id
+ WHERE k.team_id=m.team_id AND k.id=$6 AND k.actor_identity_id=m.actor_identity_id
+ AND a.canonical_identity_id=m.actor_identity_id AND k.kind='api_key'))))))`,
+		space.TeamID, scope.JobID, space.ID, *space.OwnerMembershipID, scope.ID, scope.TargetCredentialID, scope.Generation).Row().Scan(&released, &authorized)
+	if err != nil {
+		return false, err
+	}
+	if released && !authorized {
+		return false, ErrPrivateMemoryManifest
+	}
+	return released, nil
 }

@@ -44,7 +44,7 @@ func transferHistoryCredential(t *testing.T, f *transferDatabaseFixture, team uu
 
 func transferHistoryContext(ctx context.Context, key *domain.Credential) context.Context {
 	return requestctx.WithActor(ctx, requestctx.Actor{TeamID: key.TeamID, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID,
-		MembershipID: key.MembershipID, CredentialID: &key.ID, AuthMethod: "api_key", Role: "manager", Grants: []string{"read", "write"}, AllowedSpaces: key.MemorySpaces()})
+		MembershipID: key.MembershipID, CredentialID: &key.ID, KeyRevision: key.KeyRevision, ReadRevision: key.ReadRevision, AuthMethod: "api_key", Role: "manager", Grants: []string{"read", "write"}, AllowedSpaces: key.MemorySpaces()})
 }
 
 func transferRelationSnapshot(t *testing.T, f *transferDatabaseFixture, team uuid.UUID, name string) string {

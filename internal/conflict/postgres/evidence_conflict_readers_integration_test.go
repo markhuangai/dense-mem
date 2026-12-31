@@ -44,7 +44,7 @@ func TestEvidenceConflictSharedReadersPreserveFieldsAndIsolation(t *testing.T) {
 		require.NoError(t, err)
 		return requestctx.WithActor(ctx, requestctx.Actor{
 			TeamID: key.TeamID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID,
-			OwnerID: key.OwnerID, CredentialID: &key.ID, AuthMethod: "api_key",
+			OwnerID: key.OwnerID, CredentialID: &key.ID, KeyRevision: key.KeyRevision, ReadRevision: key.ReadRevision, AuthMethod: "api_key",
 			Grants: key.Scopes, AllowedSpaces: key.MemorySpaces(),
 		})
 	}

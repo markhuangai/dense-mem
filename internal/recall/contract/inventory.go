@@ -57,9 +57,10 @@ type InventoryResult struct {
 }
 
 type InventoryInput struct {
-	TeamID  uuid.UUID
-	Space   domain.MemorySpaceAccess
-	Request InventoryRequest
+	TeamID     uuid.UUID
+	Space      domain.MemorySpaceAccess
+	Additional domain.MemorySpaceAccess
+	Request    InventoryRequest
 }
 
 type InventoryRepository interface {

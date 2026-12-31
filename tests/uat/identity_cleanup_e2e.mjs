@@ -165,6 +165,10 @@ const retirementApplied = postgresRow(`
   ) AND EXISTS (
     SELECT FROM goose_db_version WHERE version_id = 20261230121500 AND is_applied
   ) AND EXISTS (
+    SELECT FROM goose_db_version WHERE version_id = 20261230194714 AND is_applied
+  ) AND EXISTS (
+    SELECT FROM goose_db_version WHERE version_id = 20261230194715 AND is_applied
+  ) AND EXISTS (
     SELECT FROM v2_compatibility_markers WHERE marker_kind = 'v3_integrity'
       AND status = 'compatible' AND version = 'dense-mem.v3.integrity.v1' AND metadata->>'origin' = 'v3_upgrade'
   );
@@ -172,6 +176,20 @@ const retirementApplied = postgresRow(`
 if (retirementApplied[0] !== "true" && retirementApplied[0] !== "t") {
   throw new Error("migration-control retirement maintenance command did not apply the retirement version");
 }
+
+const migrated = postgresRow(`
+  SELECT concat(count(*), '|', count(*) FILTER (WHERE c.management_class='personal'
+    AND c.name IN ('legacy-personal','legacy-unknown') AND c.scopes=ARRAY['read'] AND c.owner_membership_id IS NOT NULL),
+    '|', count(*) FILTER (WHERE c.management_class='team' AND c.owner_identity_id IS NULL
+      AND ((c.name='legacy-job' AND 'write'=ANY(c.scopes)) OR (c.name='legacy-restricted' AND c.scopes=ARRAY['read']))),
+    '|', (SELECT count(*) FROM private_cleanup_inventory i JOIN team_deletions d USING(team_id,deletion_id)
+      WHERE i.completed_at IS NOT NULL AND i.origin='legacy_upgrade'
+        AND NOT EXISTS (SELECT FROM memory_spaces m WHERE m.team_id=i.team_id)))
+  FROM credentials c JOIN memory_spaces s ON s.team_id=c.team_id AND s.private_key_id=c.id
+  WHERE c.team_id=${sqlLiteral(upgradeTeamID)}::uuid AND c.name LIKE 'legacy-%'
+    AND NOT c.read_owner_notes AND s.lifecycle_state='active';
+`);
+if (migrated.join("|") !== "4|2|2|1") throw new Error("legacy key permissions or deleted-team cleanup did not survive upgrade");
 
 await mcpList(upgradeCredential);
 const upgradeState = postgresRow(`
@@ -191,7 +209,11 @@ const upgradeState = postgresRow(`
   JOIN ownership_aliases AS alias
     ON alias.team_id = c.team_id AND alias.legacy_owner_id = c.id
   WHERE c.team_id = ${sqlLiteral(upgradeTeamID)}::uuid
-    AND c.id = ${sqlLiteral(upgradeProfileID)}::uuid;
+    AND c.id = ${sqlLiteral(upgradeProfileID)}::uuid
+    AND c.management_class = 'team' AND c.owner_identity_id IS NULL AND NOT c.read_owner_notes
+    AND EXISTS (SELECT FROM memory_spaces s WHERE s.team_id = c.team_id AND s.private_key_id = c.id
+      AND s.kind = 'private' AND s.lifecycle_state = 'active')
+    AND NOT EXISTS (SELECT FROM private_cleanup_inventory WHERE completed_at IS NULL);
 `);
 if (
   upgradeState[0] !== upgradeProfileID

@@ -42,11 +42,19 @@ External session identifiers supply provenance only.
 
 | Caller | Private memory | Shared memory |
 |---|---|---|
-| Team API credential | Its own membership's space, including when issued by an SSO user | Current team grants apply |
+| Team-managed API key | Its own space only | Current key grants apply, independent of the issuer |
+| Personal API key | Its own space for writes. Employee may also allow reads of their notes in this team | Read only, even when the employee is a manager |
 | Signed-in SSO member | That user's space for that team | Current team grants apply |
 | MCP OAuth client | The space of its grant's backing credential or SSO membership | Grant scopes intersect current access |
 
-Rotation preserves the credential's identity and space. Expiry preserves
+Members and managers issue personal keys in **My credentials**. Managers
+issue keys for jobs or contractors in **Team**. Control issues team-managed
+keys. The issuing route fixes the class. Only the verified owner may rotate
+a personal key or change its SSO read permission. All existing connections
+follow that permission immediately. Deleting a key retires only its own space.
+
+Rotation preserves the credential's identity and space, signs out its
+browser sessions and invalidates its OAuth connections. Expiry preserves
 history. No operation may reactivate a revoked identity.
 
 A team reader can write, correct, retract and erase their own private memory.
@@ -70,26 +78,28 @@ dependent memory and fence stale retries and jobs. A transfer copy hold blocks p
 Private-memory legal holds are retired. Following lineage for erasure grants no ordinary
 access to another private space. Ambiguous legacy attribution stays sealed.
 
+### Leaving and rejoining a team
+
+On confirmed loss of the last team entitlement, end the membership, disable
+its personal keys and retire all their private spaces. Keep the person's
+shared contributions and the team's jobs. A later return creates a new
+membership and writer alias so the employee cannot edit earlier contributions.
+A disabled mapping pauses access. Only an explicit deletion withdraws that
+mapping permanently. Outages, suspensions, missing claims and ambiguous
+historical denials cannot establish departure.
+
 ### Local team deletion
 
-Only Control administrators may permanently delete a team. Remove local
-shared memory, Topic history and assignments, every credential and each
-credential's private space before reporting success. The credential owns
-its notes even when an SSO user created it. Follow original writers through
-supporting copies. Preserve independent human notes and detach references
-to removed data. Keep only the inaccessible, scrubbed team and memberships
-required by surviving SSO spaces. Release the team name and forbid ID reuse.
+Only Control administrators may permanently delete a team. Remove all
+local shared and private content, including employee notes, job keys, Topics,
+assignments and sealed migration copies. Keeping unreachable private notes
+would contradict permanent removal of that team. Preserve the non-content
+ownership and deletion receipts needed to verify history. Release the name
+and prevent reuse of the old ID.
 
-A team manager cannot authorize destruction of another writer's notes.
-Reject active directory provisioning, unfinished handoffs and affected local
-copy holds or frozen decisions. A hold protecting only surviving SSO notes
-does not block removal. Erase uncertain legacy records. Keep a sealed record
-only when verified sources prove human authorship. If it also contains
-inseparable key text, count the exception once and keep only indispensable
-support. Record removed links separately so surviving notes remain valid.
-An offline peer has no say in local deletion. A local result makes no claim
-about another installation. Independent erasure still requires the usual
-two-host review where applicable.
+Resolve active provisioning, incomplete handoffs, protected local copies
+and frozen decisions first. Local deletion makes no claim about peer data.
+Independent erasures still require the applicable two-host approval.
 
 ## Topics and equivalence
 

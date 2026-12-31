@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -118,6 +119,36 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 	actor, ok := requestctx.ActorFromContext(ctx)
 	if !ok || actor.TeamID == uuid.Nil || actor.OwnerID == uuid.Nil {
 		return nil, ErrRecallAuthContext
+	}
+	if _, delegated := actor.DelegatedSpace(); delegated {
+		if err := requestctx.RecheckDelegatedRead(ctx); err != nil {
+			return nil, err
+		}
+		var denied atomic.Bool
+		prior := modelprovider.AdmissionCallbackFromContext(ctx)
+		ctx = modelprovider.WithAdmissionCallback(modelprovider.WithAdmissionPayloadProtection(ctx), func(attempt context.Context) error {
+			if prior != nil {
+				if err := prior(attempt); err != nil {
+					return err
+				}
+			}
+			err := requestctx.RecheckDelegatedRead(attempt)
+			if errors.Is(err, requestctx.ErrRecallReadRecheck) {
+				denied.Store(true)
+			}
+			return err
+		})
+		defer func() {
+			if denied.Load() {
+				returned, failure = nil, requestctx.ErrRecallReadDenied
+				return
+			}
+			if failure == nil {
+				if err := requestctx.RecheckDelegatedRead(ctx); err != nil {
+					returned, failure = nil, err
+				}
+			}
+		}()
 	}
 	// Freeze the operator setting once, after request and actor validation and
 	// before decision configuration, retrieval, or provider work.
@@ -329,11 +360,11 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 			}
 		}
 	}
-	if _, branchSelected := recallBranchFromContext(ctx); !branchSelected && len(actor.AllowedSpaces) > 1 {
+	if _, branchSelected := recallBranchFromContext(ctx); !branchSelected && len(actor.ReadableSpaces()) > 1 {
 		return s.recallAcrossSpaces(ctx, req, actor)
 	}
-	if _, selected := recallBranchFromContext(ctx); !selected && len(actor.AllowedSpaces) == 1 {
-		ctx = context.WithValue(ctx, recallBranchContextKey{}, actor.AllowedSpaces[0])
+	if _, selected := recallBranchFromContext(ctx); !selected && len(actor.ReadableSpaces()) == 1 {
+		ctx = context.WithValue(ctx, recallBranchContextKey{}, actor.ReadableSpaces()[0])
 	}
 	branch, _ := recallBranchFromContext(ctx)
 	spaceKind := branchKind(branch)

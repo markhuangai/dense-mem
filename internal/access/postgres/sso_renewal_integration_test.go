@@ -15,7 +15,9 @@ import (
 	"github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/correlation"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
@@ -107,6 +109,68 @@ func TestSSORenewalGuardUsesDirectoryLockOrder(t *testing.T) {
 }
 
 func TestSSOEntitlementCheckOrderingAndAuthorityIsolation(t *testing.T) {
+	t.Run("moving a grant never deletes employee memory", func(t *testing.T) {
+		admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+		defer cleanup()
+		ctx := t.Context()
+		repo := NewSSORepository(app, rls)
+		subject, provider, mapping := renewalSSOFixture(t, ctx, repo, createLedgerTeam(t, admin, rls, "finance"))
+		publishRenewalFixture(t, ctx, repo, provider, "employee", []string{mapping.GroupID})
+		keys := NewCredentialRepository(app, rls, nil)
+		key := createOwnedCredential(t, keys, subject.TeamID, subject.IdentityID, "finance-key")
+		seedPrivateMemoryIngest(t, admin, rls, subject.TeamID, key.ID, key.MemorySpaceID, "finance note")
+		destination := uuid.MustParse(createLedgerTeam(t, admin, rls, "engineering"))
+		for _, team := range []uuid.UUID{destination, subject.TeamID} {
+			mapping.TeamID = team
+			require.NoError(t, repo.UpdateMapping(ctx, &mapping))
+			check, err := repo.StartEntitlementCheck(ctx, domain.SSOEntitlementCheck{ProviderID: provider.ID, AuthorityRevision: provider.AuthorityRevision, Subject: "employee"})
+			require.NoError(t, err)
+			check.CompleteGroups = true
+			require.NoError(t, repo.SetEntitlementCache(ctx, domain.SSOEntitlementCache{Check: check, ProviderID: provider.ID, Subject: "employee", Groups: []string{mapping.GroupID}, Status: "active", CheckedAt: check.StartedAt, ExpiresAt: check.StartedAt.Add(time.Hour)}))
+			var intact, allowed bool
+			require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+				return tx.Raw(`SELECT m.ended_at IS NULL AND c.status='active' AND EXISTS(SELECT FROM knowledge_ingests WHERE space_id=$3)
+ AND NOT EXISTS(SELECT FROM private_retirement_intents WHERE team_id=m.team_id),
+ 'read'=ANY(dense_mem_sso_memory_grants(m.team_id,m.actor_identity_id))
+ FROM team_memberships m JOIN credentials c ON c.owner_membership_id=m.id WHERE m.id=$1 AND c.id=$2`,
+					subject.MembershipID, key.ID, key.MemorySpaceID).Row().Scan(&intact, &allowed)
+			}))
+			require.True(t, intact)
+			require.Equal(t, team == subject.TeamID, allowed)
+		}
+	})
+	t.Run("old confirmation cannot delete a replacement", func(t *testing.T) {
+		admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+		defer cleanup()
+		ctx := t.Context()
+		repo := NewSSORepository(app, rls)
+		_, provider, mapping := renewalSSOFixture(t, ctx, repo, createLedgerTeam(t, admin, rls, "replacement"))
+		current, err := repo.ListMappings(ctx, provider.ID)
+		require.NoError(t, err)
+		require.Len(t, current, 1)
+		reviewed := contract.WithMappingRevision(ctx, contract.MappingRevision{TeamID: mapping.TeamID, UpdatedAt: current[0].UpdatedAt})
+		// An invalid text value fails the audit insert after updating the mapping.
+		invalid := contract.WithMappingActor(reviewed, contract.MappingActor{CorrelationID: "invalid\x00audit"})
+		require.Error(t, repo.DeleteMapping(invalid, provider.ID, mapping.ID))
+		require.NoError(t, repo.DeleteMapping(reviewed, provider.ID, mapping.ID))
+		replacement := mapping
+		replacement.ID = uuid.New()
+		require.NoError(t, repo.CreateMapping(ctx, &replacement))
+		require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+			var continuity bool
+			err := tx.Raw(`SELECT count(*)=3 AND bool_or(metadata->>'from'='deleted' AND metadata->>'to'='enabled') FROM audit_log WHERE entity_type='sso_group_mapping' AND entity_id=?`, mapping.ID).Row().Scan(&continuity)
+			require.NoError(t, err)
+			require.True(t, continuity)
+			return nil
+		}))
+		require.Equal(t, mapping.ID, replacement.ID)
+		require.ErrorIs(t, repo.DeleteMapping(reviewed, provider.ID, mapping.ID), contract.ErrStaleMapping)
+		active, err := repo.ListMappingsForGroups(ctx, provider.ID, []string{mapping.GroupID})
+		require.NoError(t, err)
+		require.Len(t, active, 1)
+	})
+	t.Run("last grant and rejoin", checkFinalGrant)
+
 	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -158,7 +222,7 @@ func TestSSOEntitlementCheckOrderingAndAuthorityIsolation(t *testing.T) {
 	owned := createOwnedCredential(t, credentials, subject.TeamID, identity.ID, "renewal-owner")
 	loaded, err := credentials.GetActiveByID(ctx, owned.ID)
 	require.NoError(t, err)
-	require.Contains(t, loaded.EffectiveMemoryGrants, "write")
+	require.Equal(t, []string{"read"}, loaded.EffectiveMemoryGrants)
 	space, err := credentials.GetTeamSharedSpaceID(ctx, subject.TeamID)
 	require.NoError(t, err)
 	var generation int64
@@ -325,6 +389,55 @@ func TestSSORenewalOwnersScopesAndConcurrentPatch(t *testing.T) {
 	repo := NewSSORepository(app, rls)
 	team := createLedgerTeam(t, admin, rls, "renewal-owners")
 	first, provider, mapping := renewalSSOFixture(t, ctx, repo, team)
+	t.Run("live manager grant required even when read and write survive", func(t *testing.T) {
+		manager := mapping
+		manager.ID, manager.GroupID, manager.Role = uuid.New(), "managers", "manager"
+		require.NoError(t, repo.CreateMapping(ctx, &manager))
+		alternate := manager
+		alternate.ID, alternate.GroupID = uuid.New(), "other-managers"
+		require.NoError(t, repo.CreateMapping(ctx, &alternate))
+		identity, err := repo.GetIdentity(ctx, first.IdentityID)
+		require.NoError(t, err)
+		_, err = repo.UpsertTeamMembershipForMapping(ctx, *identity, manager, "employee")
+		require.NoError(t, err)
+		publishRenewalFixture(t, ctx, repo, provider, identity.Subject, []string{manager.GroupID, alternate.GroupID})
+		keys := NewCredentialRepository(app, rls, privacy.NewCredentialDeletionRepository(app, rls))
+		session := employeeTestContext(t, keys, first.TeamID, first.IdentityID)
+		actor, _ := requestctx.ActorFromContext(session)
+		actor.Role, actor.Grants = "manager", manager.Scopes
+		session = requestctx.WithActor(session, actor)
+		create := func(name string) (*domain.Credential, error) {
+			key := &domain.Credential{TeamID: first.TeamID, Name: name, KeyHash: uuid.NewString(), KeyPrefix: uuid.NewString()[:20], Role: "member", Scopes: manager.Scopes}
+			return key, keys.CreateCredential(session, key)
+		}
+		manager.Role = "member"
+		require.NoError(t, repo.UpdateMapping(ctx, &manager))
+		target, err := create("alternate manager")
+		require.NoError(t, err)
+		alternate.Role = "member"
+		require.NoError(t, repo.UpdateMapping(ctx, &alternate))
+		_, err = create("no longer manager")
+		require.ErrorIs(t, err, contract.ErrSSOEntitlementSuperseded)
+		svc := accessservice.NewCredentialService(keys, nil, nil, nil)
+		conflict := func(err error) {
+			t.Helper()
+			var api *httperr.APIError
+			require.ErrorAs(t, err, &api)
+			require.Equal(t, 409, httperr.HTTPStatusCode(api.Code))
+		}
+		_, err = svc.UpdateNameForTeam(session, first.TeamID, target.ID, "changed", nil, "manager", "", "")
+		conflict(err)
+		_, err = svc.UpdateScopesForTeam(session, first.TeamID, target.ID, []string{"read"}, nil, "manager", "", "")
+		conflict(err)
+		conflict(svc.DeleteForTeam(session, first.TeamID, target.ID, nil, "manager", "", ""))
+		intact, err := keys.GetActiveByID(ctx, target.ID)
+		require.NoError(t, err)
+		require.NotNil(t, intact)
+		require.Equal(t, target.Name, intact.Name)
+		require.Equal(t, target.Scopes, intact.Scopes)
+		_, err = repo.UpsertTeamMembershipForMapping(ctx, *identity, mapping, "employee")
+		require.NoError(t, err)
+	})
 	second := domain.SSOIdentity{ProviderID: provider.ID, Subject: "other-employee", Active: true}
 	require.NoError(t, repo.UpsertIdentity(ctx, &second))
 	member, err := repo.UpsertTeamMembershipForMapping(ctx, second, mapping, "other employee")
@@ -647,6 +760,115 @@ func TestSSOCurrentSessionSupersededReconciliation(t *testing.T) {
 			if tc.name != "switch" && tc.name != "directory" {
 				require.EqualValues(t, b, events[1]["check_order"])
 			}
+		})
+	}
+}
+
+func checkFinalGrant(t *testing.T) {
+	for _, mode := range []string{"complete", "partial", "expired"} {
+		t.Run("first login "+mode, func(t *testing.T) {
+			admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+			defer cleanup()
+			ctx := t.Context()
+			repo := NewSSORepository(app, rls)
+			other, provider, b := renewalSSOFixture(t, ctx, repo, createLedgerTeam(t, admin, rls, "login-order"))
+			a := b
+			a.ID, a.GroupID = uuid.New(), "first-login"
+			require.NoError(t, repo.CreateMapping(ctx, &a))
+			identity := domain.SSOIdentity{ProviderID: provider.ID, Subject: "new-employee", Active: true}
+			check, err := repo.StartEntitlementCheck(ctx, domain.SSOEntitlementCheck{ProviderID: provider.ID, Subject: identity.Subject, AuthorityRevision: provider.AuthorityRevision})
+			require.NoError(t, err)
+			check.CompleteGroups = mode != "partial"
+			check.ExpiresAt = check.StartedAt.Add(time.Hour)
+			require.NoError(t, repo.SetEntitlementCache(ctx, domain.SSOEntitlementCache{Check: check, ProviderID: provider.ID, Subject: identity.Subject, Groups: []string{a.GroupID}, Status: "active", CheckedAt: check.StartedAt, ExpiresAt: check.ExpiresAt}))
+			login := contract.WithSSOEntitlementCheck(ctx, check)
+			require.NoError(t, repo.UpsertIdentity(login, &identity))
+			person, err := repo.UpsertTeamMembershipForMapping(login, identity, a, "new employee")
+			require.NoError(t, err)
+			key := createOwnedCredential(t, NewCredentialRepository(app, rls, nil), a.TeamID, identity.ID, "first-login-key")
+			if mode == "expired" {
+				require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+					return tx.Exec("UPDATE sso_entitlement_cache SET expires_at=clock_timestamp() WHERE provider_id=? AND subject=?", provider.ID, identity.Subject).Error
+				}))
+			}
+			require.NoError(t, repo.DeleteMapping(ctx, provider.ID, a.ID))
+			require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+				var ended, disabled, otherActive bool
+				err := tx.Raw(`SELECT m.ended_at IS NOT NULL,k.status='disabled',EXISTS(SELECT FROM team_memberships WHERE id=? AND ended_at IS NULL)
+ FROM team_memberships m JOIN credentials k ON k.owner_membership_id=m.id WHERE m.id=? AND k.id=? AND m.created_at>m.sso_last_entitlement_checked_at`, other.MembershipID, person.ID, key.ID).Row().Scan(&ended, &disabled, &otherActive)
+				require.NoError(t, err)
+				require.Equal(t, mode == "complete", ended)
+				require.Equal(t, ended, disabled)
+				require.True(t, otherActive)
+				return nil
+			}))
+		})
+	}
+	for _, scenario := range []string{"move unrelated group", "two mappings", "independent loss during pause", "partial observation"} {
+		t.Run(scenario, func(t *testing.T) {
+			admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+			defer cleanup()
+			ctx := t.Context()
+			repo := NewSSORepository(app, rls)
+			team := createLedgerTeam(t, admin, rls, "grant-loss")
+			subject, provider, a := renewalSSOFixture(t, ctx, repo, team)
+			b := a
+			b.ID, b.GroupID = uuid.New(), "other"
+			require.NoError(t, repo.CreateMapping(ctx, &b))
+			identity := domain.SSOIdentity{ID: subject.IdentityID, ProviderID: provider.ID, Subject: "employee", Active: true}
+			both := a
+			both.GroupID = a.GroupID + "," + b.GroupID
+			original, err := repo.UpsertTeamMembershipForMapping(ctx, identity, both, "employee")
+			require.NoError(t, err)
+			observe := func(complete bool, groups ...string) {
+				current, err := repo.GetProvider(ctx, provider.ID)
+				require.NoError(t, err)
+				check, err := repo.StartEntitlementCheck(ctx, domain.SSOEntitlementCheck{ProviderID: provider.ID, Subject: "employee", AuthorityRevision: current.AuthorityRevision})
+				require.NoError(t, err)
+				check.CompleteGroups = complete
+				require.NoError(t, repo.SetEntitlementCache(ctx, domain.SSOEntitlementCache{ProviderID: provider.ID, Subject: "employee", Groups: groups, Status: "active", Check: check, CheckedAt: check.StartedAt, ExpiresAt: check.StartedAt.Add(time.Hour)}))
+			}
+			observe(true, a.GroupID, b.GroupID)
+			if scenario == "move unrelated group" {
+				c := a
+				c.ID, c.GroupID = uuid.New(), "unrelated"
+				require.NoError(t, repo.CreateMapping(ctx, &c))
+				c.TeamID = uuid.MustParse(createLedgerTeam(t, admin, rls, "other-team"))
+				require.NoError(t, repo.UpdateMapping(ctx, &c))
+			}
+			keys := NewCredentialRepository(app, rls, nil)
+			key := createOwnedCredential(t, keys, subject.TeamID, subject.IdentityID, "personal")
+			checkState := func(ended bool) {
+				var terminal, disabled bool
+				require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+					return tx.Raw(`SELECT m.ended_at IS NOT NULL,k.status='disabled' FROM team_memberships m JOIN credentials k ON k.owner_membership_id=m.id WHERE m.id=? AND k.id=?`, original.ID, key.ID).Row().Scan(&terminal, &disabled)
+				}))
+				require.Equal(t, ended, terminal)
+				require.Equal(t, ended, disabled)
+			}
+			if scenario == "partial observation" {
+				observe(false, a.GroupID)
+			}
+			require.NoError(t, repo.DeleteMapping(ctx, provider.ID, a.ID))
+			checkState(false)
+			if scenario == "independent loss during pause" {
+				b.Enabled = false
+				require.NoError(t, repo.UpdateMapping(ctx, &b))
+				observe(true, b.GroupID)
+				checkState(false)
+				observe(true)
+			} else {
+				require.NoError(t, repo.DeleteMapping(ctx, provider.ID, b.ID))
+			}
+			checkState(true)
+			b.ID, b.Enabled = uuid.New(), true
+			require.NoError(t, repo.CreateMapping(ctx, &b))
+			observe(true, b.GroupID)
+			fresh, err := repo.UpsertTeamMembershipForMapping(ctx, identity, b, "employee")
+			require.NoError(t, err)
+			require.NotEqual(t, original.ID, fresh.ID)
+			require.NotEqual(t, original.OwnerID, fresh.OwnerID)
+			checkState(true)
 		})
 	}
 }

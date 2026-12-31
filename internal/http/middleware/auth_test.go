@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"net/http"
@@ -51,7 +52,7 @@ func (m *mockCredentialRepository) RevokeForTeam(ctx context.Context, profileID,
 	return 0, nil
 }
 
-func (m *mockCredentialRepository) RotateForTeam(ctx context.Context, profileID, id uuid.UUID, keyHash, keyPrefix, keySuffix string, expiresAt *time.Time) (*domain.Credential, error) {
+func (m *mockCredentialRepository) RotateForTeam(ctx context.Context, profileID, id uuid.UUID, keyHash, keyPrefix, keySuffix string, expiresAt *time.Time, _ accesscontract.Rotation) (*domain.Credential, error) {
 	return nil, nil
 }
 

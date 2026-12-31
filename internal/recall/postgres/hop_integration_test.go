@@ -209,7 +209,7 @@ func verifiedHopPostgresReader(t *testing.T, f *recallOntologyFixture) context.C
 		if v == nil || v.RevokedAt != nil {
 			return requestctx.Actor{}, requestctx.ErrRecallReadDenied
 		}
-		return requestctx.Actor{TeamID: v.TeamID, OwnerID: v.OwnerID, IdentityID: v.ActorIdentityID, MembershipID: v.MembershipID, CredentialID: &v.ID, AuthMethod: "api_key", Grants: v.EffectiveMemoryGrants, AllowedSpaces: []domain.MemorySpaceAccess{{ID: v.TeamSharedSpaceID, Kind: domain.MemorySpaceTeamShared, Generation: v.TeamSharedSpaceGeneration}}}, nil
+		return requestctx.Actor{TeamID: v.TeamID, OwnerID: v.OwnerID, IdentityID: v.ActorIdentityID, MembershipID: v.MembershipID, CredentialID: &v.ID, KeyRevision: v.KeyRevision, ReadRevision: v.ReadRevision, AuthMethod: "api_key", Grants: v.EffectiveMemoryGrants, AllowedSpaces: []domain.MemorySpaceAccess{{ID: v.TeamSharedSpaceID, Kind: domain.MemorySpaceTeamShared, Generation: v.TeamSharedSpaceGeneration}}}, nil
 	})
 }
 
@@ -304,7 +304,7 @@ func TestRecallHopAuthorizationAndFreshness(t *testing.T) {
 				if v == nil || v.RevokedAt != nil {
 					return requestctx.Actor{}, requestctx.ErrRecallReadDenied
 				}
-				return requestctx.Actor{TeamID: v.TeamID, OwnerID: v.OwnerID, IdentityID: v.ActorIdentityID, MembershipID: v.MembershipID, CredentialID: &v.ID, AuthMethod: "api_key", Grants: v.EffectiveMemoryGrants, AllowedSpaces: []domain.MemorySpaceAccess{{ID: v.TeamSharedSpaceID, Kind: domain.MemorySpaceTeamShared, Generation: v.TeamSharedSpaceGeneration}}}, nil
+				return requestctx.Actor{TeamID: v.TeamID, OwnerID: v.OwnerID, IdentityID: v.ActorIdentityID, MembershipID: v.MembershipID, CredentialID: &v.ID, KeyRevision: v.KeyRevision, ReadRevision: v.ReadRevision, AuthMethod: "api_key", Grants: v.EffectiveMemoryGrants, AllowedSpaces: []domain.MemorySpaceAccess{{ID: v.TeamSharedSpaceID, Kind: domain.MemorySpaceTeamShared, Generation: v.TeamSharedSpaceGeneration}}}, nil
 			})
 			actual, ok := requestctx.ActorFromContext(ctx)
 			require.True(t, ok)

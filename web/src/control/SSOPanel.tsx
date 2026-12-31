@@ -145,10 +145,17 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
       setError("SSO provider is required.");
       return;
     }
+    const providerId = selectedProviderIdRef.current;
+    const team = teams.find((item) => item.id === mappingDraft.team_id);
+    if (!mappingDraft.enabled && !await confirm({
+      title: `Pause access through this ${team?.name ?? "team"} group?`,
+      description: "Anyone with no other grant will temporarily lose access. Their notes and keys will be kept.",
+      confirmLabel: "Pause mapping",
+    })) return;
+    if (selectedProviderIdRef.current !== providerId) return;
     setLoading(true);
     setError("");
     try {
-      const providerId = selectedProviderIdRef.current;
       await api.createSSOGroupMapping(providerId, mappingDraft);
       setMappingDraft(emptyMappingInput(mappingDraft.team_id));
       if (selectedProviderIdRef.current === providerId) {
@@ -163,13 +170,18 @@ export function SSOPanel({ api, teams }: { api: ControlApi; teams: Team[] }) {
 
   async function deleteMapping(mappingId: string) {
     const providerId = selectedProviderIdRef.current;
-    if (!providerId || !await confirm({ title: "Delete?", description: "Delete this group mapping?", confirmLabel: "Delete", destructive: true })) {
+    const mapping = mappings.find((row) => row.id === mappingId);
+    if (!providerId || !mapping || !await confirm({
+      title: `Delete this ${mapping.team_name || "team"} group mapping?`,
+      description: `Anyone who loses their last ${mapping.team_name || "team"} entitlement will permanently lose their private notes in this team, personal keys and those keys’ notes. Shared contributions and team-managed keys stay. Add replacement access first.`,
+      confirmLabel: "Delete mapping", destructive: true,
+    }) || providerId !== selectedProviderIdRef.current) {
       return;
     }
     setLoading(true);
     setError("");
     try {
-      await api.deleteSSOGroupMapping(providerId, mappingId);
+      await api.deleteSSOGroupMapping(providerId, mappingId, mapping);
       if (selectedProviderIdRef.current === providerId) {
         await loadMappings(providerId);
       }

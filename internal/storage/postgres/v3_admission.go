@@ -65,6 +65,8 @@ var (
 	auditRetentionCatalog  = catalogDigests("v3_audit_retention.sha256")
 	oauthRetirementCatalog = catalogDigests("v3_oauth_retirement.sha256")
 	deletionCatalog        = catalogDigests("v3_deletion.sha256")
+	personalCatalog        = catalogDigests("v3_personal.sha256")
+	cleanupCatalog         = catalogDigests("v3_cleanup.sha256")
 	dailyPartition         = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
 )
 
@@ -116,6 +118,12 @@ func (b *v3Bundle) classify(ctx context.Context, tx *sql.Tx) (admission, error) 
 		if err == nil && busy {
 			err = refused("team_transfer_jobs", "complete or cancel transfers and finish privacy recovery on the prior version")
 		}
+	}
+	if err == nil && b.personal != "" && !a.empty && a.applied < 8 {
+		err = checkCleanupAdmission(ctx, tx, a.applied)
+	}
+	if err == nil && a.applied >= 8 {
+		err = verifyCleanupProgress(ctx, tx, true)
 	}
 	if err == nil && b.historical && a.applied >= 2 {
 		err = VerifyV3Lineage(ctx, tx, a.origin)
@@ -329,10 +337,10 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 			}
 		}
 		allowed, known := checkpointCatalog[name]
-		if !known && integrityCatalog[name] == nil && auditRetentionCatalog[name] == nil && deletionCatalog[name] == nil {
+		if !known && personalCatalog[name] == nil && cleanupCatalog[name] == nil && integrityCatalog[name] == nil && auditRetentionCatalog[name] == nil && deletionCatalog[name] == nil {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(auditRetentionCatalog[name], digest) && !slices.Contains(deletionCatalog[name], digest) && !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !(name == transferGuardName && digest == retiredTransferGuardDigest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
+		if !slices.Contains(personalCatalog[name], digest) && !slices.Contains(cleanupCatalog[name], digest) && !slices.Contains(auditRetentionCatalog[name], digest) && !slices.Contains(deletionCatalog[name], digest) && !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !(name == transferGuardName && digest == retiredTransferGuardDigest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
 		observed[name] = digest
@@ -341,7 +349,23 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 }
 
 func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string, a admission) error {
+	for name, hashes := range cleanupCatalog {
+		if slices.Contains(hashes, observed[name]) != (a.applied >= 8) {
+			return refused(name, "cleanup catalog disagrees with journal")
+		}
+	}
+	for name, hashes := range personalCatalog {
+		if a.applied >= 8 && cleanupCatalog[name] != nil {
+			continue
+		}
+		if slices.Contains(hashes, observed[name]) != (a.applied >= 7) {
+			return refused(name, "personal credential catalog disagrees with journal")
+		}
+	}
 	for name, hashes := range deletionCatalog {
+		if a.applied >= 7 && personalCatalog[name] != nil {
+			continue
+		}
 		if name == "operation_logs_pYYYYMMDD" && observed[name] == "" {
 			continue
 		}
@@ -357,7 +381,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		return refused("semantic_assessments", "placement trigger and entry history disagree")
 	}
 	for name, hashes := range auditRetentionCatalog {
-		if a.applied >= 6 && deletionCatalog[name] != nil {
+		if (a.applied >= 7 && personalCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
 			continue
 		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 5) {
@@ -365,7 +389,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		}
 	}
 	for name, hashes := range oauthRetirementCatalog {
-		if a.applied >= 6 && deletionCatalog[name] != nil {
+		if (a.applied >= 7 && personalCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
 			continue
 		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 3) {
@@ -373,7 +397,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		}
 	}
 	for name, hashes := range integrityCatalog {
-		if a.applied >= 6 && deletionCatalog[name] != nil {
+		if (a.applied >= 7 && personalCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
 			continue
 		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 2) {
@@ -384,7 +408,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		return refused("transfer_guard", "Recall retirement and transfer guard disagree")
 	}
 	for name := range checkpointCatalog {
-		if a.applied >= 6 && deletionCatalog[name] != nil {
+		if (a.applied >= 7 && personalCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
 			continue
 		}
 		if name == "recall_feedback_events" || name == "recall_outcomes" || name == "recall_rerank_outcomes" {

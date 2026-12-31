@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -48,6 +49,7 @@ func (c *oauthTestClock) Advance(d time.Duration) {
 type fakeOAuthASStore struct {
 	mu       sync.Mutex
 	clients  map[string]*domain.OAuthClient
+	previews map[string]domain.OAuthKeyConsent
 	requests map[string]*domain.OAuthAuthRequest
 	codes    map[string]*domain.OAuthAuthorizationCode
 	grants   map[uuid.UUID]*domain.OAuthGrant
@@ -175,9 +177,29 @@ func (s *fakeOAuthASStore) DeleteAuthRequest(_ context.Context, requestHash, bin
 	return s.takeRequest(requestHash, bindingHash, csrfHash, now)
 }
 
+func (s *fakeOAuthASStore) SaveKeyPreview(_ context.Context, hash, binding, csrf string, proof domain.OAuthKeyConsent, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	request, err := s.matchRequest(hash, binding, now)
+	if err != nil {
+		return err
+	}
+	if request == nil || request.CSRFHash != csrf {
+		return domain.ErrOAuthRecordNotFound
+	}
+	if s.previews == nil {
+		s.previews = make(map[string]domain.OAuthKeyConsent)
+	}
+	s.previews[hash] = proof
+	return nil
+}
+
 func (s *fakeOAuthASStore) ConsumeAuthRequestForCode(_ context.Context, requestHash, bindingHash, csrfHash string, code *domain.OAuthAuthorizationCode, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if code.Subject.CredentialID != nil && (code.KeyPreview == nil || !reflect.DeepEqual(s.previews[requestHash], *code.KeyPreview)) {
+		return domain.ErrOAuthRecordNotFound
+	}
 	request, err := s.takeRequest(requestHash, bindingHash, csrfHash, now)
 	if err != nil {
 		return err
@@ -750,8 +772,12 @@ func (f *oauthTestFixture) begin(resource string) oauthPendingConsent {
 }
 
 func (f *oauthTestFixture) approveKey(pending oauthPendingConsent, key string) (string, error) {
+	preview, err := f.service.PreviewTeamKey(f.t.Context(), pending.requestID, pending.binding, pending.csrf, key, "198.51.100.7")
+	if err != nil {
+		return "", err
+	}
 	return f.service.Approve(f.t.Context(), pending.requestID, pending.binding, pending.csrf,
-		OAuthApproval{Method: OAuthApprovalTeamKey, TeamKey: key}, "198.51.100.7")
+		OAuthApproval{Method: OAuthApprovalTeamKey, TeamKey: key, PreviewID: preview.PreviewID}, "198.51.100.7")
 }
 
 func (f *oauthTestFixture) codeFrom(redirectURL string) string {

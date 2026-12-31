@@ -111,6 +111,9 @@
 - Team and authenticated allowed spaces bound read visibility. Every credential
   and SSO user/team membership has its own private space. Remember requires an
   explicit private or team_shared target; authentication selects its actual ID.
+  Personal credentials always have read-only shared access. Only their verified
+  employee owner may grant same-team SSO reads. Keep the additional space
+  out of every mutation. Team jobs use their own grants across issuer changes.
   Team-read-only callers may mutate their own private memory. Shared mutations
   require current write permission and semantic ownership. Normal lifecycle,
   supersession, retraction, conflict, and forget operations retain owner checks.

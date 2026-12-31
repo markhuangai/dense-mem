@@ -1,0 +1,147 @@
+// Compiled only against the pinned pre-upgrade writer in the disposable installer rehearsal.
+package http
+
+import (
+	"net/url"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	pg "github.com/markhuangai/dense-mem/internal/access/postgres"
+	"github.com/markhuangai/dense-mem/internal/audit"
+	auditpg "github.com/markhuangai/dense-mem/internal/audit/postgres"
+	"github.com/markhuangai/dense-mem/internal/correlation"
+	"github.com/markhuangai/dense-mem/internal/domain"
+	mw "github.com/markhuangai/dense-mem/internal/http/middleware"
+	service "github.com/markhuangai/dense-mem/internal/service/access"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+type rehearsalDSN string
+
+func (d rehearsalDSN) GetPostgresDSN() string { return string(d) }
+
+func TestLegacyKeyWriter(t *testing.T) {
+	ctx := t.Context()
+	u := url.URL{Scheme: "postgres", Host: "postgres:5432", Path: "/" + os.Getenv("PGDATABASE"), User: url.UserPassword("installer", os.Getenv("PGPASSWORD")), RawQuery: "sslmode=disable"}
+	db, err := storage.Open(ctx, rehearsalDSN(u.String()))
+	require.NoError(t, err)
+	rls := storage.NewRLS()
+	teams := pg.NewTeamRepository(db, rls)
+	log := audit.New(auditpg.NewStore(db, rls))
+	keys := service.NewCredentialService(pg.NewCredentialRepository(db, rls, nil), service.NewTeamService(teams, log, nil), log, nil)
+	repo := pg.NewSSORepository(db, rls)
+	provider := &domain.SSOProvider{Name: "prior writer", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://prior.example.test", ClientID: "portal", GroupsScopes: []string{}, Enabled: true}
+	require.NoError(t, repo.CreateProvider(ctx, provider))
+	provider, err = repo.GetProvider(ctx, provider.ID)
+	require.NoError(t, err)
+	employee := domain.SSOIdentity{ProviderID: provider.ID, Subject: "prior-employee", Active: true}
+	require.NoError(t, repo.UpsertIdentity(ctx, &employee))
+	grant := func(name, role string) domain.SSOGroupMapping {
+		team := &domain.Team{ID: uuid.New(), Name: name}
+		require.NoError(t, teams.Create(ctx, team))
+		m := domain.SSOGroupMapping{ProviderID: provider.ID, TeamID: team.ID, GroupID: name, Role: role, Scopes: []string{"read", "write"}, Enabled: true}
+		require.NoError(t, repo.CreateMapping(ctx, &m))
+		_, err := repo.UpsertTeamMembershipForMapping(ctx, employee, m, name)
+		require.NoError(t, err)
+		return m
+	}
+	engineering := grant("prior-engineering", "manager")
+	finance := grant("prior-finance", "member")
+	check, err := repo.StartEntitlementCheck(ctx, domain.SSOEntitlementCheck{ProviderID: provider.ID, Subject: employee.Subject, AuthorityRevision: provider.AuthorityRevision})
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	require.NoError(t, repo.SetEntitlementCache(ctx, domain.SSOEntitlementCache{Check: check, ProviderID: provider.ID, Subject: employee.Subject, Groups: []string{engineering.GroupID, finance.GroupID}, Status: "active", CheckedAt: now, ExpiresAt: now.Add(time.Hour)}))
+	token := uuid.NewString()
+	hash := service.HashSSOToken(token)
+	manager, err := repo.UpsertTeamMembershipForMapping(ctx, employee, engineering, "Engineering")
+	require.NoError(t, err)
+	require.NoError(t, repo.CreateSession(ctx, domain.SSOSession{SessionHash: hash, ProviderID: provider.ID, IdentityID: employee.ID, OwnerID: manager.OwnerID, MembershipID: manager.ID, TeamID: engineering.TeamID, CSRFHash: uuid.NewString(), CreatedAt: now, ExpiresAt: now.Add(time.Hour)}))
+	h := userPortalHandler{sso: service.NewSSOService(repo, service.SSOConfig{}), credentials: keys}
+	correlationID := uuid.NewString()
+	job := service.CreateCredentialRequest{Name: "prior-job", Role: "member", Scopes: engineering.Scopes, OwnerIdentityID: &employee.ID}
+	_, _, err = keys.CreateCredential(ctx, engineering.TeamID, job, nil, "manager", "127.0.0.1", correlationID)
+	require.NoError(t, err)
+	job.Name, job.RateLimit = "prior-browser-job", 120
+	_, _, err = keys.CreateCredential(ctx, engineering.TeamID, job, nil, "manager", "127.0.0.1", correlationID)
+	require.NoError(t, err)
+	for _, name := range []string{"prior-switched", "prior-reused", "prior-personal"} {
+		if name != "prior-personal" {
+			require.NoError(t, repo.UpdateSessionTeam(ctx, hash, engineering.TeamID))
+		}
+		first, err := h.sso.CurrentSession(ctx, token)
+		require.NoError(t, err)
+		m := first.Selected.Membership
+		c, _ := userSSOContext("POST", "/ui/api/sso/credentials", `{"name":"`+name+`","rate_limit":90,"scopes":["read","write"]}`, token)
+		id := correlationID
+		if name == "prior-switched" {
+			id = uuid.NewString()
+		}
+		principal := &mw.Principal{IdentityID: employee.ID, OwnerID: m.OwnerID, MembershipID: m.ID, TeamID: m.TeamID, Role: m.Role, Grants: m.Grants, AuthMethod: "sso_session"}
+		c.SetRequest(c.Request().WithContext(mw.SetPrincipalForTest(correlation.WithID(ctx, id), principal)))
+		// An independent tab commits the switch before the handler's second read.
+		if name != "prior-personal" {
+			require.Equal(t, "manager", m.Role)
+			require.NoError(t, repo.UpdateSessionTeam(ctx, hash, finance.TeamID))
+		} else {
+			require.Equal(t, "member", m.Role)
+		}
+		require.NoError(t, h.createSSOCredential(c))
+	}
+	paused := grant("prior-disabled", "member")
+	paused.Enabled = false
+	require.NoError(t, repo.UpdateMapping(ctx, &paused))
+	retired := grant("prior-deleted", "member")
+	require.NoError(t, repo.DeleteMapping(ctx, provider.ID, retired.ID))
+	// Manual directory bindings in this release lost the distinction between
+	// a pause and deletion. A stale full PATCH could also undo a later Add.
+	directoryProvider := &domain.SSOProvider{Name: "prior directory", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://directory.example.test", ClientID: "scim", GroupsScopes: []string{}, Enabled: true}
+	require.NoError(t, repo.CreateProvider(ctx, directoryProvider))
+	store := pg.NewDirectoryIdentityRepository(db, rls)
+	connector := &domain.DirectoryConnector{ProviderID: directoryProvider.ID, Status: domain.DirectoryConnectorActive,
+		GroupPattern: "^(?P<team>.+?)(?P<role>Manager)$", RoleEntitlements: map[string]domain.DirectoryRoleEntitlement{"Manager": {Role: "manager", Scopes: []string{"read", "write"}}}, MaxAutoTeams: 5, CredentialVersion: 1}
+	require.NoError(t, store.CreateDirectoryConnector(ctx, connector))
+	directory := service.NewDirectoryIdentityService(store, service.DirectoryIdentityConfig{})
+	person, err := directory.UpsertUser(ctx, connector.ID, domain.DirectoryUser{ExternalID: "prior-directory-employee", UserName: "prior@example.test", Active: true})
+	require.NoError(t, err)
+	bind := func(name string, team uuid.UUID, members ...uuid.UUID) (domain.SSOGroupMapping, *domain.DirectoryGroup) {
+		if team == uuid.Nil {
+			team = uuid.New()
+			require.NoError(t, teams.Create(ctx, &domain.Team{ID: team, Name: name}))
+		}
+		mapping := domain.SSOGroupMapping{ProviderID: directoryProvider.ID, TeamID: team, GroupID: name, Role: "member", Scopes: []string{"read"}, Enabled: true}
+		require.NoError(t, repo.CreateMapping(ctx, &mapping))
+		group, err := directory.UpsertGroupWithMembers(ctx, connector.ID, domain.DirectoryGroup{ExternalID: name, DisplayName: name, Active: true}, members)
+		require.NoError(t, err)
+		return mapping, group
+	}
+	pause, _ := bind("prior-directory-paused", uuid.Nil, person.ID)
+	remove, _ := bind("prior-directory-deleted", uuid.Nil, person.ID)
+	moving, groupA := bind("prior-directory-a", uuid.Nil, person.ID)
+	_, stale := bind("prior-directory-b", moving.TeamID)
+	require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+		result := tx.Exec(`INSERT INTO knowledge_ingests(team_id,ingest_id,owner_profile_id,request_hash,source_summary,status,metadata,space_id)
+ SELECT m.team_id,gen_random_uuid(),a.legacy_owner_id,gen_random_uuid()::text,'historical-directory-note','queued','{}',s.id
+ FROM team_memberships m JOIN ownership_aliases a ON a.team_id=m.team_id AND a.canonical_identity_id=m.actor_identity_id
+ JOIN memory_spaces s ON s.team_id=m.team_id AND s.owner_membership_id=m.id AND s.kind='private'
+ WHERE m.actor_identity_id=? AND m.status='active'`, person.IdentityID)
+		require.NoError(t, result.Error)
+		require.EqualValues(t, 3, result.RowsAffected)
+		return nil
+	}))
+	pause.Enabled = false
+	require.NoError(t, repo.UpdateMapping(ctx, &pause))
+	require.NoError(t, repo.DeleteMapping(ctx, directoryProvider.ID, remove.ID))
+	require.NoError(t, directory.ReplaceGroupMembers(ctx, connector.ID, stale.ID, []uuid.UUID{person.ID}))
+	require.NoError(t, directory.ReplaceGroupMembers(ctx, connector.ID, groupA.ID, nil))
+	allowed, err := repo.DirectoryMembershipEntitled(ctx, directoryProvider.ID, person.IdentityID, moving.TeamID, stale.ExternalID)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	stale.DisplayName = "late rename"
+	_, err = directory.UpsertGroupWithMembers(ctx, connector.ID, *stale, nil)
+	require.NoError(t, err)
+
+}

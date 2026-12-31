@@ -277,8 +277,12 @@ func (r *Store) FinalizeTransferPrivacyTx(ctx context.Context, tx *gorm.DB, scop
 		set_config('app.private_memory_requested_space_id',?,true),set_config('app.private_memory_action','finalize',true)`, scope.JobID.String(), scope.ID.String(), scope.SpaceID.String()).Error; err != nil {
 		return err
 	}
+	retire, err := finishRetirementTx(tx, operation)
+	if err != nil {
+		return err
+	}
 	lifecycle := domain.MemorySpaceActive
-	if operation.RetireSpace {
+	if retire {
 		lifecycle = domain.MemorySpaceRetired
 	}
 	space := tx.Exec(`UPDATE memory_spaces SET lifecycle_state=?,private_content_at=NULL,

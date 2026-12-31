@@ -599,6 +599,14 @@ async function exerciseErasure(source: Page, destination: Page, jobID: string, r
 
 async function exerciseCancellation(source: Page, destination: Page, sourceBase: string, record: PrivacyFixture) {
   const [a, b] = portals(source, destination);
+  const credentials = `${aControl}/control/api/teams/${record.team.id}/credentials`;
+  const urgent = await source.request.post(credentials, {
+    headers: { "X-Dense-Mem-Control-CSRF": await csrfToken(source, aControl) },
+    data: { name: "Retire while paused", role: "member", scopes: ["read"], rate_limit: 60 },
+  });
+  expect(urgent.status()).toBe(201);
+  const { data: jobKey } = await urgent.json();
+  expect(await keyAccepted(aURL, jobKey.api_key)).toBe(true);
   const provider = await providerState();
   const { request } = await portalCall(destination, bControl, "connect", { source_base: sourceBase });
   const allowed = await portalCall(source, aControl, "allow-preview", { request, team_ids: [record.team.id] });
@@ -627,10 +635,18 @@ async function exerciseCancellation(source: Page, destination: Page, sourceBase:
   expect((await providerState()).embedding_calls).toBe(provider.embedding_calls);
   expect(await keyAccepted(aURL, record.api_key)).toBe(false);
   expect(await keyAccepted(bURL, record.api_key)).toBe(false);
+  // B declined the rebuild, but the source stays paused until A acts.
+  const retired = await source.request.delete(credentials + "/" + jobKey.credential.id, {
+    headers: { "X-Dense-Mem-Control-CSRF": await csrfToken(source, aControl) },
+  });
+  expect(retired.status()).toBe(200);
+  expect(await keyAccepted(aURL, record.api_key)).toBe(false);
   await clickTransfer(source, "Cancel transfer", "cancel", "Cancel transfer");
   await expect(destination.getByRole("heading", { name: "Cancelled before handoff" })).toBeVisible({ timeout: 90000 });
   expect(await keyAccepted(aURL, record.api_key)).toBe(true);
   expect(await keyAccepted(bURL, record.api_key)).toBe(false);
+  expect(await keyAccepted(aURL, jobKey.api_key)).toBe(false);
+  expect(await keyAccepted(bURL, jobKey.api_key)).toBe(false);
   const { id } = await waitForPrivacy(b, job.id, (item) => item.kind === "staging_disposal");
   const first = await reviewPrivacy(b, id, false);
   expect(first.canonical_rows).toBe(0);

@@ -27,6 +27,8 @@ import (
 	knowledgecontract "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
+	privacypg "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	maintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
 	searchpg "github.com/markhuangai/dense-mem/internal/search/postgres"
@@ -239,7 +241,7 @@ func (f *transferDatabaseFixture) rememberParts(t *testing.T, key *domain.Creden
 		space, generation = key.MemorySpaceID.String(), key.MemorySpaceGeneration
 	}
 	id, ingest, assessment := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	actor := requestctx.WithActor(t.Context(), requestctx.Actor{TeamID: key.TeamID, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, CredentialID: &key.ID, AuthMethod: "api_key", Role: key.Role, Grants: key.Scopes, AllowedSpaces: key.MemorySpaces()})
+	actor := requestctx.WithActor(t.Context(), requestctx.Actor{TeamID: key.TeamID, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, CredentialID: &key.ID, KeyRevision: key.KeyRevision, ReadRevision: key.ReadRevision, AuthMethod: "api_key", Role: key.Role, Grants: key.Scopes, AllowedSpaces: key.MemorySpaces()})
 	input := knowledge.SynchronousRememberCommitInput{TeamID: team, OwnerProfileID: owner, IngestID: ingest, SpaceID: space, SpaceGeneration: generation, IdempotencyKey: "transfer-" + uuid.NewString(), RequestHash: transfer.Digest([]byte(ingest)), SourceSummary: "transfer fixture", Metadata: map[string]any{"target_space": string(kind)}, Evidence: []knowledge.EvidenceInput{{FragmentID: id, Content: text, ContentHash: knowledgecontract.EvidenceContentHash(text), SourceType: "manual", Authority: "primary"}}, AssessmentID: assessment, AssessmentJSON: json.RawMessage(`{"request_id":"transfer-fixture"}`), ProviderTurns: 1, EvidenceSecurityResults: []knowledge.EvidenceSecurityResult{{FragmentID: id, EvidenceID: "evidence:0", EvidenceIndex: 0, Decision: "pass", Safe: true}}, Commit: knowledge.CommitSubmissionAssessmentInput{AssessmentID: assessment, Items: []knowledge.SubmissionAssessmentItemInput{{FragmentID: id}}, Payload: map[string]any{"response_hash": knowledgecontract.EvidenceContentHash(assessment), "model": "transfer-fixture-assessor", "tokenizer": "o200k_base", "candidate_context_tokens": 0, "candidate_context_truncated": false}}}
 	sourceItem := uuid.NewString()
 	input.SubmittedItems = []knowledgecontract.RememberSubmittedItem{{ID: sourceItem, Content: text, ContentHash: knowledgecontract.EvidenceContentHash(text), PolicyVersion: knowledgecontract.RememberPartitionPolicyVersion}}
@@ -1153,16 +1155,66 @@ func TestTeamTransferRetryExpiryAndFreshControlSession(t *testing.T) {
 }
 
 func TestTeamTransferSecurityInvalidationRequiresExplicitSourceReopen(t *testing.T) {
+	t.Run("revoke", func(t *testing.T) { checkPausedSecurityChange(t, false, false) })
+	t.Run("permanent control deletion", func(t *testing.T) { checkPausedSecurityChange(t, true, false) })
+	t.Run("permanent deletion after failed erase", func(t *testing.T) { checkPausedSecurityChange(t, true, true) })
+}
+
+func checkPausedSecurityChange(t *testing.T, permanent, sealed bool) {
 	a, b := newTransferDatabase(t), newTransferDatabase(t)
 	team, key := a.team(t, "security-invalidated-source")
 	a.remember(t, key, domain.MemorySpacePrivate, "Private source retained while invalidation is reconciled")
 	spare := &domain.Credential{ID: uuid.New(), TeamID: team, Name: "unaffected team credential", KeyHash: transferFixtureVerifier(t), KeyPrefix: strings.ReplaceAll(uuid.NewString(), "-", "")[:24], Scopes: []string{"read"}}
 	require.NoError(t, accesspg.NewCredentialRepository(a.App, a.RLS, nil).CreateCredential(t.Context(), spare))
+	if permanent {
+		seedTransferOAuthHistory(t, a, key)
+	}
+	if sealed {
+		store := privacypg.NewStore(a.App, a.RLS)
+		require.NoError(t, store.Prepare(t.Context()))
+		erase, created, err := store.RequestControlErasure(t.Context(), key.MemorySpaceID, strings.Repeat("4", 64), strings.Repeat("5", 64), "control_erasure")
+		require.NoError(t, err)
+		require.True(t, created)
+		for attempt := 0; attempt < privacycontract.MaximumAttempts; attempt++ {
+			op, err := store.ClaimNext(t.Context(), "before-transfer", time.Minute)
+			require.NoError(t, err)
+			require.NotNil(t, op)
+			require.Equal(t, erase.ID, op.ID)
+			require.NoError(t, store.ReleaseClaim(t.Context(), op.ID, op.WorkerID, op.Fence, "database_error"))
+			current, err := store.GetOperation(t.Context(), op.ID)
+			require.NoError(t, err)
+			if attempt+1 < privacycontract.MaximumAttempts {
+				require.NotNil(t, current.NextAttemptAt)
+				store.SetNow(func() time.Time { return *current.NextAttemptAt })
+			} else {
+				require.Equal(t, "failed", string(current.Status))
+			}
+		}
+	}
 	job := confirmTransfer(t, a, b, team)
 	staged := stageTransferManually(t, a, b, job)
 	require.Equal(t, transfer.Preparing, staged.Phase)
-	_, err := accesspg.NewCredentialRepository(a.App, a.RLS, nil).RevokeForTeam(t.Context(), team, key.ID)
-	require.NoError(t, err)
+	store := privacypg.NewStore(a.App, a.RLS)
+	if permanent {
+		repo := accesspg.NewCredentialRepository(a.App, a.RLS, privacypg.NewCredentialDeletionRepository(a.App, a.RLS))
+		svc := access.NewCredentialService(repo, nil, nil, nil)
+		require.NoError(t, svc.DeleteForTeam(t.Context(), team, key.ID, nil, "control", "", ""))
+		require.NoError(t, a.RLS.WithSystemTx(t.Context(), a.App, func(tx *gorm.DB) error {
+			var stopped bool
+			err := tx.Raw(`SELECT EXISTS(SELECT FROM credentials WHERE team_id=$1 AND id=$2 AND status='disabled')
+ AND EXISTS(SELECT FROM oauth_grants WHERE team_id=$1 AND credential_id=$2 AND revoked_at IS NOT NULL)
+ AND EXISTS(SELECT FROM private_retirement_intents WHERE team_id=$1 AND credential_id=$2)
+ AND NOT EXISTS(SELECT FROM private_memory_erasure_operations WHERE team_id=$1 AND status<>'failed')`, team, key.ID).Row().Scan(&stopped)
+			require.True(t, stopped)
+			return err
+		}))
+		op, err := store.ClaimNext(t.Context(), "paused", time.Minute)
+		require.NoError(t, err)
+		require.Nil(t, op)
+	} else {
+		_, err := accesspg.NewCredentialRepository(a.App, a.RLS, nil).RevokeForTeam(t.Context(), team, key.ID)
+		require.NoError(t, err)
+	}
 	invalid, err := a.Store.SourceInvalidated(t.Context(), job.ID)
 	require.NoError(t, err)
 	require.True(t, invalid)
@@ -1223,6 +1275,14 @@ func TestTeamTransferSecurityInvalidationRequiresExplicitSourceReopen(t *testing
 	unaffected, err := accesspg.NewCredentialRepository(a.App, a.RLS, nil).GetByIDForTeam(t.Context(), team, spare.ID)
 	require.NoError(t, err)
 	require.NotNil(t, unaffected)
+	if permanent {
+		op, err := store.ClaimNext(t.Context(), "reopened", time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, op)
+		require.Equal(t, &key.MemorySpaceGeneration, op.TargetGeneration)
+		require.True(t, op.RetireSpace)
+		require.Equal(t, &key.ID, op.TargetCredentialID)
+	}
 	require.NoError(t, b.RLS.WithSystemTx(t.Context(), b.App, func(tx *gorm.DB) error {
 		var count int64
 		if err := tx.Raw("SELECT count(*) FROM teams WHERE id=?", team).Row().Scan(&count); err != nil {

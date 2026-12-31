@@ -4,7 +4,9 @@ package postgres
 
 import (
 	"context"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"strings"
 	"testing"
 	"time"
@@ -64,8 +66,10 @@ func createLedgerSSOIdentity(t *testing.T, db *gorm.DB, rls storagepostgres.RLSH
 	return identityID
 }
 
-func createOwnedCredential(t *testing.T, repo accessservice.CredentialStore, teamID, ownerID uuid.UUID, name string) *domain.Credential {
+func createOwnedCredential(t *testing.T, db *gorm.DB, rls storagepostgres.RLSHelper, repo accessservice.CredentialStore, teamID, ownerID uuid.UUID, name string) *domain.Credential {
 	t.Helper()
+	ctx := testfixture.EmployeeSession(t, t.Context(), db, rls, teamID, ownerID)
+	actor, _ := requestctx.ActorFromContext(ctx)
 	id := uuid.New()
 	prefix := "dm_" + strings.ReplaceAll(id.String(), "-", "")[:20]
 	credential := &domain.Credential{
@@ -75,11 +79,11 @@ func createOwnedCredential(t *testing.T, repo accessservice.CredentialStore, tea
 		KeyHash:         "hash-" + id.String(),
 		KeyPrefix:       prefix,
 		KeySuffix:       "suffix",
-		Scopes:          []string{"read", "write"},
+		Scopes:          []string{"read"},
 		RateLimit:       60,
-		OwnerIdentityID: &ownerID,
+		OwnerIdentityID: &ownerID, OwnerMembershipID: actor.MembershipID, Class: domain.PersonalCredential,
 	}
-	require.NoError(t, repo.CreateCredential(context.Background(), credential))
+	require.NoError(t, repo.CreateCredential(ctx, credential))
 	return credential
 }
 

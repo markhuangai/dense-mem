@@ -24,7 +24,7 @@ func inventoryCredentialContext(ctx context.Context, credential *domain.Credenti
 	return requestctx.WithActor(ctx, requestctx.Actor{
 		TeamID: credential.TeamID, OwnerID: credential.OwnerID,
 		MembershipID: credential.MembershipID, IdentityID: credential.ActorIdentityID,
-		CredentialID: &credential.ID, AuthMethod: "api_key",
+		CredentialID: &credential.ID, KeyRevision: credential.KeyRevision, ReadRevision: credential.ReadRevision, AuthMethod: "api_key",
 		Grants: grants, AllowedSpaces: credential.MemorySpaces(),
 	})
 }

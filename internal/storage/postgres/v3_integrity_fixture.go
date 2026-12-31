@@ -65,3 +65,10 @@ func (l migrationStop) Info(message string, fields ...any) {
 		l.cancel()
 	}
 }
+
+// StopAtControlDeletionForTest leaves a disposable install at the last
+// release that could preserve an employee space after local deletion.
+func StopAtControlDeletionForTest(t testing.TB, db *gorm.DB) {
+	t.Helper()
+	stopBeforeNextMigration(t, db, V3DeletionVersion)
+}

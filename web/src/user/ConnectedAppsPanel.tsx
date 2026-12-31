@@ -73,6 +73,7 @@ export function ConnectedAppsPanel({ api }: { api: UserApi }) {
 
   return (
     <section className="surface">
+      <p>API keys save private notes only to their own space. Personal key owners can change read access to their team’s private SSO notes without reconnecting apps.</p>
       <SectionHeading page
         title="Connected apps"
         subtitle="Applications you authorized through OAuth for this team. Revoking one stops its access immediately."

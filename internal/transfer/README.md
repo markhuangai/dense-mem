@@ -164,4 +164,10 @@ positions. Refuse incoming records in that section. Deletion receipts belong
 only to the local host. Keep signed handoff history. Check each affected
 local copy and space before disposal, including staging and rebuild data.
 Overlapping holds and frozen decisions block deletion. Invalidate affected
-mutable reviews. Leave unrelated SSO copies and their holds untouched.
+mutable reviews. Employee spaces and mixed archives are in scope, including
+their local copy holds. Preserve peer custody and original audit proof.
+
+The credential class and both ordinary and delegated membership bindings
+travel with the signed records. The receiving host resolves employee access
+against its local provider. A released source remains fenced. Settle any
+outstanding local retirement before a new handoff.

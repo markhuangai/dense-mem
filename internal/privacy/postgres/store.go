@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"sort"
 	"strings"
 	"sync"
@@ -87,6 +88,7 @@ var privateMemoryCatalogExclusions = []string{
 	"private_memory_erasure_operations",
 	"private_memory_legal_holds",
 	"retired_memory_spaces",
+	"private_retirement_intents",
 	"team_transfer_copies",
 	"team_transfer_privacy_operations",
 	"team_transfer_privacy_targets",
@@ -481,13 +483,29 @@ func (r *PrivateMemoryRepositoryImpl) DisableSSOCredential(ctx context.Context, 
 	created := false
 	now := r.currentTime()
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		if err := checkCleanupOwnerTx(ctx, tx, input.TeamID, input.OwnerID); err != nil {
+			return err
+		}
 		if err := lockPrivateMemoryIdempotencyScopeTx(ctx, tx, input.IdempotencyScopeHash); err != nil {
 			return err
 		}
 		existing, err := existingPrivateMemoryOperationTx(ctx, tx, input.IdempotencyScopeHash, input.RequestHash)
-		if err != nil || existing != nil {
-			operation = existing
+		if err != nil {
 			return err
+		}
+		if existing != nil {
+			actor, _ := requestctx.ActorFromContext(ctx)
+			var original bool
+			if err := tx.Raw(`SELECT EXISTS(SELECT FROM memory_spaces s
+ WHERE s.team_id=$1 AND s.id=$2 AND s.private_key_id=$3 AND s.private_employee_membership_id=$4)`,
+				input.TeamID, existing.SpaceID, input.CredentialID, actor.MembershipID).Row().Scan(&original); err != nil {
+				return err
+			}
+			if !original {
+				return ErrPrivateMemoryNotFound
+			}
+			operation = existing
+			return nil
 		}
 
 		// Replays read an immutable receipt and must not wait on the
@@ -502,13 +520,20 @@ func (r *PrivateMemoryRepositoryImpl) DisableSSOCredential(ctx context.Context, 
 			FROM credentials
 			WHERE id = $1
 			  AND team_id = $2
-			  AND owner_identity_id = $3
-			  AND kind = 'api_key'
+			  AND owner_identity_id = $3 AND management_class='personal'
+              AND EXISTS(SELECT FROM team_memberships h WHERE h.id=credentials.owner_membership_id
+                AND h.actor_identity_id=$3 AND h.team_id=$2 AND h.ended_at IS NULL AND h.status='active'
+                AND NOT h.transfer_access_denied)
+              AND kind = 'api_key'
 			  AND status <> 'disabled'
 			FOR UPDATE
 		`, input.CredentialID, input.TeamID, input.OwnerID).Row().Scan(&actorIdentityID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return ErrPrivateMemoryNotFound
+			// A terminal key may already be absent. The immutable custody
+			// reference, not a submitted key ID, selects the original space.
+			operation, err = recoverMissingKeyTx(ctx, tx, input)
+			created = err == nil
+			return err
 		}
 		if err != nil {
 			return err
@@ -545,6 +570,12 @@ func (r *PrivateMemoryRepositoryImpl) DisableSSOCredential(ctx context.Context, 
 				WHERE membership.actor_identity_id = actor.id AND membership.status = 'active'
 			  )
 		`, now, actorIdentityID).Error; err != nil {
+			return err
+		}
+		if err := storagepostgres.EndCredentialLoginsTx(tx, input.TeamID, input.CredentialID); err != nil {
+			return err
+		}
+		if _, err := storagepostgres.RevokeOAuthGrantFamiliesTx(tx, storagepostgres.OAuthGrantSelector{TeamID: &input.TeamID, CredentialID: &input.CredentialID}, domain.OAuthRevokedKeyRetired, now); err != nil {
 			return err
 		}
 		space, err := privateMemorySpaceForCredentialTx(ctx, tx, input.TeamID, input.CredentialID, false)
@@ -655,6 +686,7 @@ func stringValue(value *string) string {
 }
 
 type queuePrivateMemoryInput struct {
+	TransferScope        *privacycontract.TransferPrivacyScope
 	Action               domain.PrivateMemoryErasureAction
 	ActorClass           domain.PrivateMemoryActorClass
 	ReasonCode           string
@@ -682,17 +714,18 @@ func queuePrivateMemorySpaceTx(ctx context.Context, tx *gorm.DB, space *domain.M
 		if !input.RetireSpace {
 			return nil, ErrPrivateMemoryOperationConflict
 		}
-		if input.TargetCredentialID == nil || activeOperation.TargetGeneration == nil {
+		if activeOperation.TargetGeneration == nil || space.Generation != *activeOperation.TargetGeneration+1 ||
+			activeOperation.TargetCredentialID != nil && !sameTransferOwner(activeOperation.TargetCredentialID, input.TargetCredentialID) {
 			return nil, ErrPrivateMemoryOperationConflict
 		}
-		var credentialOwnsSpace bool
-		if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM credentials credential JOIN team_memberships membership
-			ON membership.team_id=credential.team_id AND membership.actor_identity_id=credential.actor_identity_id
-			WHERE credential.id=? AND credential.team_id=? AND credential.kind='api_key' AND membership.id=?)`, *input.TargetCredentialID, space.TeamID, space.OwnerMembershipID).Row().Scan(&credentialOwnsSpace); err != nil {
+		released, err := releasedRetirementTx(tx, space, input.TransferScope)
+		if err != nil {
 			return nil, err
 		}
-		if !credentialOwnsSpace || activeOperation.TargetCredentialID != nil && *activeOperation.TargetCredentialID != *input.TargetCredentialID {
-			return nil, ErrPrivateMemoryOperationConflict
+		if !released {
+			if err := verifyRetirementTx(tx, space, input.TargetCredentialID, input.Action); err != nil {
+				return nil, err
+			}
 		}
 		// Retirement supersedes an active erase without changing its target generation or worker fence.
 		now := time.Now().UTC()
@@ -838,7 +871,7 @@ func privateMemorySpaceForProfileTx(ctx context.Context, tx *gorm.DB, teamID, ow
 		       generation, lifecycle_state, private_content_at, sealed_at, retired_at, created_at, updated_at
 		FROM memory_spaces
 		WHERE team_id = $1 AND kind = 'private' AND NOT migration_archive AND lifecycle_state <> 'retired'
-          AND owner_membership_id = (SELECT id FROM team_memberships WHERE team_id = $1 AND actor_identity_id = $2)
+          AND owner_membership_id = (SELECT id FROM team_memberships WHERE team_id = $1 AND actor_identity_id = $2 AND ended_at IS NULL)
 		FOR UPDATE
 	`, teamID, ownerID).Row()
 	space, err := scanPrivateMemorySpace(row)

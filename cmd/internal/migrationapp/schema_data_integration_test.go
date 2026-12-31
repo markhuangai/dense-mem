@@ -37,7 +37,7 @@ type schemaData struct {
 }
 
 func fixtureActor(ctx context.Context, key *domain.Credential) context.Context {
-	return requestctx.WithActor(ctx, requestctx.Actor{TeamID: key.TeamID, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, CredentialID: &key.ID, AuthMethod: "api_key", Role: key.Role, Grants: key.Scopes, AllowedSpaces: key.MemorySpaces()})
+	return requestctx.WithActor(ctx, requestctx.Actor{TeamID: key.TeamID, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, CredentialID: &key.ID, KeyRevision: 1, ReadRevision: 1, AuthMethod: "api_key", Role: key.Role, Grants: key.Scopes, AllowedSpaces: key.MemorySpaces()})
 }
 
 func seedSchemaData(t *testing.T, db *gorm.DB) schemaData {
@@ -148,7 +148,14 @@ func preservedData(t *testing.T, db *gorm.DB, spans bool) map[string]string {
 			case "private_memory_legal_holds":
 				projection = "(to_jsonb(row_value)-'reason_code'-'actor_class'-'retired_at')"
 			case "team_memberships":
-				defaults = `{"transfer_access_denied":false}`
+				defaults = `{"transfer_access_denied":false,"end_reason":null,"ended_at":null,"departure_evidence":null}`
+			case "credentials":
+				defaults = `{"management_class":"team","read_revision":1,"key_revision":1,"read_owner_notes":false,"issued_by_membership_id":null,"owner_membership_id":null}`
+			case "ownership_aliases":
+				projection = `jsonb_build_object('membership_id',(SELECT m.id FROM team_memberships m WHERE m.team_id=row_value.team_id AND m.actor_identity_id=row_value.canonical_identity_id)) || to_jsonb(row_value)`
+			case "memory_spaces":
+				defaults = `{"private_employee_membership_id":null}`
+				projection = `jsonb_build_object('private_key_id',(SELECT c.id FROM credentials c JOIN team_memberships m ON m.actor_identity_id=c.actor_identity_id AND m.team_id=c.team_id WHERE m.id=row_value.owner_membership_id AND NOT row_value.migration_archive)) || to_jsonb(row_value)`
 			case "evidence_lifecycle_events":
 				defaults = `{"replacement_source_item_id":null}`
 			}

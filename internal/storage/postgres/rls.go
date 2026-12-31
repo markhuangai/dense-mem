@@ -379,3 +379,73 @@ func DiscardAdvisoryLockConnection(lockConn *sql.Conn) error {
 	}
 	return errors.New("advisory lock discard: connection was not discarded")
 }
+
+// WithEvidenceReadTx is restricted to Recall, inventory and Trace. The extra
+// ID is installed only within this read-only transaction. The callback gets
+// the unchanged caller context and no authority to create a writable scope.
+func WithEvidenceReadTx(ctx context.Context, rls RLSHelper, db *gorm.DB, teamID string, fn func(*gorm.DB) error) error {
+	actor, ok := requestctx.ActorFromContext(ctx)
+	if !ok || actor.OwnerID == uuid.Nil {
+		return rls.WithTeamReadOnlyRepeatableTx(ctx, db, teamID, fn)
+	}
+	if actor.TeamID.String() != teamID {
+		return requestctx.ErrRecallReadDenied
+	}
+	extra, delegated := actor.DelegatedSpace()
+	if !delegated {
+		return rls.WithTeamProfileReadOnlyRepeatableTx(ctx, db, teamID, actor.OwnerID.String(), fn)
+	}
+	if !requestctx.AuthenticationVerifiedFromContext(ctx) {
+		return requestctx.ErrRecallReadDenied
+	}
+	return rls.WithTeamProfileReadOnlyRepeatableTx(ctx, db, teamID, actor.OwnerID.String(), func(tx *gorm.DB) error {
+		var allowed bool
+		// Check the immutable key and exact employee binding before widening
+		// the read; the current generation is checked in this same snapshot.
+		if err := tx.Raw(`SELECT EXISTS(SELECT FROM credentials c
+           JOIN team_memberships m ON m.team_id=c.team_id AND m.id=c.owner_membership_id
+              AND m.actor_identity_id=c.owner_identity_id
+           WHERE c.team_id=$1 AND c.id=$2 AND c.actor_identity_id=$3 AND c.key_revision=$4
+             AND c.management_class='personal' AND c.read_owner_notes AND c.read_revision=$5
+             AND m.id=$6 AND m.status='active' AND m.ended_at IS NULL AND NOT m.transfer_access_denied
+             AND m.sso_entitlement_status='active' AND c.status='active' AND c.revoked_at IS NULL
+             AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()))`,
+			actor.TeamID, *actor.CredentialID, actor.IdentityID, actor.KeyRevision, actor.ReadRevision, actor.OwnerRead.MembershipID).Row().Scan(&allowed); err != nil {
+			return err
+		}
+		if !allowed {
+			return requestctx.ErrRecallReadDenied
+		}
+		ids := make([]string, 0, len(actor.AllowedSpaces)+1)
+		for _, s := range actor.ReadableSpaces() {
+			ids = append(ids, s.ID.String())
+		}
+		if err := setRLSContext(tx, rlsSetting{"app.allowed_space_ids", strings.Join(ids, ",")}); err != nil {
+			return err
+		}
+		if err := tx.Raw(`SELECT EXISTS(SELECT FROM memory_spaces WHERE team_id=$1 AND id=$2
+          AND owner_membership_id=$3 AND generation=$4 AND kind='private' AND lifecycle_state='active')`,
+			actor.TeamID, extra.ID, actor.OwnerRead.MembershipID, extra.Generation).Row().Scan(&allowed); err != nil {
+			return err
+		}
+		if !allowed {
+			return requestctx.ErrRecallReadDenied
+		}
+		return fn(tx)
+	})
+}
+
+// LockCredentialRevocationTeamTx permits only security changes during a
+// source pause. The transfer guard invalidates the old snapshot on revoke.
+func LockCredentialRevocationTeamTx(ctx context.Context, tx *gorm.DB, team uuid.UUID) (bool, error) {
+	var paused bool
+	err := tx.WithContext(ctx).Raw(`SELECT status='archived' FROM teams WHERE id=? AND deleted_at IS NULL
+ AND (status='active' OR (status='archived' AND dense_mem_team_transfer_revocation_allowed(id))) FOR SHARE`, team).Row().Scan(&paused)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrTeamInactive
+	}
+	if err != nil {
+		return false, err
+	}
+	return paused, tx.Exec("SELECT set_config('app.transfer_security_action','revoke_credential',true)").Error
+}

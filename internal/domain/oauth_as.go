@@ -112,6 +112,32 @@ type OAuthAuthRequest struct {
 	CreatedAt           time.Time
 }
 
+// OAuthKeyConsent is private pending consent state. The browser receives only
+// the opaque ID and human-readable permissions, never internal space IDs.
+type OAuthKeyConsent struct {
+	ID                uuid.UUID
+	TeamID            uuid.UUID
+	CredentialID      uuid.UUID
+	MembershipID      uuid.UUID
+	OwnerMembershipID uuid.UUID
+	Class             CredentialClass
+	KeyRevision       int64
+	ReadRevision      int64
+	ReadOwnerNotes    bool
+	PrivateSpace      uuid.UUID
+	PrivateGeneration int64
+	OwnerRead         OwnerRead
+	Role              string
+	Scopes            []string
+}
+
+func (c *Credential) Consent(id uuid.UUID, scopes []string) OAuthKeyConsent {
+	return OAuthKeyConsent{ID: id, TeamID: c.TeamID, CredentialID: c.ID, MembershipID: c.MembershipID,
+		OwnerMembershipID: c.OwnerMembershipID, Class: c.Class, KeyRevision: c.KeyRevision,
+		ReadRevision: c.ReadRevision, ReadOwnerNotes: c.ReadOwnerNotes, PrivateSpace: c.MemorySpaceID, PrivateGeneration: c.MemorySpaceGeneration,
+		OwnerRead: c.OwnerRead, Role: c.GetRole(), Scopes: append([]string(nil), scopes...)}
+}
+
 // OAuthGrantSubject is the authenticated subject bound to a code and grant.
 //
 // team_key: CredentialID and CredentialKeyFingerprint are set; SSOProviderID
@@ -150,6 +176,8 @@ func (s OAuthGrantSubject) Valid() bool {
 // OAuthAuthorizationCode is a single-use code. Consumed codes are retained
 // until expiry so replay can revoke the issued grant family.
 type OAuthAuthorizationCode struct {
+	// KeyPreview is an issuance precondition. It is not part of the grant.
+	KeyPreview          *OAuthKeyConsent
 	CodeHash            string
 	ClientID            string
 	RedirectURI         string

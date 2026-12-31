@@ -118,7 +118,7 @@ func (s *SSOService) reconcileCurrentSessionMemberships(ctx context.Context, ide
 				attempt.target = entitlement.TeamID
 				return false, err
 			}
-			if errors.Is(err, accesscontract.ErrTeamInactive) || errors.Is(err, accesscontract.ErrImportedMembershipDenied) {
+			if errors.Is(err, accesscontract.ErrMembershipEndedAfterCheck) || errors.Is(err, accesscontract.ErrTeamInactive) || errors.Is(err, accesscontract.ErrImportedMembershipDenied) {
 				continue
 			}
 			return false, err

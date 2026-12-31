@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 	httpmw "github.com/markhuangai/dense-mem/internal/http/middleware"
@@ -102,6 +103,11 @@ func (h *controlIdentityHandler) listSSOMappings(c *echo.Context) error {
 	return c.JSON(200, map[string]any{"data": items})
 }
 
+func mappingContext(c *echo.Context) context.Context {
+	ctx := c.Request().Context()
+	return accesscontract.WithMappingActor(ctx, accesscontract.MappingActor{Method: controlPortalActorFromContext(ctx), Identity: controlPortalActorIdentityFromContext(ctx), CorrelationID: httpmw.GetCorrelationID(ctx)})
+}
+
 func (h *controlIdentityHandler) createSSOMapping(c *echo.Context) error {
 	if h.sso == nil {
 		return httperr.New(httperr.SERVICE_UNAVAILABLE, "sso service unavailable")
@@ -114,7 +120,7 @@ func (h *controlIdentityHandler) createSSOMapping(c *echo.Context) error {
 	if err := c.Bind(&body); err != nil {
 		return httperr.New(httperr.VALIDATION_ERROR, "malformed JSON body")
 	}
-	mapping, err := h.sso.CreateMapping(c.Request().Context(), body.toDomain(providerID, uuid.Nil))
+	mapping, err := h.sso.CreateMapping(mappingContext(c), body.toDomain(providerID, uuid.Nil))
 	if err != nil {
 		return controlSSOServiceError(err)
 	}
@@ -137,7 +143,7 @@ func (h *controlIdentityHandler) updateSSOMapping(c *echo.Context) error {
 	if err := c.Bind(&body); err != nil {
 		return httperr.New(httperr.VALIDATION_ERROR, "malformed JSON body")
 	}
-	mapping, err := h.sso.UpdateMapping(c.Request().Context(), body.toDomain(providerID, mappingID))
+	mapping, err := h.sso.UpdateMapping(mappingContext(c), body.toDomain(providerID, mappingID))
 	if err != nil {
 		return controlSSOServiceError(err)
 	}
@@ -156,7 +162,20 @@ func (h *controlIdentityHandler) deleteSSOMapping(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := h.sso.DeleteMapping(c.Request().Context(), providerID, mappingID); err != nil {
+	ctx := mappingContext(c)
+	if version := c.Request().Header.Get("If-Match"); version != "" {
+		team, stamp, ok := strings.Cut(strings.Trim(version, "\""), "/")
+		teamID, idErr := uuid.Parse(team)
+		updated, timeErr := time.Parse(time.RFC3339Nano, stamp)
+		if !ok || idErr != nil || timeErr != nil || version != "\""+team+"/"+stamp+"\"" {
+			return httperr.New(httperr.VALIDATION_ERROR, "invalid mapping revision")
+		}
+		ctx = accesscontract.WithMappingRevision(ctx, accesscontract.MappingRevision{TeamID: teamID, UpdatedAt: updated})
+	}
+	if err := h.sso.DeleteMapping(ctx, providerID, mappingID); err != nil {
+		if errors.Is(err, accesscontract.ErrStaleMapping) {
+			return httperr.New(httperr.CONFLICT, "Mapping changed. Reload before deleting.")
+		}
 		return err
 	}
 	return c.JSON(200, map[string]any{"data": map[string]string{"status": "deleted"}})
@@ -320,7 +339,7 @@ func toControlSSOGroupMapping(mapping *domain.SSOGroupMapping) controlSSOGroupMa
 		Origin:     mapping.Origin,
 		RetiredAt:  retiredAt,
 		CreatedAt:  mapping.CreatedAt.Format(time.RFC3339),
-		UpdatedAt:  mapping.UpdatedAt.Format(time.RFC3339),
+		UpdatedAt:  mapping.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	}
 }
 

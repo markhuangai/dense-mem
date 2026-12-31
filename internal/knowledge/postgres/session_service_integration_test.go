@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
 	"io"
 	"log/slog"
 	"net/http"
@@ -462,6 +463,29 @@ func TestSessionServiceResumesValidatedExtractionCheckpoint(t *testing.T) {
 	intake.RequestHash, err = service.RequestHash(intake.Request)
 	require.NoError(t, err)
 	store := newSessionFixtureStore(app, rls)
+	t.Run("delegated recovery keeps original key destination", func(t *testing.T) {
+		teamID := uuid.MustParse(team)
+		key := delegatedFixture(t, admin, app, rls, teamID, createLedgerSSOIdentity(t, admin, rls, teamID))
+		delegated := privateCredentialContext(key)
+		outbound := &sessionOutbound{fail: true}
+		deps := service.Dependencies{Enabled: true, Repository: store, Preparer: processor.NewSynchronousProcessor(processor.ProcessorDependencies{Ledger: store}), Tokenizer: "o200k_base", Extractor: extraction.NewProvider(outbound, "fixture", assessor.DefaultSemanticAssessmentLimits())}
+		req := intake.Request
+		req.Events = []session.Event{{EventID: "one", Text: "Thanks. Let's continue."}}
+		req.IdempotencyKey = "delegated-recovery"
+		failed, err := service.NewService(deps).Ingest(delegated, req)
+		require.Error(t, err)
+		require.NotNil(t, failed)
+		outbound.mu.Lock()
+		outbound.fail = false
+		outbound.mu.Unlock()
+		done, err := service.NewService(deps).Ingest(delegated, req)
+		require.NoError(t, err)
+		require.Equal(t, failed.SubmissionID, done.SubmissionID)
+		require.Equal(t, "completed", done.ProcessingState)
+		found, err := store.LookupSession(delegated, session.Scope{TeamID: team, OwnerProfileID: key.OwnerID.String(), SpaceID: key.MemorySpaceID.String(), SpaceGeneration: key.MemorySpaceGeneration}, req.IdempotencyKey)
+		require.NoError(t, err)
+		require.Equal(t, done.SubmissionID, found.ID)
+	})
 	repo := settingspostgres.NewAppConfigRepository(app, rls)
 	controls := settings.NewAppConfigService(repo, nil)
 	key := domain.AppConfigPromptCacheEnabled

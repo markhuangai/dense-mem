@@ -344,6 +344,9 @@ func (r *directoryIdentityRepository) writeDirectoryUser(ctx context.Context, us
 			return err
 		}
 		if existing != nil {
+			if !user.UpdatedAt.IsZero() && !user.UpdatedAt.Equal(existing.UpdatedAt) {
+				return fmt.Errorf("%w: directory resource changed during edit", ErrDirectoryResourceConflict)
+			}
 			if createOnly {
 				return fmt.Errorf("%w: directory user already exists", ErrDirectoryResourceConflict)
 			}
@@ -381,7 +384,8 @@ func (r *directoryIdentityRepository) writeDirectoryUser(ctx context.Context, us
 				    display_name = EXCLUDED.display_name,
 				    active = EXCLUDED.active,
 				    identity_id = EXCLUDED.identity_id,
-				    updated_at = EXCLUDED.updated_at
+                    removed_at=CASE WHEN EXCLUDED.active THEN NULL ELSE sso_directory_users.removed_at END,
+                    updated_at = greatest(EXCLUDED.updated_at,sso_directory_users.updated_at+interval '1 microsecond')
 				WHERE sso_directory_users.connector_id = EXCLUDED.connector_id
 			`
 		}
@@ -408,6 +412,22 @@ func (r *directoryIdentityRepository) writeDirectoryUser(ctx context.Context, us
 		}
 		if err := rows.Close(); err != nil {
 			return err
+		}
+		if status == domain.DirectoryConnectorActive && existing != nil && !existing.Active && user.Active && existing.IdentityID == identityID {
+			// Only a newer active directory update for the identical verified
+			// account may release a reversible suspension.
+			if err := tx.Exec(`UPDATE actor_identities a SET active=true,updated_at=$1 FROM sso_identities i
+               WHERE a.id=$2 AND i.id=a.id AND a.kind='human' AND a.provider=$3 AND a.subject=$4
+                 AND i.active AND i.subject=$4 AND i.provider_id=$5 AND NOT EXISTS(
+                 SELECT FROM team_memberships m WHERE m.actor_identity_id=a.id AND m.ended_at IS NULL
+                     AND m.transfer_access_denied)`, now, identityID, providerID.String(), subject, providerID).Error; err != nil {
+				return err
+			}
+		}
+		if user.ExplicitRemoval && !user.Active {
+			if err := tx.Exec("UPDATE sso_directory_users SET removed_at=? WHERE connector_id=? AND id=?", now, user.ConnectorID, user.ID).Error; err != nil {
+				return err
+			}
 		}
 		return bumpDirectoryConnectorReconcileVersionTx(tx, user.ConnectorID, now)
 	})
@@ -574,8 +594,8 @@ func (r *directoryIdentityRepository) writeDirectoryGroupWithMembers(ctx context
 		if err := replaceDirectoryGroupMembersTx(tx, item.ConnectorID, item.ID, memberIDs); err != nil {
 			return err
 		}
-		stored = item
-		return nil
+		stored, err = getDirectoryGroupTx(tx, item.ConnectorID, item.ID)
+		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to write directory group with members: %w", err)
@@ -589,6 +609,9 @@ func upsertDirectoryGroupTx(tx *gorm.DB, group domain.DirectoryGroup, createOnly
 		return nil, err
 	}
 	if existing != nil {
+		if !group.UpdatedAt.IsZero() && !group.UpdatedAt.Equal(existing.UpdatedAt) {
+			return nil, fmt.Errorf("%w: directory resource changed during edit", ErrDirectoryResourceConflict)
+		}
 		if createOnly {
 			return nil, fmt.Errorf("%w: directory group already exists", ErrDirectoryResourceConflict)
 		}
@@ -615,8 +638,9 @@ func upsertDirectoryGroupTx(tx *gorm.DB, group domain.DirectoryGroup, createOnly
 			SET external_id = EXCLUDED.external_id,
 			    display_name = EXCLUDED.display_name,
 			    active = EXCLUDED.active,
-			    updated_at = EXCLUDED.updated_at
-			WHERE sso_directory_groups.connector_id = EXCLUDED.connector_id
+                removed_at=CASE WHEN EXCLUDED.active THEN NULL ELSE sso_directory_groups.removed_at END,
+                updated_at = greatest(EXCLUDED.updated_at,sso_directory_groups.updated_at+interval '1 microsecond')
+            WHERE sso_directory_groups.connector_id = EXCLUDED.connector_id
 		`
 	}
 	query += `
@@ -636,6 +660,11 @@ func upsertDirectoryGroupTx(tx *gorm.DB, group domain.DirectoryGroup, createOnly
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if group.ExplicitRemoval && !group.Active {
+		if err := tx.Exec("UPDATE sso_directory_groups SET removed_at=? WHERE connector_id=? AND id=?", now, group.ConnectorID, item.ID).Error; err != nil {
+			return nil, err
+		}
 	}
 	return item, nil
 }
@@ -776,9 +805,28 @@ func replaceDirectoryGroupMembersTx(tx *gorm.DB, connectorID, groupID uuid.UUID,
 			return fmt.Errorf("%w: directory group members must belong to the connector", ErrDirectoryInvalidValue)
 		}
 	}
+	// Capture actual removed edges before replacing the source list. A
+	// later reconciliation that merely notices a missing edge is not proof.
+	if err := tx.Exec(`UPDATE team_memberships m SET departure_evidence='directory_edge_removed'
+        FROM sso_directory_group_memberships e
+        JOIN sso_directory_groups g ON g.connector_id=e.connector_id AND g.id=e.group_id
+        JOIN sso_directory_users u ON u.connector_id=e.connector_id AND u.id=e.user_id
+        JOIN sso_directory_connectors c ON c.id=e.connector_id AND c.status='active'
+        WHERE e.connector_id=$1 AND e.group_id=$2 AND NOT (e.user_id=ANY(coalesce($3::uuid[],'{}')))
+          AND m.sso_provider_id=c.provider_id AND m.actor_identity_id=u.identity_id
+          AND m.sso_group_id=coalesce(nullif(g.external_id,''),g.id::text)
+          AND m.ended_at IS NULL AND NOT m.transfer_access_denied AND EXISTS(
+              SELECT FROM teams t WHERE t.id=m.team_id AND t.status='active' AND t.deleted_at IS NULL)`,
+		connectorID, groupID, pq.Array(memberIDs)).Error; err != nil {
+		return err
+	}
+	if err := tx.Exec(`UPDATE sso_directory_groups SET updated_at=greatest(clock_timestamp(),updated_at+interval '1 microsecond')
+        WHERE connector_id=$1 AND id=$2`, connectorID, groupID).Error; err != nil {
+		return err
+	}
 	if err := tx.Exec(`
-		DELETE FROM sso_directory_group_memberships
-		WHERE connector_id = $1 AND group_id = $2
+        DELETE FROM sso_directory_group_memberships
+        WHERE connector_id = $1 AND group_id = $2
 	`, connectorID, groupID).Error; err != nil {
 		return err
 	}

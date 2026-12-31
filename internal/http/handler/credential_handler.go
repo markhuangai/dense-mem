@@ -71,6 +71,10 @@ func (h *CredentialHandler) Create(c *echo.Context) error {
 		return httperr.New(httperr.VALIDATION_ERROR, "request body not found")
 	}
 
+	if body.ExpectedTeam != nil && *body.ExpectedTeam != teamID ||
+		body.ExpectedMembership != nil && (principal == nil || *body.ExpectedMembership != principal.MembershipID) {
+		return httperr.New(httperr.CONFLICT, "selected membership changed, reload Team")
+	}
 	// Build service request
 	req := accessservice.CreateCredentialRequest{
 		Name:      body.Name,
@@ -93,14 +97,6 @@ func (h *CredentialHandler) Create(c *echo.Context) error {
 	if err := dto.RejectMemoryBinding(body.MemoryBinding); err != nil {
 		return err
 	}
-	if principal != nil &&
-		principal.AuthMethod == "sso_session" &&
-		principal.Role == accessservice.CredentialRoleManager &&
-		principal.IdentityID != uuid.Nil {
-		identityID := principal.IdentityID
-		req.OwnerIdentityID = &identityID
-	}
-
 	// Get actor metadata from principal
 	actorCredentialID := principalCredentialID(principal)
 	actorRole := accessservice.CredentialRoleMember
@@ -438,6 +434,7 @@ func toCredentialResponse(k *domain.Credential) dto.CredentialResponse {
 		ExpiresAt:    expiresAt,
 		CreatedAt:    k.CreatedAt.Format("2006-01-02T15:04:05Z"),
 		MemoryAccess: k.MemoryCapabilities(),
+		Class:        k.Class,
 	}
 }
 

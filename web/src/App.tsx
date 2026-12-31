@@ -520,7 +520,7 @@ function TeamEditor({
   }
 
   async function remove() {
-    if (!await confirm({ title: "Delete team?", confirmLabel: "Delete team", destructive: true, description: `Delete team "${team.name}"? This permanently erases shared memory, topics, all API keys and each key’s private memory on this installation. SSO members’ own notes are preserved. Audit events remain subject to audit log retention. Inseparable legacy records stay sealed and may retain some key text. You cannot undo this.` })) {
+    if (!await confirm({ title: "Delete team?", confirmLabel: "Delete team", destructive: true, description: `Delete ${team.name}? This permanently erases all shared and private memory on this installation, including members’ SSO notes, topics and API keys. Other installations are unaffected. Audit retention still applies. You cannot undo this.` })) {
       return;
     }
     setBusy(true);

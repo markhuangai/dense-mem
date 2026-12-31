@@ -178,7 +178,7 @@ func PrivacyReviewVersion(actor Actor, record PrivacyRecord) (string, error) {
 }
 
 func PublicPrivacy(record PrivacyRecord) PrivacyOperation {
-	result := PrivacyOperation{ID: record.Scope.ID, JobID: record.Scope.JobID, Kind: record.Scope.Kind, RetireSpace: record.Scope.RetireSpace || record.LocalRetirementUpgrade, RetireCredential: record.Scope.RetireSpace || record.LocalRetirementUpgrade, LocalOperationID: record.Scope.LocalOperationID,
+	result := PrivacyOperation{ID: record.Scope.ID, JobID: record.Scope.JobID, Kind: record.Scope.Kind, RetireSpace: record.Scope.RetireSpace || record.LocalRetirementUpgrade, RetireCredential: (record.Scope.RetireSpace || record.LocalRetirementUpgrade) && record.Scope.TargetCredentialID != nil, LocalOperationID: record.Scope.LocalOperationID,
 		OwnerMembershipID: record.Scope.OwnerMembershipID, SpaceID: record.Scope.SpaceID, Generation: record.Scope.Generation, Phase: record.Phase,
 		LocalApproved: record.LocalApproved, PeerApproved: record.PeerApproved, LocalPurged: record.LocalPurged, PeerPurged: record.PeerPurged, LastReason: record.LastReason, NextAttemptAt: record.NextAttemptAt}
 	if record.WorkerID == "" && record.LeaseUntil != nil && (result.NextAttemptAt == nil || record.LeaseUntil.After(*result.NextAttemptAt)) {

@@ -7,6 +7,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/markhuangai/dense-mem/internal/access/contract"
+
 	"github.com/markhuangai/dense-mem/internal/domain"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
@@ -22,11 +24,21 @@ func NewUserPortalSessionRepository(db *gorm.DB, rls storagepostgres.RLSHelper) 
 
 func (r *userPortalSessionRepository) CreateSession(ctx context.Context, session *domain.UserPortalSession) error {
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
-		return tx.Exec(`
-			INSERT INTO public.user_portal_sessions (
-				session_hash, key_id, csrf_hash, expires_at, created_at
-			) VALUES ($1, $2, $3, $4, $5)
-		`, session.SessionHash, session.CredentialID, session.CSRFHash, session.ExpiresAt, session.CreatedAt).Error
+		result := tx.Exec(`
+            INSERT INTO public.user_portal_sessions (
+                session_hash, key_id, csrf_hash, expires_at, created_at, key_revision
+            ) SELECT $1, id, $3, $4, $5, key_revision FROM public.credentials
+              WHERE id=$2 AND kind='api_key' AND status='active' AND revoked_at IS NULL
+                AND key_revision=$6 AND (expires_at IS NULL OR expires_at>clock_timestamp())
+              FOR SHARE
+        `, session.SessionHash, session.CredentialID, session.CSRFHash, session.ExpiresAt, session.CreatedAt, session.KeyRevision)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return contract.ErrPortalSessionStale
+		}
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create user portal session: %w", err)
@@ -38,7 +50,7 @@ func (r *userPortalSessionRepository) GetSession(ctx context.Context, sessionHas
 	var session *domain.UserPortalSession
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		rows, err := tx.Raw(`
-			SELECT session_hash, key_id, csrf_hash, expires_at, created_at
+			SELECT session_hash, key_id, csrf_hash, expires_at, created_at, key_revision
 			FROM public.user_portal_sessions
 			WHERE session_hash = $1
 			  AND expires_at > NOW()
@@ -52,7 +64,7 @@ func (r *userPortalSessionRepository) GetSession(ctx context.Context, sessionHas
 		}
 
 		var scanned domain.UserPortalSession
-		if err := rows.Scan(&scanned.SessionHash, &scanned.CredentialID, &scanned.CSRFHash, &scanned.ExpiresAt, &scanned.CreatedAt); err != nil {
+		if err := rows.Scan(&scanned.SessionHash, &scanned.CredentialID, &scanned.CSRFHash, &scanned.ExpiresAt, &scanned.CreatedAt, &scanned.KeyRevision); err != nil {
 			return err
 		}
 		session = &scanned

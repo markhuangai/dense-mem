@@ -353,7 +353,7 @@ func TestCredentialHandlerCreateListGetRotateDelete(t *testing.T) {
 	})
 }
 
-func TestCredentialHandlerCreateDerivesSSOOwnerForManager(t *testing.T) {
+func TestCredentialHandlerTeamIssueIsIndependentOfSSOManager(t *testing.T) {
 	teamID, identityID := uuid.New(), uuid.New()
 	svc := &apiKeyHandlerService{
 		key: &domain.Credential{ID: uuid.New(), TeamID: teamID},
@@ -376,8 +376,9 @@ func TestCredentialHandlerCreateDerivesSSOOwnerForManager(t *testing.T) {
 
 	wrapped := middleware.BindAndValidate[dto.CreateCredentialRequest](middleware.CreateCredentialBodyKey)(h.Create)
 	require.NoError(t, wrapped(c))
-	require.NotNil(t, svc.createReq.OwnerIdentityID)
-	require.Equal(t, identityID, *svc.createReq.OwnerIdentityID)
+	require.Nil(t, svc.createReq.OwnerIdentityID)
+	require.Equal(t, uuid.Nil, svc.createReq.OwnerMembershipID)
+	require.False(t, svc.createReq.ReadOwnerNotes)
 }
 
 func TestCredentialHandlerCreateDoesNotDeriveSSOOwnerForNonManager(t *testing.T) {
@@ -621,7 +622,7 @@ func TestCredentialResponseHelpersPreferCanonicalFields(t *testing.T) {
 	for key := range get.Data {
 		keys = append(keys, key)
 	}
-	require.ElementsMatch(t, []string{"id", "team_id", "name", "key_suffix", "scopes", "role", "rate_limit", "last_used_at", "expires_at", "created_at", "memory_access"}, keys)
+	require.ElementsMatch(t, []string{"id", "team_id", "name", "key_suffix", "scopes", "role", "rate_limit", "last_used_at", "expires_at", "created_at", "memory_access", "management"}, keys)
 	require.Equal(t, []any{}, list.Data[0]["scopes"])
 	require.Nil(t, list.Data[0]["last_used_at"])
 	require.Nil(t, list.Data[0]["expires_at"])

@@ -127,10 +127,11 @@ func TestOnboardingSeparatesInventorySelectionAndSessionType(t *testing.T) {
 		}
 		require.NoError(t, err)
 		require.True(t, user.CanManageTeam)
-		require.False(t, user.CanManagePersonal)
+		require.Equal(t, auth == "sso_session", user.CanManagePersonal)
 		if auth == "sso_session" {
 			require.Equal(t, "sso", user.Viewer)
-			require.Contains(t, user.Steps[0].NextAction, "team administration")
+			require.Contains(t, user.Steps[0].NextAction, "My credentials")
+			require.Contains(t, user.Steps[0].NextAction, "Team")
 			require.NotContains(t, user.Steps[0].NextAction, "authorize")
 			require.Equal(t, "unavailable", onboardingStepByID(t, user.Steps, "oauth").State)
 			require.Equal(t, "signed_in", onboardingStepByID(t, user.Steps, "employee_sso").Reason)

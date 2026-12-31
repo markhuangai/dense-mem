@@ -22,11 +22,13 @@ func RejectMemoryBinding(value json.RawMessage) error {
 //   - RateLimit: optional rate limit per minute
 //   - ExpiresAt: optional expiration time
 type CreateCredentialRequest struct {
-	Name          string          `json:"name" validate:"omitempty,min=1,max=100,notblank"`
-	Scopes        *[]string       `json:"scopes,omitempty" validate:"omitempty,min=1,max=3,dive,notblank"`
-	RateLimit     int             `json:"rate_limit"`
-	ExpiresAt     *string         `json:"expires_at"`
-	MemoryBinding json.RawMessage `json:"memory_binding,omitempty"`
+	ExpectedTeam       *uuid.UUID      `json:"expected_team_id,omitempty"`
+	ExpectedMembership *uuid.UUID      `json:"expected_membership_id,omitempty"`
+	Name               string          `json:"name" validate:"omitempty,min=1,max=100,notblank"`
+	Scopes             *[]string       `json:"scopes,omitempty" validate:"omitempty,min=1,max=3,dive,notblank"`
+	RateLimit          int             `json:"rate_limit"`
+	ExpiresAt          *string         `json:"expires_at"`
+	MemoryBinding      json.RawMessage `json:"memory_binding,omitempty"`
 }
 
 // UpdateCredentialRequest represents a protected API request to update a member
@@ -38,15 +40,16 @@ type UpdateCredentialRequest struct {
 
 // CredentialResponse represents a credential and its single active API credential in API responses.
 type CredentialResponse struct {
-	ID           uuid.UUID           `json:"id"`
-	TeamID       uuid.UUID           `json:"team_id"`
-	Name         string              `json:"name"`
-	KeySuffix    string              `json:"key_suffix"`
-	Scopes       []string            `json:"scopes"`
-	Role         string              `json:"role"`
-	RateLimit    int                 `json:"rate_limit"`
-	LastUsedAt   *string             `json:"last_used_at"`
-	ExpiresAt    *string             `json:"expires_at"`
-	CreatedAt    string              `json:"created_at"`
-	MemoryAccess domain.MemoryAccess `json:"memory_access"`
+	Class        domain.CredentialClass `json:"management"`
+	ID           uuid.UUID              `json:"id"`
+	TeamID       uuid.UUID              `json:"team_id"`
+	Name         string                 `json:"name"`
+	KeySuffix    string                 `json:"key_suffix"`
+	Scopes       []string               `json:"scopes"`
+	Role         string                 `json:"role"`
+	RateLimit    int                    `json:"rate_limit"`
+	LastUsedAt   *string                `json:"last_used_at"`
+	ExpiresAt    *string                `json:"expires_at"`
+	CreatedAt    string                 `json:"created_at"`
+	MemoryAccess domain.MemoryAccess    `json:"memory_access"`
 }

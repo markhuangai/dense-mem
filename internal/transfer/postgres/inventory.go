@@ -77,6 +77,8 @@ var inventory = func() []relation {
 }()
 
 var exclusions = map[string]string{
+	"private_retirement_intents":                 "Local retirement work must be settled before a new handoff.",
+	"private_cleanup_inventory":                  "Local cleanup receipts cannot authorize deletion on a peer.",
 	"retained_team_records":                      "Local sealed record attribution.",
 	"detached_memory_links":                      "Local retired reference receipts.",
 	"migration_record_omissions":                 "Local legacy conversion proof.",
@@ -413,7 +415,7 @@ func (r *store) inspectSourceTx(tx *gorm.DB, team uuid.UUID) (*transfer.Inventor
 		result.Findings = append(result.Findings, transfer.Finding{Code: "preserved_access_denials", Level: "warning", Message: "Source-denied memberships remain denied on B even when an existing destination identity is active.", Remedy: "Review the preserved membership and provider states before moving this team."})
 	}
 	var pending bool
-	if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM private_memory_erasure_operations WHERE team_id=? AND status IN ('queued','processing'))", team).Row().Scan(&pending); err != nil {
+	if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM private_memory_erasure_operations WHERE team_id=$1 AND status IN ('queued','processing')) OR EXISTS(SELECT FROM private_retirement_intents WHERE team_id=$1)", team).Row().Scan(&pending); err != nil {
 		return nil, err
 	}
 	if pending {

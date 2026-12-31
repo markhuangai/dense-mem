@@ -3,8 +3,15 @@
 package migrationapp
 
 import (
+	"context"
 	"crypto/sha256"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	pgdriver "gorm.io/driver/postgres"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -53,7 +60,7 @@ func v3Startup(t *testing.T, db *gorm.DB, origin string) *strings.Replacer {
 	require.NoError(t, m.Status(ctx))
 	var latest int64
 	require.NoError(t, db.Raw("SELECT max(version_id) FROM goose_db_version").Row().Scan(&latest))
-	if latest == storage.V3DeletionVersion {
+	if latest == storage.V3CleanupVersion {
 		require.ErrorIs(t, m.RunDown(ctx), storage.ErrInvalidMigrationState)
 	}
 	return checkPartitions(t, db)
@@ -83,8 +90,353 @@ func v3Checkpoint(t *testing.T, db *gorm.DB, spans bool) schemaData {
 	return fixture
 }
 
+// Interrupt the composed installer on the second team, after the first
+// transaction committed. The next starter must trust only the durable proof.
+// Delay the receipt inside the real purge transaction, then lose the
+// acknowledgement only after PostgreSQL has committed that receipt.
+type sweepConnector struct {
+	driver.Connector
+	delay int
+}
+type sweepConn struct {
+	*stdlib.Conn
+	delay   int
+	receipt bool
+}
+type sweepTx struct {
+	driver.Tx
+	conn *sweepConn
+}
+
+func (c sweepConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &sweepConn{Conn: conn.(*stdlib.Conn), delay: c.delay}, nil
+}
+func (c *sweepConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	tx, err := c.Conn.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	c.receipt = false
+	return sweepTx{tx, c}, nil
+}
+func (c *sweepConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
+	if strings.HasPrefix(q, "UPDATE private_cleanup_inventory SET completed_at=") {
+		c.receipt = true
+		if _, err := c.Conn.ExecContext(ctx, fmt.Sprintf("SELECT pg_sleep(%d)", c.delay), nil); err != nil {
+			return nil, err
+		}
+	}
+	return c.Conn.ExecContext(ctx, q, args)
+}
+
+var errReceiptLost = errors.New("cleanup commit response lost")
+
+func (tx sweepTx) Commit() error {
+	if err := tx.Tx.Commit(); err != nil {
+		return err
+	}
+	if tx.conn.receipt {
+		return errReceiptLost
+	}
+	return nil
+}
+
+func delayedSweep(t *testing.T, db *gorm.DB, delay int) *gorm.DB {
+	t.Helper()
+	pool, err := db.DB()
+	require.NoError(t, err)
+	conn, err := pool.Conn(t.Context())
+	require.NoError(t, err)
+	var cfg *pgx.ConnConfig
+	require.NoError(t, conn.Raw(func(c any) error { cfg = c.(*stdlib.Conn).Conn().Config(); return nil }))
+	require.NoError(t, conn.Close())
+	delayed := sql.OpenDB(sweepConnector{stdlib.GetConnector(*cfg), delay})
+	t.Cleanup(func() { require.NoError(t, delayed.Close()) })
+	wrapped, err := gorm.Open(pgdriver.New(pgdriver.Config{Conn: delayed}))
+	require.NoError(t, err)
+	return wrapped
+}
+
+type interruptCleanup struct {
+	cancel context.CancelFunc
+	teams  int
+}
+
+func (l *interruptCleanup) Error(string, ...any) {}
+func (l *interruptCleanup) Info(message string, fields ...any) {
+	if message != "postgres_v3_migration" {
+		return
+	}
+	for i := 0; i+1 < len(fields); i += 2 {
+		if fields[i] == "stage" && fields[i+1] == "purge_deleted_team" {
+			l.teams++
+			if l.teams == 2 {
+				l.cancel()
+			}
+		}
+	}
+}
+
 func TestV3Installer(t *testing.T) {
 	s := newSchemaCluster(t)
+	t.Run("prior denial needs fresh independent group evidence", func(t *testing.T) {
+		ctx := t.Context()
+		db := s.open(t, "prior_denial", "")
+		storage.StopAtControlDeletionForTest(t, db)
+		rls := storage.NewRLS()
+		repo := accesspg.NewSSORepository(db, rls)
+		provider := &domain.SSOProvider{Name: "prior", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://prior.example.test", ClientID: "portal", Enabled: true, GroupsScopes: []string{}}
+		require.NoError(t, repo.CreateProvider(ctx, provider))
+		employee := domain.SSOIdentity{ProviderID: provider.ID, Subject: "prior-subject", Active: true}
+		require.NoError(t, repo.UpsertIdentity(ctx, &employee))
+		seed := func(group, status, entitlement string) uuid.UUID {
+			team := &domain.Team{ID: uuid.New(), Name: group}
+			require.NoError(t, accesspg.NewTeamRepository(db, rls).Create(ctx, team))
+			member := uuid.New()
+			require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+				if err := tx.Exec("SELECT set_config('app.current_team_id',?,true)", team.ID.String()).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec(`INSERT INTO sso_group_mappings(provider_id,team_id,group_id,scopes)
+ VALUES(?,?,?,ARRAY['read'])`, provider.ID, team.ID, group).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec(`INSERT INTO team_memberships(id,team_id,actor_identity_id,status,maximum_grants,sso_provider_id,sso_group_id,sso_entitlement_status)
+ VALUES(?,?,?,?,ARRAY['read'],?,?,?)`, member, team.ID, employee.ID, status, provider.ID, group, entitlement).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec("INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,reason) VALUES(?,?,?,'membership')", team.ID, member, employee.ID).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec("INSERT INTO membership_grants(membership_id,grant_name,source) VALUES(?,'read','legacy_scope')", member).Error; err != nil {
+					return err
+				}
+				return tx.Exec(`INSERT INTO knowledge_ingests(team_id,ingest_id,owner_profile_id,request_hash,source_summary,status,metadata,space_id)
+ SELECT team_id,gen_random_uuid(),?,gen_random_uuid()::text,?,'queued','{}',id FROM memory_spaces WHERE owner_membership_id=? AND kind='private'`, member, group, member).Error
+			}))
+			return member
+		}
+		finance := seed("Finance", "revoked", "denied")
+		engineering := seed("Engineering", "active", "active")
+		verify := func(financePresent bool) {
+			require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+				var kept, other bool
+				err := tx.Raw(`SELECT EXISTS(SELECT FROM knowledge_ingests WHERE owner_profile_id=? AND source_summary='Finance'),
+ EXISTS(SELECT FROM knowledge_ingests k JOIN team_memberships m ON m.id=k.owner_profile_id WHERE m.id=? AND m.ended_at IS NULL AND k.source_summary='Engineering')`, finance, engineering).Row().Scan(&kept, &other)
+				require.NoError(t, err)
+				require.Equal(t, financePresent, kept)
+				require.True(t, other)
+				return nil
+			}))
+		}
+		v3Startup(t, db, domain.V3Fresh)
+		verify(true)
+		current, err := repo.GetProvider(ctx, provider.ID)
+		require.NoError(t, err)
+		check, err := repo.StartEntitlementCheck(ctx, domain.SSOEntitlementCheck{ProviderID: current.ID, Subject: employee.Subject, AuthorityRevision: current.AuthorityRevision})
+		require.NoError(t, err)
+		check.CompleteGroups = true
+		require.NoError(t, repo.SetEntitlementCache(ctx, domain.SSOEntitlementCache{ProviderID: current.ID, Subject: employee.Subject, Groups: []string{"Engineering"}, Status: "active", Check: check, CheckedAt: check.StartedAt, ExpiresAt: check.StartedAt.Add(time.Hour)}))
+		v3Startup(t, db, domain.V3Fresh)
+		worker := privacy.NewStore(db, rls)
+		require.NoError(t, worker.Prepare(ctx))
+		op, err := worker.ClaimNext(ctx, "restart", time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, op)
+		require.Equal(t, domain.PrivateMemoryRetireMembership, op.Action)
+		_, err = worker.ExecuteClaim(ctx, op.ID, op.WorkerID, op.Fence, nil)
+		require.NoError(t, err)
+		v3Startup(t, db, domain.V3Fresh)
+		verify(false)
+		next, err := worker.ClaimNext(ctx, "restart", time.Minute)
+		require.NoError(t, err)
+		require.Nil(t, next)
+	})
+	t.Run("control deletion preserves original proof across cleanup", func(t *testing.T) {
+		ctx := t.Context()
+		db := s.open(t, "control_survivor", "")
+		storage.StopAtControlDeletionForTest(t, db)
+		rls := storage.NewRLS()
+		team := &domain.Team{ID: uuid.New(), Name: "former team"}
+		require.NoError(t, accesspg.NewTeamRepository(db, rls).Create(ctx, team))
+		provider, identity, member, deletion := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+		var human uuid.UUID
+		// Reproduce the prior deletion writer on its own schema. The shared
+		// space is retired and the denied employee still has private content.
+		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			for _, q := range []struct {
+				sql  string
+				args []any
+			}{
+				{"SELECT set_config('app.current_team_id',?,true),set_config('app.team_deletion_id',?,true)", []any{team.ID.String(), deletion.String()}},
+				{"INSERT INTO sso_providers(id,name,kind,issuer_url,client_id) VALUES(?,'old','generic_oidc','https://old.example.test','old')", []any{provider}},
+				{"INSERT INTO actor_identities(id,kind,provider,subject,display_name) VALUES(?,'human',?,'employee','Employee')", []any{identity, provider.String()}},
+				{"INSERT INTO sso_identities(id,provider_id,subject,display_name) VALUES(?,?,'employee','Employee')", []any{identity, provider}},
+				{`INSERT INTO team_memberships(id,team_id,actor_identity_id,status,maximum_grants,sso_provider_id,sso_group_id,sso_entitlement_status)
+ VALUES(?,?,?,'revoked',ARRAY[]::text[],?,'former','denied')`, []any{member, team.ID, identity, provider}},
+				{"INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,reason) VALUES(?,?,?,'employee')", []any{team.ID, member, identity}},
+			} {
+				if err := tx.Exec(q.sql, q.args...).Error; err != nil {
+					return err
+				}
+			}
+			if err := tx.Raw("SELECT dense_mem_ensure_private_space(?,?)", team.ID, member).Row().Scan(&human); err != nil {
+				return err
+			}
+			if err := tx.Exec(`INSERT INTO knowledge_ingests(team_id,ingest_id,owner_profile_id,request_hash,source_summary,status,metadata,space_id)
+ VALUES(?,gen_random_uuid(),?,'historical','employee note','queued','{}',?)`, team.ID, member, human).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec("SET LOCAL app.tx_mode='team'").Error; err != nil {
+				return err
+			}
+			if err := tx.Exec("UPDATE teams SET status='deleted',deleted_at=now() WHERE id=?", team.ID).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec("SET LOCAL app.tx_mode='system'").Error; err != nil {
+				return err
+			}
+			if err := tx.Exec("INSERT INTO team_deletions(team_id,deletion_id) VALUES(?,?)", team.ID, deletion).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`INSERT INTO retired_memory_spaces SELECT team_id,id,owner_membership_id,generation,migration_archive FROM memory_spaces WHERE team_id=? AND kind='team_shared'`, team.ID).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec("DELETE FROM memory_spaces WHERE team_id=? AND kind='team_shared'", team.ID).Error; err != nil {
+				return err
+			}
+			id := team.ID.String()
+			return storage.InsertAuditEntryTx(ctx, tx, audit.Entry{ID: deletion.String(), EntityID: id, ProfileID: &id, Timestamp: time.Now().UTC(), ActorRole: "control", Operation: "DELETE", EntityType: "team", Metadata: []byte("{}"), CorrelationID: uuid.NewString()})
+		}))
+		for range 2 {
+			v3Startup(t, db, domain.V3Fresh)
+			require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+				var valid bool
+				err := tx.Raw(`SELECT EXISTS(SELECT FROM team_deletions d JOIN private_cleanup_inventory i USING(team_id,deletion_id,origin)
+ JOIN audit_log a ON d.deletion_id=a.id AND a.team_id=d.team_id
+ WHERE d.team_id=$1 AND d.deletion_id=$2 AND d.origin='control' AND d.deleting_xid<>i.completed_xid)
+ AND NOT EXISTS(SELECT FROM teams WHERE id=$1)
+ AND NOT EXISTS(SELECT FROM knowledge_ingests WHERE team_id=$1)
+ AND EXISTS(SELECT FROM retired_memory_spaces WHERE team_id=$1 AND space_id=$3)`, team.ID, deletion, human).Row().Scan(&valid)
+				require.NoError(t, err)
+				require.True(t, valid)
+				return nil
+			}))
+		}
+	})
+	t.Run("offline cleanup resumes after preparation", func(t *testing.T) {
+		ctx := t.Context()
+		db := s.open(t, "prior_deletion", "")
+		require.NoError(t, storage.StopBeforeDeletionForTest(t)(ctx, db))
+		rls := storage.NewRLS()
+		team := &domain.Team{ID: uuid.New(), Name: "former department"}
+		require.NoError(t, accesspg.NewTeamRepository(db, rls).Create(ctx, team))
+		key := &domain.Credential{ID: uuid.New(), TeamID: team.ID, Name: "old job", KeyHash: "fixture-only", KeyPrefix: uuid.NewString()[:20], Scopes: []string{"read"}}
+		require.NoError(t, testfixture.CreateLegacyCredential(ctx, db, rls, key))
+		require.NoError(t, rls.WithTeamTx(ctx, db, team.ID.String(), func(tx *gorm.DB) error {
+			return tx.Exec("UPDATE teams SET status='deleted',deleted_at=now() WHERE id=?", team.ID).Error
+		}))
+		other := &domain.Team{ID: uuid.New(), Name: "another former department"}
+		require.NoError(t, accesspg.NewTeamRepository(db, rls).Create(ctx, other))
+		require.NoError(t, rls.WithTeamTx(ctx, db, other.ID.String(), func(tx *gorm.DB) error {
+			return tx.Exec("UPDATE teams SET status='deleted',deleted_at=now() WHERE id=?", other.ID).Error
+		}))
+		// Neither a retained copy hold nor a released source permits purging.
+		job := uuid.New()
+		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			return tx.Exec(`WITH pairing AS (
+ INSERT INTO team_transfer_pairings(id,direction,body,expires_at) VALUES(gen_random_uuid(),'source','{}',now()) RETURNING id
+ ), job AS (
+ INSERT INTO team_transfer_jobs(id,team_id,pairing_id,direction,phase,expires_at,body)
+ SELECT ?,?,id,'source','completed',now(),'{}' FROM pairing RETURNING id,team_id)
+ INSERT INTO team_transfer_copies(job_id,team_id,space_id,owner_membership_id,generation,peer_id,state,local_hold)
+ SELECT j.id,j.team_id,s.id,s.owner_membership_id,s.generation,gen_random_uuid(),'held',true FROM job j JOIN memory_spaces s ON s.team_id=j.team_id WHERE s.kind='private'`, job, team.ID).Error
+		}))
+		for _, state := range []string{"held", "released"} {
+			require.ErrorContains(t, RunUp(ctx, db, time.Minute, newProgressLog(t).logger), "private_cleanup_inventory")
+			require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+				var intact bool
+				require.NoError(t, tx.Raw(`SELECT EXISTS(SELECT FROM credentials WHERE id=?) AND to_regclass('private_cleanup_inventory') IS NULL`, key.ID).Row().Scan(&intact))
+				require.True(t, intact)
+				if state == "held" {
+					if err := tx.Exec("UPDATE team_transfer_copies SET state='disposed',local_hold=false WHERE job_id=?", job).Error; err != nil {
+						return err
+					}
+					return tx.Exec("INSERT INTO team_transfer_fences(team_id,job_id,direction,state) VALUES(?,?,'source','released')", team.ID, job).Error
+				}
+				return tx.Exec("DELETE FROM team_transfer_fences WHERE job_id=?", job).Error
+			}))
+		}
+		// The storage-only installer cannot finish a purge. Its preparation
+		// transaction must survive for the normal composed installer to resume.
+		require.ErrorContains(t, storage.RunUp(ctx, db), "composed offline installer")
+		var original uuid.UUID
+		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			return tx.Raw("SELECT deletion_id FROM private_cleanup_inventory WHERE team_id=? AND completed_at IS NULL AND origin='legacy_upgrade'", team.ID).Row().Scan(&original)
+		}))
+		receipt := false
+		short := stageHook{newProgressLog(t).logger, func(stage string) {
+			if stage == "record_cleanup_receipt" {
+				receipt = true
+			}
+		}}
+		require.Error(t, RunUp(ctx, delayedSweep(t, db, 10), 5*time.Second, short))
+		require.True(t, receipt)
+		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			var pending int
+			require.NoError(t, tx.Raw("SELECT count(*) FROM private_cleanup_inventory i JOIN teams t ON t.id=i.team_id WHERE completed_at IS NULL").Row().Scan(&pending))
+			require.Equal(t, 2, pending)
+			return nil
+		}))
+		stopped, cancel := context.WithCancel(ctx)
+		defer cancel()
+		interrupt := &interruptCleanup{cancel: cancel}
+		require.Error(t, RunUp(stopped, db, 2*time.Minute, interrupt))
+		require.Equal(t, 2, interrupt.teams)
+		var first uuid.UUID
+		var xid string
+		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			return tx.Raw(`SELECT deletion_id,completed_xid::text FROM private_cleanup_inventory WHERE completed_at IS NOT NULL
+ AND (SELECT count(*) FROM private_cleanup_inventory WHERE completed_at IS NULL)=1`).Row().Scan(&first, &xid)
+		}))
+		require.ErrorIs(t, RunUp(ctx, delayedSweep(t, db, 61), 2*time.Minute, newProgressLog(t).logger), errReceiptLost)
+		var committed string
+		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			return tx.Raw("SELECT completed_xid::text FROM private_cleanup_inventory WHERE deletion_id<>? AND completed_at IS NOT NULL", first).Row().Scan(&committed)
+		}))
+		// Two concurrent starters see the same completion boundary.
+		done := make(chan error, 2)
+		for range 2 {
+			logger := newProgressLog(t).logger
+			go func() { done <- RunUp(ctx, db, 2*time.Minute, logger) }()
+		}
+		left, right := <-done, <-done
+		require.NoError(t, left)
+		require.NoError(t, right)
+		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			var stable bool
+			err := tx.Raw(`SELECT count(*)=2 AND bool_and(completed_at IS NOT NULL) AND bool_or(deletion_id=? AND completed_xid::text=?) AND bool_or(deletion_id<>? AND completed_xid::text=?) FROM private_cleanup_inventory`, first, xid, first, committed).Row().Scan(&stable)
+			require.NoError(t, err)
+			require.True(t, stable)
+			return nil
+		}))
+		for range 2 {
+			v3Startup(t, db, domain.V3Fresh)
+			require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+				var complete bool
+				require.NoError(t, tx.Raw(`SELECT EXISTS(SELECT FROM team_deletions d JOIN private_cleanup_inventory i USING(team_id,deletion_id,origin)
+ WHERE d.team_id=$1 AND d.deletion_id=$2 AND d.origin='legacy_upgrade' AND d.deleting_xid=i.completed_xid AND i.completed_at IS NOT NULL)
+ AND NOT EXISTS(SELECT FROM teams WHERE id=$1) AND NOT EXISTS(SELECT FROM memory_spaces WHERE team_id=$1)
+ AND NOT EXISTS(SELECT FROM credentials WHERE team_id=$1) AND NOT EXISTS(SELECT FROM audit_log WHERE id=$2)`, team.ID, original).Row().Scan(&complete))
+				require.True(t, complete)
+				return nil
+			}))
+		}
+	})
 	ref := s.open(t, "reference", "")
 	reference := checkStartup(t, ref)
 	// Apply the intended DDL independently of Goose to the v2 reference.
@@ -118,6 +470,13 @@ func TestV3Installer(t *testing.T) {
 	up, _, found = strings.Cut(string(ddl), "-- +goose Down")
 	require.True(t, found)
 	require.NoError(t, ref.Exec(up).Error)
+	for _, file := range []string{"20261230194714_prepare_personal_credentials.sql", "20261230194715_complete_private_cleanup.sql"} {
+		ddl, err = os.ReadFile(filepath.Join(storage.MigrationsDir(), "v2_9", file))
+		require.NoError(t, err)
+		up, _, found = strings.Cut(string(ddl), "-- +goose Down")
+		require.True(t, found)
+		require.NoError(t, ref.Exec(up).Error)
+	}
 	want := s.captureSchema(t, "reference", ref, reference)
 	for _, name := range []string{"fresh", "checkpoint", "rc"} {
 		t.Run(name, func(t *testing.T) {
@@ -179,7 +538,7 @@ func TestV3Installer(t *testing.T) {
 				require.JSONEq(t, assertDefaults(t, ref, "", true), assertDefaults(t, db, "", true))
 				var versions []int64
 				require.NoError(t, db.Raw("SELECT version_id FROM goose_db_version ORDER BY id").Scan(&versions).Error)
-				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3OAuthRetirementVersion, storage.V3RecallRetirementVersion, storage.V3AuditRetentionVersion, storage.V3DeletionVersion}, versions)
+				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3OAuthRetirementVersion, storage.V3RecallRetirementVersion, storage.V3AuditRetentionVersion, storage.V3DeletionVersion, storage.V3PersonalVersion, storage.V3CleanupVersion}, versions)
 			} else {
 				checkReceipts(true)
 				require.Equal(t, history, v3History(t, db, 20261223120001))
@@ -278,9 +637,9 @@ func TestV3Installer(t *testing.T) {
 			require.NoError(t, m.RunUp(t.Context()))
 			assertCurrentAuthority(t, target)
 			assertNextMigration(t, target)
-			before := v3History(t, target, storage.V3DeletionVersion+1)
+			before := v3History(t, target, storage.V3CleanupVersion+1)
 			require.NoError(t, m.RunUp(t.Context()))
-			require.Equal(t, before, v3History(t, target, storage.V3DeletionVersion+1))
+			require.Equal(t, before, v3History(t, target, storage.V3CleanupVersion+1))
 			require.NoError(t, m.RunDown(t.Context()))
 			assertCurrentAuthority(t, target)
 			require.ErrorIs(t, m.RunDown(t.Context()), storage.ErrInvalidMigrationState)
@@ -323,7 +682,7 @@ func TestV3Installer(t *testing.T) {
 			require.NoError(t, err)
 			version, err := evalharness.SeedSchemaVersion(t.Context(), pool)
 			require.NoError(t, err)
-			require.Equal(t, storage.V3DeletionVersion, version)
+			require.Equal(t, storage.V3CleanupVersion, version)
 		}
 		require.Equal(t, hashes[0], hashes[1])
 		s.verifySeparateRoles(t)
@@ -402,7 +761,7 @@ func (s schemaCluster) verifySeparateRoles(t *testing.T) {
 	// Grants on existing tables do not cover receipts created by the owner.
 	require.NoError(t, db.Exec(`GRANT SELECT,INSERT,UPDATE,DELETE ON
  team_deletions,retired_memory_spaces,retired_team_memberships,retired_ownership_aliases,
- retained_team_records,detached_memory_links,migration_record_omissions
+ retained_team_records,detached_memory_links,migration_record_omissions,private_retirement_intents,private_cleanup_inventory
  TO "Schema_App",app_grants,direct_member`).Error)
 	v3Startup(t, s.connect(t, "roles", "Schema_App"), domain.V3Upgrade)
 	v3Startup(t, member, domain.V3Upgrade)
@@ -483,7 +842,7 @@ func installerCopy(t *testing.T) string {
 func extraMigration(t *testing.T) {
 	t.Helper()
 	root := installerCopy(t)
-	name := "v2_9/20261230121501_test_next.sql"
+	name := "v2_9/20261230194716_test_next.sql"
 	body := []byte(`-- +goose Up
 SET LOCAL app.tx_mode='system';
 INSERT INTO app_config(key,value) VALUES ('fixture_next', 'applied');
@@ -504,7 +863,7 @@ func assertNextMigration(t *testing.T, db *gorm.DB) {
 	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {
 		var ok bool
 		require.NoError(t, tx.Raw(`SELECT (SELECT count(*)=1 FROM app_config WHERE key='fixture_next' AND value='applied')
- AND (SELECT count(*)=1 FROM goose_db_version WHERE version_id=20261230121501 AND is_applied)`).Row().Scan(&ok))
+ AND (SELECT count(*)=1 FROM goose_db_version WHERE version_id=20261230194716 AND is_applied)`).Row().Scan(&ok))
 		require.True(t, ok)
 		return nil
 	}))
@@ -558,7 +917,7 @@ func assertV3Failure(t *testing.T, logs *progressLog, stage, object, checkpoint,
 		} else if object == "v3_retirement" {
 			version = storage.V3RetirementVersion
 		} else if object == "v3_migration" {
-			version = storage.V3DeletionVersion + 1
+			version = storage.V3CleanupVersion + 1
 		}
 		require.EqualValues(t, version, event["migration_version"])
 		if stage == "fence" {

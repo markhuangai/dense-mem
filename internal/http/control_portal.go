@@ -177,9 +177,9 @@ func NewControlPortalServerWithServices(
 		api.POST("/teams/:teamId/evidence-conflicts/:conflictId/resolution", access.resolveEvidenceConflict, httpmw.BindAndValidateStrict[controlEvidenceConflictResolutionRequest](evidenceConflictResolutionBodyKey))
 	}
 	api.GET("/teams/:teamId/credentials", access.listCredentials)
-	api.POST("/teams/:teamId/credentials", access.createCredential)
-	api.PATCH("/teams/:teamId/credentials/:credentialId", access.updateCredential)
-	api.POST("/teams/:teamId/credentials/:credentialId/rotate", access.rotateCredential)
+	api.POST("/teams/:teamId/credentials", access.createCredential, httpmw.BindAndValidateStrict[controlCreateCredentialRequest]("controlCredential"))
+	api.PATCH("/teams/:teamId/credentials/:credentialId", access.updateCredential, httpmw.BindAndValidateStrict[controlUpdateCredentialRequest]("controlCredential"))
+	api.POST("/teams/:teamId/credentials/:credentialId/rotate", access.rotateCredential, httpmw.BindAndValidateStrict[controlCreateCredentialRequest]("controlCredential"))
 	api.DELETE("/teams/:teamId/credentials/:credentialId", access.deleteCredential)
 	api.GET("/security/settings", settings.getSecuritySettings)
 	api.PATCH("/security/settings", settings.updateSecuritySettings)
@@ -406,10 +406,7 @@ func (h *controlAccessHandler) createCredential(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	var body controlCreateCredentialRequest
-	if err := c.Bind(&body); err != nil {
-		return httperr.New(httperr.VALIDATION_ERROR, "malformed JSON body")
-	}
+	body := httpmw.MustGetValidatedBody[controlCreateCredentialRequest](c.Request().Context(), "controlCredential")
 	req := accessservice.CreateCredentialRequest{
 		Name:      body.Name,
 		RateLimit: body.RateLimit,
@@ -452,10 +449,7 @@ func (h *controlAccessHandler) updateCredential(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	var body controlUpdateCredentialRequest
-	if err := c.Bind(&body); err != nil {
-		return httperr.New(httperr.VALIDATION_ERROR, "malformed JSON body")
-	}
+	body := httpmw.MustGetValidatedBody[controlUpdateCredentialRequest](c.Request().Context(), "controlCredential")
 	namePresent := strings.TrimSpace(body.Name) != ""
 	rolePresent := strings.TrimSpace(body.Role) != ""
 	scopesPresent := body.Scopes != nil
@@ -504,10 +498,7 @@ func (h *controlAccessHandler) rotateCredential(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	var body controlCreateCredentialRequest
-	if err := c.Bind(&body); err != nil {
-		return httperr.New(httperr.VALIDATION_ERROR, "malformed JSON body")
-	}
+	body := httpmw.MustGetValidatedBody[controlCreateCredentialRequest](c.Request().Context(), "controlCredential")
 	if body.Scopes != nil {
 		return httperr.New(httperr.VALIDATION_ERROR, "scopes cannot be changed by rotating a key")
 	}
@@ -867,17 +858,18 @@ func (h *controlAccessHandler) toControlTeam(ctx context.Context, team *domain.T
 }
 
 type controlCredentialResponse struct {
-	ID           uuid.UUID           `json:"id"`
-	TeamID       uuid.UUID           `json:"team_id"`
-	Name         string              `json:"name"`
-	KeySuffix    string              `json:"key_suffix"`
-	Scopes       []string            `json:"scopes"`
-	Role         string              `json:"role"`
-	RateLimit    int                 `json:"rate_limit"`
-	LastUsedAt   *string             `json:"last_used_at"`
-	ExpiresAt    *string             `json:"expires_at"`
-	CreatedAt    string              `json:"created_at"`
-	MemoryAccess domain.MemoryAccess `json:"memory_access"`
+	Class        domain.CredentialClass `json:"management"`
+	ID           uuid.UUID              `json:"id"`
+	TeamID       uuid.UUID              `json:"team_id"`
+	Name         string                 `json:"name"`
+	KeySuffix    string                 `json:"key_suffix"`
+	Scopes       []string               `json:"scopes"`
+	Role         string                 `json:"role"`
+	RateLimit    int                    `json:"rate_limit"`
+	LastUsedAt   *string                `json:"last_used_at"`
+	ExpiresAt    *string                `json:"expires_at"`
+	CreatedAt    string                 `json:"created_at"`
+	MemoryAccess domain.MemoryAccess    `json:"memory_access"`
 }
 
 func toControlCredential(credential *domain.Credential) controlCredentialResponse {
@@ -893,6 +885,7 @@ func toControlCredential(credential *domain.Credential) controlCredentialRespons
 		ExpiresAt:    controlTimePtr(credential.ExpiresAt),
 		CreatedAt:    credential.CreatedAt.Format(time.RFC3339),
 		MemoryAccess: credential.MemoryCapabilities(),
+		Class:        credential.Class,
 	}
 }
 func controlTimePtr(t *time.Time) *string {

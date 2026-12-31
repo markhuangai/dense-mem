@@ -1011,9 +1011,9 @@ func checkMixedArchive(t *testing.T, ctx context.Context, keyArchive bool) {
 	f.seedSecuritySignal(t)
 	contract := insertSearchTestContract(t, f.db, f.rls, "deletion-search", 3, "exact", "")
 	mixed, conflict, duplicates := uuid.New(), uuid.New(), uuid.New()
-	other, sealedCount := f.independent, 3
+	other := f.independent
 	if !keyArchive {
-		other, sealedCount = uuid.New(), 4
+		other = uuid.New()
 	}
 	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
 		if err := tx.Exec(`INSERT INTO search_documents(team_id,owner_profile_id,source_kind,source_id,source_version,
@@ -1187,14 +1187,14 @@ func checkMixedArchive(t *testing.T, ctx context.Context, keyArchive bool) {
 	rec := httptest.NewRecorder()
 	server.ServeHTTP(rec, req)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
-	require.JSONEq(t, fmt.Sprintf(`{"data":{"status":"deleted","retained_sealed_records":%d,"degradation":"coordination_cleanup_failed"}}`, sealedCount), rec.Body.String())
+	require.JSONEq(t, `{"data":{"status":"deleted","degradation":"coordination_cleanup_failed"}}`, rec.Body.String())
 	decoder := json.NewDecoder(&events)
-	for _, expected := range [][]string{{"commit", "deleted", "local_purge_with_sealed_exceptions", "review_sealed_count"}, {"coordination", "committed", "cleanup_failed", "inspect_cache"}} {
+	for _, expected := range [][]string{{"commit", "deleted", "local_purge_verified", "none"}, {"coordination", "committed", "cleanup_failed", "inspect_cache"}} {
 		var event map[string]any
 		require.NoError(t, decoder.Decode(&event))
 		require.Equal(t, "team_deletion", event["msg"])
 		require.Equal(t, team, event["team_id"])
-		require.Equal(t, float64(sealedCount), event["retained_sealed_records"])
+		require.NotContains(t, event, "retained_sealed_records")
 		for i, k := range []string{"stage", "outcome", "reason", "next_action"} {
 			require.Equal(t, expected[i], event[k])
 		}
@@ -1216,152 +1216,37 @@ func checkMixedArchive(t *testing.T, ctx context.Context, keyArchive bool) {
 		Decision: "dismiss", Reason: "Deleted team", ActorKind: "control", ActorID: "integration-test",
 	})
 	require.ErrorIs(t, err, conflictpg.ErrEvidenceConflictNotFound)
-	var human, archive uuid.UUID
+	// Every local destination is retired, including sealed mixed-owner
+	// archives. Preserve the original writer proof without keeping payloads.
 	require.NoError(t, f.rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
-		if err := tx.Raw("SELECT id FROM memory_spaces WHERE owner_membership_id=? AND NOT migration_archive", f.memberB).Row().Scan(&human); err != nil {
-			return err
+		for _, table := range []string{"memory_spaces", "team_memberships", "evidence_exact_aliases", "evidence_fragments", "evidence_occurrences", "evidence_security_events", "evidence_security_signals", "remember_attempt_diagnostics", "remember_invocation_diagnostics", "evidence_conflict_cases", "evidence_conflict_positions", "evidence_quarantines", "retained_team_records", "detached_memory_links"} {
+			var count int
+			require.NoError(t, tx.Raw("SELECT count(*) FROM "+table+" WHERE team_id=?", f.team).Row().Scan(&count))
+			require.Zero(t, count, table)
 		}
-		if err := tx.Raw(`SELECT s.id FROM memory_spaces s JOIN audit_log a ON a.memory_space_id=s.id WHERE a.id=? AND s.migration_archive AND s.lifecycle_state='sealed' AND jsonb_array_length(a.metadata->'citations')=2`, mixed).Row().Scan(&archive); err != nil {
-			return err
-		}
-		if keyArchive {
-			var empty bool
-			var aliases int
-			require.NoError(t, tx.Raw("SELECT count(*) FROM evidence_exact_aliases WHERE team_id=?", f.team).Row().Scan(&aliases))
-			require.Zero(t, aliases)
-			require.NoError(t, tx.Raw("SELECT NOT EXISTS(SELECT FROM evidence_fragments WHERE space_id=?) AND EXISTS(SELECT FROM evidence_fragments WHERE fragment_id=? AND space_id=?)", human, f.independent, archive).Row().Scan(&empty))
-			require.True(t, empty)
-		}
-		var survived []byte
-		require.NoError(t, tx.Raw(`SELECT d.response_bytes FROM remember_attempt_diagnostics d
- JOIN detached_memory_links l ON l.team_id=d.team_id AND l.row_id=d.diagnostic_id
- WHERE d.team_id=? AND d.diagnostic_id=? AND d.space_id=? AND d.attempt_id IS NULL
- AND l.relation_name='remember_attempt_diagnostics' AND l.link_name='attempt_id' AND l.target_id=?`, f.team, diagnostic, archive, f.ingestA).Row().Scan(&survived))
-		require.Equal(t, payload, survived)
-		var open bool
-		require.NoError(t, tx.Raw("SELECT status='open' AND version=1 FROM evidence_conflict_cases WHERE team_id=? AND conflict_id=?", f.team, conflict).Row().Scan(&open))
-		require.True(t, open)
-		var detached, positions int
-		if err := tx.Raw(`SELECT count(*) FILTER(WHERE occurrence_id IS NULL AND canonical_evidence_id IS NULL AND quote='A exact supporting evidence'),count(*) FROM evidence_conflict_positions WHERE team_id=? AND conflict_id=?`, f.team, conflict).Row().Scan(&detached, &positions); err != nil {
-			return err
-		}
-		require.Equal(t, 1, detached)
-		require.Equal(t, 2, positions)
-		if !keyArchive {
-			var preserved bool
-			require.NoError(t, tx.Raw(`SELECT count(*)=2
- AND bool_or(occurrence_id=? AND canonical_evidence_id IS NULL AND quote='A exact supporting evidence')
- AND bool_or(occurrence_id IS NULL AND canonical_evidence_id=? AND quote='B independent evidence')
- FROM evidence_conflict_positions WHERE team_id=? AND conflict_id=?`, f.duplicate, f.independent, f.team, duplicates).Row().Scan(&preserved))
-			require.True(t, preserved)
-		}
-		var valid bool
-		err := tx.Raw(`SELECT EXISTS(SELECT FROM evidence_occurrences o JOIN evidence_security_events e USING(team_id,occurrence_id)
- JOIN evidence_security_signals s USING(team_id,security_event_id)
- WHERE o.occurrence_id=? AND o.canonical_fragment_id IS NULL AND e.fragment_id IS NULL AND o.content='A exact supporting evidence' AND s.quote='A')
- AND EXISTS(SELECT FROM audit_log WHERE id=? AND before_payload IS NULL AND after_payload IS NULL AND metadata='{"private_content_erased":true}')
- AND NOT EXISTS(SELECT FROM evidence_fragments WHERE team_id=? AND owner_profile_id=?)
- AND EXISTS(SELECT FROM evidence_fragments WHERE fragment_id=?)
- AND (SELECT count(*)=1 AND bool_and(fragment_id=? AND reason='independent human provenance') FROM evidence_quarantines WHERE team_id=?)
- AND NOT EXISTS(SELECT FROM remember_attempt_diagnostics WHERE team_id=? AND sequence_no<>3)
- AND EXISTS(SELECT FROM detached_memory_links WHERE team_id=? AND relation_name='evidence_occurrences' AND row_id=? AND link_name='canonical_fragment_id')`, f.duplicate, f.auditID, f.team, f.ownerA, f.independent, f.independent, f.team, f.team, f.team, f.duplicate).Row().Scan(&valid)
-		require.NoError(t, err)
-		require.True(t, valid)
+		var proof bool
+		require.NoError(t, tx.Raw(`SELECT EXISTS(SELECT FROM retired_memory_spaces WHERE team_id=$1 AND migration_archive)
+ AND EXISTS(SELECT FROM retired_team_memberships WHERE team_id=$1 AND id=$2 AND human)
+ AND EXISTS(SELECT FROM team_deletions d JOIN audit_log a ON a.id=d.deletion_id AND a.team_id=d.team_id WHERE d.team_id=$1 AND d.origin='control')
+ AND (SELECT count(*)=2 FROM audit_log WHERE id IN ($3,$4) AND before_payload IS NULL AND after_payload IS NULL AND metadata='{"private_content_erased":true}')`, f.team, f.memberB, mixed, f.auditID).Row().Scan(&proof))
+		require.True(t, proof)
 		return nil
 	}))
-	f.checkDamagedDeletionProof(t, diagnostic, true)
 	if !keyArchive {
-		var pending, expired bool
-		require.NoError(t, f.db.Raw(`SELECT EXISTS(SELECT FROM remember_invocation_diagnostics WHERE invocation_id=? AND space_id=?)
- AND EXISTS(SELECT FROM private_memory_migration_records m JOIN retired_memory_spaces r
- ON r.space_id=m.destination_space_id AND r.team_id=m.team_id WHERE m.record_id=? AND m.purged_at IS NULL)`,
-			expiring, human, missingSupport).Row().Scan(&pending))
-		require.True(t, pending)
-		_, err = knowledgepostgres.NewStore(app, f.rls).PurgeExpiredDiagnostics(ctx)
-		require.NoError(t, err)
-		require.NoError(t, f.db.Raw(`SELECT NOT EXISTS(SELECT FROM remember_invocation_diagnostics WHERE invocation_id=?)
- AND EXISTS(SELECT FROM evidence_fragments WHERE fragment_id=? AND space_id=? AND content='B independent evidence')
- AND EXISTS(SELECT FROM private_memory_migration_records WHERE record_id=? AND purged_at IS NULL)`,
-			expiring, f.independent, human, missingSupport).Row().Scan(&expired))
-		require.True(t, expired)
+		var absent bool
+		require.NoError(t, f.db.Raw(`SELECT EXISTS(SELECT FROM private_memory_migration_records m JOIN retired_memory_spaces r
+ ON r.space_id=m.destination_space_id AND r.team_id=m.team_id WHERE m.record_id=? AND m.purged_at IS NULL)`, missingSupport).Row().Scan(&absent))
+		require.True(t, absent)
 	}
-	// Even replaying the real deletion markers cannot authorize a later detachment.
-	for _, replay := range []bool{false, true} {
-		var affected int64
-		forged := f.rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
-			if replay {
-				if err := tx.Exec(`SELECT set_config('app.current_team_id',team_id::text,true),
- set_config('app.team_deletion_id',deletion_id::text,true) FROM team_deletions WHERE team_id=?`, f.team).Error; err != nil {
-					return err
-				}
-			}
-			result := tx.Exec("UPDATE evidence_occurrences SET canonical_fragment_id=NULL WHERE team_id=? AND occurrence_id=?", f.team, f.independent)
-			affected = result.RowsAffected
-			return result.Error
-		})
-		require.True(t, forged != nil || affected == 0)
-		var target uuid.UUID
-		require.NoError(t, f.db.Raw("SELECT canonical_fragment_id FROM evidence_occurrences WHERE team_id=? AND occurrence_id=?", f.team, f.independent).Row().Scan(&target))
-		require.Equal(t, f.independent, target)
-	}
-	require.NoError(t, storage.RunUp(ctx, f.db))
-	_, _, err = owner.RequestControlErasure(ctx, archive, strings.Repeat("a", 64), strings.Repeat("b", 64), "direct-archive")
-	require.ErrorIs(t, err, ErrPrivateMemoryNotFound)
-	_, _, err = owner.RequestControlErasure(ctx, human, strings.Repeat("c", 64), strings.Repeat("d", 64), "independent-human")
-	require.NoError(t, err)
-	claim, err := owner.ClaimNext(ctx, "local-human", 0)
-	require.NoError(t, err)
-	require.NotNil(t, claim)
-	_, err = owner.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
-	require.NoError(t, err)
-	require.NoError(t, storage.RunUp(ctx, f.db))
-	require.NoError(t, f.rls.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
-		var erased bool
-		err := tx.Raw(`SELECT NOT EXISTS(SELECT FROM remember_attempt_diagnostics WHERE diagnostic_id=?)
- AND NOT EXISTS(SELECT FROM evidence_occurrences WHERE occurrence_id=?)
- AND EXISTS(SELECT FROM audit_log WHERE id=? AND metadata='{"private_content_erased":true}')
- AND NOT EXISTS(SELECT FROM evidence_conflict_positions WHERE conflict_id IN (?,?))
- AND NOT EXISTS(SELECT FROM evidence_quarantines WHERE team_id=?)
- AND EXISTS(SELECT FROM memory_spaces WHERE id=? AND migration_archive AND lifecycle_state='sealed')`, diagnostic, f.duplicate, mixed, conflict, duplicates, f.team, archive).Row().Scan(&erased)
-		require.NoError(t, err)
-		require.True(t, erased)
-		return nil
-	}))
-	f.checkDamagedDeletionProof(t, diagnostic, false)
-}
-
-// Simulate a damaged restore using the administrative fixture connection.
-// Restore each original row before exercising another failure.
-func (f *privateMigrationFixture) checkDamagedDeletionProof(t *testing.T, diagnostic uuid.UUID, live bool) {
-	t.Helper()
-	ctx := t.Context()
-	refused := func() {
-		t.Helper()
-		require.ErrorContains(t, storage.RunUp(ctx, f.db), "team_deletions")
-		require.ErrorContains(t, f.rls.WithSystemReadOnlyRepeatableTx(ctx, f.db, func(tx *gorm.DB) error {
-			return storage.VerifyV3Lineage(ctx, tx.Statement.ConnPool, domain.V3Upgrade)
-		}), "team_deletions")
-	}
-	if live {
-		var rows []struct {
-			ID      uuid.UUID
-			Payload string
-		}
-		require.NoError(t, f.db.Raw(`SELECT DISTINCT ON (disposition) record_id AS id,to_jsonb(r)::text AS payload
- FROM retained_team_records r WHERE team_id=? AND disposition IN ('human','child','support') ORDER BY disposition,record_id`, f.team).Scan(&rows).Error)
-		require.NotEmpty(t, rows)
-		for _, row := range rows {
-			require.NoError(t, f.db.Exec("DELETE FROM retained_team_records WHERE record_id=?", row.ID).Error)
-			refused()
-			require.NoError(t, f.db.Exec(`INSERT INTO retained_team_records SELECT * FROM jsonb_populate_record(NULL::retained_team_records,?::jsonb)`, row.Payload).Error)
-		}
-	}
-	const substitute = `UPDATE detached_memory_links SET target_id=? WHERE team_id=? AND relation_name='remember_attempt_diagnostics' AND row_id=?`
-	changed := f.db.Exec(substitute, uuid.New(), f.team, diagnostic)
-	require.NoError(t, changed.Error)
-	require.EqualValues(t, 1, changed.RowsAffected)
-	refused()
-	require.NoError(t, f.db.Exec(substitute, f.ingestA, f.team, diagnostic).Error)
+	// Simulate a damaged restore. Neither startup nor integrity verification
+	// may accept a missing human-space receipt.
+	var row string
+	require.NoError(t, f.db.Raw(`DELETE FROM retired_memory_spaces r WHERE team_id=? AND owner_membership_id=? AND NOT migration_archive RETURNING to_jsonb(r)::text`, f.team, f.memberB).Row().Scan(&row))
+	require.ErrorContains(t, storage.RunUp(ctx, f.db), "team_deletions")
+	require.ErrorContains(t, f.rls.WithSystemReadOnlyRepeatableTx(ctx, f.db, func(tx *gorm.DB) error {
+		return storage.VerifyV3Lineage(ctx, tx.Statement.ConnPool, domain.V3Upgrade)
+	}), "team_deletions")
+	require.NoError(t, f.db.Exec(`INSERT INTO retired_memory_spaces SELECT * FROM jsonb_populate_record(NULL::retired_memory_spaces,?::jsonb)`, row).Error)
 	require.NoError(t, storage.RunUp(ctx, f.db))
 }
 

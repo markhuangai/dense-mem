@@ -154,16 +154,25 @@ func (r *directoryIdentityRepository) applyDirectoryReconcilePlan(ctx context.Co
 			}
 		}
 		if len(plan.DisableDirectoryGroupIDs) > 0 {
-			if err := tx.Exec(`
+			var disabled []struct {
+				ID     uuid.UUID
+				TeamID string
+			}
+			if err := tx.Raw(`
 				UPDATE sso_group_mappings
 				SET enabled = false,
 				    retired_at = COALESCE(retired_at, $1),
 				    updated_at = $1
 				WHERE provider_id = $2
-				  AND origin = 'directory'
-				  AND group_id = ANY($3::text[])
-			`, now, plan.ProviderID, pq.Array(uniqueDirectoryStrings(plan.DisableDirectoryGroupIDs))).Error; err != nil {
+				  AND origin = 'directory' AND enabled
+				  AND group_id = ANY($3::text[]) RETURNING id,team_id
+			`, now, plan.ProviderID, pq.Array(uniqueDirectoryStrings(plan.DisableDirectoryGroupIDs))).Scan(&disabled).Error; err != nil {
 				return err
+			}
+			for _, row := range disabled {
+				if err := auditMappingTx(ctx, tx, row.TeamID, row.ID, "directory", "enabled", "paused", now); err != nil {
+					return err
+				}
 			}
 		}
 		if err := replaceDirectoryIssuesTx(tx, plan.ConnectorID, plan.Issues, now); err != nil {
@@ -188,7 +197,7 @@ func (r *directoryIdentityRepository) applyDirectoryReconcilePlan(ctx context.Co
 				return err
 			}
 		}
-		return nil
+		return tx.Exec("UPDATE sso_directory_connectors SET pending_membership_check=false WHERE id=?", plan.ConnectorID).Error
 	})
 	if err != nil {
 		return fmt.Errorf("failed to apply directory reconcile plan: %w", err)
@@ -425,8 +434,7 @@ func listManualDirectoryMappingsTx(tx *gorm.DB, providerID uuid.UUID) ([]domain.
 		JOIN teams t ON t.id = m.team_id
 		WHERE m.provider_id = $1
 		  AND m.origin = 'manual'
-		  AND m.enabled = true
-		  AND m.retired_at IS NULL
+		  AND NOT m.explicitly_deleted
 		  AND t.status = 'active'
 		  AND t.deleted_at IS NULL
 		ORDER BY m.group_id, m.id
@@ -558,7 +566,9 @@ func revokeMissingDirectoryProfilesTx(ctx context.Context, tx *gorm.DB, provider
 		FROM team_memberships
 		WHERE sso_provider_id = $1
 		  AND actor_identity_id = ANY($2::uuid[])
-		  AND status = 'active'
+		  AND status IN ('active','suspended') AND ended_at IS NULL AND NOT transfer_access_denied
+          AND EXISTS(SELECT FROM teams t WHERE t.id=team_memberships.team_id AND t.status='active' AND t.deleted_at IS NULL)
+          ORDER BY team_id,id
 	`, providerID, pq.Array(directoryUUIDStrings(identityIDs))).Rows()
 	if err != nil {
 		return err
@@ -588,14 +598,34 @@ func revokeMissingDirectoryProfilesTx(ctx context.Context, tx *gorm.DB, provider
 		if err := setActiveSSOTeamMutationScope(ctx, tx, item.teamID.String()); err != nil {
 			return err
 		}
-		if err := tx.Exec(`
-				UPDATE team_memberships
-				SET status = 'revoked',
-				    sso_entitlement_status = 'denied',
-				    sso_last_entitlement_checked_at = $1,
-				    updated_at = $1
-				WHERE id = $2 AND team_id = $3 AND status = 'active'
-			`, now, item.id, item.teamID).Error; err != nil {
+		var final bool
+		if err := tx.Raw(`SELECT EXISTS(SELECT FROM team_memberships m
+           JOIN sso_providers p ON p.id=m.sso_provider_id AND p.enabled AND p.retired_at IS NULL
+           JOIN sso_directory_connectors c ON c.provider_id=p.id AND c.status='active'
+           JOIN sso_directory_users u ON u.connector_id=c.id AND u.identity_id=m.actor_identity_id
+           LEFT JOIN sso_directory_groups prior ON prior.connector_id=c.id
+             AND coalesce(nullif(prior.external_id,''),prior.id::text)=m.sso_group_id
+           WHERE m.id=$1 AND m.team_id=$2 AND NOT m.transfer_access_denied AND m.ended_at IS NULL
+            AND (u.removed_at IS NOT NULL OR (
+             (m.departure_evidence='directory_edge_removed' OR prior.removed_at IS NOT NULL OR EXISTS(
+              SELECT FROM sso_group_mappings old WHERE old.team_id=m.team_id AND old.provider_id=p.id
+               AND old.group_id=m.sso_group_id AND old.explicitly_deleted))
+             AND NOT EXISTS(SELECT FROM sso_directory_group_memberships e
+              JOIN sso_directory_groups g ON g.id=e.group_id AND g.connector_id=c.id AND g.removed_at IS NULL
+              JOIN sso_group_mappings a ON a.group_id=coalesce(nullif(g.external_id,''),g.id::text)
+                  AND a.provider_id=p.id AND a.team_id=m.team_id AND NOT a.explicitly_deleted
+              WHERE e.connector_id=c.id AND e.user_id=u.id))))`, item.id, item.teamID).Row().Scan(&final); err != nil {
+			return err
+		}
+		if final {
+			if err := endMembershipTx(ctx, tx, item.teamID, item.id, "directory_removal"); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := tx.Exec(`UPDATE team_memberships SET status='suspended',sso_entitlement_status='denied',
+            sso_last_entitlement_checked_at=$1,updated_at=$1 WHERE id=$2 AND team_id=$3 AND status='active' AND ended_at IS NULL`,
+			now, item.id, item.teamID).Error; err != nil {
 			return err
 		}
 	}
@@ -647,4 +677,12 @@ func uniqueDirectoryStrings(values []string) []string {
 		result = append(result, value)
 	}
 	return result
+}
+
+func (r *directoryIdentityRepository) PendingMembershipChecks(ctx context.Context) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := r.rls.WithSystemReadOnlyRepeatableTx(ctx, r.db, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT id FROM sso_directory_connectors WHERE pending_membership_check AND status='active' ORDER BY id`).Scan(&ids).Error
+	})
+	return ids, err
 }

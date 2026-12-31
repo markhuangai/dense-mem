@@ -32,7 +32,7 @@ func lookupCanonicalCredentialWhere(tx *gorm.DB, predicate string, value any) (*
 			`+credentialAuthenticationGrantsSelect+`,
 			`+credentialMemoryGrantsSelect+`,
 			c.rate_limit,
-			CASE WHEN membership.team_admin THEN 'manager' ELSE 'member' END,
+			CASE WHEN c.management_class='team' AND membership.team_admin THEN 'manager' ELSE 'member' END,
 			c.last_used_at,
 			c.expires_at,
 			c.created_at,
@@ -45,6 +45,7 @@ func lookupCanonicalCredentialWhere(tx *gorm.DB, predicate string, value any) (*
 			COALESCE(owner_membership.sso_entitlement_status, ''),
 			owner_membership.sso_last_entitlement_checked_at,
 			owner_membership.sso_last_login_at,
+            `+credentialBindingSelect+`,
 				COALESCE((SELECT id::text FROM memory_spaces WHERE team_id = c.team_id AND owner_membership_id = membership.id AND kind = 'private' AND lifecycle_state = 'active'), ''),
 				COALESCE((
 					SELECT memory_space.generation
@@ -76,15 +77,18 @@ func lookupCanonicalCredentialWhere(tx *gorm.DB, predicate string, value any) (*
 		JOIN ownership_aliases alias
 		  ON alias.team_id = c.team_id
 		 AND alias.canonical_identity_id = c.actor_identity_id
-		 AND alias.credential_id = c.id
+		 AND alias.credential_id = c.id AND alias.membership_id=membership.id
 		JOIN teams t ON t.id = c.team_id
 		LEFT JOIN actor_identities owner_actor ON owner_actor.id = c.owner_identity_id
 		LEFT JOIN team_memberships owner_membership
-		  ON owner_membership.actor_identity_id = c.owner_identity_id
+		  ON owner_membership.actor_identity_id = c.owner_identity_id AND owner_membership.id=c.owner_membership_id
 		 AND owner_membership.team_id = c.team_id
 		LEFT JOIN sso_identities owner_sso ON owner_sso.id = c.owner_identity_id
 		WHERE `+predicate+`
 		  AND c.kind = 'api_key'
+          AND ((c.management_class='team' AND c.owner_identity_id IS NULL)
+              OR (c.management_class='personal' AND c.owner_membership_id=owner_membership.id
+                 AND owner_membership.status='active' AND NOT owner_membership.transfer_access_denied))
 		  AND c.status = 'active'
 		  AND c.key_hash IS NOT NULL
 		  AND c.revoked_at IS NULL
@@ -104,6 +108,7 @@ func lookupCanonicalCredentialWhere(tx *gorm.DB, predicate string, value any) (*
 		return nil, rows.Err()
 	}
 	var key domain.Credential
+	var binding credentialBinding
 	var ownerIdentityID, ssoProviderID string
 	var memorySpaceID, teamSharedSpaceID string
 	var memorySpaceGeneration, teamSharedSpaceGeneration int64
@@ -134,6 +139,8 @@ func lookupCanonicalCredentialWhere(tx *gorm.DB, predicate string, value any) (*
 		&key.SSOEntitlementStatus,
 		&key.SSOLastEntitlementCheckedAt,
 		&key.SSOLastLoginAt,
+		&key.Class, &key.KeyRevision, &key.ReadRevision, &key.ReadOwnerNotes,
+		&binding.membership, &binding.space, &binding.generation,
 		&memorySpaceID,
 		&memorySpaceGeneration,
 		&teamSharedSpaceID,
@@ -143,6 +150,9 @@ func lookupCanonicalCredentialWhere(tx *gorm.DB, predicate string, value any) (*
 	}
 	key.OwnerIdentityID = parseOptionalUUID(ownerIdentityID)
 	key.SSOProviderID = parseOptionalUUID(ssoProviderID)
+	if err := binding.apply(&key); err != nil {
+		return nil, err
+	}
 	if err := applyCredentialMemoryFields(&key, memorySpaceID, memorySpaceGeneration, teamSharedSpaceID, teamSharedSpaceGeneration); err != nil {
 		return nil, err
 	}

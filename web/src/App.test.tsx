@@ -225,7 +225,7 @@ describe("App", () => {
     });
 
     await userEvent.click(screen.getByRole("button", { name: /regenerate api key for credential Research credential/i }));
-    await userEvent.click(screen.getByRole("button", { name: "Regenerate API key" }));
+    await userEvent.click(screen.getByRole("button", { name: "Rotate key" }));
     expect(await screen.findByDisplayValue("dm_rotated_once")).toBeInTheDocument();
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -252,7 +252,7 @@ describe("App", () => {
     expect(within(keyRow as HTMLElement).getByLabelText("Credential role default credential")).toHaveValue("manager");
     expect(within(keyRow as HTMLElement).getByText(/May/i)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /delete credential default credential/i }));
-    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete key and erase its notes" }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(

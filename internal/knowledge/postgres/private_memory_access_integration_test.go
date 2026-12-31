@@ -4,8 +4,12 @@ package postgres
 
 import (
 	"context"
+	"github.com/markhuangai/dense-mem/internal/audit"
+	auditpg "github.com/markhuangai/dense-mem/internal/audit/postgres"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
+	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +26,7 @@ import (
 )
 
 func privateCredentialContext(key *domain.Credential) context.Context {
-	return requestctx.WithActor(context.Background(), requestctx.Actor{TeamID: key.TeamID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, OwnerID: key.OwnerID, CredentialID: &key.ID, AuthMethod: "api_key", Grants: key.Scopes, AllowedSpaces: key.MemorySpaces()})
+	return requestctx.WithActor(context.Background(), requestctx.Actor{TeamID: key.TeamID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, OwnerID: key.OwnerID, CredentialID: &key.ID, KeyRevision: key.KeyRevision, ReadRevision: key.ReadRevision, OwnerRead: key.OwnerRead, AuthMethod: "api_key", Grants: key.Scopes, AllowedSpaces: key.MemorySpaces()})
 }
 
 func TestPrivateMemoryReadOnlyCommitRetractionAndLiveSharedRevocation(t *testing.T) {
@@ -111,6 +115,18 @@ func TestPrivateMemoryReadOnlyCommitRetractionAndLiveSharedRevocation(t *testing
 
 }
 
+func delegatedFixture(t *testing.T, admin, app *gorm.DB, rls *storage.RLS, team, issuer uuid.UUID) *domain.Credential {
+	t.Helper()
+	repo := access.NewCredentialRepository(app, rls, nil)
+	key := createOwnedCredential(t, app, rls, repo, team, issuer, "delegated")
+	employee := testfixture.EmployeeSession(t, t.Context(), app, rls, team, issuer)
+	svc := accessservice.NewCredentialService(repo, nil, audit.New(auditpg.NewStore(app, rls)), nil)
+	enabled, err := svc.SetOwnerReading(employee, team, key.ID, key.ReadRevision, true, "", "")
+	require.NoError(t, err)
+	require.NotEqual(t, uuid.Nil, enabled.OwnerRead.Space.ID)
+	return enabled
+}
+
 func TestPrivateMemorySSOKeySpacesAndMappingRevocation(t *testing.T) {
 	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
 	t.Cleanup(cleanup)
@@ -118,12 +134,26 @@ func TestPrivateMemorySSOKeySpacesAndMappingRevocation(t *testing.T) {
 	team := uuid.MustParse(createLedgerTeam(t, admin, rls, "private-sso-isolation"))
 	issuer := createLedgerSSOIdentity(t, admin, rls, team)
 	repo := access.NewCredentialRepository(app, rls, nil)
-	a := createOwnedCredential(t, repo, team, issuer, "sso-A")
-	b := createOwnedCredential(t, repo, team, issuer, "sso-B")
+	a := createOwnedCredential(t, app, rls, repo, team, issuer, "sso-A")
+	b := createOwnedCredential(t, app, rls, repo, team, issuer, "sso-B")
 	var ssoSpace uuid.UUID
 	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
 		return tx.Raw(`SELECT space.id FROM memory_spaces space JOIN team_memberships membership ON membership.id=space.owner_membership_id AND membership.team_id=space.team_id WHERE membership.team_id=? AND membership.actor_identity_id=? AND space.kind='private'`, team, issuer).Row().Scan(&ssoSpace)
 	}))
+	t.Run("sealing writable space never redirects private saves", func(t *testing.T) {
+		key := delegatedFixture(t, admin, app, rls, team, issuer)
+		erasure := privacy.NewPrivateMemoryRepository(app, rls)
+		_, created, err := erasure.RequestCredentialErasure(privateCredentialContext(key), privacy.PrivateMemoryErasureRequest{TeamID: team, OwnerID: key.OwnerID, CredentialID: key.ID, IdempotencyScopeHash: strings.Repeat("5", 64), RequestHash: strings.Repeat("6", 64), ReasonCode: "owner_erasure"})
+		require.NoError(t, err)
+		require.True(t, created)
+		sealed, err := repo.GetActiveByID(ctx, key.ID)
+		require.NoError(t, err)
+		require.NotNil(t, sealed)
+		require.Equal(t, uuid.Nil, sealed.MemorySpaceID)
+		require.Equal(t, ssoSpace, sealed.OwnerRead.Space.ID)
+		_, err = domain.ResolveMemoryWriteSpace(domain.MemorySpacePrivate, sealed.Scopes, sealed.MemorySpaces())
+		require.Error(t, err)
+	})
 	require.NotEqual(t, a.MemorySpaceID, b.MemorySpaceID)
 	require.NotEqual(t, ssoSpace, a.MemorySpaceID)
 	require.NotEqual(t, ssoSpace, b.MemorySpaceID)
@@ -133,7 +163,8 @@ func TestPrivateMemorySSOKeySpacesAndMappingRevocation(t *testing.T) {
 			return storage.AuthorizeMemoryMutationTx(actorContext, tx, team.String(), a.OwnerID.String(), space.String(), 1)
 		})
 	}
-	require.NoError(t, authorize(a.TeamSharedSpaceID))
+	require.ErrorIs(t, authorize(a.TeamSharedSpaceID), domain.ErrMemoryWriteDenied)
+	require.NoError(t, authorize(a.MemorySpaceID))
 	require.ErrorIs(t, authorize(b.MemorySpaceID), domain.ErrMemoryWriteDenied)
 	require.ErrorIs(t, authorize(ssoSpace), domain.ErrMemoryWriteDenied)
 	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
@@ -194,11 +225,14 @@ func TestRememberCommitCredentialRevocationSerializes(t *testing.T) {
 	keyA, err := keys.GetByIDForTeam(ctx, uuid.MustParse(team), uuid.MustParse(owner))
 	require.NoError(t, err)
 	issuer := createLedgerSSOIdentity(t, admin, rls, uuid.MustParse(team))
-	keyC := createOwnedCredential(t, keys, uuid.MustParse(team), issuer, "sso-C")
+	keyC := createOwnedCredential(t, app, rls, keys, uuid.MustParse(team), issuer, "sso-C")
 
 	for _, key := range []*domain.Credential{keyA, keyC} {
 		actorContext := privateCredentialContext(key)
 		authorize := func(tx *gorm.DB) error {
+			if key == keyC {
+				return storage.AuthorizeMemoryMutationTx(actorContext, tx, team, key.OwnerID.String(), key.MemorySpaceID.String(), key.MemorySpaceGeneration)
+			}
 			return storage.AuthorizeMemoryMutationTx(actorContext, tx, team, key.OwnerID.String(), key.TeamSharedSpaceID.String(), key.TeamSharedSpaceGeneration)
 		}
 		holding := make(chan struct{})

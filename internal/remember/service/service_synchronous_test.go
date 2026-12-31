@@ -432,6 +432,20 @@ func TestRememberServiceExplicitDestinationPolicy(t *testing.T) {
 	ctx := rememberServiceTestContext(uuid.New(), uuid.New(), uuid.New())
 	actor, _ := requestctx.ActorFromContext(ctx)
 	actor.Grants = []string{"read"}
+	t.Run("delegated read denies shared save before provider dispatch", func(t *testing.T) {
+		delegated := actor
+		delegated.OwnerRead = domain.OwnerRead{MembershipID: uuid.New(), Space: domain.MemorySpaceAccess{ID: uuid.New(), Kind: domain.MemorySpacePrivate, Generation: 1}}
+		delegated.ReadRevision = 2
+		provider := &processorAssessmentProviderStub{}
+		ledger := &rememberPipelineLedgerStub{rememberFailureLedgerStub: &rememberFailureLedgerStub{}}
+		api := NewService(Dependencies{Synchronous: NewSynchronousProcessor(ProcessorDependencies{Ledger: ledger, Assessor: provider})})
+		req := validRememberServiceRequest()
+		req.TargetSpace = domain.MemorySpaceTeamShared
+		result, err := api.Remember(requestctx.WithActor(ctx, delegated), req)
+		require.ErrorIs(t, err, domain.ErrMemoryWriteDenied)
+		require.Nil(t, result)
+		require.Zero(t, provider.partitionCalls+provider.assessCalls+provider.repairCalls)
+	})
 	private := actor.AllowedSpaces[1]
 	for _, tc := range []struct {
 		name   string

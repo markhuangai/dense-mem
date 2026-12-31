@@ -43,6 +43,7 @@ type oidcLoginClaims struct {
 	IDTokenClaimNames   []string
 	UserInfoClaimNames  []string
 	GroupsFromUserInfo  bool
+	CompleteGroups      bool
 	UserInfoError       string
 	UserInfoClaimsError string
 }
@@ -125,6 +126,7 @@ func readOIDCClaims(ctx context.Context, provider *oidc.Provider, token *oauth2.
 		DisplayName:       firstClaimString(raw, "name", "display_name"),
 		Nonce:             firstClaimString(raw, "nonce"),
 		Groups:            groupsFromRawClaims(raw, ssoProvider.GroupClaims),
+		CompleteGroups:    completeGroupClaims(raw, ssoProvider.GroupClaims),
 		IDTokenClaimNames: rawClaimNames(raw),
 	}
 	if ssoProvider.TenantID != "" && claims.TenantID != ssoProvider.TenantID {
@@ -133,7 +135,14 @@ func readOIDCClaims(ctx context.Context, provider *oidc.Provider, token *oauth2.
 	if claims.ExternalID != "" {
 		claims.Subject = claims.ExternalID
 	}
-	if claims.Email == "" || claims.DisplayName == "" || len(claims.Groups) == 0 {
+	// An empty token can be supplemented by the subject-matched UserInfo
+	// response. A failed fallback is not proof that all grants disappeared.
+	emptyToken := len(claims.Groups) == 0
+	tokenComplete := claims.CompleteGroups
+	if emptyToken {
+		claims.CompleteGroups = false
+	}
+	if claims.Email == "" || claims.DisplayName == "" || emptyToken {
 		info, err := provider.UserInfo(ctx, oauth2.StaticTokenSource(token))
 		if err == nil && info != nil {
 			if info.Subject != idToken.Subject {
@@ -148,9 +157,13 @@ func readOIDCClaims(ctx context.Context, provider *oidc.Provider, token *oauth2.
 				if claims.DisplayName == "" {
 					claims.DisplayName = firstClaimString(userInfoRaw, "name", "display_name")
 				}
-				if len(claims.Groups) == 0 {
+				if emptyToken {
+					claims.CompleteGroups = tokenComplete && completeGroupClaims(userInfoRaw, ssoProvider.GroupClaims)
 					claims.Groups = groupsFromRawClaims(userInfoRaw, ssoProvider.GroupClaims)
 					claims.GroupsFromUserInfo = len(claims.Groups) > 0
+					if claims.GroupsFromUserInfo {
+						claims.CompleteGroups = false
+					}
 				}
 			} else {
 				claims.UserInfoClaimsError = "userinfo_claims_invalid"
@@ -250,6 +263,13 @@ func (r *HTTPSSOGroupResolver) ResolveGroups(ctx context.Context, provider domai
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, &accesscontract.SSOLookupError{Reason: "groups_endpoint_unavailable"}
+	}
+	// A successful first page is not a complete entitlement snapshot.
+	// Never follow a provider-supplied URL with the original bearer.
+	for _, link := range resp.Header.Values("Link") {
+		if nextGroupPage.MatchString(link) {
+			return nil, &accesscontract.SSOLookupError{Reason: "groups_incomplete"}
+		}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil {
@@ -451,6 +471,44 @@ func firstClaimString(raw map[string]json.RawMessage, names ...string) string {
 	return ""
 }
 
+func completeGroupClaims(raw map[string]json.RawMessage, names []string) bool {
+	if len(names) == 0 {
+		names = []string{"groups"}
+	}
+	for _, key := range []string{"hasgroups", "_claim_names", "_claim_sources", "groups@odata.nextLink", "@odata.nextLink"} {
+		if _, overage := raw[key]; overage {
+			return false
+		}
+	}
+	for _, key := range names {
+		data, ok := raw[key]
+		if !ok || strings.TrimSpace(string(data)) == "null" {
+			return false
+		}
+		var values []string
+		if json.Unmarshal(data, &values) != nil {
+			var single string
+			if json.Unmarshal(data, &single) == nil {
+				values = []string{single}
+			} else {
+				var keyed map[string]json.RawMessage
+				if json.Unmarshal(data, &keyed) != nil || keyed == nil {
+					return false
+				}
+				for group := range keyed {
+					values = append(values, group)
+				}
+			}
+		}
+		for _, value := range values {
+			if strings.TrimSpace(value) == "" || value != strings.TrimSpace(value) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func groupsFromRawClaims(raw map[string]json.RawMessage, names []string) []string {
 	if len(names) == 0 {
 		names = []string{"groups"}
@@ -491,8 +549,17 @@ func substituteSSOSubject(raw, subject string) string {
 	return path
 }
 
+var nextGroupPage = regexp.MustCompile(`(?i)(?:^|;)\s*rel\s*=\s*(?:"(?:[^"]*\s)?next(?:\s[^"]*)?"|next(?:\s*[,;]|\s*$))`)
+
 func parseSSOGroups(payload any) ([]string, error) {
 	if object, ok := payload.(map[string]any); ok {
+		for _, field := range []string{"_links", "links"} {
+			if links, ok := object[field].(map[string]any); ok {
+				if next := links["next"]; next != nil && next != "" {
+					return nil, &accesscontract.SSOLookupError{Reason: "groups_incomplete"}
+				}
+			}
+		}
 		for _, name := range []string{"@odata.nextLink", "next", "nextPageToken"} {
 			if v, exists := object[name]; exists && v != "" && v != nil {
 				return nil, &accesscontract.SSOLookupError{Reason: "groups_incomplete"}

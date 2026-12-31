@@ -218,13 +218,16 @@ type oauthConsentPreviewKeyRequest struct {
 }
 
 type oauthConsentPreviewKeyResponse struct {
-	TeamID           string   `json:"team_id"`
-	TeamName         string   `json:"team_name"`
-	CredentialName   string   `json:"credential_name"`
-	Role             string   `json:"role"`
-	Scopes           []string `json:"scopes"`
-	PrivateMemory    bool     `json:"private_memory"`
-	TeamSharedAccess string   `json:"team_shared_access"`
+	PreviewID        uuid.UUID `json:"preview_id"`
+	Personal         bool      `json:"personal"`
+	ReadOwnerNotes   bool      `json:"read_owner_notes"`
+	TeamID           string    `json:"team_id"`
+	TeamName         string    `json:"team_name"`
+	CredentialName   string    `json:"credential_name"`
+	Role             string    `json:"role"`
+	Scopes           []string  `json:"scopes"`
+	PrivateMemory    bool      `json:"private_memory"`
+	TeamSharedAccess string    `json:"team_shared_access"`
 }
 
 func (h *oauthASHandler) previewKey(c *echo.Context) error {
@@ -245,6 +248,7 @@ func (h *oauthASHandler) previewKey(c *echo.Context) error {
 		return h.consentFailure(c, request, accessservice.OAuthApprovalTeamKey, errors.New("oauth key preview is missing"))
 	}
 	return response.SuccessOK(c, oauthConsentPreviewKeyResponse{
+		PreviewID: preview.PreviewID, Personal: preview.Personal, ReadOwnerNotes: preview.ReadOwnerNotes,
 		TeamID:           preview.TeamID.String(),
 		TeamName:         preview.TeamName,
 		CredentialName:   preview.CredentialName,
@@ -256,9 +260,10 @@ func (h *oauthASHandler) previewKey(c *echo.Context) error {
 }
 
 type oauthConsentApproveRequest struct {
-	Method  string `json:"method"`
-	TeamKey string `json:"team_key"`
-	TeamID  string `json:"team_id"`
+	PreviewID uuid.UUID `json:"preview_id"`
+	Method    string    `json:"method"`
+	TeamKey   string    `json:"team_key"`
+	TeamID    string    `json:"team_id"`
 }
 
 type oauthConsentRedirectResponse struct {
@@ -282,8 +287,9 @@ func (h *oauthASHandler) approve(c *echo.Context) error {
 			return httperr.New(httperr.VALIDATION_ERROR, "team_id is not accepted for team_key approval")
 		}
 		approval.TeamKey = body.TeamKey
+		approval.PreviewID = body.PreviewID
 	case accessservice.OAuthApprovalSSO:
-		if body.TeamKey != "" {
+		if body.TeamKey != "" || body.PreviewID != uuid.Nil {
 			return httperr.New(httperr.VALIDATION_ERROR, "team_key is not accepted for sso approval")
 		}
 		teamID, err := uuid.Parse(strings.TrimSpace(body.TeamID))

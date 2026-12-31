@@ -3,6 +3,7 @@
 package postgres
 
 import (
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"strconv"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/crypto"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/transfer"
@@ -239,9 +241,12 @@ func transferPersonalCredential(t *testing.T, f *transferDatabaseFixture, team, 
 	require.NoError(t, err)
 	hash, err := crypto.HashKey(raw)
 	require.NoError(t, err)
-	key := &domain.Credential{ID: uuid.New(), TeamID: team, Name: "SSO personal transfer key " + uuid.NewString(), OwnerIdentityID: &identity, KeyHash: hash, KeyPrefix: crypto.GetKeyPrefix(raw), KeySuffix: crypto.GetKeySuffix(raw), Scopes: []string{"read", "write"}}
+	ctx := testfixture.EmployeeSession(t, t.Context(), f.App, f.RLS, team, identity)
+	actor, _ := requestctx.ActorFromContext(ctx)
+	member := actor.MembershipID
+	key := &domain.Credential{ID: uuid.New(), TeamID: team, Name: "SSO personal transfer key " + uuid.NewString(), OwnerIdentityID: &identity, OwnerMembershipID: member, Class: domain.PersonalCredential, KeyHash: hash, KeyPrefix: crypto.GetKeyPrefix(raw), KeySuffix: crypto.GetKeySuffix(raw), Scopes: []string{"read"}}
 	owner := accesspg.NewCredentialRepository(f.App, f.RLS, nil)
-	require.NoError(t, owner.CreateCredential(t.Context(), key))
+	require.NoError(t, owner.CreateCredential(ctx, key))
 	loaded, err := owner.GetActiveByPrefix(t.Context(), key.KeyPrefix)
 	require.NoError(t, err)
 	require.NotNil(t, loaded)
@@ -299,10 +304,11 @@ func testDirectoryMappingOrder(t *testing.T) {
 				valid, err := validator.ValidateCredential(ctx, loaded)
 				require.NoError(t, err)
 				require.NotContains(t, valid.Scopes, "feedback:read")
-				require.Equal(t, writerFirst, valid.MemoryCapabilities().TeamShared.Write)
+				require.False(t, valid.MemoryCapabilities().TeamShared.Write)
+				require.Equal(t, []string{"read"}, valid.Scopes)
 				if writerFirst {
 					require.Equal(t, writer.GroupID, valid.SSOGroupID)
-					host.remember(t, valid, domain.MemorySpaceTeamShared, "Shared directory write "+uuid.NewString())
+					host.remember(t, valid, domain.MemorySpacePrivate, "Private directory note "+uuid.NewString())
 				} else {
 					require.Equal(t, mapping.GroupID, valid.SSOGroupID)
 					require.Equal(t, []string{"read"}, valid.Scopes)

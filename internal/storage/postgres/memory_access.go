@@ -50,8 +50,12 @@ func authorizeMemoryMutationTx(ctx context.Context, tx *gorm.DB, teamID, ownerID
 			SELECT scopes, owner_identity_id FROM credentials
 			WHERE id = ? AND team_id = ? AND actor_identity_id = ?
 			  AND kind = 'api_key' AND status = 'active' AND revoked_at IS NULL
+              AND management_class IS NOT NULL AND key_revision=?
+              AND (management_class='team' OR EXISTS(SELECT FROM team_memberships h
+                WHERE h.team_id=credentials.team_id AND h.id=credentials.owner_membership_id
+                AND h.actor_identity_id=credentials.owner_identity_id AND h.ended_at IS NULL AND h.status='active'))
 			  AND (expires_at IS NULL OR expires_at > clock_timestamp()) FOR SHARE
-		`, *actor.CredentialID, actor.TeamID, actor.IdentityID).Row().Scan(&scopes, &issuer)
+		`, *actor.CredentialID, actor.TeamID, actor.IdentityID, actor.KeyRevision).Row().Scan(&scopes, &issuer)
 		if err != nil {
 			return memoryAuthorizationError(err)
 		}
@@ -79,7 +83,7 @@ func authorizeMemoryMutationTx(ctx context.Context, tx *gorm.DB, teamID, ownerID
 	err = tx.WithContext(ctx).Raw(`
 		SELECT maximum_grants FROM team_memberships
 		WHERE id = ? AND team_id = ? AND actor_identity_id = ? AND status = 'active'
-		  AND (sso_provider_id IS NULL OR sso_entitlement_status = 'active') FOR SHARE
+		  AND ended_at IS NULL AND NOT transfer_access_denied AND (sso_provider_id IS NULL OR sso_entitlement_status = 'active') FOR SHARE
 	`, actor.MembershipID, actor.TeamID, actor.IdentityID).Row().Scan(&maximum)
 	if err != nil {
 		return memoryAuthorizationError(err)
@@ -116,8 +120,8 @@ func authorizeMemoryMutationTx(ctx context.Context, tx *gorm.DB, teamID, ownerID
 		WHERE team_id = ? AND id = ? AND (lifecycle_state = 'active' OR (? AND kind='private'))
 		  AND (kind = 'team_shared' OR (kind = 'private' AND owner_membership_id = ?))
 		  AND EXISTS (SELECT 1 FROM ownership_aliases
-		      WHERE team_id = ? AND legacy_owner_id = ? AND canonical_identity_id = ?)
-	`+lock, actor.TeamID, id, privateErasure, actor.MembershipID, actor.TeamID, actor.OwnerID, actor.IdentityID).
+		      WHERE team_id = ? AND legacy_owner_id = ? AND canonical_identity_id = ? AND membership_id=?)
+	`+lock, actor.TeamID, id, privateErasure, actor.MembershipID, actor.TeamID, actor.OwnerID, actor.IdentityID, actor.MembershipID).
 		Row().Scan(&space.ID, &space.Kind, &space.Generation)
 	if err != nil {
 		return memoryAuthorizationError(err)

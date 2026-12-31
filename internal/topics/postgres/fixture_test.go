@@ -262,7 +262,7 @@ func (f *ontologyFixture) actor(owner int, role string) context.Context {
 	credential := f.credentials[owner]
 	return requestctx.WithActor(context.Background(), requestctx.Actor{
 		TeamID: credential.TeamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID,
-		MembershipID: credential.MembershipID, CredentialID: &credential.ID, AuthMethod: "api_key",
+		MembershipID: credential.MembershipID, CredentialID: &credential.ID, KeyRevision: credential.KeyRevision, ReadRevision: credential.ReadRevision, AuthMethod: "api_key",
 		Role: role, Grants: credential.Scopes, AllowedSpaces: credential.MemorySpaces(),
 	})
 }

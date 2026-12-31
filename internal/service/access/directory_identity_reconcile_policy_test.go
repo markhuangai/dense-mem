@@ -58,7 +58,7 @@ func TestDirectoryReconcilePlanPreservesManualBindingsAndTeamLifecycle(t *testin
 			{ConnectorID: connectorID, GroupID: inactiveGroupID, TeamID: directoryTeamID, Origin: domain.DirectoryBindingCreated, Role: CredentialRoleManager, Scopes: []string{CredentialScopeRead, CredentialScopeWrite}},
 			{ConnectorID: connectorID, GroupID: existingGroupID, TeamID: exactTeamID, Origin: domain.DirectoryBindingAdopted, Role: CredentialRoleMember, Scopes: []string{CredentialScopeRead}},
 		},
-		ManualMappings: []domain.SSOGroupMapping{{ProviderID: providerID, GroupID: "entra-manual", TeamID: manualTeamID, Role: CredentialRoleManager, Scopes: []string{CredentialScopeRead, CredentialScopeWrite}}},
+		ManualMappings: []domain.SSOGroupMapping{{Enabled: true, ProviderID: providerID, GroupID: "entra-manual", TeamID: manualTeamID, Role: CredentialRoleManager, Scopes: []string{CredentialScopeRead, CredentialScopeWrite}}},
 		Teams: []domain.DirectoryTeam{
 			{ID: manualTeamID, Name: "Manual", Status: "active"},
 			{ID: exactTeamID, Name: "Exact", Status: "active"},

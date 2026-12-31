@@ -45,10 +45,10 @@ func VerifyV3Authority(ctx context.Context, tx gorm.ConnPool, origin string) err
 	if err != nil {
 		return err
 	}
-	if a.origin != origin || len(versions) < 6 || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3AuditRetentionVersion || versions[5] != V3DeletionVersion {
+	if a.origin != origin || len(versions) < 8 || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3AuditRetentionVersion || versions[5] != V3DeletionVersion || versions[6] != V3PersonalVersion || versions[7] != V3CleanupVersion {
 		return refused("v3 authority", "missing integrity history or incompatible origin")
 	}
-	for i := 6; i < len(versions); i++ {
+	for i := 8; i < len(versions); i++ {
 		if versions[i] <= versions[i-1] {
 			return refused("v3 authority", "invalid subsequent history")
 		}
@@ -289,7 +289,8 @@ func VerifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool) error {
 	var invalid bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT FROM team_deletions d LEFT JOIN audit_log a ON a.id=d.deletion_id
- WHERE (a.id IS NULL) <> (d.audit_expired_at IS NOT NULL)
+ WHERE (coalesce(to_jsonb(d)->>'origin','control')='legacy_upgrade' AND (a.id IS NOT NULL OR d.audit_expired_at IS NOT NULL))
+ OR (coalesce(to_jsonb(d)->>'origin','control')='control' AND (a.id IS NULL) <> (d.audit_expired_at IS NOT NULL))
  OR (a.id IS NOT NULL AND (a.team_id IS DISTINCT FROM d.team_id OR a.operation<>'DELETE'
      OR a.entity_type<>'team' OR a.entity_id IS DISTINCT FROM d.team_id::text OR a.actor_role IS DISTINCT FROM 'control'))
  OR coalesce(d.expired_sealed_count,(a.metadata->>'retained_sealed_records')::bigint,0)<>
@@ -319,7 +320,9 @@ func VerifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool) error {
   OR (m.purged_at IS NULL AND (s.id IS NULL OR NOT s.migration_archive OR s.lifecycle_state<>'sealed'))
   OR EXISTS(SELECT FROM unnest(r.human_memberships) h(id) WHERE NOT EXISTS(
    SELECT FROM team_memberships tm JOIN actor_identities a ON tm.actor_identity_id=a.id
-   WHERE tm.team_id=r.team_id AND tm.id=h.id AND tm.status='revoked' AND a.kind='human')))
+   WHERE tm.team_id=r.team_id AND tm.id=h.id AND tm.status='revoked' AND a.kind='human'
+   UNION ALL SELECT FROM retired_team_memberships rt
+    WHERE rt.team_id=r.team_id AND rt.id=h.id AND (to_jsonb(rt)->>'human')::boolean)))
  OR EXISTS(SELECT FROM private_memory_migration_records m CROSS JOIN LATERAL unnest(m.original_membership_ids) writer(id)
  WHERE NOT EXISTS(SELECT FROM team_memberships tm WHERE tm.id=writer.id AND tm.team_id=m.team_id)
  AND NOT EXISTS(SELECT FROM retired_team_memberships tm WHERE tm.id=writer.id AND tm.team_id=m.team_id))
@@ -436,8 +439,9 @@ func historicalIdentityQuery(query string, retired bool) string {
     SELECT team_id,id,actor_identity_id FROM public.team_memberships
     UNION ALL SELECT team_id,id,actor_identity_id FROM public.retired_team_memberships
  ), ownership_aliases AS NOT MATERIALIZED (
-    SELECT team_id,legacy_owner_id,canonical_identity_id FROM public.ownership_aliases
-    UNION ALL SELECT team_id,legacy_owner_id,canonical_identity_id FROM public.retired_ownership_aliases
+    SELECT team_id,legacy_owner_id,canonical_identity_id,(to_jsonb(a)->>'membership_id')::uuid AS bound_membership FROM public.ownership_aliases a
+    UNION ALL SELECT team_id,legacy_owner_id,canonical_identity_id,(to_jsonb(a)->>'membership_id')::uuid FROM public.retired_ownership_aliases a
  ), `
+	query = strings.Replace(query, "u.actor_identity_id=alias.canonical_identity_id", "u.actor_identity_id=alias.canonical_identity_id AND (alias.bound_membership IS NULL OR alias.bound_membership=u.id)", 1)
 	return strings.Replace(query, "WITH ", identities, 1)
 }

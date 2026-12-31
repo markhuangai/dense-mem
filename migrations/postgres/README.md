@@ -118,7 +118,31 @@ the parent ingest's placement. The catalog check expects the original trigger
 before entry and the corrected trigger thereafter. A rollback restores the
 original definition on upgrade.
 
-### Recall feedback clearance
+### Private access upgrade
+
+Stop all writers and verify the offline backup before upgrading. Resolve
+unfinished transfers, directory provisioning and copy holds on deleted
+teams on the previous build. Account for keys that currently write shared
+memory on behalf of an ordinary member. Replace those integrations with
+team-managed keys. Surviving keys keep their own notes. Confirmed departures and deleted teams follow the cleanup rules below.
+
+- `20261230194714` prepares the access and removal inventory. A confirmed
+  manager-issued job keeps its stored grants independently of its issuer.
+  A missing or expired issuer cache never holds up the job. Ambiguous
+  SSO-issued keys become personal. All existing keys start without SSO reads.
+- `20261230194715` completes cleanup of previously deleted teams. A failed
+  run resumes at the first unverified team. The installer checks receipts,
+  local custody and content absence before reopening. Historical mapping
+  retirements alone cannot prove a departure in a surviving team.
+
+The offline executor takes ordered exclusive locks with a five-second lock
+wait. Allow time and WAL capacity for the grant and alias backfills, indexes,
+and one atomic purge per affected team. Check installer logs for the exact
+stage. Reapply the normal runtime grants to new relations before a restricted
+runtime restart. These steps are irreversible. Restore only while stopped
+and before any new writes. Otherwise repair forward and reconcile peer state.
+
+## Recall feedback clearance
 
 The upgrade permanently removes the contents of `recall_rerank_outcomes`,
 `recall_outcomes` and `recall_feedback_events`, including eligible records
@@ -188,8 +212,8 @@ fence. This proof cannot recover records lost before it was created.
 The deletion step retires active private holds automatically. Verify historical
 IDs against protected receipts after live spaces and memberships disappear.
 A detached reference must match its original team, row, column and target.
-Keep confirmed mixed records in the sealed archive. Record the count in the
-deletion audit even when a later independent erasure removes the content.
+Original deletion receipts can include a historical sealed count. Preserve that
+proof when purging all remaining local content, including mixed archives.
 
 ### Historical regressions
 

@@ -479,15 +479,15 @@ func (h *privacyHost) assertLocalDisposal(t *testing.T, job uuid.UUID, keep uuid
 	}))
 }
 
-// Replay a review locally with a copy page that names a surviving human
+// Replay a review locally with a copy page that names a peer human
 // fragment. The retired key cannot select that copy or queue a canonical purge.
-func (h *privacyHost) checkRetiredKeyApproval(t *testing.T, job transfer.Job, id, human uuid.UUID) {
+func (h *privacyHost) checkRetiredKeyApproval(t *testing.T, peer *privacyHost, job transfer.Job, id, human uuid.UUID) {
 	t.Helper()
 	ctx := t.Context()
 	scope := h.privacyRecord(t, job.ID, id).Scope
 	var copyID string
 	var humanOwner uuid.UUID
-	require.NoError(t, h.Admin.Raw(`SELECT c.copy_id,s.owner_membership_id FROM team_transfer_record_copies c
+	require.NoError(t, peer.Admin.Raw(`SELECT c.copy_id,s.owner_membership_id FROM team_transfer_record_copies c
  JOIN memory_spaces s ON s.id=c.space_id WHERE c.job_id=? AND c.space_id=? AND c.state<>'disposed' LIMIT 1`, job.ID, human).Row().Scan(&copyID, &humanOwner))
 	wrong := scope
 	wrong.ID, wrong.OwnerMembershipID = uuid.New(), &humanOwner
@@ -566,24 +566,38 @@ func TestTeamTransferPrivacyApprovalsAndRecovery(t *testing.T) {
 					local.approve(t, held)
 				}
 			}
-			// No worker can reach the other installation during deletion.
+			peerHuman := peer.fragments(t, job, human)
+			if side == "destination_approved_human" {
+				require.ErrorIs(t, local.deleteLocalTeam(t, team), accesscontract.ErrTeamTransferBusy)
+				require.Equal(t, kept, local.fragments(t, job, human))
+				require.Equal(t, peerHuman, peer.fragments(t, job, human))
+				local.evidence(t, team, evidence, true)
+				peer.evidence(t, team, evidence, true)
+				return
+			}
+			if side == "destination" {
+				require.ErrorIs(t, local.deleteLocalTeam(t, team), accesscontract.ErrTeamCopyHeld)
+				require.Equal(t, kept, local.fragments(t, job, human))
+				local.evidence(t, team, evidence, true)
+				_, err := local.Service.SetPrivacyHold(ctx, local.Actor, held, false, local.review(t, held).Version)
+				require.NoError(t, err)
+			}
+			// Local deletion cannot sign a peer receipt or erase peer data.
 			require.NoError(t, local.deleteLocalTeam(t, team))
-			local.assertLocalDisposal(t, job, human)
+			local.assertLocalDisposal(t, job, uuid.Nil)
 			if held != uuid.Nil {
 				humanReview := local.privacyRecord(t, job, held)
-				require.Equal(t, side == "destination", humanReview.LocalCopyHold)
-				require.Equal(t, side == "destination_approved_human", humanReview.LocalApproved)
-				require.Equal(t, &humanRequest.ID, humanReview.Scope.LocalOperationID)
-				preserved, err := local.owner.GetOperation(ctx, humanRequest.ID)
+				require.False(t, humanReview.LocalCopyHold)
+				require.False(t, humanReview.LocalApproved)
+				require.Nil(t, humanReview.Scope.LocalOperationID)
+				require.Empty(t, humanReview.LocalReceipt)
+				require.Empty(t, humanReview.PeerReceipt)
+				retired, err := local.owner.GetOperation(ctx, humanRequest.ID)
 				require.NoError(t, err)
-				require.NotNil(t, preserved)
-				require.Equal(t, humanRequest.ID, preserved.ID)
-				require.Equal(t, &human, preserved.SpaceID)
-				require.Equal(t, domain.PrivateMemoryErasureQueued, preserved.Status)
-				require.Equal(t, humanRequest.Fence, preserved.Fence)
-				require.NotNil(t, humanRequest.TargetGeneration)
-				require.Equal(t, humanRequest.TargetGeneration, preserved.TargetGeneration)
-				local.lifecycle(t, human, domain.MemorySpaceSealed, *humanRequest.TargetGeneration+1)
+				require.NotNil(t, retired)
+				require.Equal(t, domain.PrivateMemoryErasureFailed, retired.Status)
+				require.Equal(t, "superseded_by_team_deletion", retired.LastErrorCode)
+				require.Greater(t, retired.Fence, humanRequest.Fence)
 				superseded, err := local.owner.GetOperation(ctx, previous.ID)
 				require.NoError(t, err)
 				require.Equal(t, domain.PrivateMemoryErasureFailed, superseded.Status)
@@ -595,13 +609,15 @@ func TestTeamTransferPrivacyApprovalsAndRecovery(t *testing.T) {
 				require.Empty(t, review.LocalReceipt)
 				require.Empty(t, review.PeerReceipt)
 			}
-			require.Equal(t, kept, local.fragments(t, job, human))
+			require.Zero(t, local.fragments(t, job, human))
+			require.Equal(t, peerHuman, peer.fragments(t, job, human))
 			beforeJob, err := local.Store.GetJob(ctx, job)
 			require.NoError(t, err)
 			require.Equal(t, transfer.Completed, beforeJob.Phase)
 			if side == "destination" {
-				local.checkRetiredKeyApproval(t, *beforeJob, pendingReview, human)
-				require.Equal(t, kept, local.fragments(t, job, human))
+				local.checkRetiredKeyApproval(t, peer, *beforeJob, pendingReview, human)
+				require.Zero(t, local.fragments(t, job, human))
+				require.Equal(t, peerHuman, peer.fragments(t, job, human))
 			}
 			require.NotEmpty(t, beforeJob.Decision)
 			local.evidence(t, team, evidence, false)

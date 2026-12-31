@@ -53,10 +53,12 @@ func preparePrivateMemoryPurgeRowsTx(ctx context.Context, tx *gorm.DB, space *do
 		return nil, nil, err
 	}
 	var originOwner *uuid.UUID
-	if err := tx.Raw(`SELECT CASE WHEN migration_archive THEN NULL ELSE owner_membership_id END FROM memory_spaces WHERE id=?`, space.ID).Row().Scan(&originOwner); err != nil {
-		return nil, nil, err
-	}
+	if space.Kind != domain.MemorySpaceTeamShared {
+		if err := tx.Raw(`SELECT CASE WHEN migration_archive THEN NULL ELSE owner_membership_id END FROM memory_spaces WHERE id=?`, space.ID).Row().Scan(&originOwner); err != nil {
+			return nil, nil, err
+		}
 
+	}
 	deleted, err := deletedTeamTx(tx, space.TeamID)
 	if err != nil {
 		return nil, nil, err
@@ -94,9 +96,6 @@ func preparePrivateMemoryPurgeRowsTx(ctx context.Context, tx *gorm.DB, space *do
 			child := tables[name]
 			for _, fk := range child.ForeignKeys {
 				parent := tables[fk.Parent]
-				if space.Kind == domain.MemorySpaceTeamShared && detachableColumn(name, fk.Parent) != "" {
-					continue
-				}
 				if parent == nil {
 					continue
 				}
@@ -209,9 +208,6 @@ func purgePreparedLineageTx(ctx context.Context, tx *gorm.DB, space *domain.Memo
 			return nil, err
 		}
 		if err := purgeOrganizationTx(tx, space.TeamID); err != nil {
-			return nil, err
-		}
-		if err := detachSurvivorsTx(tx, space.TeamID, ordered, tables); err != nil {
 			return nil, err
 		}
 	}

@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 )
@@ -49,6 +51,21 @@ func TestControlTokenSessionsEnforceRLSRotationAndLogout(t *testing.T) {
 	require.ErrorIs(t, later.AuthenticateTokenSession(ctx, other.SessionToken, "original-operator-token", "", false), accessservice.ErrControlSessionInvalid)
 }
 
+type pausedPortalHydration struct {
+	accessservice.ActiveCredentialRepository
+	started, resume chan struct{}
+}
+
+func (p pausedPortalHydration) GetActiveByID(ctx context.Context, id uuid.UUID) (*domain.Credential, error) {
+	close(p.started)
+	select {
+	case <-p.resume:
+		return p.ActiveCredentialRepository.GetActiveByID(ctx, id)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func TestUserPortalSessionsEnforceSystemRLSAndProfileLifecycle(t *testing.T) {
 	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()
@@ -64,6 +81,7 @@ func TestUserPortalSessionsEnforceSystemRLSAndProfileLifecycle(t *testing.T) {
 	sessionA := &domain.UserPortalSession{
 		SessionHash:  "portal-session-hash-a-" + uuid.NewString(),
 		CredentialID: uuid.MustParse(profileA),
+		KeyRevision:  1,
 		CSRFHash:     "portal-csrf-hash-a",
 		ExpiresAt:    createdAt.Add(time.Hour),
 		CreatedAt:    createdAt,
@@ -71,6 +89,7 @@ func TestUserPortalSessionsEnforceSystemRLSAndProfileLifecycle(t *testing.T) {
 	sessionB := &domain.UserPortalSession{
 		SessionHash:  "portal-session-hash-b-" + uuid.NewString(),
 		CredentialID: uuid.MustParse(profileB),
+		KeyRevision:  1,
 		CSRFHash:     "portal-csrf-hash-b",
 		ExpiresAt:    createdAt.Add(time.Hour),
 		CreatedAt:    createdAt,
@@ -137,6 +156,7 @@ func TestUserPortalSessionsEnforceSystemRLSAndProfileLifecycle(t *testing.T) {
 	deniedSession := &domain.UserPortalSession{
 		SessionHash:  "portal-session-hash-denied-" + uuid.NewString(),
 		CredentialID: uuid.MustParse(profileA),
+		KeyRevision:  1,
 		CSRFHash:     "portal-csrf-hash-denied",
 		ExpiresAt:    createdAt.Add(2 * time.Hour),
 		CreatedAt:    createdAt,
@@ -156,6 +176,7 @@ func TestUserPortalSessionsEnforceSystemRLSAndProfileLifecycle(t *testing.T) {
 	expiredSession := &domain.UserPortalSession{
 		SessionHash:  "portal-session-hash-expired-" + uuid.NewString(),
 		CredentialID: uuid.MustParse(profileA),
+		KeyRevision:  1,
 		CSRFHash:     "portal-csrf-hash-expired",
 		ExpiresAt:    createdAt.Add(-time.Minute),
 		CreatedAt:    createdAt.Add(-time.Hour),
@@ -175,6 +196,71 @@ func TestUserPortalSessionsEnforceSystemRLSAndProfileLifecycle(t *testing.T) {
 	}))
 	require.Zero(t, expiredCount)
 
+	// Both sessions disappear atomically. A browser that already passed
+	// bearer verification cannot finish inserting a stale session afterward.
+	other := *sessionA
+	other.SessionHash = uuid.NewString()
+	require.NoError(t, repo.CreateSession(ctx, &other))
+	keys := NewCredentialRepository(appDB, rls, nil)
+	// A browser has already verified the old bearer. Hold back its
+	// session insert on the same credential row used by rotation.
+	delayed := other
+	delayed.SessionHash = uuid.NewString()
+	inserted := make(chan error, 1)
+	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+		var blocker int64
+		if err := tx.Raw("SELECT pg_backend_pid() FROM credentials WHERE id=? FOR UPDATE", sessionA.CredentialID).Row().Scan(&blocker); err != nil {
+			return err
+		}
+		go func() { inserted <- repo.CreateSession(ctx, &delayed) }()
+		waitForOAuthASBlockedBackend(t, ctx, adminDB, blocker, inserted, "stale login")
+		// The same live update and session cleanup used by rotation win the race.
+		if err := tx.Exec("UPDATE credentials SET key_revision=key_revision+1 WHERE id=?", sessionA.CredentialID).Error; err != nil {
+			return err
+		}
+		return storagepostgres.EndCredentialLoginsTx(tx, uuid.MustParse(teamA), sessionA.CredentialID)
+	}))
+	require.ErrorIs(t, <-inserted, accesscontract.ErrPortalSessionStale)
+	sessionA.KeyRevision++
+	other.KeyRevision++
+	require.NoError(t, repo.CreateSession(ctx, sessionA))
+	require.NoError(t, repo.CreateSession(ctx, &other))
+	portal := accessservice.NewUserPortalSessionService(repo, keys, nil)
+	login, err := portal.CreateSession(ctx, sessionA.CredentialID)
+	require.NoError(t, err)
+	pause := pausedPortalHydration{keys, make(chan struct{}), make(chan struct{})}
+	pending := accessservice.NewUserPortalSessionService(repo, pause, nil)
+	result := make(chan error, 1)
+	go func() {
+		_, err := pending.AuthenticateSession(t.Context(), login.SessionToken, login.CSRFToken, true)
+		result <- err
+	}()
+	select {
+	case <-pause.started:
+	case err := <-result:
+		t.Fatalf("authentication failed before hydration: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("authentication never reached hydration")
+	}
+	updated, err := keys.RotateForTeam(ctx, uuid.MustParse(teamA), sessionA.CredentialID, "test-rotated", "dm_"+uuid.NewString()[:18], "new", nil, accesscontract.Rotation{Revision: sessionA.KeyRevision})
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+	close(pause.resume)
+	require.ErrorIs(t, <-result, accessservice.ErrUserPortalSessionInvalid)
+	stale, err := keys.RotateForTeam(ctx, uuid.MustParse(teamA), sessionA.CredentialID, "stale", "dm_"+uuid.NewString()[:18], "old", nil, accesscontract.Rotation{Revision: sessionA.KeyRevision})
+	require.NoError(t, err)
+	require.Nil(t, stale)
+	require.EqualValues(t, 3, updated.KeyRevision)
+	for _, old := range []*domain.UserPortalSession{sessionA, &other} {
+		revoked, err := repo.GetSession(ctx, old.SessionHash)
+		require.NoError(t, err)
+		require.Nil(t, revoked)
+	}
+	other.SessionHash = uuid.NewString()
+	require.ErrorIs(t, repo.CreateSession(ctx, &other), accesscontract.ErrPortalSessionStale)
+	other.KeyRevision = updated.KeyRevision
+	require.NoError(t, repo.CreateSession(ctx, &other))
+	require.NoError(t, repo.DeleteSession(ctx, other.SessionHash))
 	require.NoError(t, repo.DeleteSession(ctx, sessionA.SessionHash))
 	deletedA, err := repo.GetSession(ctx, sessionA.SessionHash)
 	require.NoError(t, err)

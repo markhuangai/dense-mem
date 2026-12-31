@@ -26,26 +26,46 @@ type CredentialModel interface {
 	GetRevokedAt() *time.Time
 }
 
+type CredentialClass string
+
+const (
+	TeamCredential     CredentialClass = "team"
+	PersonalCredential CredentialClass = "personal"
+)
+
+// OwnerRead is a read-only reference. Its space never joins the set of
+// destinations used for writes, replay, lifecycle management or erasure.
+type OwnerRead struct {
+	MembershipID uuid.UUID
+	Space        MemorySpaceAccess
+}
+
 // Credential is a stable API credential whose bearer material can rotate in place.
 type Credential struct {
-	SSOCheck        *SSOEntitlementCheck
-	ID              uuid.UUID
-	ActorIdentityID uuid.UUID
-	MembershipID    uuid.UUID
-	OwnerID         uuid.UUID
-	TeamID          uuid.UUID
-	TeamName        string
-	Name            string
-	KeyHash         string
-	KeyPrefix       string
-	KeySuffix       string
-	Scopes          []string
-	Role            string
-	RateLimit       int
-	LastUsedAt      *time.Time
-	ExpiresAt       *time.Time
-	CreatedAt       time.Time
-	RevokedAt       *time.Time
+	Class             CredentialClass
+	KeyRevision       int64
+	ReadRevision      int64
+	ReadOwnerNotes    bool
+	OwnerRead         OwnerRead
+	OwnerMembershipID uuid.UUID
+	SSOCheck          *SSOEntitlementCheck
+	ID                uuid.UUID
+	ActorIdentityID   uuid.UUID
+	MembershipID      uuid.UUID
+	OwnerID           uuid.UUID
+	TeamID            uuid.UUID
+	TeamName          string
+	Name              string
+	KeyHash           string
+	KeyPrefix         string
+	KeySuffix         string
+	Scopes            []string
+	Role              string
+	RateLimit         int
+	LastUsedAt        *time.Time
+	ExpiresAt         *time.Time
+	CreatedAt         time.Time
+	RevokedAt         *time.Time
 
 	EffectiveMemoryGrants     []string
 	MemorySpaceID             uuid.UUID

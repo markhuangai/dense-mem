@@ -23,7 +23,7 @@ cleanup() {
   trap - EXIT
   for id in $(docker ps -aq --filter "label=$label"); do docker rm -fv "$id" >/dev/null || status=1; done
   if docker network ls -q --filter "label=$label" | grep -q .; then docker network rm "$project" >/dev/null || status=1; fi
-  for tag in "$project-base" "$project-integrity" "$project-oauth" "$project-recall" "$project-audit" "$project-candidate"; do
+  for tag in "$project-base" "$project-integrity" "$project-oauth" "$project-recall" "$project-audit" "$project-deletion" "$project-legacy-writer" "$project-candidate"; do
     if docker image inspect "$tag" >/dev/null 2>&1; then docker image rm "$tag" >/dev/null || status=1; fi
   done
   rm -rf -- "$work"
@@ -146,9 +146,20 @@ if [[ $mode == candidate ]]; then
   historical_image oauth 3b8674e1eb63000e67f4b55ebee00800e862334b eee14519b36ee4c625f2adc60598278c5833dc50df855354f2103a248a15856f
   historical_image recall 5aaa35e948cc19701cbd6a48f3f0b4b45d88d75c dc64302e2fc9d81fd0ef08187f838ea6b025ffb3bb12a53d60babee51f169751
   historical_image audit c1a0c8f045ce59698af4ee7ff96f25f0d2f0578d 842be8ac0a05b4cefbe7c6210d86b13f8b295bde7f518def4849d4f51bd7789c
-  if [[ ${image[base]} != "${image[audit]}" && ${image[base]} != "${image[recall]}" && ${image[base]} != "${image[integrity]}" && ${image[base]} != "${image[oauth]}" ]]; then
+  historical_image deletion a1ed7cf3af31482560162b97191d924e75481da1 9db1036dd8450cd8b78147a575b907827ab52659dc5a72cabb711a944a226a00
+  if [[ ${image[base]} != "${image[deletion]}" && ${image[base]} != "${image[audit]}" && ${image[base]} != "${image[recall]}" && ${image[base]} != "${image[integrity]}" && ${image[base]} != "${image[oauth]}" ]]; then
     cmp "$work/base/$manifest" "$work/current/$manifest" || fail "unsupported comparison base manifest"
   fi
+  # Compile the historical handler and storage writer from the same immutable revision.
+  mkdir "$work/prior-writer"
+  git archive a1ed7cf3af31482560162b97191d924e75481da1 | tar -xp -C "$work/prior-writer"
+  cp scripts/installer-legacy-key-test.go.txt "$work/prior-writer/internal/http/legacy_rehearsal_test.go"
+  cat >> "$work/prior-writer/Dockerfile" <<'DOCKER'
+FROM builder-base AS legacy-writer
+RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked go test -c -o /writer ./internal/http
+ENTRYPOINT ["/writer","-test.run=^TestLegacyKeyWriter$"]
+DOCKER
+  docker build --platform linux/amd64 --target legacy-writer --label "$label" -t "$project-legacy-writer" "$work/prior-writer"
   build_image candidate "$work/current" Dockerfile
 fi
 # Only the outbound model transport is synthetic. Exercise the real legacy
@@ -296,7 +307,7 @@ verify_origin() {
   local db=$1 origin=$2 count=$3
   [[ $(sql "$db" -c "SELECT count(*) FROM goose_db_version WHERE is_applied") == "$count" ]]
   [[ $(sql "$db" -c "SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind='$origin' AND status='compatible' AND version='dense-mem.v3.entry.v1'") == 1 ]]
-  [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20261230121500 ]]
+  [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20261230194715 ]]
   [[ $(sql "$db" -c "SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind='v3_integrity' AND version='dense-mem.v3.integrity.v1' AND status='compatible' AND metadata->>'origin'='$origin'") == 1 ]]
   if [[ $origin == v3_upgrade ]]; then
     history "$db" >"$work/history-after"
@@ -310,7 +321,7 @@ restore checkpoint rc
 upgrade v2.9.10-rc.2 rc
 history legacy >"$work/history"
 # Already-entered candidates share one prefix on both installation routes.
-for n in 6 7 8 integrity oauth recall audit; do
+for n in 6 7 8 integrity oauth recall audit deletion; do
   tag="v2.9.10-rc.$n"
   prefix=20261226010001
   if [[ $n == integrity ]]; then
@@ -325,22 +336,52 @@ for n in 6 7 8 integrity oauth recall audit; do
   elif [[ $n == audit ]]; then
     tag=audit
     prefix=20261229180059
+  elif [[ $n == deletion ]]; then
+    tag=deletion
+    prefix=20261230121500
   fi
   for origin in v3_fresh v3_upgrade; do
     db="rc${n}_${origin}"
     if [[ $origin == v3_fresh ]]; then
       create_db "$db"
-      rows=7
+      rows=9
     else
       restore checkpoint "$db"
-      rows=180
+      rows=182
     fi
     upgrade "$tag" "$db"
     [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == "$prefix" ]]
+    if [[ $n == deletion ]]; then
+      docker run --rm --network "$project" --label "$label" -e PGDATABASE="$db" -e PGPASSWORD="$fixture" "$project-legacy-writer"
+      [[ $(sql "$db" -c "SELECT count(*) FROM audit_log a JOIN credentials c ON a.entity_id=c.id::text
+        WHERE c.name IN ('prior-switched','prior-reused') AND a.actor_role='manager' AND a.operation='CREATE'
+          AND c.team_id=(SELECT id FROM teams WHERE name='prior-finance') AND a.after_payload->>'rate_limit'='90'") == 2 ]]
+    fi
     upgrade candidate "$db"
     verify_origin "$db" "$origin" "$rows"
+    if [[ $n == deletion ]]; then
+      [[ $(sql "$db" -c "SELECT count(*) FROM credentials c JOIN memory_spaces s ON s.private_key_id=c.id
+        WHERE NOT c.read_owner_notes AND s.lifecycle_state='active' AND (
+          (c.name='prior-job' AND c.management_class='team' AND c.owner_identity_id IS NULL AND 'write'=ANY(c.scopes))
+          OR (c.name IN ('prior-switched','prior-reused','prior-personal','prior-browser-job') AND c.management_class='personal'
+              AND c.owner_membership_id IS NOT NULL AND c.scopes=ARRAY['read']))") == 5 ]]
+      [[ $(sql "$db" -c "SELECT count(*) FROM sso_group_mappings g JOIN team_memberships m USING(team_id)
+        JOIN memory_spaces s ON s.owner_membership_id=m.id
+        WHERE g.group_id IN ('prior-disabled','prior-deleted') AND NOT g.enabled AND g.retired_at IS NOT NULL
+          AND NOT g.explicitly_deleted AND m.ended_at IS NULL AND s.lifecycle_state='active'") == 2 ]]
+      for pass in first restart; do
+        if [[ $pass == restart ]]; then upgrade candidate "$db"; fi
+        [[ $(sql "$db" -c "SELECT count(DISTINCT t.id) FROM teams t JOIN team_memberships m ON m.team_id=t.id
+          JOIN memory_spaces s ON s.owner_membership_id=m.id JOIN knowledge_ingests k ON k.space_id=s.id
+          WHERE t.name IN ('prior-directory-paused','prior-directory-deleted','prior-directory-a')
+            AND k.source_summary='historical-directory-note' AND s.lifecycle_state='active'
+            AND m.status='revoked' AND m.ended_at IS NULL AND m.sso_entitlement_status='denied'
+            AND NOT EXISTS(SELECT FROM private_retirement_intents i WHERE i.membership_id=m.id)
+            AND NOT EXISTS(SELECT FROM private_memory_erasure_operations o WHERE o.space_id=s.id)") == 3 ]]
+      done
+    fi
     refuse "$tag" "$db" 'v3 preflight'
-    if [[ $n == audit ]] && cmp -s "$work/base/$manifest" "$work/current/$manifest"; then
+    if [[ $n == deletion ]] && cmp -s "$work/base/$manifest" "$work/current/$manifest"; then
       upgrade base "$db"
       verify_origin "$db" "$origin" "$rows"
     fi
@@ -348,9 +389,9 @@ for n in 6 7 8 integrity oauth recall audit; do
 done
 create_db fresh
 upgrade candidate fresh
-verify_origin fresh v3_fresh 7
+verify_origin fresh v3_fresh 9
 upgrade candidate fresh
-verify_origin fresh v3_fresh 7
+verify_origin fresh v3_fresh 9
 refuse v2.9.9 fresh 'newer than|missing migration|migration state is invalid'
 restore floor older
 refuse candidate older 'v3 preflight'
@@ -367,15 +408,15 @@ SQL
 refuse candidate legacy 'v3 publish'
 sql legacy -c 'DROP EVENT TRIGGER interrupt_installer; DROP FUNCTION rehearsal.interrupt(); DROP SCHEMA rehearsal'
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 180
+verify_origin legacy v3_upgrade 182
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 180
+verify_origin legacy v3_upgrade 182
 refuse v2.9.9 legacy 'newer than|missing migration|migration state is invalid'
 upgrade candidate rc
-verify_origin rc v3_upgrade 180
+verify_origin rc v3_upgrade 182
 restore checkpoint restored
 upgrade candidate restored
-verify_origin restored v3_upgrade 180
+verify_origin restored v3_upgrade 182
 # The stopped servers can straddle UTC midnight. Verify the default and
 # every dated child against the installation window before replacing dates.
 # If startup maintenance extended the horizon, compare both overlapping

@@ -15,7 +15,6 @@ import (
 	httpmw "github.com/markhuangai/dense-mem/internal/http/middleware"
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	privacyservice "github.com/markhuangai/dense-mem/internal/privacy/service"
-	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	settingspkg "github.com/markhuangai/dense-mem/internal/settings"
 )
 
@@ -31,6 +30,8 @@ type PrivateMemoryServiceInterface interface {
 	GetOwnerOperation(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID, *uuid.UUID) (*domain.PrivateMemoryErasureOperation, error)
 	RequestControlErasure(context.Context, uuid.UUID, privacyservice.PrivateMemoryCommand) (*domain.PrivateMemoryErasureOperation, error)
 	GetOperation(context.Context, uuid.UUID) (*domain.PrivateMemoryErasureOperation, error)
+	ListPersonalCleanup(context.Context, uuid.UUID, uuid.UUID, int, int) ([]domain.PersonalCleanup, error)
+	RetryPersonalCleanup(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, privacyservice.PrivateMemoryCommand) (*domain.PrivateMemoryErasureOperation, error)
 	ListOperations(context.Context, int, int) ([]domain.PrivateMemoryErasureOperation, error)
 	ListSpaces(context.Context, int, int) ([]domain.PrivateMemorySpaceMetadata, error)
 	RunRetention(context.Context, privacyservice.PrivateMemoryCommand, domain.PrivateMemoryActorClass) (*domain.PrivateMemoryRetentionRun, error)
@@ -155,9 +156,6 @@ func (h *userPortalHandler) deleteSSOCredential(c *echo.Context) error {
 	info, principal, err := h.ssoRequestSession(c)
 	if err != nil {
 		return err
-	}
-	if info.Selected.Membership.Role == accessservice.CredentialRoleManager {
-		return httperr.New(httperr.FORBIDDEN, "sso managers should use the team credentials section")
 	}
 	credentialID, err := userPortalCredentialParam(c)
 	if err != nil {
@@ -486,4 +484,33 @@ func clonePrivateMemoryCounts(counts map[string]int64) map[string]int64 {
 		cloned[table] = count
 	}
 	return cloned
+}
+
+func (h *userPortalHandler) listPersonalCleanup(c *echo.Context) error {
+	info, _, err := h.ssoRequestSession(c)
+	if err != nil {
+		return err
+	}
+	limit, offset := controlPagination(c)
+	items, err := h.privateMemory.ListPersonalCleanup(c.Request().Context(), info.Selected.Team.ID, info.Identity.ID, limit, offset)
+	if err != nil {
+		return privateMemoryHTTPError(err)
+	}
+	return c.JSON(nethttp.StatusOK, newPrivateMemoryPage(items, limit, offset))
+}
+
+func (h *userPortalHandler) retryPersonalCleanup(c *echo.Context) error {
+	info, _, err := h.ssoRequestSession(c)
+	if err != nil {
+		return err
+	}
+	id, err := privateMemoryUUIDParam(c, "operationId", "operation ID")
+	if err != nil {
+		return err
+	}
+	operation, err := h.privateMemory.RetryPersonalCleanup(c.Request().Context(), info.Selected.Team.ID, info.Identity.ID, id, privateMemoryCommand(c))
+	if err != nil {
+		return privateMemoryHTTPError(err)
+	}
+	return c.JSON(nethttp.StatusAccepted, map[string]any{"data": toPrivateMemoryOperation(operation, false)})
 }

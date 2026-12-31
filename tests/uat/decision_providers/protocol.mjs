@@ -4,6 +4,7 @@ let mode = "normal";
 let attempts = 0;
 let preferredIDs = [];
 const exchanges = [];
+const pendingScores = new Set();
 // Opt-in and reset between individual synthetic calls. Never retain text,
 // model bodies, credentials, or readable Evidence IDs in this fixture receipt.
 let scoredBatches = null;
@@ -13,6 +14,9 @@ const fingerprint = value => typeof value === "string" && value.length
 export function handleDecisionFixture(request, response, payload, topicAssignment, communityParent) {
   if (request.url === "/decision-fixture") {
     if (request.method === "POST") {
+      if (payload.mode === "release-owner-score") {
+        for (const finish of pendingScores) finish();
+      }
       mode = payload.mode || "normal"; attempts = 0; preferredIDs = payload.preferred_ids || [];
       scoredBatches = payload.capture_scored_groups === true ? [] : null;
     }
@@ -143,6 +147,19 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
   if (vendor === "openai") {
     usage.input_tokens_details = { cached_tokens: 20, cache_write_tokens: 10,
       cache_write_tokens_details: { ttl_30m_tokens: mode === "bad-cache" ? 9 : 10, ttl_12h_tokens: 0 } };
+  }
+  if (mode === "hold-owner-score" && questions.every(q => q.type === "score")) {
+    const exchange = exchanges.at(-1);
+    exchange.candidate_hashes = questions.map(q => fingerprint(state[q.name]?.evidence?.EvidenceID));
+    exchange.held = true;
+    const finish = () => {
+      pendingScores.delete(finish);
+      send(response, 200, { model: payload.model, answers: mapped, usage });
+    };
+    const timer = setTimeout(() => { exchange.expired = true; response.destroy(); }, 15000);
+    response.once("close", () => { clearTimeout(timer); pendingScores.delete(finish); exchange.held = false; });
+    pendingScores.add(finish);
+    return true;
   }
   send(response, 200, { model: payload.model, answers: mapped, usage });
   return true;

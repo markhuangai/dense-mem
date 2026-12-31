@@ -17,6 +17,7 @@ type OAuthGrantSelector struct {
 	GrantID       *uuid.UUID
 	TeamID        *uuid.UUID
 	CredentialID  *uuid.UUID
+	MembershipID  *uuid.UUID
 	SSOProviderID *uuid.UUID
 }
 
@@ -40,7 +41,7 @@ const oauthFamilyTokenRevocationsSQL = `, revoked_access AS (
 // transaction must be in system mode because oauth_* tables are system-only
 // under forced row-level security.
 func RevokeOAuthGrantFamiliesTx(tx *gorm.DB, selector OAuthGrantSelector, reason string, now time.Time) ([]domain.OAuthGrantRevocation, error) {
-	if selector.GrantID == nil && selector.TeamID == nil && selector.CredentialID == nil && selector.SSOProviderID == nil {
+	if selector.GrantID == nil && selector.TeamID == nil && selector.CredentialID == nil && selector.SSOProviderID == nil && selector.MembershipID == nil {
 		return nil, errors.New("oauth grant revocation requires a selector")
 	}
 	if reason == "" {
@@ -55,10 +56,11 @@ func RevokeOAuthGrantFamiliesTx(tx *gorm.DB, selector OAuthGrantSelector, reason
 			  AND ($4::uuid IS NULL OR team_id = $4)
 			  AND ($5::uuid IS NULL OR credential_id = $5)
 			  AND ($6::uuid IS NULL OR sso_provider_id = $6)
+              AND ($7::uuid IS NULL OR membership_id=$7)
 			RETURNING id, client_id, team_id, revoked_at
 		)`+oauthFamilyTokenRevocationsSQL+`
 		SELECT id, client_id, team_id FROM revoked
-	`, now, reason, selector.GrantID, selector.TeamID, selector.CredentialID, selector.SSOProviderID).Rows()
+	`, now, reason, selector.GrantID, selector.TeamID, selector.CredentialID, selector.SSOProviderID, selector.MembershipID).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +83,11 @@ func RevokeOAuthGrantFamiliesInTeamTx(tx *gorm.DB, selector OAuthGrantSelector, 
 	if err := tx.Exec("SELECT set_config('app.tx_mode', 'system', true)").Error; err != nil {
 		return nil, err
 	}
+	if selector.CredentialID != nil && selector.TeamID != nil {
+		if err := EndCredentialLoginsTx(tx, *selector.TeamID, *selector.CredentialID); err != nil {
+			return nil, err
+		}
+	}
 	revoked, err := RevokeOAuthGrantFamiliesTx(tx, selector, reason, now)
 	if err != nil {
 		return nil, err
@@ -98,4 +105,17 @@ func NotifyOAuthGrantsRevoked(ctx context.Context, observer OAuthGrantRevocation
 		return
 	}
 	observer.ObserveOAuthGrantsRevoked(ctx, revoked)
+}
+
+// EndCredentialLoginsTx runs in system mode after the credential row is
+// locked for rotation or retirement. Never invalidate another key's login.
+func EndCredentialLoginsTx(tx *gorm.DB, teamID, keyID uuid.UUID) error {
+	if err := tx.Exec(`DELETE FROM user_portal_sessions s USING credentials c
+        WHERE c.id=s.key_id AND c.team_id=$1 AND c.id=$2`, teamID, keyID).Error; err != nil {
+		return err
+	}
+	// The transfer fence freezes authorization codes. During a pause the
+	// credential itself is permanently denied and code exchange checks it.
+	return tx.Exec(`UPDATE oauth_authorization_codes SET expires_at=clock_timestamp()
+        WHERE team_id=$1 AND credential_id=$2 AND used_at IS NULL AND expires_at>clock_timestamp() AND NOT dense_mem_team_transfer_revocation_allowed($1)`, teamID, keyID).Error
 }

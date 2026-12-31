@@ -3,9 +3,9 @@ package postgres
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
+
 	"encoding/hex"
-	"errors"
+
 	"fmt"
 	"strings"
 
@@ -17,17 +17,6 @@ import (
 func (r *credentialRepository) GetRevocationTarget(ctx context.Context, team, id uuid.UUID) (*domain.Credential, error) {
 	query := strings.Replace(credentialByIDForTeamQuery, "AND t.status = 'active' AND t.deleted_at IS NULL", "AND (t.status='active' OR (t.status='archived' AND dense_mem_team_transfer_revocation_allowed(t.id))) AND t.deleted_at IS NULL", 1)
 	return r.getOneHydratedCredential(ctx, team, query, id, team)
-}
-
-func ensureCredentialRevocationTeamTx(ctx context.Context, tx *gorm.DB, team uuid.UUID) error {
-	var selected uuid.UUID
-	if err := tx.WithContext(ctx).Raw("SELECT id FROM teams WHERE id=? AND deleted_at IS NULL AND (status='active' OR (status='archived' AND dense_mem_team_transfer_revocation_allowed(id))) FOR SHARE", team).Row().Scan(&selected); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrTeamInactive
-		}
-		return err
-	}
-	return tx.Exec("SELECT set_config('app.transfer_security_action','revoke_credential',true)").Error
 }
 
 // CheckTeamTransferDirectoryTx protects the reconciler's existing choice between manual mappings and directory bindings.
@@ -43,7 +32,7 @@ func (r *sSORepository) CheckTeamTransferDirectoryTx(ctx context.Context, tx *go
 		connector.status,connector.reconcile_version,
 		EXISTS(SELECT 1 FROM sso_group_mappings mapping JOIN teams team ON team.id=mapping.team_id
 			WHERE mapping.provider_id=connector.provider_id AND mapping.group_id=CASE WHEN directory_group.external_id<>'' THEN directory_group.external_id ELSE directory_group.id::text END
-			AND mapping.origin='manual' AND mapping.enabled AND mapping.retired_at IS NULL AND team.status='active' AND team.deleted_at IS NULL) AS manual
+			AND mapping.origin='manual' AND NOT mapping.explicitly_deleted AND team.status='active' AND team.deleted_at IS NULL) AS manual
 		FROM sso_directory_groups directory_group JOIN sso_directory_connectors connector ON connector.id=directory_group.connector_id
 		WHERE connector.provider_id=? AND connector.status IN ('active','observe') AND directory_group.active ORDER BY connector.id,directory_group.id`, provider).Scan(&groups).Error; err != nil {
 		return "", false, err
