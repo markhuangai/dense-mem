@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { RegistryClient } from "../../../.github/scripts/oci-registry-client.cjs";
+import { seedGitHubPages } from "../../../.github/scripts/seed-validation.mjs";
 import { seedRepository, requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { bootstrapMigration, location, runBinary, setup } from "./workflow.mjs";
 import { saveTopicStage, verifyStagedDataset, hasPendingCheckpoint, prepareTopicBatch, findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
@@ -280,7 +281,7 @@ function seedGitHubFixture({ legacyPreviewReceipt = false } = {}) {
   ];
   const latest = { id: 100, head_sha: source, run_attempt: 2, event: "pull_request_target", path: ".github/workflows/pr-test-image.yml", display_title: "PR test image: PR #42", status: "completed", conclusion: "success" };
   const published = { ...latest, run_attempt: 1, conclusion: "failure" };
-  const jobs = { jobs: [{ name: "Publish trusted preview", status: "completed", conclusion: "success", run_attempt: 1 }] };
+  const jobs = { jobs: [{ id: 1000, name: "Publish trusted preview", status: "completed", conclusion: "success", run_attempt: 1 }] };
   const previewRepo = legacyPreviewReceipt ? `ghcr.io/${repository}` : `ghcr.io/${repository}-preview`;
   const receipt = { version: 1, pr_number: 42, source_sha: source, image: `${previewRepo}:test-42@${digest}`, run_id: "100", run_attempt: "1", trusted_revision: main };
   const comments = [{ user: { login: "github-actions[bot]" }, body: imagePolicy.formatPreviewReceipt(receipt, target) }];
@@ -306,10 +307,17 @@ function seedGitHubFixture({ legacyPreviewReceipt = false } = {}) {
     ["actions/workflows/ci-push.yml/runs", { workflow_runs: [mainCI] }],
     ["actions/runs/300/attempts/1/jobs", { jobs: [] }],
   ]);
-  const github = { request: async (route) => {
+  const github = { request: async (route, { page, per_page } = {}) => {
     const endpoint = route.replace(new RegExp(`^GET /(?:repos/${repository}/)?`), "");
     assert.ok(routes.has(endpoint), `Unexpected API route ${route}`);
-    return { data: routes.get(endpoint) };
+    const data = routes.get(endpoint);
+    if (endpoint.endsWith("/jobs")) {
+      assert.equal(per_page, 25);
+      const start = (page - 1) * per_page;
+      return { data: { total_count: data.jobs.length, jobs: data.jobs.slice(start, start + per_page) } };
+    }
+    if (page !== undefined) assert.equal(per_page, 100);
+    return { data };
   } };
   return { github, routes, repository, source, main, digest, pull, statuses, latest, published, checks, permission, mainCI, jobs };
 }
@@ -480,6 +488,44 @@ test("only the queued publisher requires successful PR checks before alias promo
   await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source, f.pull.user.login), /status is missing, stale or failed/);
 });
 
+test("seed validation checks later pages of both the publisher and the successful retry", async () => {
+  const f = seedGitHubFixture();
+  const resolve = () => resolveSeedBuildSource(f.github, 42, f.source);
+  const passing = (length) => Array.from({ length }, (_, id) => ({ id: id + 1, name: "CI", status: "completed", conclusion: "success" }));
+  const published = f.jobs.jobs;
+  const publisher = published[0];
+  published.unshift(...passing(25));
+  const retry = passing(78);
+  f.routes.set("actions/runs/100/attempts/2/jobs", { jobs: retry });
+  assert.equal((await resolve()).validation.validation_attempt, 2);
+  retry[77].conclusion = "failure";
+  await assert.rejects(resolve(), /job failed or was cancelled/);
+  retry[77].conclusion = "success";
+  published[0] = { ...publisher, id: 1 };
+  await assert.rejects(resolve(), /trusted preview publication/);
+});
+
+test("seed job pagination rejects partial results and preserves exact page boundaries", async () => {
+  const jobs = Array.from({ length: 25 }, (_, i) => ({ id: i + 1 }));
+  const list = (total, last) => seedGitHubPages({ async request(_route, { per_page, page }) {
+    assert.equal(per_page, 25);
+    if (page === 1) return { data: { total_count: total, jobs } };
+    assert.equal(page, 2);
+    if (last instanceof Error) throw last;
+    return { data: last };
+  } }, "/attempts/2/jobs", "jobs");
+  assert.deepEqual(await list(25), jobs);
+  const final = { id: 26 };
+  assert.deepEqual(await list(26, { total_count: 26, jobs: [final] }), [...jobs, final]);
+  await assert.rejects(list(26, new Error("HTTP 502")), /HTTP 502/);
+  for (const last of [{ total_count: 26, jobs: [] }, { total_count: 25, jobs: [] }, { total_count: 26 }, { jobs: [final] }]) {
+    await assert.rejects(list(26, last), /Incomplete GitHub Actions job listing/);
+  }
+  for (const job of [jobs[0], {}]) {
+    await assert.rejects(list(26, { total_count: 26, jobs: [job] }), /Missing or duplicate GitHub Actions job ID/);
+  }
+});
+
 test("queued seed publication requires current-head checks and a verified publisher attempt", async () => {
   const f = seedGitHubFixture();
   const resolve = () => resolveSeedBuildSource(f.github, 42, f.source);
@@ -597,7 +643,7 @@ test('seed preview receipts accept the exact queued-workflow publisher and rejec
   f.jobs.jobs[0].name = 'Validate approved PR / Publish trusted preview';
   const source = await resolveSeedBuildSource(f.github, 42, f.source);
   assert.equal(source.sourceRevision, f.source);
-  f.jobs.jobs.push({ ...f.jobs.jobs[0], name: 'Publish trusted preview' });
+  f.jobs.jobs.push({ ...f.jobs.jobs[0], id: 1001, name: 'Publish trusted preview' });
   await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source), /trusted preview publication/);
 });
 

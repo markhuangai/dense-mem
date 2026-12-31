@@ -301,7 +301,7 @@ if (process.argv[2] === "--publisher") {
       if (route.endsWith("/jobs")) {
         const name = route.endsWith("/attempts/1/jobs") ? "Promote release and demo images" :
           "Create GitHub Release " + release.tag + " " + release.source + " " + release.image.split("@")[1];
-        return { data: { jobs: [{ name, status: "completed", conclusion: "success" }] } };
+        return { data: { total_count: 1, jobs: [{ id: 1, name, status: "completed", conclusion: "success" }] } };
       }
       return github.request(route);
     } };
