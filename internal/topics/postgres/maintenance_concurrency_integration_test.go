@@ -6,23 +6,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/settings"
-	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	organization "github.com/markhuangai/dense-mem/internal/topics"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -412,48 +407,4 @@ func TestOntologyMaintenanceParallelSchedulerExecution(t *testing.T) {
 	cancel()
 	<-done
 	require.Equal(t, before, f.canonicalSnapshot(t))
-}
-
-func TestOntologyMaintenanceParallelMigrationGuard(t *testing.T) {
-	f := newHistoricalOntologyFixture(t)
-	ctx := t.Context()
-	windowID, runID := uuid.NewString(), uuid.NewString()
-	require.NoError(t, f.rls.WithSystemTx(ctx, f.admin, func(tx *gorm.DB) error {
-		if err := tx.Exec(`INSERT INTO ontology_maintenance_windows(window_id,starts_at,ends_at,policy)
-			VALUES(?::uuid,now(),now()+interval '1 hour','{"context_window_tokens":300000}')`, windowID).Error; err != nil {
-			return err
-		}
-		if err := tx.Exec(`INSERT INTO ontology_maintenance_runs(run_id,window_id,operation_key,request_hash,command,kind,status,max_batches,created_at,updated_at)
-			VALUES(?::uuid,?::uuid,'concurrency-rollback-guard','fixture','{}','scheduled','running',0,now(),now())`, runID, windowID).Error; err != nil {
-			return err
-		}
-		return tx.Exec(`INSERT INTO ontology_maintenance_batches(batch_id,run_id,window_id,team_id,shared_space_id,space_generation,
-			lease_token,lease_until,sources,revisions,created_at)
-			SELECT gen_random_uuid(),?::uuid,?::uuid,?::uuid,?::uuid,?,gen_random_uuid(),now()+interval '1 hour',
-				jsonb_build_array(jsonb_build_object('kind','evidence','id',gen_random_uuid(),'version',1)),'{}',now()
-			FROM generate_series(1,2)`, runID, windowID, f.team, f.space, f.generation).Error
-	}))
-	name := "20261021010000_ontology_team_concurrency.sql"
-	source, err := os.ReadFile(filepath.Join(storage.LegacyMigrationsDir(), "v2_6", name))
-	require.NoError(t, err)
-	db, err := f.admin.DB()
-	require.NoError(t, err)
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, fstest.MapFS{name: &fstest.MapFile{Data: source}}, goose.WithTableName("ontology_parallel_migration_probe"), goose.WithDisableGlobalRegistry(true))
-	require.NoError(t, err)
-	require.NoError(t, f.admin.Exec(`DROP INDEX ontology_maintenance_batch_team_idx`).Error)
-	require.NoError(t, f.admin.Exec(`CREATE INDEX ontology_maintenance_batch_team_idx ON ontology_maintenance_batches(team_id) WHERE status='running'`).Error)
-	_, err = provider.Up(ctx)
-	require.NoError(t, err)
-	_, err = provider.Down(ctx)
-	require.ErrorContains(t, err, "drain ontology work")
-	require.NoError(t, f.rls.WithSystemTx(ctx, f.admin, func(tx *gorm.DB) error {
-		return tx.Exec(`UPDATE ontology_maintenance_batches SET status='completed',completed_at=now() WHERE run_id=?::uuid`, runID).Error
-	}))
-	_, err = provider.Down(ctx)
-	require.NoError(t, err)
-	var unique bool
-	require.NoError(t, f.admin.Raw(`SELECT indisunique FROM pg_index WHERE indexrelid='ontology_maintenance_batch_team_idx'::regclass`).Row().Scan(&unique))
-	require.True(t, unique)
-	_, err = provider.Up(ctx)
-	require.NoError(t, err)
 }

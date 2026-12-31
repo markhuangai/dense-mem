@@ -76,7 +76,7 @@ func v3Checkpoint(t *testing.T, db *gorm.DB, spans bool) schemaData {
 func seedV2Schema(t *testing.T, db *gorm.DB, spans bool) schemaData {
 	t.Helper()
 	require.NoError(t, storage.RunV2Fixture(t.Context(), db, "before-evidence"))
-	seedProgressMigration(t, db, 2, 0)
+	seedProgressMigration(t, db, 2)
 	require.NoError(t, storage.RunV2Fixture(t.Context(), db, "evidence"))
 	seedFeatureStorageProgress(t, db, 2)
 	fixture := seedSchemaData(t, db)
@@ -484,15 +484,19 @@ func installerCopy(t *testing.T) string {
 
 func extraMigration(t *testing.T) {
 	t.Helper()
-	root := installerCopy(t)
-	name := "v2_9/20261230121501_test_next.sql"
-	body := []byte(`-- +goose Up
+	appendNextMigration(t, `-- +goose Up
 SET LOCAL app.tx_mode='system';
 INSERT INTO app_config(key,value) VALUES ('fixture_next', 'applied');
 -- +goose Down
 SET LOCAL app.tx_mode='system';
 DELETE FROM app_config WHERE key='fixture_next';
 `)
+}
+func appendNextMigration(t *testing.T, sql string) {
+	t.Helper()
+	root := installerCopy(t)
+	name := "v2_9/20261230121501_test_next.sql"
+	body := []byte(sql)
 	require.NoError(t, os.WriteFile(filepath.Join(root, name), body, 0600))
 	f, err := os.OpenFile(filepath.Join(root, "v3.sha256"), os.O_APPEND|os.O_WRONLY, 0600)
 	require.NoError(t, err)

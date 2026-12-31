@@ -367,10 +367,8 @@ func assertTransferRollbackRefused(t *testing.T, a *transferDatabaseFixture, job
 	}
 	before := copies()
 	require.Positive(t, before)
-	// Only the migration owner can remove the empty heading schema above transfer.
-	owner, err := storage.NewLegacyMigrator(a.Admin)
-	require.NoError(t, err)
-	require.ErrorContains(t, owner.RunDown(t.Context()), "Restore the offline backup or repair forward")
+	// Keep both the owner's ordinary Down and the app-role SQL refusal.
+	require.NoError(t, storage.RunV2Fixture(t.Context(), a.Admin, "transfer-down"))
 	// Exercise the transfer guard directly without reversing later migrations.
 	db, err := a.App.DB()
 	require.NoError(t, err)

@@ -79,15 +79,6 @@
       "source": "cmd/internal/migrationapp/private_memory_integration_test.go"
     },
     {
-      "id": "migration/TestRunUpSerializesPrivateMigrationAndCancelsWaitingStarter",
-      "package": "./cmd/internal/migrationapp",
-      "run": "^TestRunUpSerializesPrivateMigrationAndCancelsWaitingStarter$",
-      "phase": "precheck",
-      "area": "database",
-      "purpose": "recovery",
-      "source": "cmd/internal/migrationapp/private_memory_integration_test.go"
-    },
-    {
       "id": "migration/TestRunUpTimeoutRollsBackBlockedMigrationAndReleasesLock",
       "package": "./cmd/internal/migrationapp",
       "run": "^TestRunUpTimeoutRollsBackBlockedMigrationAndReleasesLock$",
@@ -97,84 +88,12 @@
       "source": "cmd/internal/migrationapp/migration_integration_test.go"
     },
     {
-      "id": "migration/TestRunUpAutomaticallyRecoversStoppedOntology",
-      "package": "./cmd/internal/migrationapp",
-      "run": "^TestRunUpAutomaticallyRecoversStoppedOntology$",
-      "phase": "precheck",
-      "area": "database",
-      "purpose": "recovery",
-      "source": "cmd/internal/migrationapp/topic_upgrade_integration_test.go"
-    },
-    {
-      "id": "migration/TestRunUpOntologyWaitAndConcurrentStarters",
-      "package": "./cmd/internal/migrationapp",
-      "run": "^TestRunUpOntologyWaitAndConcurrentStarters$",
-      "phase": "precheck",
-      "area": "database",
-      "purpose": "recovery",
-      "source": "cmd/internal/migrationapp/topic_upgrade_integration_test.go"
-    },
-    {
       "id": "migration/TestOntologyUpgradeComposeSeed",
       "package": "./cmd/internal/migrationapp",
       "run": "^TestOntologyUpgradeComposeSeed$",
       "phase": "scenario",
       "scenario": "ontology_upgrade",
       "source": "cmd/internal/migrationapp/topic_upgrade_compose_integration_test.go"
-    },
-    {
-      "id": "migration/TestEvidenceOnlyPostgresMigrationDiagnostics",
-      "package": "./cmd/internal/migrationapp",
-      "run": "^TestEvidenceOnlyPostgresMigrationDiagnostics$",
-      "phase": "precheck",
-      "area": "database",
-      "purpose": "functional",
-      "source": "cmd/internal/migrationapp/migration_integration_test.go"
-    },
-    {
-      "id": "migration/TestEvidenceOnlyPostgresMigrationRollbackLogs",
-      "package": "./cmd/internal/migrationapp",
-      "run": "^TestEvidenceOnlyPostgresMigrationRollbackLogs$",
-      "phase": "precheck",
-      "area": "database",
-      "purpose": "recovery",
-      "source": "cmd/internal/migrationapp/migration_integration_test.go"
-    },
-    {
-      "id": "migration/TestEvidenceOnlyPostgresProgressLiveSQL",
-      "package": "./cmd/internal/migrationapp",
-      "run": "^TestEvidenceOnlyPostgresProgressLiveSQL$",
-      "phase": "precheck",
-      "area": "database",
-      "purpose": "functional",
-      "source": "cmd/internal/migrationapp/progress_integration_test.go"
-    },
-    {
-      "id": "migration/TestEvidenceOnlyPostgresProgressWaitCancellation",
-      "package": "./cmd/internal/migrationapp",
-      "run": "^TestEvidenceOnlyPostgresProgressWaitCancellation$",
-      "phase": "precheck",
-      "area": "database",
-      "purpose": "recovery",
-      "source": "cmd/internal/migrationapp/progress_integration_test.go"
-    },
-    {
-      "id": "migration/TestEvidenceOnlyPostgresProgressConcurrentStarters",
-      "package": "./cmd/internal/migrationapp",
-      "run": "^TestEvidenceOnlyPostgresProgressConcurrentStarters$",
-      "phase": "precheck",
-      "area": "database",
-      "purpose": "recovery",
-      "source": "cmd/internal/migrationapp/progress_integration_test.go"
-    },
-    {
-      "id": "migration/TestFeatureStoragePostgresLogOnlyFailureAndRecovery",
-      "package": "./cmd/internal/migrationapp",
-      "run": "^TestFeatureStoragePostgresLogOnlyFailureAndRecovery$",
-      "phase": "precheck",
-      "area": "database",
-      "purpose": "recovery",
-      "source": "cmd/internal/migrationapp/feature_storage_integration_test.go"
     },
     {
       "id": "migration/TestFeatureStoragePostgresRestrictedRuntimeReceipt",

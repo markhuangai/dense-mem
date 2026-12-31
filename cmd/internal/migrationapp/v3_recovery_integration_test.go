@@ -693,7 +693,17 @@ func (s schemaCluster) checkRetirementGuards(t *testing.T, name string, admin *g
 	}
 	s.setup(t, name, "ALTER TABLE knowledge_ingests ADD COLUMN migration_run_id uuid")
 	refuse("knowledge_ingests: catalog differs from checkpoint")
-	s.setup(t, name, "ALTER TABLE knowledge_ingests DROP COLUMN migration_run_id")
+	// A restricted schema owner must still refuse a lineage column when
+	// another role owns that relation and can hide it from ordinary views.
+	s.setup(t, name, "ALTER TABLE knowledge_ingests OWNER TO testuser")
+	var hidden bool
+	require.NoError(t, admin.Raw("SELECT NOT has_column_privilege('schema_owner','knowledge_ingests','migration_run_id','SELECT')").Row().Scan(&hidden))
+	require.True(t, hidden)
+	refuse("knowledge_ingests: catalog differs from checkpoint")
+	s.setup(t, name, "ALTER TABLE knowledge_ingests OWNER TO schema_owner; ALTER TABLE knowledge_ingests DROP COLUMN migration_run_id")
+	s.setup(t, name, `ALTER TABLE knowledge_ingests ADD CONSTRAINT retained_fk FOREIGN KEY(team_id) REFERENCES v2_migration_runs(run_id) NOT VALID`)
+	refuse("knowledge_ingests: catalog differs from checkpoint")
+	s.setup(t, name, "ALTER TABLE knowledge_ingests DROP CONSTRAINT retained_fk")
 	s.setup(t, name, "ALTER TABLE v2_migration_runs ADD COLUMN unexpected text")
 	refuse("v2_migration_runs: catalog differs from checkpoint")
 	s.setup(t, name, "ALTER TABLE v2_migration_runs DROP COLUMN unexpected")
@@ -717,7 +727,17 @@ func (s schemaCluster) checkRetirementGuards(t *testing.T, name string, admin *g
 	s.setup(t, name, `DROP VIEW rehearsal.jobs;
  CREATE FUNCTION rehearsal.jobs() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM public.v2_migration_runs'`)
 	refuse("unexpected retained definition references")
-	s.setup(t, name, "DROP FUNCTION rehearsal.jobs(); DROP SCHEMA rehearsal")
+	// Check both trigger directions. An owned trigger changes the admitted
+	// catalog. A retained trigger can reference a control only in its arguments.
+	s.setup(t, name, `DROP FUNCTION rehearsal.jobs();
+ CREATE FUNCTION rehearsal.guard() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+ CREATE TRIGGER added AFTER INSERT ON v2_migration_runs FOR EACH ROW EXECUTE FUNCTION rehearsal.guard()`)
+	refuse("v2_migration_runs: catalog differs from checkpoint")
+	s.setup(t, name, `DROP TRIGGER added ON v2_migration_runs;
+ CREATE TABLE rehearsal.retained(id int);
+ CREATE TRIGGER retained AFTER INSERT ON rehearsal.retained FOR EACH ROW EXECUTE FUNCTION rehearsal.guard('v2_migration_runs')`)
+	refuse("unexpected retained definition references")
+	s.setup(t, name, "DROP TABLE rehearsal.retained; DROP FUNCTION rehearsal.guard(); DROP SCHEMA rehearsal")
 
 	// ACCESS SHARE blocks the exclusive retirement fence on the control tables.
 	blocker := admin.Begin()

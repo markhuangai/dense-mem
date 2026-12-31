@@ -1313,9 +1313,11 @@ test("shared PostgreSQL provisioning keeps runtime identity least-privileged", (
   assert.match(postgres, /role\.rolbypassrls/);
   assert.match(postgres, /run_identity_cleanup_startup_matrix/);
   assert.match(postgres, /DATABASE_URL=\$\{database_url\}/);
-  assert.match(postgres, /--scenario identity_cleanup \\\s+--timeout 20m --total-timeout 25m/);
+  assert.match(postgres, /--scenario identity_cleanup "\$\{selection\[@\]\}" \\\s+--timeout 20m --total-timeout 25m/);
   assert.doesNotMatch(postgres, /--scenario identity_cleanup --capability postgres/);
-  assert.doesNotMatch(postgres, /--case postgres\/TestIdentityCleanupComposeSeed/);
+  assert.match(postgres, /if \[\[ "\$variant" == bridge \]\]; then\s+selection=\(--case postgres\/TestIdentityCleanupComposeSeed\)\s+fi/);
+  assert.deepEqual([...postgres.matchAll(/seed_identity_cleanup_database "\$source_dir" "\$project" (\w+)/g)].map(match => match[1]), ["bridge", "released"]);
+  assert.equal(postgres.match(/--scenario identity_cleanup\b/g)?.length, 1);
   assert.match(stack, /provision_postgres_runtime_role/);
   assert.match(stack, /verify_postgres_runtime_migration_state/);
   assert.match(controller, /docker network inspect --format '[^']*\.Containers/);

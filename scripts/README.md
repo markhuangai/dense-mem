@@ -66,13 +66,28 @@ those IDs, then execute the isolated command from the issue. Check every
 expected child in Go's JSON events. A skipped child leaves the proof incomplete.
 Historical timings stay in scheduling replay even after a case leaves the registry.
 
-On main, tests that need an intermediate database build
-[`postgres-v2-fixture.go.txt`](postgres-v2-fixture.go.txt) once per test process.
+On main, tests that need an intermediate database build the
+[fixture driver](postgres-v2-fixture.go.txt) and its
+[release-specific stops](postgres-v2-stops.go.txt) once per test process.
+Pass the actual target DSN, including the restored database name. The driver
+checks the database and login against the open pool before running a step.
+For guarded recovery, reuse the fingerprint from the original preflight.
+Verify the recovered database with the current installer before discarding it.
+
 For offline use, preload the release dependencies with Go 1.26.12 and
 `GOWORK=off go mod download` in the complete pinned checkout. Use the same
 isolated `GOMODCACHE` on main with `GOPROXY=off`, `GOTOOLCHAIN=local` and
 `DENSE_MEM_V2_ARCHIVE_REPO` pointing to that checkout. SQL-only tests skip
 the build. A missing pin, mismatched inventory or failed build stops setup.
+
+For `identity_cleanup`, `ontology_upgrade` and `mcp_oauth`, use the default
+`DENSE_MEM_CI_GO_TEST_IMAGE=golang:1.26.12-bookworm` in the dedicated E2E
+environment. The controller shares the verified release objects and Go caches
+between seeds in one project volume. The seed workers receive exported source
+without the Docker socket or host Git credentials. Project teardown removes
+the volume. The bridge pass runs just the identity seed. The released pass
+runs the second seed and all five current identity checks. Only the paired
+maintenance seed requires the interrupted relational database.
 
 To replay the 24 historical SQL migration tests from #1189, run this from
 the pinned checkout with disposable Docker access. Check the printed list

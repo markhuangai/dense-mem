@@ -1,91 +1,189 @@
 //go:build ignore
 
-// Compiled as a single file inside cmd/ of the pinned v2.9.9 module.
-// The parent owns the disposable database, seed data and current assertions.
+// Built inside cmd/ of the verified v2.9.9 export. The test process owns the
+// database and checks what the current installer does with the resulting state.
 package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/markhuangai/dense-mem/cmd/internal/migrationapp"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	contract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
-	pg "gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
+type request struct{ DSN, Database, Role, Fingerprint string }
+
+func (r request) GetPostgresDSN() string { return r.DSN }
+
 func main() {
-	dsn, err := io.ReadAll(os.Stdin)
-	if err != nil || len(dsn) == 0 || len(os.Args) != 2 {
+	var r request
+	if len(os.Args) != 2 || json.NewDecoder(io.LimitReader(os.Stdin, 64<<10)).Decode(&r) != nil || r.DSN == "" {
 		os.Exit(2)
 	}
-	db, err := gorm.Open(pg.Open(string(dsn)), &gorm.Config{Logger: logger.Discard})
+	ctx := context.Background()
+	// The release opener installs the pgx notice handler on the connection
+	// that runs the migration. A plain GORM pool would lose those notices.
+	db, err := postgres.Open(ctx, r)
 	if err != nil {
 		os.Exit(3)
 	}
-	if !prepare(context.Background(), db, os.Args[1]) {
-		// Driver errors can contain the connection string or private fixture rows.
+	var database, role string
+	if db.Raw("SELECT current_database(),current_user WHERE current_user=session_user").Row().Scan(&database, &role) != nil || database != r.Database || role != r.Role {
+		os.Exit(5)
+	}
+	// Never forward a raw driver error, SQL or a seed row to the parent.
+	err = prepare(ctx, db, os.Args[1], r.Fingerprint)
+	var pg *pgconn.PgError
+	switch {
+	case err == nil:
+	case errors.Is(err, contract.ErrPrivateMemoryMigrationBlocked):
+		os.Exit(6)
+	case errors.Is(err, postgres.ErrInvalidMigrationState):
+		os.Exit(7)
+	case errors.As(err, &pg) && pg.Code == "Z1232":
+		os.Exit(8)
+	default:
 		os.Exit(4)
 	}
 }
 
-func prepare(ctx context.Context, db *gorm.DB, step string) bool {
+func prepare(ctx context.Context, db *gorm.DB, step, fingerprint string) error {
 	m, err := postgres.NewMigrator(db)
 	if err != nil {
-		return false
+		return err
 	}
 	switch step {
 	case "checkpoint", "preflight":
-		return m.RunUp(ctx) == nil
+		return m.RunUp(ctx)
 	case "partition-validation":
-		return m.RunUpTo(ctx, 20261129020002) == nil
+		return m.RunUpTo(ctx, 20261129020002)
 	case "seed":
-		return m.RunUpTo(ctx, 20261201010001) == nil
+		return m.RunUpTo(ctx, 20261201010001)
 	case "headings":
-		return m.RunUpTo(ctx, 20261221141226) == nil
+		return m.RunUpTo(ctx, 20261221141226)
 	case "down":
-		return m.RunDown(ctx) == nil
+		return m.RunDown(ctx)
+	case "transfer-down":
+		if err := m.RunDown(ctx); err == nil || !strings.Contains(err.Error(), "Restore the offline backup or repair forward") {
+			return errors.New("expected a forward-only rollback refusal")
+		}
+		return nil
 	case "startup":
 		var log strings.Builder
 		const canary = "progress-credential-canary"
 		logger := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(canary), &log)
-		err := migrationapp.RunUp(ctx, db, 0, logger.Slog().With("diagnostic_canary", canary))
-		return err == nil && strings.Contains(log.String(), `"msg":"postgres migrations completed"`) &&
-			!strings.Contains(log.String(), canary) && !strings.Contains(log.String(), "Exact progress Evidence. café 🧭")
+		if err := migrationapp.RunUp(ctx, db, 0, logger.Slog().With("diagnostic_canary", canary)); err != nil {
+			return err
+		}
+		if !strings.Contains(log.String(), `"msg":"postgres migrations completed"`) ||
+			strings.Contains(log.String(), canary) || strings.Contains(log.String(), "Exact progress Evidence. café 🧭") {
+			return errors.New("expected protected completion")
+		}
+		return nil
 	case "deployed":
-		return m.RunUpTo(ctx, 20261003010001) == nil
+		return m.RunUpTo(ctx, 20261003010001)
 	case "private-upgrade":
-		return migrationapp.RunPrivateMemoryMigration(ctx, db, "", slog.Default()) == nil
+		return migrationapp.RunPrivateMemoryMigration(ctx, db, fingerprint, slog.Default())
 	case "before-private":
-		return m.RunUpTo(ctx, 20261013010000) == nil
+		return m.RunUpTo(ctx, 20261013010000)
+	case "blocked-private", "held-private":
+		reason := "private memory migration requires"
+		if step == "held-private" {
+			reason = "legal hold"
+		}
+		if err := m.RunUp(ctx); err == nil || !strings.Contains(err.Error(), reason) {
+			return errors.New("missing private conversion refusal")
+		}
+		return nil
+	case "prepare-private":
+		return m.PreparePrivateMemoryMigration(ctx)
 	case "move-private":
-		if m.PreparePrivateMemoryMigration(ctx) != nil {
-			return false
+		if err := m.PreparePrivateMemoryMigration(ctx); err != nil {
+			return err
 		}
 		repo := privacy.NewPrivateMemoryRepository(db, postgres.NewRLS())
 		report, err := repo.InspectPrivateMemoryMigration(ctx)
-		return err == nil && repo.MigratePrivateMemory(ctx, report.SourceFingerprint) == nil
-	case "before-budget-retirement":
-		return m.RunUpTo(ctx, 20261021010000) == nil
+		if err != nil {
+			return err
+		}
+		return repo.MigratePrivateMemory(ctx, report.SourceFingerprint)
+	case "guarded-move":
+		return privacy.NewPrivateMemoryRepository(db, postgres.NewRLS()).MigratePrivateMemory(ctx, fingerprint)
 	case "before-evidence":
-		return m.PrepareEvidenceOnlyMigration(ctx) == nil
+		return m.PrepareEvidenceOnlyMigration(ctx)
 	case "evidence":
-		return m.RunUpThroughEvidenceOnly(ctx) == nil
+		return m.RunUpThroughEvidenceOnly(ctx)
+	case "evidence-notices":
+		observed, p := postgres.ObserveMigration(ctx, nil)
+		defer p.Close()
+		if err := m.RunUpThroughEvidenceOnly(observed); err != nil {
+			return err
+		}
+		p.CaptureFinished()
+		if s := p.Snapshot(); s.SQLNotices == 0 || s.CaptureState != "complete" {
+			return errors.New("incomplete Evidence conversion notices")
+		}
+		return nil
+	case "feature-prepare":
+		return m.PrepareFeatureStorageMigration(ctx)
+	case "interrupt-large-row":
+		return interruptLargeRow(ctx, m)
 	case "v2.8.1":
-		return m.RunUpTo(ctx, 20261114010000) == nil
+		return m.RunUpTo(ctx, 20261114010000)
+	case "maintenance":
+		return m.RunUpTo(ctx, 20261124010004)
+	case "relational-prepare":
+		return m.RunUpTo(ctx, postgres.RelationalTopicDataVersion-1)
+	case "before-placement":
+		return m.RunUpTo(ctx, 20261223120000)
+	case "interrupt-placement", "invalid-placement":
+		want := "placement page interrupted"
+		if step == "invalid-placement" {
+			want = "Incomplete placement hold migration"
+		}
+		if err := m.RunUpTo(ctx, 20261223120001); err == nil || !strings.Contains(err.Error(), want) {
+			return errors.New("expected placement refusal")
+		}
+		return nil
 	case "before-transfer":
-		return m.RunUpTo(ctx, 20261211010000) == nil
+		return m.RunUpTo(ctx, 20261211010000)
 	case "transfer":
-		return m.RunUpTo(ctx, 20261213030000) == nil
+		return m.RunUpTo(ctx, 20261213030000)
 	case "retire-controls":
-		return m.RunMigrationControlRetirement(ctx) == nil
+		return m.RunMigrationControlRetirement(ctx)
 	default:
-		return false
+		pool, err := db.DB()
+		if err != nil {
+			return err
+		}
+		return postgres.RunFixtureStop(ctx, pool, step)
 	}
+}
+
+// Cancel on the first committed segment, before the large row is complete.
+// Keep the observer and the released writer in the same process.
+func interruptLargeRow(parent context.Context, m *postgres.Migrator) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	observed, p := postgres.ObserveMigration(ctx, func(s postgres.MigrationSnapshot) {
+		if s.Phase == "snapshot" && s.WorkUnit == "remember_invocation_diagnostics" && s.State == "batch_committed" && s.DurableBatches == 1 && s.DurableRows == 0 {
+			cancel()
+		}
+	})
+	defer p.Close()
+	if err := m.RunUp(observed); err == nil || ctx.Err() != context.Canceled || parent.Err() != nil {
+		return errors.New("missing large row interruption")
+	}
+	return nil
 }

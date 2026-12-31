@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -256,27 +255,6 @@ func TestLogMigrationFailureUsesRootErrorEvent(t *testing.T) {
 	if record["direction"] != "up" || record["error"] != "migration failed" {
 		t.Fatalf("migration failure fields = %#v", record)
 	}
-}
-
-func TestPublicBaseURLCutoverFailureIsDiagnosableFromProtectedLog(t *testing.T) {
-	const secret = "cutover-test-presented-authentication"
-	var output bytes.Buffer
-	logger := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(secret), &output)
-	ctx := observability.WithAuthenticationSecrets(context.Background(), secret)
-	failure := &postgres.PublicBaseURLCutoverError{
-		ReasonCode: "public_base_url_conflict", Setting: domain.AppConfigSSOPublicBaseURL,
-		Repair: "Set SSO_PUBLIC_BASE_URL to the existing MCP_PUBLIC_BASE_URL on the old release before retrying.",
-	}
-	logMigrationFailure(ctx, logger, "up", fmt.Errorf("%s: %w", secret, failure))
-	var record map[string]any
-	require.NoError(t, json.Unmarshal(output.Bytes(), &record))
-	require.Equal(t, "ERROR", record["level"])
-	require.Equal(t, "public_base_url_cutover", record["stage"])
-	require.Equal(t, "public_base_url_conflict", record["reason_code"])
-	require.Equal(t, domain.AppConfigSSOPublicBaseURL, record["setting"])
-	require.Equal(t, failure.Repair, record["repair"])
-	require.EqualValues(t, postgres.PublicBaseURLCutoverVersion, record["migration_version"])
-	require.NotContains(t, output.String(), secret)
 }
 
 func TestMigrationRootLoggerProtectsConfiguredSecrets(t *testing.T) {

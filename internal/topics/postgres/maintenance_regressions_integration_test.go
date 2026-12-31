@@ -4,12 +4,9 @@ package postgres
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,43 +14,11 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
-	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/topics/assignment"
 	topiccontract "github.com/markhuangai/dense-mem/internal/topics/contract"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
-
-func TestOntologyMaintenanceIndexMigrationRestoresLockTimeout(t *testing.T) {
-	f := newHistoricalOntologyFixture(t)
-	ctx := context.Background()
-	db, err := f.admin.DB()
-	require.NoError(t, err)
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	name := "20261006010002_ontology_maintenance_indexes.sql"
-	source, err := os.ReadFile(filepath.Join(storage.LegacyMigrationsDir(), "v2_6", name))
-	require.NoError(t, err)
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, fstest.MapFS{name: &fstest.MapFile{Data: source}},
-		goose.WithTableName("ontology_maintenance_timeout_probe"), goose.WithDisableGlobalRegistry(true))
-	require.NoError(t, err)
-	for _, direction := range []string{"up", "down"} {
-		t.Run(direction, func(t *testing.T) {
-			_, err := db.ExecContext(ctx, "RESET lock_timeout")
-			require.NoError(t, err)
-			if direction == "up" {
-				_, err = provider.Up(ctx)
-			} else {
-				_, err = provider.Down(ctx)
-			}
-			require.NoError(t, err)
-			var timeout string
-			require.NoError(t, db.QueryRowContext(ctx, "SHOW lock_timeout").Scan(&timeout))
-			require.Equal(t, "0", timeout, "migration must not leave its timeout on a pooled application connection")
-		})
-	}
-}
 
 func TestOntologyMaintenanceRunCompletionUsesActiveScope(t *testing.T) {
 	for _, failedStatus := range []string{"failed", "ambiguous"} {

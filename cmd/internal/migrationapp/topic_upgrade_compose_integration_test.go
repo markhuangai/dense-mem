@@ -25,15 +25,19 @@ func TestOntologyUpgradeComposeSeed(t *testing.T) {
 	require.Contains(t, []string{"v2.8.1", "v2.9.0-interrupted-maintenance", "interrupted", "holds"}, variant)
 	dsn := os.Getenv("DATABASE_URL")
 	require.NotEmpty(t, dsn)
+	interrupted := os.Getenv("DENSE_MEM_E2E_ONTOLOGY_INTERRUPTED_DATABASE")
+	require.Equal(t, variant == "v2.9.0-interrupted-maintenance", interrupted != "", "maintenance and interrupted databases must be seeded together")
 	seedOntologyUpgradeCompose(t, variant, dsn)
-	if interrupted := os.Getenv("DENSE_MEM_E2E_ONTOLOGY_INTERRUPTED_DATABASE"); interrupted != "" {
-		require.Equal(t, "v2.9.0-interrupted-maintenance", variant)
+	if interrupted != "" {
 		target, err := url.Parse(dsn)
 		require.NoError(t, err)
 		target.Path, target.RawPath = "/"+interrupted, ""
+		ran := false
 		t.Run("interrupted", func(t *testing.T) {
+			ran = true
 			seedOntologyUpgradeCompose(t, "interrupted", target.String())
 		})
+		require.True(t, ran, "paired setup must seed the interrupted database")
 	}
 }
 
@@ -44,20 +48,18 @@ func seedOntologyUpgradeCompose(t *testing.T, variant, dsn string) {
 	pool, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })
-	migrator, err := storage.NewLegacyMigrator(db)
-	require.NoError(t, err)
 	ctx := t.Context()
-	require.NoError(t, migrator.PrepareEvidenceOnlyMigration(ctx))
-	seedProgressMigration(t, db, 210, 0)
-	require.NoError(t, migrator.RunUpThroughEvidenceOnly(ctx))
+	require.NoError(t, storage.RunV2Fixture(ctx, db, "before-evidence"))
+	seedProgressMigration(t, db, 210)
+	require.NoError(t, storage.RunV2Fixture(ctx, db, "evidence-notices"))
 	seedFeatureStorageProgress(t, db, 210)
 	if variant == "v2.8.1" {
-		require.NoError(t, migrator.RunUpTo(ctx, topicUpgradeV281))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "v2.8.1"))
 		return
 	}
 	if variant == "v2.9.0-interrupted-maintenance" {
-		require.NoError(t, migrator.RunUpTo(ctx, topicUpgradeV290))
-		window := seedInterruptedTopicMaintenance(t, db, topicUpgradeV290)
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "maintenance"))
+		window := seedInterruptedTopicMaintenance(t, db)
 		// Only the shared Evidence has an assignment failure.
 		require.NoError(t, storage.NewRLS().WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 			// Read shared Evidence in system scope and identify the compatible v2.9 writer.
@@ -80,7 +82,7 @@ func seedOntologyUpgradeCompose(t *testing.T, variant, dsn string) {
 		return
 	}
 	if variant == "holds" {
-		require.NoError(t, migrator.RunUpTo(ctx, 20261221141226))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "headings"))
 		require.NoError(t, storage.NewRLS().WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 			return tx.Exec(`UPDATE topics SET manager_authored=true;
  INSERT INTO topic_maintenance_community_work(team_id,shared_space_id,space_generation,topic_id,topic_version,ready_at)
@@ -95,11 +97,11 @@ func seedOntologyUpgradeCompose(t *testing.T, variant, dsn string) {
  INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,operation_id,topic_id,topic_version,input_hash,method,status)
  SELECT team_id,shared_space_id,space_generation,batch_id,topic_id,definition_version,'historical','fixture','failed' FROM topics LEFT JOIN batch ON topic_id=community_topic_id`).Error
 		}))
-		require.NoError(t, migrator.RunUpTo(ctx, 20261223120000))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "before-placement"))
 		require.NoError(t, db.Exec(`CREATE FUNCTION interrupt_hold_copy() RETURNS trigger LANGUAGE plpgsql AS $fixture$
  BEGIN IF (SELECT count(*) FROM topic_maintenance_work)>=100 THEN RAISE EXCEPTION 'placement page interrupted'; END IF; RETURN NEW; END $fixture$;
  CREATE TRIGGER interrupt_hold_copy BEFORE INSERT ON topic_maintenance_work FOR EACH ROW EXECUTE FUNCTION interrupt_hold_copy()`).Error)
-		require.ErrorContains(t, migrator.RunUpTo(ctx, 20261223120001), "placement page interrupted")
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "interrupt-placement"))
 		require.ErrorContains(t, storage.NewRLS().WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 			return tx.Exec("UPDATE topic_maintenance_sources SET revision=revision WHERE false").Error
 		}), "Topic maintenance upgrade in progress")
@@ -120,14 +122,14 @@ func seedOntologyUpgradeCompose(t *testing.T, variant, dsn string) {
 			}))
 		}
 		setParent("unexpected")
-		require.ErrorContains(t, migrator.RunUpTo(ctx, 20261223120001), "Incomplete placement hold migration")
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "invalid-placement"))
 		require.ErrorContains(t, storage.NewRLS().WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 			return tx.Exec("UPDATE topic_maintenance_sources SET revision=revision WHERE false").Error
 		}), "Topic maintenance upgrade in progress")
 		setParent(nil)
 		return
 	}
-	require.NoError(t, migrator.RunUpTo(ctx, storage.RelationalTopicDataVersion-1))
+	require.NoError(t, storage.RunV2Fixture(ctx, db, "relational-prepare"))
 	require.NoError(t, db.Exec(`CREATE FUNCTION relational_topic_fixture_failure() RETURNS trigger
 		LANGUAGE plpgsql AS $fixture$
 		BEGIN

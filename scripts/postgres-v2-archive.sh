@@ -55,6 +55,7 @@ build_v2_fixture() {
   postgres_inventory "$dir" >"$dir/inventory"
   verify_v2_inventory "$dir/inventory"
   cp scripts/postgres-v2-fixture.go.txt "$dir/cmd/fixture.go"
+  cp scripts/postgres-v2-stops.go.txt "$dir/internal/storage/postgres/fixture_stops.go"
   export GOWORK=off GOTOOLCHAIN=local
   [[ $(go env GOVERSION 2>/dev/null) == go1.26.12 ]] || {
     echo "v2.9.9 fixture build $V2_REVISION stopped, install Go 1.26.12 locally" >&2

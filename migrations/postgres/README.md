@@ -208,14 +208,18 @@ public upstream into temporary storage. To use an offline mirror, set
 containing that commit. An incomplete mirror or checksum mismatch stops the
 test. The v3 server has no archive dependency.
 
-For committed intermediate states, integration tests build a test entry in
-a private export of the same release. It calls the released Go methods on
-a disposable database. The current installer then runs against that state.
-This helper cannot reproduce failures injected on a particular connection.
-Keep the in-process migrator for those tests, including interrupted recovery,
-lock and notice checks, role changes and rollback probes. Identity cleanup
-and interrupted Topic seeds in image tests also keep their existing setup
-so the worker needs neither a Docker socket nor another module build.
+Tests on main build a small driver inside the verified release. It accepts
+named preparation steps for disposable databases, including earlier stops,
+guarded private moves and rollback refusals. The release owns the conversion
+and captures notices on the connection that performs it. Main owns private
+preflight, checkpoint admission, recovery and post-upgrade assertions.
+
+For example, the Topic image scenario interrupts a 210-row copy after 100
+committed rows. It checks the failed batch and retained source, resumes on
+v2.9.9, then starts the candidate on that same database and verifies the V3
+receipt and all 210 rows before resetting the fixture. A release-only pass
+cannot establish V3 recovery. See the [test guide](../../scripts/README.md#historical-postgresql-tests)
+for worker and offline requirements.
 
 Run the conversion checks in [#1154](https://github.com/markhuangai/dense-mem/issues/1154)
 and [#1188](https://github.com/markhuangai/dense-mem/issues/1188) from a complete
@@ -238,9 +242,10 @@ explains how to check the selection and replay the SQL assertions.
 ### Reference and recovery
 
 The [embedded SQL sections](../../internal/storage/postgres/v3schema/) form
-one ordered PostgreSQL 18.4, pgvector 0.8.2 schema snapshot. They follow the
-[partition executor](../../internal/storage/postgres/operation_log_partition_migration.go)
-pattern. The entry pins their combined SHA-256 in lexical filename order.
+one ordered PostgreSQL 18.4, pgvector 0.8.2 schema snapshot. The
+[partition initializer](../../internal/storage/postgres/operation_log_partition_migration.go)
+creates the default partition and daily partitions from today through day seven.
+The entry pins the combined schema SHA-256 in lexical filename order.
 The build and startup both verify it. Keep the sections immutable with the
 entry. The runtime image contains the sections in the server executable and
 only the manifest and its listed scripts in `/app/migrations/postgres`.

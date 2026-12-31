@@ -378,26 +378,6 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestRememberSynchronousCutoverEnforcesForceRLSForRuntimeRole",
-      "run": "^TestRememberSynchronousCutoverEnforcesForceRLSForRuntimeRole$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverPreservesGroupedItemAssessmentHistory",
-      "run": "^TestRememberSynchronousCutoverPreservesGroupedItemAssessmentHistory$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverPreservesPrivateAttemptLineageForErasure",
-      "run": "^TestRememberSynchronousCutoverPreservesPrivateAttemptLineageForErasure$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestRememberSynchronousCutoverPreservesTerminalHistoryBeforeRetirement",
-      "run": "^TestRememberSynchronousCutoverPreservesTerminalHistoryBeforeRetirement$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestRLSPoliciesAuditLogAppendable",
       "run": "^TestRLSPoliciesAuditLogAppendable$",
       "phase": "precheck"
@@ -915,23 +895,8 @@
       "phase": "precheck"
     },
     {
-      "id": "postgres/TestMigrationControlRetirementDropsOnlyApprovedTablesAndPreservesMarker",
-      "run": "^TestMigrationControlRetirementDropsOnlyApprovedTablesAndPreservesMarker$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsHiddenLineageColumnWithNOBYPASSRLS",
-      "run": "^TestMigrationControlRetirementRejectsHiddenLineageColumnWithNOBYPASSRLS$",
-      "phase": "precheck"
-    },
-    {
       "id": "postgres/TestMigrationControlRetirementRejectsPendingRuntimePredecessor",
       "run": "^TestMigrationControlRetirementRejectsPendingRuntimePredecessor$",
-      "phase": "precheck"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsUnexpectedDependenciesAndRollsBack",
-      "run": "^TestMigrationControlRetirementRejectsUnexpectedDependenciesAndRollsBack$",
       "phase": "precheck"
     },
     {
@@ -1075,11 +1040,6 @@
       "phase": "precheck"
     },
     {
-      "id": "repository/TestOntologyMaintenanceIndexMigrationRestoresLockTimeout",
-      "run": "^TestOntologyMaintenanceIndexMigrationRestoresLockTimeout$",
-      "phase": "precheck"
-    },
-    {
       "id": "repository/TestOntologyMaintenanceInvalidationFamilies",
       "run": "^TestOntologyMaintenanceInvalidationFamilies$",
       "phase": "precheck"
@@ -1112,11 +1072,6 @@
     {
       "id": "repository/TestOntologyMaintenancePauseCommandsAndWindows",
       "run": "^TestOntologyMaintenancePauseCommandsAndWindows$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenancePopulatedMigrationCannotRollback",
-      "run": "^TestOntologyMaintenancePopulatedMigrationCannotRollback$",
       "phase": "precheck"
     },
     {

@@ -246,15 +246,6 @@
       "source": "internal/topics/postgres/matching_concurrency_integration_test.go"
     },
     {
-      "id": "repository/TestOntologyMatchingRefreshMigration",
-      "package": "./internal/topics/postgres",
-      "run": "^TestOntologyMatchingRefreshMigration$",
-      "phase": "precheck",
-      "area": "topics",
-      "purpose": "functional",
-      "source": "internal/topics/postgres/matching_migration_integration_test.go"
-    },
-    {
       "id": "repository/TestOntologyMatchingHistoricalReceiptRefresh",
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMatchingHistoricalReceiptRefresh$",
@@ -660,15 +651,6 @@
       "source": "internal/topics/postgres/maintenance_invalidation_integration_test.go"
     },
     {
-      "id": "repository/TestOntologyMaintenancePopulatedMigrationCannotRollback",
-      "package": "./internal/topics/postgres",
-      "run": "^TestOntologyMaintenancePopulatedMigrationCannotRollback$",
-      "phase": "precheck",
-      "area": "topics",
-      "purpose": "functional",
-      "source": "internal/topics/postgres/maintenance_integration_test.go"
-    },
-    {
       "id": "repository/TestOntologyMaintenanceQueuedMarkerCoalescingAndConsumption",
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceQueuedMarkerCoalescingAndConsumption$",
@@ -690,15 +672,6 @@
       "id": "repository/TestOntologyMaintenanceDefinitionMarkersTargetReceiptsAndVocabulary",
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceDefinitionMarkersTargetReceiptsAndVocabulary$",
-      "phase": "precheck",
-      "area": "topics",
-      "purpose": "functional",
-      "source": "internal/topics/postgres/maintenance_regressions_integration_test.go"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceIndexMigrationRestoresLockTimeout",
-      "package": "./internal/topics/postgres",
-      "run": "^TestOntologyMaintenanceIndexMigrationRestoresLockTimeout$",
       "phase": "precheck",
       "area": "topics",
       "purpose": "functional",
@@ -1164,15 +1137,6 @@
       "source": "internal/topics/postgres/maintenance_concurrency_integration_test.go"
     },
     {
-      "id": "repository/TestOntologyMaintenanceParallelMigrationGuard",
-      "package": "./internal/topics/postgres",
-      "run": "^TestOntologyMaintenanceParallelMigrationGuard$",
-      "phase": "precheck",
-      "area": "topics",
-      "purpose": "functional",
-      "source": "internal/topics/postgres/maintenance_concurrency_integration_test.go"
-    },
-    {
       "id": "repository/TestOntologyMaintenanceFinalizationCancellationAndDiscovery",
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceFinalizationCancellationAndDiscovery$",
@@ -1428,42 +1392,6 @@
       "id": "repository/TestOntologyMaintenanceUpgradePreservesHistoryAndAdmission",
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceUpgradePreservesHistoryAndAdmission$",
-      "phase": "precheck",
-      "area": "topics",
-      "purpose": "functional",
-      "source": "internal/topics/postgres/maintenance_upgrade_integration_test.go"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceUpgradeWaitCancellationAndUnreconciledRefusal",
-      "package": "./internal/topics/postgres",
-      "run": "^TestOntologyMaintenanceUpgradeWaitCancellationAndUnreconciledRefusal$",
-      "phase": "precheck",
-      "area": "topics",
-      "purpose": "recovery",
-      "source": "internal/topics/postgres/maintenance_upgrade_integration_test.go"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceUpgradeAuditRollbackAndConcurrentReplay",
-      "package": "./internal/topics/postgres",
-      "run": "^TestOntologyMaintenanceUpgradeAuditRollbackAndConcurrentReplay$",
-      "phase": "precheck",
-      "area": "topics",
-      "purpose": "recovery",
-      "source": "internal/topics/postgres/maintenance_upgrade_integration_test.go"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceUpgradeRetirementAuditRollback",
-      "package": "./internal/topics/postgres",
-      "run": "^TestOntologyMaintenanceUpgradeRetirementAuditRollback$",
-      "phase": "precheck",
-      "area": "topics",
-      "purpose": "recovery",
-      "source": "internal/topics/postgres/maintenance_upgrade_integration_test.go"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceUpgradeRejectsRequestActorsAndReceiptSpoofing",
-      "package": "./internal/topics/postgres",
-      "run": "^TestOntologyMaintenanceUpgradeRejectsRequestActorsAndReceiptSpoofing$",
       "phase": "precheck",
       "area": "topics",
       "purpose": "functional",
