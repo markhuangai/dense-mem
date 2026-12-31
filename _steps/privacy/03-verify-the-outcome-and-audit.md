@@ -7,8 +7,8 @@ chapter: "Confirm"
 figure: "Erase an owner’s private memory"
 caption: "The operation reports what was processed under its authorization."
 guide: "/Data-Model-And-Storage/#isolation-and-private-erasure"
-question: "Inspect this step"
-details: ["The relevant guide describes transfer copies and governed retention. Request-specific identifiers are necessary for interpreting a reported result."]
+question: "What does completed mean?"
+details: ["Match the operation ID to the private space you selected. A queued request confirms acceptance. A completed request confirms the purge on this installation.", "If another installation holds a copy, request erasure there separately. Check backups under their own retention policy."]
 ---
 
-Check the terminal privacy result and the supported visibility boundary. Use retained audit evidence to understand the outcome.
+Poll the operation ID until the status is `completed` or `failed`. If it fails, give the operator the ID to check the audit history and failure reason.

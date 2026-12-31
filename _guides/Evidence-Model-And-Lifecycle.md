@@ -65,7 +65,7 @@ This diagram shows eligibility effects, not a public processing-state enum. Ordi
 | Source revision advancement | Submit a consistent source identity/revision and, when advancing it, the exact expected previous revision. |
 | Retraction | Use `retract_evidence` with owned Evidence IDs and a reason. |
 | Conflict resolution | Appends a conflict decision; it does not rewrite source text. |
-| Physical private erasure | Seals/fences the private space and removes its covered data, subject to transfer copy safeguards. |
+| Physical private erasure | Seals the private space, removes covered local data and verifies the purge. |
 
 Direct supersession and previous-source-revision input cannot be combined on the same Evidence item. See [Conflicts And Corrections]({{ '/Conflicts-And-Corrections/' | relative_url }}) for the supported procedures.
 

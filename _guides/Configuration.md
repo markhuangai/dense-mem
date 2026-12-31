@@ -753,10 +753,13 @@ Cleanup starts when the server starts and runs hourly. It removes eligible
 local team and system events older than the selected number of 24-hour
 periods, including maintenance, erasure and deleted-team events. Events
 remain visible to authorized readers until a batch commits. A large backlog
-can take several batches. Holds on related copies, transfer freezes and
-active erasure delay deletion. A queued erasure alone does not. Transfer
-archives, released sources, accounting, Evidence, separate receipts and
-existing backups keep their own lifecycle.
+can take several batches.
+
+After `20261231135819`, cleanup skips teams locked for deletion and
+spaces undergoing erasure, then revisits them later. A queued erasure
+alone does not delay expiry. Accounting, Evidence, historical audit
+projections, erasure receipts and backups have separate retention rules.
+For earlier builds, check the release guide for transfer-related restrictions.
 
 **Shortening the window can permanently remove history.** Increasing it
 later cannot restore deleted events. Review [upgrade precautions]({{ '/Operations-Runbook/#audit-retention-upgrade' | relative_url }})

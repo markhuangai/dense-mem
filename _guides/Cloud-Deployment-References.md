@@ -28,7 +28,7 @@ Estimate monthly cost in the region's calculator before applying. Include 730 ho
 4. Sync named runtime secrets, install one replica with public routing off and wait for migration and readiness. Use an authorized loopback port-forward to private Control on 8090. Configure `PUBLIC_BASE_URL` as the HTTPS origin without a path, provision the team and active membership, and configure employee sign-in before granting access. Scale with Redis, then enable the TLS routes. Follow [MCP Clients]({{ '/MCP-Clients/' | relative_url }}) for onboarding.
 5. Record the actual revision and observations privately. Do not publish a kubeconfig, client bearer token, provider payload, plan, state or unredacted diagnostics.
 
-Only a temporary cert-manager HTTP-01 solver answers challenge requests on port 80. No redirect or application route belongs there. On 443 admit only MCP, the user portal, OAuth and its discovery endpoints. Deny public Control, metrics, health, readiness, SCIM and transfer paths. Port 8090 is shared by Control and authenticated metrics. A permitted monitoring pod can reach the listener and must still be denied administrative access. Restrict both pod labels and namespace administration.
+Only a temporary cert-manager HTTP-01 solver answers challenge requests on port 80. No redirect or application route belongs there. On 443 admit only MCP, the user portal, OAuth and its discovery endpoints. Deny public access to Control, metrics, health, readiness and SCIM. Block all other paths by default. Port 8090 is shared by Control and authenticated metrics. A permitted monitoring pod can reach the listener and must still be denied administrative access. Restrict both pod labels and namespace administration.
 
 ## Identity and trust
 

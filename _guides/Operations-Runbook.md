@@ -54,7 +54,14 @@ Before the public URL migration, verify a restore-tested backup and inspect both
 
 ### V3 Database Entry
 
-This procedure applies to the installer merged in [#1178](https://github.com/markhuangai/dense-mem/pull/1178) for [#1153](https://github.com/markhuangai/dense-mem/issues/1153). Verify that the image you intend to run includes the change. A `v2.9.10-rc.N` tag alone cannot tell you which installer it contains. The release owner will rehearse the final containing candidate by digest and promote those same images directly to `v3.0.0`. Image labels and the server's build version retain the original RC identity. There is no planned stable `v2.9.10`. The MCP contract remains `dense-mem.v2.8.0`.
+**Check the target image before stopping any services.** These steps cover
+the [v3 installer](https://github.com/markhuangai/dense-mem/pull/1178)
+with `20261231135819_retire_team_transfer.sql` in its
+`migrations/postgres/v3.sha256` manifest. If that entry is missing, use
+the migration guide shipped with the target release. Older installers can
+require both hosts to resolve outstanding transfers and erasures first.
+
+A `v2.9.10-rc.N` tag alone cannot tell you which installer it contains. The release owner will rehearse the final containing candidate by digest and promote those same images directly to `v3.0.0`. Image labels and the server's build version retain the original RC identity. There is no planned stable `v2.9.10`. The MCP contract remains `dense-mem.v2.8.0`.
 
 ~~~mermaid
 flowchart TB
@@ -70,16 +77,12 @@ flowchart TB
   Source -->|Unknown or inconsistent| Stop["Keep ingress closed and inspect"]
 ~~~
 
-**Before installing a build containing `20261230121500`**, check the queued
-erasures and retention dates. The upgrade automatically retires all private
-legal holds, including imports. Workers can erase previously protected data
-on restart. Transfer copy holds remain. The audit retention window still
-applies to team deletion events. Expiry keeps only the protected proof needed
-for startup verification, including any sealed record count and integrity digest. On the original version, complete
-or cancel transfers and finish privacy operations already approved locally,
-prepared on either host, purging or waiting for the peer. Resolve every
-unfinished transfer erasure targeting an archive or a missing space, even
-if it is held or awaiting approval.
+**Review queued erasures and retention dates before upgrading.** Migration
+`20261230121500` retires private legal holds, including imported holds.
+An installer containing `20261231135819` also retires transfer copy holds.
+Workers can erase previously protected data as soon as they restart. Check
+[what happens to existing teams](#transfer-a-team-between-installations)
+and preserve any required audit history before the maintenance window.
 
 If the application runs under a separate database role, have the migration
 owner reapply its existing table grants after the upgrade and before restarting
@@ -96,10 +99,18 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
 TO app_role;
 ~~~
 
+After migration, also grant the separate runtime role read access to the
+two history tables before restarting the application.
+
+~~~sql
+GRANT SELECT ON public.historical_team_origins, public.historical_audit_events
+TO app_role;
+~~~
+
 1. Close ingress, drain requests and stop every service, worker and schema writer. Keep older binaries stopped throughout the transition. Record image digests, database versions, team and owner counts, Evidence and provenance fingerprints, receipts, audit history, legal holds and sealed erasures. Restore the [backup](#backup) in isolation and verify the recorded state before proceeding. Repeat the backup and restore check at each irreversible boundary.
 2. For an earlier installation, finish the applicable stages below in order. Pin each server as `ghcr.io/markhuangai/dense-mem@sha256:<digest>`. Retain the linked source, its ordered SQL, Go executors, tests and recovery instructions with each backup.
 3. Start one installer against the writable PostgreSQL primary with the application table owner and the unshadowed `public` schema. Keep other processes and DDL stopped. A matching pre-change RC database qualifies by its complete schema, history and receipts. A matching version number alone is insufficient. Never edit Goose rows, create a receipt by hand or start an older image against a database that has crossed the boundary. If you use separate roles, finish pending migrations as the owner before restarting the restricted application login. Preserve its table and sequence privileges and the [operation-log maintenance grants](#operation-log-partition-upgrade).
-4. Check the [schema and authority requirements]({{ '/PostgreSQL-Cluster-Safe-Schema/#migrations-and-proof' | relative_url }}). Compare the recorded fingerprints and verify private and team visibility, replay, Trace, Recall, historical receipts and transfer copy holds. Cold-start the same image, check readiness and confirm there is no pending migration before reopening traffic.
+4. Check the [schema and authority requirements]({{ '/PostgreSQL-Cluster-Safe-Schema/#migrations-and-proof' | relative_url }}). Compare the recorded fingerprints and verify private and team visibility, replay, Trace, Recall, historical receipts and the expected local team states. Cold-start the same image, check readiness and confirm there is no pending migration before reopening traffic.
 
 | If starting from | Pinned source and stage | Linux amd64 image digest |
 | --- | --- | --- |
@@ -129,13 +140,15 @@ writes. Afterward, repair forward.
 
 Keep traffic closed. In protected logs, locate `postgres_v3_migration_failed` and use `migration_execution_id` to follow the stage, version, last verified checkpoint, object, cause, transaction outcome and recovery action. Database details can be omitted to protect user data. For a checksum failure, recover the complete image by digest. For a lock or fence failure, identify the competing process and check for unexpected DDL before retrying. A verified empty database, an otherwise empty database with only the initial Goose zero row, a complete checkpoint or a verified committed v3 prefix can resume with the same installer.
 
-If startup reports inconsistent private migration records, verify the original mappings, sealed assessment placements and transfer inventory on both hosts. A fresh v3 destination with imported mappings also needs the activated transfer job and its active destination fence. A previously misplaced assessment still blocks startup. The entry trigger prevents new moves out of the sealed archive during transfer. It cannot repair earlier transfers. Keep both copies protected until recovery preserves the outstanding erasure obligations.
+If startup reports inconsistent private migration records, check local ownership mappings, sealed assessment placements and the last committed migration. After `20261231135819`, verify the [local history record]({{ '/PostgreSQL-Cluster-Safe-Schema/#migrations-and-proof' | relative_url }}) against the protected history tables. Keep the installation offline until the records agree. Never recreate a missing receipt by hand.
 
 If the outcome is uncertain, check committed history and authority before retrying. Restore the verified stopped-writer backup only while writes remain closed. Once writes resume, repair forward to preserve newly accepted data. The separate `migration-control-retirement` command remains an irreversible maintenance operation. Use it only with its own operator approvals, five recorded gates, matching row counts, dependency checks and a rehearsed restore. A v3 upgrade never requires retirement.
 
 ### Destructive Migration Boundary
 
-Before upgrading either transfer peer to a build containing migration `20261229032116`, complete the [Recall feedback clearance checklist](https://github.com/markhuangai/dense-mem/blob/main/migrations/postgres/README.md#recall-feedback-clearance) on both hosts. The migration permanently drops eligible feedback, including unexpired records. Installers containing the local deletion migration automatically retire private legal holds. Transfer copy holds still apply. Check the requirements for your version, finish affected erasures and transfers, account for retained copies and verify an offline restore. If retirement fails, the previous OAuth change remains in effect. Resume from the verified checkpoint after resolving the blocker.
+For an installer containing `20261231135819`, complete the [Recall feedback clearance checklist](https://github.com/markhuangai/dense-mem/blob/main/migrations/postgres/README.md#recall-feedback-clearance) on this installation. For an earlier installer, follow its release guide before starting either host’s upgrade.
+
+Migration `20261229032116` permanently removes eligible feedback, including unexpired records. Finish unrelated pending erasures that affect feedback. With `20261231135819`, a sealed local erasure waiting for a former peer can continue locally. If feedback removal fails after the OAuth step commits, the issuer change and revocations remain in effect. Resolve the reported cause and resume from the verified checkpoint.
 
 For a database that still needs the Evidence-only cutover, use the released v2.8.0 upgrade procedure. Stop its application services and verify a matching restore-tested backup. Migration `20261110010000` removes retired graph data and resets derived organization in one transaction with inventory, hold, dependency, and retained-Evidence checks. A blocked check stops the upgrade; inspect the bounded failure before proceeding.
 
@@ -308,7 +321,7 @@ Known failures from before upgrade stay stopped. Check protected diagnostics and
 
 ### Recover a placement without a local run
 
-Suppose **Seedlings** stays under **Garden** after a placement under **Orchard** fails. A live hierarchy conflict can record Orchard and its ancestry. An older outcome or a transferred failure may identify only Seedlings and its installed parent. Team Transfer leaves the retry ledger and rejected path on the source. Even identical releases can show this hold.
+Suppose **Seedlings** stays under **Garden** after a placement under **Orchard** fails. A live hierarchy conflict can record Orchard and its ancestry. An older record may identify only Seedlings and its installed parent, with no local run or rejected path to retry.
 
 1. Open **Failed Topic placement** and locate the child. If neither a local run nor a rejected parent is shown, there is no run to retry. Garden tells you where the child is today. Editing Orchard or its ancestors alone cannot clear this hold.
 2. Ask a team manager to review the child and its current parent in **Topics**. If the catalog is correct, leave the hold in place. Avoid cosmetic edits to force another attempt. A parent edit can affect other children.
@@ -348,12 +361,14 @@ Use the control Evidence-conflict workspace. Inspect exact positions and provena
 
 ## Local team deletion
 
-For builds containing `20261230121500`, follow [Deleting a team]({{ '/Portals-And-API-Keys/#deleting-a-team' | relative_url }}).
+Local team deletion arrived in `20261230121500`. The procedure below assumes
+the installation has also applied `20261231135819`. On earlier builds, use
+the release guide to check transfer restrictions before deleting a team.
+
+Follow [Deleting a team]({{ '/Portals-And-API-Keys/#deleting-a-team' | relative_url }}).
 Check the installation before confirming. Deletion is permanent and local.
-Remove active directory provisioning first. Recover incomplete local handoffs
-and frozen operations that affect the deletion. Resolve overlapping transfer
-copy holds with the responsible operator. A hold limited to preserved SSO
-notes can stay in place.
+Remove active directory provisioning first. Check for copies on other
+installations separately.
 
 A positive `retained_sealed_records` count means that many sealed records
 contain verified SSO notes inseparable from key content. Review the count
@@ -361,9 +376,8 @@ in the deletion audit. The records remain inaccessible. Unverified legacy
 content is erased. A separate `coordination_cleanup_failed` warning can
 appear alongside the count.
 
-If a key erasure was still waiting for transfer approval, its earlier local
-request shows `failed` with `superseded_by_team_deletion`. The separate
-transfer review stays pending. This does not mean the team deletion failed.
+When deletion removes a key's private space, it also completes queued or
+processing erasures for that space in the same transaction.
 
 A conflict leaves the team unchanged. Use the correlation ID to find
 `team_deletion` in protected logs and follow the recorded reason and next
@@ -373,7 +387,7 @@ and audit before retrying. A repeated delete returns `404`.
 
 ## Private-Memory Erasure
 
-Inspect the exact private target, operation state, active generation, and transfer copy holds. A queued acknowledgement is not physical completion. Let the privacy owner seal/fence and verify its catalog-complete purge. Do not unseal a target or reset generations to retry a stale writer.
+Check the operation ID, owner, private space and generation on this installation. A queued request only confirms acceptance. Wait for `completed` before reporting a verified local purge. If the operation fails, inspect the recorded reason. Never unseal the space or reset its generation to retry a stale write.
 
 Erasure includes raw intake, extraction checkpoints, retained memory, dependent projections, and applicable migration copies. Unaffected spaces remain separate. Owner-facing requests and polling are in [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}).
 
@@ -381,13 +395,13 @@ Erasure includes raw intake, extraction checkpoints, retained memory, dependent 
 
 ### Upgrading from direct company tokens
 
-These instructions apply to images containing `20261229031632_retire_external_mcp_oauth.sql`. Verify the image manifest first. The original OAuth controls shipped in v2.9.2. See [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
+The original OAuth controls shipped in v2.9.2. Migration `20261229031632` retires direct company tokens. Use these reconnect steps when the target image also includes `20261231135819`. For earlier images, follow the release’s upgrade guide. See [implementation status]({{ '/Documentation-Maintenance/#implementation-status' | relative_url }}).
 
 1. Before downtime check private `GET /control/api/oauth/status` and `GET /control/api/sso/providers` for external authority or enabled MCP token validation. Count unreadable settings as potentially affected. Identify clients with their owners. Hidden grants can exist even if the UI lists none.
-2. Settle [team transfers](#interrupted-transfer), verify a restorable backup and stop all instances and workers. Run the normal installer once. There is no extra opt-in.
-3. Check protected logs for `postgres_v3_oauth_reconnect_required` and correlate by `migration_execution_id` with successful completion. Enabled external settings, including mixed, invalid or unreadable active configurations, invalidate pending requests, unused codes and live grant families for both sign-in methods across the installation. This prevents dormant grants from becoming usable. Disabled, retired or readable login-only providers alone preserve grants. Audit, prior consent and fenced source history remain.
+2. Verify a restorable backup and stop all instances and workers on this installation. Run the normal installer once. There is no extra opt-in.
+3. Check protected logs for `postgres_v3_oauth_reconnect_required` and correlate by `migration_execution_id` with successful completion. Enabled external settings, including mixed, invalid or unreadable active configurations, invalidate pending requests, unused codes and live grant families for both sign-in methods across the installation. This prevents dormant grants from becoming usable. Disabled, retired or readable login-only providers alone preserve grants. Audit records, prior consent and archived team history remain.
 4. Confirm the new journal entry and cold restart. Verify discovery advertises the Dense-Mem base and direct company tokens fail with `401`. Reconnect affected clients through [browser consent]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}) or a team key. Check the exact URL, selected team and minimum grants. No tokens or scopes are converted.
-5. On failure keep traffic closed and verify the committed journal before retrying. After commit, restore a verified backup only before reopening and reconcile both peers. Otherwise repair forward.
+5. On failure keep traffic closed and verify the committed journal before retrying. After commit, restore a verified backup only before reopening writes. Otherwise repair forward.
 
 ```mermaid
 flowchart LR
@@ -422,85 +436,67 @@ Diagnostic fields and reason codes are in [Telemetry]({{ '/Telemetry/#mcp-oauth-
 
 ## Transfer A Team Between Installations
 
-Verify that both hosts have Team Transfer installed. Use matching releases when possible. Before team selection, the hosts must agree on the transfer protocol and database schema fingerprint. Different patch versions can pass these checks. Matching labels alone cannot establish compatibility or restore [host-local placement history](#recover-a-placement-without-a-local-run). The transfer moves one complete team from A into a separate team on B. Repeat the procedure for another team after resolving any outstanding move for that team.
+**Online team transfer is retired.** [PR #1240](https://github.com/markhuangai/dense-mem/pull/1240)
+removed the portal workflow and server protocol from `main`.
+The following procedure applies to images that include
+`20261231135819_retire_team_transfer.sql`. Check the target image against the
+[migration manifest](https://github.com/markhuangai/dense-mem/blob/main/migrations/postgres/v3.sha256).
+For earlier images, follow the upgrade instructions for that release.
 
-B becomes a custodian of the team's shared and private memory. Review that change before authorizing the destination. Keep operator access to both installations while A retains a recoverable copy, including for later privacy requests.
-
-```mermaid
-flowchart TD
-    A[Pair the hosts for preview] --> B[Check compatibility and select a team]
-    B --> C[Review the complete transfer summary]
-    C -->|Blocked or changed| B
-    C -->|Confirm on B| D[Approve the pause on A]
-    D --> E[Pull and verify data on B]
-    E -->|Search rebuild required| F[Review and approve provider use]
-    F --> G[Verify destination readiness]
-    E -->|Compatible search| G
-    G --> H[Approve handoff on A]
-    H --> I[Activate B and retain A inactive]
-```
-
-1. **Connect for preview.** Open **Teams → Import from another host** on B and enter A's regular HTTPS address, including its public mount prefix. Copy the five-minute public pairing request to **Team transfers → Allow preview** on A. Sign in separately on each portal. Compare B's fingerprint between the portals and authorize only the teams B may preview. Compare A's fingerprint on B with A's authenticated portal. The pairing request carries public keys and a challenge. It carries no control session or download permission. **Discard preview** on B and **Revoke preview authorization** on A revoke their respective preview grants.
-2. **Select and review.** Check host compatibility, explicitly select one authorized team on B and choose **Check compatibility**. No team is selected automatically. Review the proposed destination name, category counts, versions, size, capacity, retention, permissions, provider mappings and search impact. The summary identifies what will move, what stays local and what needs attention. Resolve every blocker and acknowledge each warning. An incomplete check cannot be overridden. Until confirmation, both teams remain operational and no import job, reservation, pause, payload download or embedding work begins.
-3. **Confirm the move and pause.** On B, accept the current compatibility result and full scope, then choose **Confirm and start import**. On A, review the same team, destination and findings before approving the pause. A drains writers and checks the frozen state again. A changed key, owner, memory or mapping requires renewed review, including changes that preserve the displayed counts. If A is already paused, keep it paused for review or explicitly cancel there. Never infer consent from an open tab, a retry or **Resume**.
-4. **Wait for readiness.** B pulls encrypted data directly from A and records verified progress. Both tabs may close after approval. If search needs rebuilding, review B's provider and model, private and shared document counts, expected input volume, downtime and available cost estimate. An unavailable estimate is shown as unknown. Choose **Rebuild search** separately before any provider call. Private memory may leave B for its configured provider, and cancellation cannot recall disclosed text or incurred charges. Search rankings may change. Declining the rebuild prevents readiness and allows cancellation on A.
-5. **Hand over authority.** When B reports readiness, approve final handoff on A. A records its release and stops serving the team before B activates. Update clients to B's URL and verify access. Eligible active API keys keep their identities, permissions and private spaces. Users sign in again and MCP OAuth clients grant consent again. A keeps the original team inactive. A retained source cannot be reopened automatically after release.
+[Issue #1235](https://github.com/markhuangai/dense-mem/issues/1235) tracks a
+proposed offline copy utility. This upgrade provides no copy command.
 
 ### Transfer Contents And Limits
 
-The complete scope includes users, memberships, API credential verification data, permissions, team settings, shared and private memory, original submissions, provenance, lifecycle, history, Topics and privacy records. After activation, choose **View imported history** on the destination job for the separate paginated historical view. It preserves bounded event metadata and attribution, omits authentication material and host diagnostics, and does not present imported events as new local actions. Existing teams on B remain separate. Choose an unused destination display name when necessary. Identifier collisions require resolution without overwriting records or combining teams.
-
-Host security policy, administrative rights, public URLs, model configuration and upstream secrets remain local. Sessions, OAuth tokens, consent, control credentials, SCIM credentials and cached entitlements do not travel. New SSO providers remain disabled until local setup and entitlement checks are complete. [Provider setup after transfer]({{ '/User-Portal-SSO/#providers-after-a-team-transfer' | relative_url }}) describes that boundary.
-
-Each team must fit within 512 MiB of serialized data and 500,000 rows. A host allows 2 GiB of staging across jobs, including other teams authorized through the same pairing and retained encrypted transfer copies. Preflight checks capacity and compatibility before the pause. Transfer speed and rebuild time depend on the deployment, ingress limits and provider capacity. Review the displayed estimate and any unknowns before confirming.
+The upgrade converts existing data in place. It never copies a team to
+another installation or deletes one. A published team keeps its current
+IDs, credentials, ownership, Evidence, provenance, Topics, settings and
+search data. Existing deletions and access restrictions still apply.
 
 ### Interrupted Transfer
 
-Settle moves before changing either peer’s schema. Keep both hosts on matching versions. Before release, finish or abort at the source, explicitly reopen and reconcile. After release, complete activation on the destination. Repeat stale previews. Upgrading does not automatically reopen a team or discard staging.
+Follow [V3 database entry](#v3-database-entry) on each installation
+independently. Stop writers and verify an offline restore first. The installer
+uses the state recorded in the local database, even if the other host is gone.
 
-| Observation | Recovery |
+| Local state before upgrade | What to verify after upgrade |
 | --- | --- |
-| A browser closes | Reopen the portal to see the same approved job. Server work continues until a decision or authorization boundary. |
-| A connection drops partway through a part | B discards the incomplete response and requests that part again from the same snapshot. Earlier verified parts remain saved. |
-| A server restarts | The replacement worker recovers the durable checkpoint. Progress shown by a browser cannot advance it. |
-| Automatic retries are exhausted | The affected host shows **Connection interrupted**. Correct the reported failure and choose **Resume** for the existing job. On A, this continues snapshot creation; on B, import or activation. Renew expired authorization first. Before release, A remains paused; after release, finish recovery on B. |
-| A handoff or activation response is lost | Recover the original signed decision and completion receipt. Repeated confirmation cannot activate a second copy. |
+| Destination already published | The team is independent and keeps its current local state, even if the original host missed the final acknowledgement. |
+| Original paused before release | The temporary pause is gone and the original team is active again. |
+| Original released and archived | The team stays archived. Automatic provisioning is detached and active SSO memberships on that team are revoked. |
+| Unpublished import | Staged data, reservations, jobs and protocol keys are discarded. There is no job to resume. |
 
-Temporary transport failures, peer service outages and PostgreSQL availability or contention failures receive up to ten consecutive automatic retries with increasing delay. Peer quota waits preserve progress between requests, including across a server restart. Authentication, certificate, integrity, version and policy failures require correction. A changed snapshot needs fresh review. An uncertain provider charge needs review before retrying the potentially billed request.
-
-Use **Team transfers → Transfers** to reopen a job. **Refresh compatibility review** keeps a changed review attached to the same paused move and clears earlier acceptance. Review and confirm its new scope on B, then approve the matching pause on A. **Refresh search rebuild review** updates the provider disclosure and cost decision without making a provider call. It can create the first required rebuild review if previously compatible vectors become incompatible after A releases the team. After explicit approval, B verifies the saved release and rebuilds from its retained staging without downloading the source again. Review any uncertain charges before explicitly approving another attempt. A changed model, dimensions or search contract requires a fresh plan and review for all affected documents, including completed results that no longer match. Earlier derived copies remain tracked until approved disposal. The review shows the number of completed results that need rebuilding; no replacement provider call starts before the new approval.
-
-Download authorization lasts 24 hours and requires fresh local approval to renew for the same peers and snapshot. Unprepared staging can become eligible for retirement after 24 hours without verified progress. Observe its displayed deadline. Prepared staging remains recoverable until A's signed abort or release is reconciled. Decision and disposal recovery use their own narrow authority after download access expires.
-
-Changing only the embedding provider endpoint can require a new rebuild review even when the model and dimensions stay the same. After approval, B replaces the imported vectors during publication; existing teams keep their current vectors.
-
-Before release, cancel on A to record an abort and reopen the source. Before B is prepared, **Stop importing** or **Decline rebuild** on B stops further import work but leaves A paused until its operator cancels. Once B is prepared for handoff, those actions are unavailable: B keeps recovering A's signed decision, and cancellation belongs on A before release. After release, use forward recovery on B. Keep an uncertain outcome blocked and use the displayed reason and correlation reference to inspect private operator logs. Transfer payloads and signing proofs must remain absent from logs and diagnostic exports.
-
-A restored backup can predate the transfer decision or source fence. Keep a restored installation offline until its saved decisions, peer receipts and copy obligations are reconciled with the other host. Restore the matching current transfer metadata or perform forward repair before allowing service. Never serve an old A backup after B has taken authority. Missing installation keys or an unexpected pinned identity require recovery of the original identity; creating a replacement identity cannot resume an existing move.
+Remove the [old ingress rule]({{ '/Public-HTTPS-And-Redis/#team-transfer-ingress' | relative_url }}).
+If validation fails, follow [startup recovery](#if-startup-stops).
+The migration is irreversible. Restore the verified backup only before
+reopening writes. After writes resume, repair forward.
 
 ### Privacy After Transfer
 
-A retained source and interrupted staging remain recoverable copies. Erasure and retention continue to cover the original writer's complete affected lineage. A privacy or revocation change before release invalidates the snapshot and prevents activation.
+Transfer copy holds expire automatically. Authorized local erasures resume.
+If a local purge was waiting for a remote acknowledgement, the installer
+verifies the result and marks the operation complete without purging twice.
+It discards requests made only on the other host.
 
-After handoff, submit new erasure, retention and credential retirement requests on B. A remains inactive and accepts only the narrow privacy procedure. Before release, requests on A invalidate the snapshot and deliver a signed abort to B. A stays paused until its operator explicitly chooses **Reopen source team** or cancels the transfer. A private generation sealed for erasure remains sealed while its copy obligations are pending.
+The installer marks pending erasures that target a sealed migration archive
+directly as failed with `archive_target`. Use the original writer's
+[private erasure](#private-memory-erasure) to cover the affected copies.
 
-1. Open the job on each host and choose **View privacy operations**. While an erasure is pending, the receiving host rejects a second erasure ID for the same transfer and private space. Retries use the existing ID. Other spaces can proceed independently. Select the same operation and choose **Review privacy operation**. Check the owner, affected generations, canonical row and copy counts, holds, and any credential retirement consequence. The two hosts have independent review versions and approvals.
-2. Resolve holds through the host that owns each hold. **Place copy hold on A/B** protects this operation's local transfer copies. **Release copy hold on A/B** releases only that local copy hold. A successful purge preparation freezes its scope. A conflicting new hold returns a visible conflict and must not be treated as placed.
-3. Confirm **Approve erasure on A/B** independently on both hosts. B coordinates the fixed peer route. Both hosts check the complete affected lineage and holds before either purges. An unreachable peer or missing approval leaves the operation pending and does not consume local erasure attempts. If the approving operator loses authority before its local purge, review and approve the same frozen scope using an eligible local operator.
-4. Use **Refresh privacy operations** to see both purge results and their reconciled receipts. A locally finished purge is still pending until both hosts verify removal. Quota waits and server restarts retain verified copy-page progress; changed inventories require renewed review. Discovery and pending operations share the source's request budget across teams and pairings. The displayed retry time includes that source's next availability. In private operator logs, `transfer_privacy_peer_wait_scheduled` records the job, operation, queue due time and peer availability; let the scheduled work continue rather than resetting it. A lost response reuses the existing durable decision and receipt. Never manually reopen a generation, reset an operation or treat an offline host as forgotten.
-
-Completed and aborted moves can also show **Approve staging disposal on A/B**. This is a separate decision that removes temporary encrypted fragments and derived search copies. It preserves canonical memory. An aborted source becomes the sole authority only after its operator reopens it; held staging stays tracked. After a completed move, removing temporary files does not remove A's retained canonical-copy obligations.
-
-Keep access to both control portals until every covered copy is accounted for, and resolve those obligations before decommissioning either installation. Decision and receipt recovery remain available independently of expired or revoked download access. Ordinary download permission cannot authorize a later purge.
+If Maya erases her notes on the new installation, `completed` covers that
+installation only. Handle any retained copy on the original installation
+and any backups separately.
 
 ## Audit retention upgrade
 
-Check the target image for migration `20261229180059`. The migration installs
-database safeguards. The **first server startup after upgrade** can permanently
+Migration `20261229180059` installs the audit retention safeguards. These
+steps assume the target image also includes `20261231135819`. For an earlier
+installer, use its release guide before upgrading.
+
+The **first server startup after upgrade** can permanently
 delete eligible audit events older than 30 days before Control is available.
 This applies even when audit export is disabled.
 
-Before upgrading, settle team transfers and preserve the events you need.
+Before upgrading, preserve the events you need.
 Stop writers and verify an offline backup by restoring it in isolation.
 A rollback of the schema cannot reconstruct deleted rows. Restore only
 before reopening traffic. After writes resume, repair forward.

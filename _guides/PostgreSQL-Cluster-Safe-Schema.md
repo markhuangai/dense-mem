@@ -47,7 +47,7 @@ Topic publication rechecks shared-source dependencies, revisions, leases, and ge
 | Remember and session intake | Session intake stages exact events. Remember commits original items with its terminal receipt. Required semantic work completes synchronously. |
 | Topic maintenance | PostgreSQL runs, attempts, source progress, leases, and publication history. |
 | Search reconciliation | Current source/contract fences and bounded recovery outcomes. |
-| Private erasure/retention | Sealed target, generation fences, transfer copy holds, operation progress, and completion verification. |
+| Private erasure/retention | Sealed target, generation fences, local migration copies, operation progress and verification of the purge. |
 
 Redis wakeups or short coordination leases do not replace these durable records.
 
@@ -77,6 +77,8 @@ reading historical conversion progress. Historical records and checks remain
 available for audit, recovery and explicit maintenance. Missing or inconsistent
 v3 proof blocks service.
 
+The procedures linked below assume the target image includes `20261231135819`. For an earlier installer, use its release guide to check transfer and erasure prerequisites.
+
 Images containing `20261229031632` then retire direct company tokens in a separate irreversible transaction. The installer rechecks the catalog under ordered locks with a five-second lock timeout and system RLS. Exclusive locks allow metadata-only drops of `sso_providers.protected_resource_config`, its check and index, and `team_transfer_identity_mappings.incoming_membership`. Follow the [offline reconnect procedure]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}).
 
 The integrity step records historical local hold identities, including
@@ -91,7 +93,9 @@ An already absent search entry does not block deletion or receive a purge
 timestamp. The original Evidence, ownership and audit checks still apply.
 Follow the [offline procedure]({{ '/Operations-Runbook/#v3-database-entry' | relative_url }}).
 
-Entry changes one trigger on both paths. In v2, inserting a semantic assessment always assigned it to the parent ingest’s space. A converted assessment can belong to a sealed archive while its ingest is active. During v3 team transfer, only the matching job staging that team on the destination can preserve the source space and generation. Ordinary inserts still inherit the parent’s placement. Startup verifies the original trigger at the v2 checkpoint and the corrected definition on v3.
+Migration `20261231135819` removes the online transfer tables, triggers and obsolete columns. Allow time for exclusive locks, inventory scans and rebuilding the historical audit key. The installer waits up to five seconds per lock and records `v3_local_history` in the same transaction. The protected tables `historical_team_origins` and `historical_audit_events` preserve the evidence needed to verify inherited records. Keep forced row-level security enabled. See [runtime grants]({{ '/Operations-Runbook/#v3-database-entry' | relative_url }}) and [upgrade outcomes]({{ '/Operations-Runbook/#interrupted-transfer' | relative_url }}).
+
+New semantic assessments inherit the parent ingest's space and generation. An existing assessment can remain in a sealed archive while its ingest is active. Startup verifies placement and the trigger expected at each checkpoint. It rejects inconsistent history without rewriting it.
 
 Startup serializes ordered migrations under a PostgreSQL session lock. Deployed migrations remain immutable. Every schema change needs lock/rewrite analysis, RLS and constraint review, and an explicit recovery or irreversible boundary.
 
