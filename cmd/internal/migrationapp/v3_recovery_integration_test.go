@@ -71,9 +71,7 @@ func TestV3Recovery(t *testing.T) {
 	ctx := t.Context()
 	t.Run("refusal", func(t *testing.T) {
 		db := s.open(t, "damaged", "")
-		legacy, err := storage.NewLegacyMigrator(db)
-		require.NoError(t, err)
-		require.NoError(t, legacy.RunUpTo(ctx, 20261013010000))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "before-private"))
 		rls := storage.NewRLS()
 		team, owners, ingests := testfixture.SeedLegacyPrivateHistory(t, db, rls, 2)
 		// Retention may remove an invocation after conversion. A partial
@@ -150,9 +148,8 @@ func TestV3Recovery(t *testing.T) {
 				FROM evidence_fragments WHERE team_id=? AND ingest_id=? RETURNING canonical_fragment_id`,
 				ingests[1], owners[1], team, ingests[0]).Row().Scan(&original)
 		}))
-		require.NoError(t, legacy.PreparePrivateMemoryMigration(ctx))
-		require.NoError(t, migratePrivateMemory(ctx, db, ""))
-		require.NoError(t, legacy.RunUpThroughEvidenceOnly(ctx))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "move-private"))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "evidence"))
 		checkStartup(t, db)
 		purgeInvocation()
 		var member, space uuid.UUID

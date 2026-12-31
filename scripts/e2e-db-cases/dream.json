@@ -1,13 +1,5 @@
 {
   "version": 1,
   "capability": "dream",
-  "cases": [
-    {
-      "id": "postgres/TestRetireEvidenceDiscoveryMigrationPreservesHistoryAndGraph",
-      "package": "./internal/storage/postgres",
-      "run": "^TestRetireEvidenceDiscoveryMigrationPreservesHistoryAndGraph$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/retire_evidence_discovery_migration_integration_test.go"
-    }
-  ]
+  "cases": []
 }

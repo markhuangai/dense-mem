@@ -64,12 +64,12 @@ type runnerServiceFixture struct {
 
 func newRunnerServiceFixture(t *testing.T) *runnerServiceFixture {
 	t.Helper()
-	return newRunnerServiceFixtureAtMigration(t, 0)
+	return newRunnerServiceFixtureAtMigration(t, "")
 }
 
-func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServiceFixture {
+func newRunnerServiceFixtureAtMigration(t *testing.T, step string) *runnerServiceFixture {
 	t.Helper()
-	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, version)
+	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, step)
 	t.Cleanup(cleanup)
 	ctx := context.Background()
 	teamID, ownerID := uuid.New(), uuid.New()
@@ -119,7 +119,7 @@ func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServ
 	transport := structured.NewOpenAI(&config.Config{AIVerifierAPIURL: upstream.URL, AIVerifierAPIKey: "synthetic", AIVerifierModel: "runner-ontology"}, upstream.Client())
 	limits := assessor.DefaultSemanticAssessmentLimits()
 	var maintenanceStore topicMaintenanceStore = topicStore
-	if version != 0 {
+	if step != "" {
 		maintenanceStore = legacyRunnerTopicStore{Store: topicStore, db: app, rls: rls}
 	}
 	maintenance := buildTopicMaintenance(maintenanceStore, configuration, transport, limits, "runner-ontology", 0, 0, audit, nil, organization.MaintenanceDiagnosticCapture{})

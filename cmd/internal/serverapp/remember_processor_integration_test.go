@@ -532,16 +532,16 @@ func setupRememberProcessorIntegrationDB(t *testing.T) (*gorm.DB, *gorm.DB, *sto
 	// Compose runs as the bootstrap login alongside a restricted server.
 	// Keep its grants and writes separate. Import admission deliberately
 	// reuses the same database for two teams outside Compose.
-	return setupRememberProcessorFixture(t, 0, os.Getenv("DENSE_MEM_E2E_PRIMITIVES_PROVIDER_URL") != "")
+	return setupRememberProcessorFixture(t, "", os.Getenv("DENSE_MEM_E2E_PRIMITIVES_PROVIDER_URL") != "")
 }
 
-func setupRememberProcessorIntegrationDBAtMigration(t *testing.T, version int64) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
+func setupRememberProcessorIntegrationDBAtMigration(t *testing.T, step string) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
 	// Migration fixtures need a private catalog even at the current version.
 	// Heading probes add triggers and synthetic indexes between startups.
-	return setupRememberProcessorFixture(t, version, true)
+	return setupRememberProcessorFixture(t, step, true)
 }
 
-func setupRememberProcessorFixture(t *testing.T, version int64, isolated bool) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
+func setupRememberProcessorFixture(t *testing.T, step string, isolated bool) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {
 	t.Helper()
 	dsn := strings.TrimSpace(storagepostgres.GetTestDSN())
 	if dsn == "" {
@@ -556,12 +556,10 @@ func setupRememberProcessorFixture(t *testing.T, version int64, isolated bool) (
 	}
 	adminDB, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
-	if version == 0 {
+	if step == "" {
 		require.NoError(t, storagepostgres.RunUp(t.Context(), adminDB))
 	} else {
-		migrator, err := storagepostgres.NewLegacyMigrator(adminDB)
-		require.NoError(t, err)
-		require.NoError(t, migrator.RunUpTo(t.Context(), version))
+		require.NoError(t, storagepostgres.RunV2Fixture(t.Context(), adminDB, step))
 	}
 	rls := storagepostgres.NewRLS()
 	require.NoError(t, rls.WithSystemTx(context.Background(), adminDB, func(tx *gorm.DB) error {

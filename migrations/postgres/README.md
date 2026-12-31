@@ -208,6 +208,15 @@ public upstream into temporary storage. To use an offline mirror, set
 containing that commit. An incomplete mirror or checksum mismatch stops the
 test. The v3 server has no archive dependency.
 
+For committed intermediate states, integration tests build a test entry in
+a private export of the same release. It calls the released Go methods on
+a disposable database. The current installer then runs against that state.
+This helper cannot reproduce failures injected on a particular connection.
+Keep the in-process migrator for those tests, including interrupted recovery,
+lock and notice checks, role changes and rollback probes. Identity cleanup
+and interrupted Topic seeds in image tests also keep their existing setup
+so the worker needs neither a Docker socket nor another module build.
+
 Run the conversion checks in [#1154](https://github.com/markhuangai/dense-mem/issues/1154)
 and [#1188](https://github.com/markhuangai/dense-mem/issues/1188) from a complete
 checkout of the pinned release. Each issue records its own selection. This

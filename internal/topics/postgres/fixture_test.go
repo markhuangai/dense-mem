@@ -60,33 +60,19 @@ type ontologyFixture struct {
 	owners      []string
 	space       string
 	generation  int64
-	schema      map[string]string
 }
 
 func newOntologyFixture(t *testing.T) *ontologyFixture {
-	return newOntologyFixtureWithMode(t, false, true)
+	return newOntologyFixtureWithInstaller(t, nil)
 }
 
-func newOntologyFixtureWithMaintenance(t *testing.T, maintenance bool) *ontologyFixture {
-	return newOntologyFixtureWithMode(t, !maintenance, maintenance)
-}
-
-func newHistoricalOntologyFixture(t *testing.T) *ontologyFixture {
-	return newOntologyFixtureWithMode(t, true, true)
-}
-
-func newOntologyFixtureWithMode(t *testing.T, historical, maintenance bool) *ontologyFixture {
-	t.Helper()
-	return newOntologyFixtureThrough(t, historical, maintenance, 0)
-}
-func newOntologyFixtureThrough(t *testing.T, historical, maintenance bool, version int64) *ontologyFixture {
+func newOntologyFixtureWithInstaller(t *testing.T, install func(*gorm.DB)) *ontologyFixture {
 	t.Helper()
 	if os.Getenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS") != "1" {
 		t.Skip("set DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 for disposable ontology PostgreSQL cases")
 	}
 	var admin, app *gorm.DB
-	var schema map[string]string
-	if !historical && maintenance && version == 0 {
+	if install == nil {
 		clone, err := topicCluster.New(t.Context(), migrateTopics)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, clone.Close()) })
@@ -99,24 +85,7 @@ func newOntologyFixtureThrough(t *testing.T, historical, maintenance bool, versi
 		require.NoError(t, err)
 		admin, err = gorm.Open(gormpostgres.Open(dsn), &gorm.Config{})
 		require.NoError(t, err)
-		migrator, err := storage.NewLegacyMigrator(admin)
-		require.NoError(t, err)
-		if historical {
-			require.NoError(t, migrator.PrepareEvidenceOnlyMigration(context.Background()))
-		} else if version > 0 {
-			require.NoError(t, migrator.RunUpTo(t.Context(), version))
-		} else {
-			require.NoError(t, migrator.RunUp(context.Background()))
-		}
-		if !maintenance {
-			schema = ontologySchemaSnapshot(t, admin)
-			require.NoError(t, rollbackOntologySchemaTo(t, admin, 20261004190000))
-		}
-		if historical {
-			pool, err := admin.DB()
-			require.NoError(t, err)
-			require.NoError(t, testfixture.InstallLegacyOntologyStorage(context.Background(), pool))
-		}
+		install(admin)
 		require.NoError(t, admin.Exec(`CREATE ROLE ontology_app LOGIN PASSWORD 'ontology_test' NOSUPERUSER NOBYPASSRLS;
 		GRANT USAGE ON SCHEMA public TO ontology_app;
 		GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO ontology_app;
@@ -140,7 +109,7 @@ func newOntologyFixtureThrough(t *testing.T, historical, maintenance bool, versi
 		})
 	}
 	rls := storage.NewRLS()
-	fixture := &ontologyFixture{admin: admin, app: app, rls: rls, store: NewStore(app, rls), knowledge: knowledge.NewStore(app, rls), schema: schema}
+	fixture := &ontologyFixture{admin: admin, app: app, rls: rls, store: NewStore(app, rls), knowledge: knowledge.NewStore(app, rls)}
 	started := time.Now()
 	team := &domain.Team{Name: "ontology-" + uuid.NewString()}
 	require.NoError(t, access.NewTeamRepository(admin, rls).Create(context.Background(), team))
@@ -156,49 +125,6 @@ func newOntologyFixtureThrough(t *testing.T, historical, maintenance bool, versi
 	}))
 	testfixture.FixtureDiagnostic(t.Context(), "population", t.Name(), started, nil)
 	return fixture
-}
-
-func ontologySchemaSnapshot(t *testing.T, db *gorm.DB) map[string]string {
-	t.Helper()
-	var objects []struct{ Key, Definition string }
-	require.NoError(t, db.Raw(`
-		SELECT format('function:%I.%I(%s)',namespace.nspname,routine.proname,pg_get_function_identity_arguments(routine.oid)) AS key,
-			pg_get_functiondef(routine.oid) AS definition
-		FROM pg_proc routine JOIN pg_namespace namespace ON namespace.oid=routine.pronamespace
-		WHERE namespace.nspname='public' AND routine.prorettype='trigger'::regtype
-		UNION ALL
-		SELECT 'trigger:'||namespace.nspname||'.'||relation.relname||'.'||trigger.tgname,
-			format('%s; ALTER TABLE %I.%I %s TRIGGER %I',
-				replace(pg_get_triggerdef(trigger.oid),'CREATE TRIGGER ','CREATE OR REPLACE TRIGGER '),
-				namespace.nspname,relation.relname,
-				CASE trigger.tgenabled WHEN 'O' THEN 'ENABLE' WHEN 'D' THEN 'DISABLE' WHEN 'R' THEN 'ENABLE REPLICA' WHEN 'A' THEN 'ENABLE ALWAYS' END,trigger.tgname)
-		FROM pg_trigger trigger JOIN pg_class relation ON relation.oid=trigger.tgrelid
-		JOIN pg_namespace namespace ON namespace.oid=relation.relnamespace
-		WHERE namespace.nspname='public' AND NOT trigger.tgisinternal
-		UNION ALL
-		SELECT 'policy:'||namespace.nspname||'.'||relation.relname||'.'||policy.polname,
-			format('DROP POLICY IF EXISTS %I ON %I.%I; CREATE POLICY %I ON %I.%I AS %s FOR %s TO %s%s%s',
-				policy.polname,namespace.nspname,relation.relname,policy.polname,namespace.nspname,relation.relname,
-				CASE WHEN policy.polpermissive THEN 'PERMISSIVE' ELSE 'RESTRICTIVE' END,
-				CASE policy.polcmd WHEN '*' THEN 'ALL' WHEN 'r' THEN 'SELECT' WHEN 'a' THEN 'INSERT' WHEN 'w' THEN 'UPDATE' WHEN 'd' THEN 'DELETE' END,
-				(SELECT string_agg(CASE WHEN role_id=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(role_id)) END,',' ORDER BY role_id) FROM unnest(policy.polroles) role_id),
-				CASE WHEN policy.polqual IS NULL THEN '' ELSE ' USING ('||pg_get_expr(policy.polqual,policy.polrelid)||')' END,
-				CASE WHEN policy.polwithcheck IS NULL THEN '' ELSE ' WITH CHECK ('||pg_get_expr(policy.polwithcheck,policy.polrelid)||')' END)
-		FROM pg_policy policy JOIN pg_class relation ON relation.oid=policy.polrelid
-		JOIN pg_namespace namespace ON namespace.oid=relation.relnamespace
-		WHERE namespace.nspname='public'
-		UNION ALL
-		SELECT 'rls:'||namespace.nspname||'.'||relation.relname,
-			format('ALTER TABLE %I.%I %s ROW LEVEL SECURITY; ALTER TABLE %I.%I %s ROW LEVEL SECURITY',
-				namespace.nspname,relation.relname,CASE WHEN relation.relrowsecurity THEN 'ENABLE' ELSE 'DISABLE' END,
-				namespace.nspname,relation.relname,CASE WHEN relation.relforcerowsecurity THEN 'FORCE' ELSE 'NO FORCE' END)
-		FROM pg_class relation JOIN pg_namespace namespace ON namespace.oid=relation.relnamespace
-		WHERE namespace.nspname='public' AND relation.relkind IN ('r','p')`).Scan(&objects).Error)
-	snapshot := make(map[string]string, len(objects))
-	for _, object := range objects {
-		snapshot[object.Key] = object.Definition
-	}
-	return snapshot
 }
 
 // Exercise ontology rollback guards without crossing unrelated irreversible migration boundaries.

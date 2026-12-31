@@ -94,15 +94,14 @@ func testOntologyOrganizationVocabularyAndSourceFences(t *testing.T) {
 	t.Run("historical pin is retained without entering vocabulary", func(t *testing.T) {
 		ctx := context.Background()
 		f := newHistoricalOntologyFixture(t)
-		migrator, err := storage.NewLegacyMigrator(f.admin)
-		require.NoError(t, err)
-		require.NoError(t, migrator.RunUpThroughEvidenceOnly(ctx))
+
+		require.NoError(t, storage.RunV2Fixture(t.Context(), f.admin, "evidence"))
 		source := f.organizationEvidence(t, 0, "Atlas uses PostgreSQL.", nil)
 		topic := testTopic("postgresql")
 		pin := topiccontract.Record{ID: uuid.NewString(), Kind: topiccontract.OverrideKind, Override: &topiccontract.Override{Action: topiccontract.PinDefinition, TargetID: topic.ID}}
 		original := seedHistoricalRecords(t, f, "pinned-vocabulary", topic, pin)
 		before := f.canonicalSnapshot(t)
-		require.NoError(t, migrator.RunUp(ctx))
+		require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 		historical, err := f.store.GetRecord(f.actor(0, "manager"), f.team, pin.ID, 1)
 		require.NoError(t, err)
 		require.Equal(t, original[pin.ID], historical.Record)

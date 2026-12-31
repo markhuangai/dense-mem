@@ -746,7 +746,7 @@ func (r *canonicalSSORefreshGroups) ResolveGroups(context.Context, domain.SSOPro
 	return []string{"test-group"}, nil
 }
 func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.T) {
-	admin, app, rls, cleanup := setupLedgerWithInstaller(t, "", storagepostgres.RunLegacyUp)
+	admin, app, rls, cleanup := setupLedgerWithInstaller(t, "", storagepostgres.RunV2Checkpoint)
 	defer cleanup()
 	ctx := context.Background()
 	team := uuid.MustParse(createLedgerTeam(t, admin, rls, "cache-refresh-auth"))

@@ -5,7 +5,9 @@ package serverapp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	testcontainerspostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
@@ -22,9 +25,9 @@ import (
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
 
-func privateCommandDatabase(t *testing.T) *gorm.DB {
+func privateCommandDatabase(t *testing.T) (*gorm.DB, *testcontainerspostgres.PostgresContainer) {
 	t.Helper()
-	withLifecyclePostgres(t, func(t *testing.T) {})
+	container := startLifecyclePostgres(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, listener.Close()) })
@@ -34,7 +37,7 @@ func privateCommandDatabase(t *testing.T) *gorm.DB {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	return db
+	return db, container
 }
 
 func TestPrivateMemoryCommandsInspectFreshDatabaseWithoutStartingOrMigrating(t *testing.T) {
@@ -43,7 +46,7 @@ func TestPrivateMemoryCommandsInspectFreshDatabaseWithoutStartingOrMigrating(t *
 }
 
 func checkFreshPrivateMemoryCommands(t *testing.T, guardFirstRun bool) {
-	db := privateCommandDatabase(t)
+	db, _ := privateCommandDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	var output bytes.Buffer
@@ -122,7 +125,7 @@ func checkFreshPrivateMemoryCommands(t *testing.T, guardFirstRun bool) {
 }
 
 func TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers(t *testing.T) {
-	db := privateCommandDatabase(t)
+	db, container := privateCommandDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	source := storage.LegacyMigrationsDir()
@@ -144,9 +147,7 @@ func TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers(t *te
 	cwd, err := os.Getwd()
 	require.NoError(t, err)
 	t.Chdir(root)
-	migrator, err := storage.NewLegacyMigrator(db)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, storage.RunV2Fixture(ctx, db, "preflight"))
 	t.Chdir(cwd)
 	team, owner := uuid.New(), uuid.New()
 	var space uuid.UUID
@@ -175,6 +176,25 @@ func TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers(t *te
 		}
 		return tx.Exec(`INSERT INTO knowledge_ingests(team_id,owner_profile_id,space_id,request_hash,source_summary,status) SELECT ?,md5('preflight actor:'||n)::uuid,?,'original-'||n,'private preflight content canary','completed' FROM generate_series(1,1001) n`, team, space).Error
 	}))
+	// Use one random psql restriction key for these snapshots so identical
+	// schema, journal, sequences and rows produce identical dump bytes.
+	key := strings.ReplaceAll(uuid.NewString(), "-", "")
+	snapshot := func() []byte {
+		t.Helper()
+		const file = "/tmp/private-preflight.sql"
+		code, _, err := container.Exec(ctx, []string{"pg_dump", "-U", "densemem", "-d", "densemem", "--restrict-key=" + key, "-f", file})
+		require.NoError(t, err)
+		require.Zero(t, code)
+		r, err := container.CopyFileFromContainer(ctx, file)
+		require.NoError(t, err)
+		defer r.Close()
+		digest := sha256.New()
+		n, err := io.Copy(digest, r)
+		require.NoError(t, err)
+		require.Positive(t, n)
+		return digest.Sum(nil)
+	}
+	before := snapshot()
 	var output bytes.Buffer
 	require.NoError(t, RunPrivateMemoryPreflight(ctx, &output))
 	var report privacy.PrivateMemoryMigrationReport
@@ -184,24 +204,30 @@ func TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers(t *te
 	require.True(t, report.MappingsTruncated)
 	require.Less(t, output.Len(), 512*1024)
 	require.NotContains(t, output.String(), "private preflight content canary")
+	require.Equal(t, before, snapshot())
 	var prepared bool
 	require.NoError(t, db.Raw(`SELECT to_regclass('public.private_memory_migration_state') IS NOT NULL`).Row().Scan(&prepared))
 	require.False(t, prepared)
 	require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 		return tx.Exec(`INSERT INTO entity_records(team_id,entity_kind,space_id) VALUES(?,'project',?)`, team, space).Error
 	}))
+	blocked := snapshot()
+	require.NotEqual(t, before, blocked)
 	output.Reset()
 	require.ErrorIs(t, RunPrivateMemoryPreflight(ctx, &output), privacy.ErrPrivateMemoryMigrationBlocked)
 	require.NoError(t, json.Unmarshal(output.Bytes(), &report))
 	require.NotEmpty(t, report.Blockers)
 	require.NotContains(t, output.String(), "private preflight content canary")
+	require.Equal(t, blocked, snapshot())
 	// Neither startup nor an explicit maintenance command may turn a
 	// pre-checkpoint installation into a new v3 database.
-	for _, err := range []error{
-		RunFromEnvironment(ctx),
-		RunMigrationControlRetirement(ctx),
-		RunPrivateMemoryMigration(ctx, nil, &bytes.Buffer{}),
+	for _, run := range []func() error{
+		func() error { return RunFromEnvironment(ctx) },
+		func() error { return RunMigrationControlRetirement(ctx) },
+		func() error { return RunPrivateMemoryMigration(ctx, nil, &bytes.Buffer{}) },
 	} {
+		err := run()
+		require.Equal(t, blocked, snapshot())
 		require.ErrorIs(t, err, storage.ErrInvalidMigrationState)
 		require.ErrorContains(t, err, "v3 preflight")
 		require.NotContains(t, err.Error(), "private preflight content canary")

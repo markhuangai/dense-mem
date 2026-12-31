@@ -68,18 +68,22 @@ func v3History(t *testing.T, db *gorm.DB, through int64) string {
 
 func v3Checkpoint(t *testing.T, db *gorm.DB, spans bool) schemaData {
 	t.Helper()
-	m, err := storage.NewLegacyMigrator(db)
-	require.NoError(t, err)
-	require.NoError(t, m.PrepareEvidenceOnlyMigration(t.Context()))
+	fixture := seedV2Schema(t, db, spans)
+	checkStartup(t, db)
+	return fixture
+}
+
+func seedV2Schema(t *testing.T, db *gorm.DB, spans bool) schemaData {
+	t.Helper()
+	require.NoError(t, storage.RunV2Fixture(t.Context(), db, "before-evidence"))
 	seedProgressMigration(t, db, 2, 0)
-	require.NoError(t, m.RunUpThroughEvidenceOnly(t.Context()))
+	require.NoError(t, storage.RunV2Fixture(t.Context(), db, "evidence"))
 	seedFeatureStorageProgress(t, db, 2)
 	fixture := seedSchemaData(t, db)
 	if spans {
-		require.NoError(t, m.RunUpTo(t.Context(), topicUpgradeV281))
+		require.NoError(t, storage.RunV2Fixture(t.Context(), db, "v2.8.1"))
 		seedOriginalSpans(t, db)
 	}
-	checkStartup(t, db)
 	return fixture
 }
 
@@ -253,9 +257,7 @@ func TestV3Installer(t *testing.T) {
 		db := s.open(t, "retired", "")
 		checkStartup(t, db)
 		s.approveRetirement(t, "retired")
-		m, err := storage.NewLegacyMigrator(db)
-		require.NoError(t, err)
-		require.NoError(t, m.RunMigrationControlRetirement(t.Context()))
+		require.NoError(t, storage.RunV2Fixture(t.Context(), db, "retire-controls"))
 		before := v3History(t, db, 20261223120001)
 		v3Startup(t, db, domain.V3Upgrade)
 		require.Equal(t, before, v3History(t, db, 20261223120001))

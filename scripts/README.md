@@ -65,6 +65,54 @@ those IDs, then execute the isolated command from the issue. Check every
 expected child in Go's JSON events. A skipped child leaves the proof incomplete.
 Historical timings stay in scheduling replay even after a case leaves the registry.
 
+On main, tests that need an intermediate database build
+[`postgres-v2-fixture.go.txt`](postgres-v2-fixture.go.txt) once per test process.
+For offline use, preload the release dependencies with Go 1.26.12 and
+`GOWORK=off go mod download` in the complete pinned checkout. Use the same
+isolated `GOMODCACHE` on main with `GOPROXY=off`, `GOTOOLCHAIN=local` and
+`DENSE_MEM_V2_ARCHIVE_REPO` pointing to that checkout. SQL-only tests skip
+the build. A missing pin, mismatched inventory or failed build stops setup.
+
+To replay the 24 historical SQL migration tests from #1189, run this from
+the pinned checkout with disposable Docker access. Check the printed list
+against the selection before running the second command.
+
+```bash
+test "$(git rev-parse HEAD)" = baeca4fab64388f9bd390ac4114de32bc4f68f51 || exit 1
+ids=$(paste -sd, <<'CASES'
+postgres/TestEvidenceConflictMigrationEnforcesLedgerAndRollbackBoundary
+postgres/TestEvidenceFirstRememberPrimitivesMigrationEnforcesDurableContract
+postgres/TestEvidenceOccurrenceMigrationBackfillPrefersCurrentSourceRevision
+postgres/TestEvidenceOccurrenceMigrationBackfillsAliasesAndOccurrencesInBatches
+postgres/TestEvidenceOccurrenceMigrationKeepsIndependentSourceLineagesSeparate
+postgres/TestEvidenceSecurityScanPolicyMigrationPreservesEventHistory
+postgres/TestIdentityBridgeBackfillsStableIDsAndLegacyGovernance
+postgres/TestIdentityBridgeKeepsSSOActorTeamNeutralAcrossMemberships
+postgres/TestIdentityBridgePreservesGovernanceAliasesAndSSOExternalLinks
+postgres/TestMemorySpaceBackfillPreservesAppendOnlyGuards
+postgres/TestOAuthProtectedResourceMigrationDefaultsDormantAndRetainsSystemRLS
+postgres/TestOrganizationDirectoryIdentityMigrationSeedsConfigAndBackfillsLegacyAzureIdentity
+postgres/TestOrganizationDirectoryIdentityMigrationUsesSystemRLSMode
+postgres/TestPrivateMemoryAuditBackfillAssociatesMatchingCredentialRows
+postgres/TestRememberAttemptDiagnosticsMigrationCopiesRetainedLegacyBytesAndHidesHashSummaries
+postgres/TestRetireEvidenceDiscoveryMigrationPreservesHistoryAndGraph
+postgres/TestSynchronousWriteFoundationAppendOnlyRowsAndGuardedDown
+postgres/TestSynchronousWriteFoundationConstrainsReplayAndAssessmentLineage
+postgres/TestSynchronousWriteFoundationRLSIsolatesProfileWritesWithinTeam
+postgres/TestSynchronousWriteFoundationStoresAdditiveLineage
+postgres/TestTelemetryModelPriceMigrationPreservesExistingRates
+postgres/TestTelemetryPricingMigrationsCreateRatesAndMarkerUniqueness
+postgres/TestTransitionalSchemaCleanupPreservesSemanticOwnersAndInstallsDirectForeignKeys
+postgres/TestUsageCredentialBucketMigrationUpAndDown
+CASES
+)
+go -C cmd/e2e run . --phase precheck --case "${ids:?}" --list
+env -i HOME="$HOME" PATH="$PATH" DOCKER_HOST="${DOCKER_HOST:-}" \
+  DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 \
+  DENSE_MEM_REQUIRE_POSTGRES_TESTS=1 go -C cmd/e2e run . --phase precheck \
+  --case "${ids:?}" --timeout 45m --total-timeout 120m
+```
+
 The eleven SQL text checks run without a database or registry entry.
 
 ```bash

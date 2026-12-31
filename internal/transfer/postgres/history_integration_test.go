@@ -86,7 +86,7 @@ func seedTransferSessionHistory(t *testing.T, f *transferDatabaseFixture, key *d
 func TestTeamTransferCompleteCanonicalHistory(t *testing.T) {
 	a := newTransferDatabase(t)
 	b := newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, func(ctx context.Context, db *gorm.DB) error {
-		if err := storage.RunLegacyUp(ctx, db); err != nil {
+		if err := storage.RunV2Checkpoint(ctx, db); err != nil {
 			return err
 		}
 		return storage.RunUp(ctx, db)

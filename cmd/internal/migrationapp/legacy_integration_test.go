@@ -27,5 +27,11 @@ func runLegacyUp(parent context.Context, db *gorm.DB, timeout time.Duration, log
 }
 
 func runLegacyDown(parent context.Context, db *gorm.DB, timeout time.Duration, logger infoLogger) error {
-	return run(parent, db, timeout, "down", logger, postgres.RunLegacyDown)
+	return run(parent, db, timeout, "down", logger, func(ctx context.Context, db *gorm.DB) error {
+		migrator, err := postgres.NewLegacyMigrator(db)
+		if err != nil {
+			return err
+		}
+		return migrator.RunDown(ctx)
+	})
 }

@@ -21,6 +21,16 @@ import (
 	"gorm.io/gorm"
 )
 
+func newHistoricalOntologyFixture(t *testing.T) *ontologyFixture {
+	t.Helper()
+	return newOntologyFixtureWithInstaller(t, func(db *gorm.DB) {
+		require.NoError(t, storage.RunV2Fixture(t.Context(), db, "before-evidence"))
+		pool, err := db.DB()
+		require.NoError(t, err)
+		require.NoError(t, testfixture.InstallLegacyOntologyStorage(t.Context(), pool))
+	})
+}
+
 type beforeTopicPurge struct {
 	access.TeamMemoryPurger
 	whileLocked func(*gorm.DB) error
@@ -35,9 +45,8 @@ func (p beforeTopicPurge) PurgeTeamMemoryTx(ctx context.Context, tx *gorm.DB, te
 
 func TestFeatureStoragePostgresPreservesOrganizationDraftsAndIsolation(t *testing.T) {
 	f := newHistoricalOntologyFixture(t)
-	migrator, err := storage.NewLegacyMigrator(f.admin)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUpThroughEvidenceOnly(context.Background()))
+
+	require.NoError(t, storage.RunV2Fixture(t.Context(), f.admin, "evidence"))
 	third := &domain.Credential{ID: uuid.New(), TeamID: uuid.MustParse(f.team), Name: "third-owner", KeyHash: "synthetic-third", KeyPrefix: uuid.NewString()[:20], KeySuffix: "test", Scopes: []string{"read", "write"}}
 	require.NoError(t, testfixture.CreateLegacyCredential(context.Background(), f.admin, f.rls, third))
 	f.credentials = append(f.credentials, third)
@@ -76,7 +85,7 @@ func TestFeatureStoragePostgresPreservesOrganizationDraftsAndIsolation(t *testin
 		return tx.Raw(`SELECT COALESCE(jsonb_agg(to_jsonb(row) ORDER BY id)::text,'[]') FROM private_memory_legal_holds row`).Row().Scan(&holds)
 	}))
 	ids := []string{topic.ID, left.ID, right.ID, peer.ID, group.ID, pin.ID}
-	require.NoError(t, migrator.RunUp(context.Background()))
+	require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 	readTopics := func() topiccontract.TopicReadResult {
 		t.Helper()
 		var result topiccontract.TopicReadResult

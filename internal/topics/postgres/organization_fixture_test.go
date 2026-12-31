@@ -44,16 +44,11 @@ func (c *organizationReadCounter) Trace(ctx context.Context, started time.Time, 
 
 func newOrganizationFixture(t *testing.T) *ontologyFixture {
 	t.Helper()
-	return newOrganizationFixtureWithMaintenance(t, true)
-}
-
-func newOrganizationFixtureWithMaintenance(t *testing.T, maintenance bool) *ontologyFixture {
-	t.Helper()
 	if os.Getenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS") != "1" {
 		testcontainers.SkipIfProviderIsNotHealthy(t)
 	}
 	t.Setenv("DENSE_MEM_REPOSITORY_TESTCONTAINERS", "1")
-	return newOntologyFixtureWithMaintenance(t, maintenance)
+	return newOntologyFixture(t)
 }
 
 func (f *ontologyFixture) organizationEvidence(t *testing.T, owner int, text string, metadata map[string]any) topic.SourceHandle {

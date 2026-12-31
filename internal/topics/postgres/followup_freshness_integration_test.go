@@ -26,9 +26,8 @@ func TestOntologyAutomaticRetirementPreservesGroupingOverrides(t *testing.T) {
 		t.Run(string(action), func(t *testing.T) {
 			f := newHistoricalOntologyFixture(t)
 			ctx := context.Background()
-			migrator, err := storage.NewLegacyMigrator(f.admin)
-			require.NoError(t, err)
-			require.NoError(t, migrator.RunUpThroughEvidenceOnly(ctx))
+
+			require.NoError(t, storage.RunV2Fixture(t.Context(), f.admin, "evidence"))
 			a := f.evidenceAt(t, 0, "Atlas uses PostgreSQL.", "2026-10-08T12:00:00Z")
 			b := f.evidenceAt(t, 0, "Atlas uses PostgreSQL.", "2026-10-08T12:00:00Z")
 			before := f.canonicalSnapshot(t)
@@ -36,7 +35,7 @@ func TestOntologyAutomaticRetirementPreservesGroupingOverrides(t *testing.T) {
 			override := topiccontract.Record{ID: uuid.NewString(), Kind: topiccontract.OverrideKind, Override: &topiccontract.Override{Action: action, Members: group.Group.Members}, Sources: group.Sources}
 			seedHistoricalRecords(t, f, "group", group)
 			original := seedHistoricalRecords(t, f, "override", override)
-			require.NoError(t, migrator.RunUp(ctx))
+			require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 
 			page, err := f.store.ListRecords(ctx, f.team, topiccontract.EvidenceGroup, "", 20)
 			require.NoError(t, err)

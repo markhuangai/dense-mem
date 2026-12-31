@@ -43,24 +43,21 @@ func TestV3RetentionMeasurement(t *testing.T) {
 	t.Run("upgrade", func(t *testing.T) {
 		ctx := t.Context()
 		db := s.open(t, "upgrade", "")
-		legacy, err := storage.NewLegacyMigrator(db)
-		require.NoError(t, err)
-		require.NoError(t, legacy.RunUpTo(ctx, 20261013010000))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "before-private"))
 		rls := storage.NewRLS()
 		team, _, ingests := testfixture.SeedLegacyPrivateHistory(t, db, rls, 2)
 		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 			return testfixture.InsertLegacyAssessment(tx, team, ingests[0])
 		}))
-		require.NoError(t, legacy.PreparePrivateMemoryMigration(ctx))
-		require.NoError(t, migratePrivateMemory(ctx, db, ""))
-		require.NoError(t, legacy.PrepareEvidenceOnlyMigration(ctx))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "move-private"))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "before-evidence"))
 		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 			return tx.Exec(`INSERT INTO private_memory_legal_holds(team_id,space_id,reason_code,actor_class,released_at)
  SELECT team_id,id,'retention','control',now() FROM memory_spaces CROSS JOIN generate_series(1,2)
  WHERE team_id=? AND kind='private' AND lifecycle_state='active' AND NOT migration_archive
  ORDER BY id LIMIT 2`, team).Error
 		}))
-		require.NoError(t, legacy.RunUpThroughEvidenceOnly(ctx))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "evidence"))
 		checkStartup(t, db)
 		before := RetentionSnapshot(t, ctx, db)
 		require.EqualValues(t, 2, before.Writers)
