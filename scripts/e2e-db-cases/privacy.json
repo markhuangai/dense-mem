@@ -7,6 +7,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateHistoryMigrationRecovery$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/migration_recovery_integration_test.go"
     },
     {
@@ -14,6 +16,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateErasureRecovery$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/erasure_recovery_integration_test.go"
     },
     {
@@ -21,6 +25,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptDiagnosticHoldTransactionRollback$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_diagnostic_hold_rollback_integration_test.go"
     },
     {
@@ -28,6 +34,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryCredentialErasureIsHeldIdempotentAndExact$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_repository_integration_test.go"
     },
     {
@@ -35,6 +43,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryCredentialRetirementUpgradesActiveErasure$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_credential_retirement_integration_test.go"
     },
     {
@@ -42,6 +52,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryErasureCleansSynchronousAssessmentAfterAttemptOrder$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_remember_assessment_integration_test.go"
     },
     {
@@ -49,6 +61,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryExpiredLeaseIsReclaimedWithNewFence$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_memory_repository_integration_test.go"
     },
     {
@@ -56,6 +70,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryFailureRetriesAreBackedOffAndBounded$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_memory_repository_integration_test.go"
     },
     {
@@ -63,6 +79,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryGenerationTriggerAllowsAuthenticatedSharedWrites$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_repository_integration_test.go"
     },
     {
@@ -70,6 +88,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryIdempotencyConcurrentReplay$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_memory_repository_integration_test.go"
     },
     {
@@ -77,6 +97,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryManifestMatchesCatalog$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_repository_integration_test.go"
     },
     {
@@ -84,6 +106,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryManifestMismatchBlocksPrepare$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_repository_integration_test.go"
     },
     {
@@ -91,6 +115,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryMissingRetiredCredentialLosesClaim$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_memory_repository_integration_test.go"
     },
     {
@@ -98,6 +124,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryRetentionSelectsExpiredSpacesAndExcludesLegalHolds$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_repository_integration_test.go"
     },
     {
@@ -105,6 +133,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemorySSOCredentialDeletePreservesSharedActorMembership$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_repository_integration_test.go"
     },
     {
@@ -112,6 +142,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemorySSOCredentialDeleteRetiresOnlyCredentialPrivateSpace$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_credential_retirement_integration_test.go"
     },
     {
@@ -119,6 +151,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemorySSOCredentialRevocationAuditFailureRollsBackDisable$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_memory_audit_integration_test.go"
     },
     {
@@ -126,6 +160,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemorySSOCredentialRevocationAuditStoresProfileAndCredentialActors$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_audit_integration_test.go"
     },
     {
@@ -133,6 +169,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryStaleReleaseCannotRequeueReclaimedLease$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_memory_ownership_integration_test.go"
     },
     {
@@ -140,6 +178,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMemoryCredentialRetirementOperationHashesStayStable$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_ownership_integration_test.go"
     },
     {
@@ -147,6 +187,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMigrationFingerprintResumeHandlesAndCopiedErasure$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_memory_migration_integration_test.go"
     },
     {
@@ -154,6 +196,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMigrationDetectsStoppedStateDrift$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_memory_migration_integration_test.go"
     },
     {
@@ -161,6 +205,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMigrationResumesEachCommittedPhase$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_memory_migration_integration_test.go"
     },
     {
@@ -168,6 +214,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMigrationRejectsAmbiguousNodeWriter$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_migration_integration_test.go"
     },
     {
@@ -175,6 +223,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMigrationPreservesSessionIdentityAndRecomputesMixedCheckpoints$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_migration_integration_test.go"
     },
     {
@@ -182,6 +232,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMigrationCarriesLegacyHoldAndPreservesSharedHistory$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_migration_integration_test.go"
     },
     {
@@ -189,6 +241,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMigrationArchiveHoldBlocksLineageErasure$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_migration_integration_test.go"
     },
     {
@@ -196,6 +250,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateErasureDestinationHoldBlocksPurge$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_erasure_hold_guard_integration_test.go"
     },
     {
@@ -203,6 +259,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateErasureHoldPlacedMidRunSerializes$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_erasure_hold_guard_integration_test.go"
     },
     {
@@ -210,6 +268,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateErasureHoldGuardSkipCannotBeForged$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_erasure_hold_guard_integration_test.go"
     },
     {
@@ -217,6 +277,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateErasureSameTeamWorkersBothComplete$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_erasure_hold_guard_integration_test.go"
     },
     {
@@ -224,6 +286,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateErasureLockTimeoutUsesAttempt$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/privacy/postgres/private_erasure_hold_guard_integration_test.go"
     },
     {
@@ -231,6 +295,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateErasureDeletedCountsParity$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_erasure_hold_guard_integration_test.go"
     },
     {
@@ -238,6 +304,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestCredentialAuditResolvesMembershipPrivateSpace$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_audit_integration_test.go"
     },
     {
@@ -245,6 +313,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestPrivateMemoryReadOnlyCommitRetractionAndLiveSharedRevocation$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/private_memory_access_integration_test.go"
     },
     {
@@ -252,6 +322,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestPrivateMemorySSOKeySpacesAndMappingRevocation$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/private_memory_access_integration_test.go"
     },
     {
@@ -259,6 +331,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSharedLifecycleRequiresLiveWritePermissionForOwnedRecords$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/private_memory_access_integration_test.go"
     },
     {
@@ -266,6 +340,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestPrivateMemoryCommandsInspectFreshDatabaseWithoutStartingOrMigrating$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/private_memory_commands_integration_test.go"
     },
     {
@@ -273,6 +349,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestPrivateMemoryPreflightCommandBoundsLegacyReportAndReturnsBlockers$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/private_memory_commands_integration_test.go"
     },
     {
@@ -280,6 +358,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestPrivateMigrationSessionOnlyRetentionPreservesAge$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_repository_integration_test.go"
     },
     {
@@ -287,6 +367,8 @@
       "package": "./internal/privacy/postgres",
       "run": "^TestEvidenceOnlyPostgresPrivateErasureCleansEvidenceAndDiagnosticLineage$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/privacy/postgres/private_memory_semantic_lineage_integration_test.go"
     },
     {
@@ -294,6 +376,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberCommitCredentialRevocationSerializes$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/private_memory_access_integration_test.go"
     }
   ]

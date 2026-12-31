@@ -21,8 +21,9 @@ membership, hierarchy, and publication-bound regressions, in-batch merge
 deferral, and Community hierarchy-conflict item outcomes, including the
 failed-persistence case. Hosted validation after approval must pass the complete source
 plan, `ontology_organization` and `ontology_management` on the exact revision.
-[Development](../../../scripts/README.md) is optional. Select `postgres_shards=topics`
-for earlier feedback. Migrations follow the [offline upgrade procedure](../../../adr/architecture.md#offline-upgrades).
+[Development](../../../scripts/README.md) is optional. Use `integration=area:topics`
+for the whole area, `integration=area:topics/recovery` for contention and
+recovery, or `integration=topics` for the original capability fragment. Migrations follow the [offline upgrade procedure](../../../adr/architecture.md#offline-upgrades).
 Interrupted backfills and concurrent index builds are resumable.
 
 Current-schema tests clone an empty migrated template and populate fresh data
