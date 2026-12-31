@@ -12,7 +12,6 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/settings"
 	settingspostgres "github.com/markhuangai/dense-mem/internal/settings/postgres"
-	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	organization "github.com/markhuangai/dense-mem/internal/topics"
 	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
@@ -39,12 +38,12 @@ func drainMaintenance(t *testing.T, service *organization.MaintenanceService) {
 
 func maintenanceOtherTeam(t *testing.T, parent *ontologyFixture) *ontologyFixture {
 	t.Helper()
-	f := &ontologyFixture{admin: parent.admin, app: parent.app, rls: parent.rls, store: parent.store, knowledge: parent.knowledge}
+	f := &ontologyFixture{admin: parent.admin, app: parent.app, rls: parent.rls, store: parent.store, knowledge: parent.knowledge, historical: parent.historical}
 	team := &domain.Team{Name: "maintenance-fair-" + uuid.NewString()}
 	require.NoError(t, access.NewTeamRepository(f.admin, f.rls).Create(context.Background(), team))
 	f.team = team.ID.String()
 	credential := &domain.Credential{ID: uuid.New(), TeamID: team.ID, Name: "actor-c", KeyHash: "synthetic-" + uuid.NewString(), KeyPrefix: uuid.NewString()[:24], KeySuffix: "test", Scopes: []string{"read", "write"}}
-	require.NoError(t, testfixture.CreateLegacyCredential(context.Background(), f.admin, f.rls, credential))
+	f.createCredential(t, credential)
 	f.owners = []string{credential.ID.String()}
 	f.credentials = []*domain.Credential{credential}
 	require.NoError(t, f.admin.Raw(`SELECT id::text,generation FROM memory_spaces WHERE team_id=?::uuid AND kind='team_shared'`, f.team).Row().Scan(&f.space, &f.generation))

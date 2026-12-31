@@ -55,6 +55,7 @@ type ontologyFixture struct {
 	rls         *storage.RLS
 	store       *Store
 	knowledge   *knowledge.Store
+	historical  bool
 	team        string
 	credentials []*domain.Credential
 	owners      []string
@@ -109,14 +110,14 @@ func newOntologyFixtureWithInstaller(t *testing.T, install func(*gorm.DB)) *onto
 		})
 	}
 	rls := storage.NewRLS()
-	fixture := &ontologyFixture{admin: admin, app: app, rls: rls, store: NewStore(app, rls), knowledge: knowledge.NewStore(app, rls)}
+	fixture := &ontologyFixture{admin: admin, app: app, rls: rls, store: NewStore(app, rls), knowledge: knowledge.NewStore(app, rls), historical: install != nil}
 	started := time.Now()
 	team := &domain.Team{Name: "ontology-" + uuid.NewString()}
 	require.NoError(t, access.NewTeamRepository(admin, rls).Create(context.Background(), team))
 	fixture.team = team.ID.String()
 	for index := 0; index < 2; index++ {
 		credential := &domain.Credential{ID: uuid.New(), TeamID: team.ID, Name: fmt.Sprintf("owner-%d", index), KeyHash: "synthetic-" + uuid.NewString(), KeyPrefix: strings.ReplaceAll(uuid.NewString(), "-", "")[:24], KeySuffix: "test", Scopes: []string{"read", "write"}}
-		require.NoError(t, testfixture.CreateLegacyCredential(context.Background(), admin, rls, credential))
+		fixture.createCredential(t, credential)
 		fixture.owners = append(fixture.owners, credential.ID.String())
 		fixture.credentials = append(fixture.credentials, credential)
 	}
@@ -125,6 +126,15 @@ func newOntologyFixtureWithInstaller(t *testing.T, install func(*gorm.DB)) *onto
 	}))
 	testfixture.FixtureDiagnostic(t.Context(), "population", t.Name(), started, nil)
 	return fixture
+}
+
+func (f *ontologyFixture) createCredential(t *testing.T, credential *domain.Credential) {
+	t.Helper()
+	if f.historical {
+		require.NoError(t, testfixture.CreateLegacyCredential(t.Context(), f.admin, f.rls, credential))
+		return
+	}
+	require.NoError(t, access.NewCredentialRepository(f.admin, f.rls, nil).CreateCredential(t.Context(), credential))
 }
 
 // Exercise ontology rollback guards without crossing unrelated irreversible migration boundaries.
