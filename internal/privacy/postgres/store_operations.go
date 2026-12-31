@@ -219,7 +219,6 @@ func (r *PrivateMemoryRepositoryImpl) RunRetention(ctx context.Context, input Pr
 			       space.retired_at, space.created_at, space.updated_at
 			FROM memory_spaces AS space
 			WHERE space.kind = 'private' AND NOT space.migration_archive
-			  AND dense_mem_team_transfer_available(space.team_id)
 			  AND space.lifecycle_state = 'active'
 			  AND space.private_content_at IS NOT NULL
 			  AND space.private_content_at < $1 AND space.team_id=ANY($3::uuid[])
@@ -289,7 +288,6 @@ func backfillPrivateContentAgeTx(ctx context.Context, tx *gorm.DB, batchSize int
 			SELECT space.id, space.team_id
 			FROM memory_spaces AS space
 			WHERE space.kind = 'private' AND NOT space.migration_archive
-			  AND dense_mem_team_transfer_available(space.team_id)
 			  AND space.private_content_at IS NULL AND space.team_id=ANY($2::uuid[])
 			  AND (EXISTS (
 				SELECT 1 FROM knowledge_ingests AS ingest
@@ -359,10 +357,6 @@ func (r *PrivateMemoryRepositoryImpl) ClaimNext(ctx context.Context, workerID st
 	for {
 		var more bool
 		err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
-			var admitted bool
-			if err := tx.Raw("SELECT pg_try_advisory_xact_lock_shared(28130002)").Row().Scan(&admitted); err != nil || !admitted {
-				return err
-			}
 			page, err := eligibleClaimPage(tx, now, after)
 			if err != nil || len(page) == 0 {
 				return err
@@ -377,12 +371,10 @@ func (r *PrivateMemoryRepositoryImpl) ClaimNext(ctx context.Context, workerID st
 			// plain UPDATE would not wait for; exhausted claims are therefore
 			// selected FOR UPDATE SKIP LOCKED, like candidates, so a live run is
 			// never failed underneath its worker.
-			row := tx.WithContext(ctx).Raw(`WITH ready AS MATERIALIZED (
- SELECT id FROM unnest($5::uuid[]) locked(id) WHERE pg_try_advisory_xact_lock_shared(hashtextextended(id::text,2813))
- ), exhausted_candidates AS (
+			row := tx.WithContext(ctx).Raw(`WITH exhausted_candidates AS (
 				SELECT id
 				FROM private_memory_erasure_operations
-				WHERE status = 'processing' AND lease_until < $1 AND attempt_count >= $4 AND id=ANY($6::uuid[]) AND team_id IN (SELECT id FROM ready)
+				WHERE status = 'processing' AND lease_until < $1 AND attempt_count >= $4 AND id=ANY($6::uuid[]) AND team_id=ANY($5::uuid[])
 				FOR UPDATE SKIP LOCKED
 			), exhausted AS (
 				UPDATE private_memory_erasure_operations AS operation
@@ -395,8 +387,8 @@ func (r *PrivateMemoryRepositoryImpl) ClaimNext(ctx context.Context, workerID st
 			), candidate AS (
 				SELECT id
 				FROM private_memory_erasure_operations
-				WHERE `+claimEligible+` AND id=ANY($6::uuid[]) AND team_id IN (SELECT id FROM ready)
- ORDER BY requested_at, id
+				WHERE `+claimEligible+` AND id=ANY($6::uuid[]) AND team_id=ANY($5::uuid[])
+				ORDER BY requested_at, id
 				LIMIT 1
 				FOR UPDATE SKIP LOCKED
 			), claimed AS (
@@ -437,12 +429,7 @@ func (r *PrivateMemoryRepositoryImpl) ClaimNext(ctx context.Context, workerID st
 
 const claimEligible = `((status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= $1))
 				   OR (status = 'processing' AND lease_until < $1))
-				  AND attempt_count < $4
-				  AND NOT EXISTS(SELECT 1 FROM team_transfer_privacy_operations transfer_privacy
-				      WHERE transfer_privacy.local_operation_id=private_memory_erasure_operations.id
-				      AND (transfer_privacy.phase<>'purging' OR transfer_privacy.local_receipt<>''
-				        OR COALESCE((transfer_privacy.body->>'claim_fence')::bigint,0)<>private_memory_erasure_operations.fence+1
-				        OR COALESCE((transfer_privacy.body->>'claim_authorized_until')::timestamptz,'-infinity'::timestamptz)<=clock_timestamp()))`
+				  AND attempt_count < $4`
 
 func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operationID uuid.UUID, workerID string, fence int64, observe privacycontract.ErasureProgressObserver) (*domain.PrivateMemoryErasureOperation, error) {
 	ordered, lineage, err := r.preparedManifest(ctx)
@@ -505,10 +492,6 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 			space.LifecycleState != domain.MemorySpaceSealed || space.Generation != *operation.TargetGeneration+1 {
 			return ErrPrivateMemoryClaimLost
 		}
-		transferScope, err := transferCanonicalClaimTx(tx, operation)
-		if err != nil {
-			return err
-		}
 		if operation.RetireSpace {
 			if operation.TargetCredentialID == nil {
 				return ErrPrivateMemoryManifest
@@ -565,31 +548,6 @@ func (r *PrivateMemoryRepositoryImpl) ExecuteClaim(ctx context.Context, operatio
 			if remaining != 0 {
 				return fmt.Errorf("%w: %s retained %d rows", ErrPrivateMemoryManifest, table, remaining)
 			}
-		}
-
-		if transferScope != nil {
-			var rows int64
-			if err := tx.Raw("SELECT count(*) FROM private_memory_purge_rows").Row().Scan(&rows); err != nil {
-				return err
-			}
-			if _, err := disposeTransferPrivacyCopiesTx(ctx, tx, *transferScope, rows); err != nil {
-				return err
-			}
-			countsJSON, err := json.Marshal(counts)
-			if err != nil {
-				return err
-			}
-			result := tx.Exec(`UPDATE private_memory_erasure_operations SET status='queued',manifest_position=?,deleted_counts=?::jsonb,
-				worker_id='',lease_until=NULL,next_attempt_at=NULL,last_error_code='transfer_peer_pending',updated_at=clock_timestamp()
-				WHERE id=? AND status='processing' AND worker_id=? AND fence=? AND lease_until>clock_timestamp()`, len(ordered), string(countsJSON), operation.ID, workerID, fence)
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected != 1 {
-				return ErrPrivateMemoryClaimLost
-			}
-			completed, err = scanPrivateMemoryOperation(tx.Raw(privateMemoryOperationSelect+" WHERE id=?", operation.ID).Row())
-			return err
 		}
 		now := r.currentTime()
 		lifecycle := domain.MemorySpaceActive

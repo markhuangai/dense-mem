@@ -9,7 +9,7 @@ locks the catalog, Topic names and rows, then Evidence in sorted order; an
 over-bound publication rolls back. Alias-only survivor revisions retain the
 accepted Assignment fingerprint and effective placement.
 
-Team transfer preserves publication revisions. A destination allocates each new
+Allocate each new
 revision above the current maximum for that team, shared space and generation,
 even when the local sequence lags behind imported history. Concurrent writers
 retry only collisions on that scoped revision. Replaying a saved operation
@@ -104,12 +104,9 @@ Vector transports report input separately from structured model attempts.
 The offline upgrade preserves historical unknowns and makes no provider calls.
 Live placement conflicts track the rejected parent and its ancestry.
 Upgrade checks the queued parent version and the material revision at the
-failed batch or outcome. Transfer uses the material revision and outcome
-timestamps because the queue and batches stay local. Both can detect a
-material change to the installed parent even when the rejected parent is unknown.
-Without a local run or a recorded candidate, only a genuine correction to
-the child or its installed parent invalidates this hold. The destination
-never reconstructs a retry from the installed edge.
+failed batch or outcome. Without a local run or a recorded candidate, only
+a genuine correction to the child or its installed parent invalidates this
+hold. Never reconstruct a retry from the installed edge.
 
 Assignment and equivalence counts and filters use the stored outcome. A
 live batch reports `state=active`, the original `stored_state` and its own

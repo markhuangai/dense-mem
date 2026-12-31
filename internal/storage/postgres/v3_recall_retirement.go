@@ -10,80 +10,39 @@ const (
 	retiredTransferGuardDigest = "b86cbebc1439fab88cfe48c79728beb834dc5df64d308e00b84226b76027098b"
 )
 
-// DROP does not run the row-level hold and transfer guards. Admission uses
-// system mode even on the read-only pass: migration mode cannot see the parent.
-// Check jobs independently of row counts because their section numbers refer
-// to the old sorted inventory, including sections that happen to be empty.
+// DROP bypasses row triggers. Keep the ordinary ownership and erasure
+// checks. An archive is never a valid direct purge target. An authorized
+// order sealed for a former peer continues locally after this upgrade.
 func checkRecallRetirement(ctx context.Context, tx *sql.Tx) error {
 	var reason string
-	err := tx.QueryRowContext(ctx, `WITH copies AS (
- SELECT c.job_id,c.copy_id,c.current_key_hash,c.space_id,c.space_generation,c.state,j.team_id,j.phase,
-        j.body#>'{review,inventory,categories}'->c.section->>'name' AS relation
- FROM team_transfer_record_copies c LEFT JOIN team_transfer_jobs j ON j.id=c.job_id
- WHERE c.state<>'disposed'
-), feedback_copies AS (
- SELECT * FROM copies WHERE relation IN ('recall_feedback_events','recall_outcomes','recall_rerank_outcomes')
-), affected AS (
+	err := tx.QueryRowContext(ctx, `WITH affected AS (
  SELECT team_id,space_id FROM recall_feedback_events
- UNION SELECT team_id,space_id FROM feedback_copies
 ), lineage AS (
  SELECT DISTINCT a.team_id,l.space_id FROM affected a
  CROSS JOIN LATERAL dense_mem_private_lineage_spaces(a.space_id) l
 )
 SELECT CASE
- WHEN EXISTS (SELECT FROM team_transfer_jobs WHERE phase NOT IN ('completed','aborted'))
-   OR EXISTS (SELECT FROM team_transfer_fences WHERE state IN ('paused','staging'))
-   OR EXISTS (SELECT FROM team_transfer_fragments)
-   OR EXISTS (SELECT FROM team_transfer_validated_rows)
- THEN 'finish transfer recovery and staging disposal on compatible peers'
- -- Staging depends on section ordinals. Erasures instead bind to
- -- lineage and stable keys, including peer targets before reconciliation.
- WHEN EXISTS (
-   SELECT FROM team_transfer_privacy_operations p WHERE p.phase <> 'completed' AND (
-     p.kind='staging_disposal'
-     OR EXISTS (SELECT FROM lineage WHERE space_id=p.space_id)
-     OR EXISTS (SELECT FROM team_transfer_privacy_hold_spaces h JOIN lineage USING(space_id)
-                WHERE h.operation_id=p.id)
-     OR EXISTS (SELECT FROM team_transfer_privacy_targets t
-                JOIN feedback_copies c ON c.job_id=p.job_id AND (
-                  (t.kind='copy' AND t.key_hash=c.copy_id)
-                  OR (t.kind='canonical' AND t.key_hash=c.current_key_hash))
-                WHERE t.operation_id=p.id)))
- THEN 'complete pending staging disposal and affected transfer erasures on both peers'
  WHEN EXISTS (SELECT FROM recall_feedback_events e LEFT JOIN memory_spaces s
               ON s.id=e.space_id AND s.team_id=e.team_id
               WHERE s.id IS NULL OR e.space_generation IS NULL OR e.space_generation < 1 OR e.space_generation>s.generation)
  THEN 'reconcile unowned Recall records and generation history'
- -- Completed snapshots retain every copy ID, even after erasure. Compare
- -- JSON numbers directly so malformed counts cannot be coerced or overflow.
- WHEN EXISTS (
-   SELECT FROM team_transfer_jobs j
-   CROSS JOIN LATERAL (SELECT j.body#>'{review,inventory,categories}' AS categories) saved
-   WHERE j.phase='completed' AND CASE
-     WHEN jsonb_typeof(saved.categories) IS DISTINCT FROM 'array' THEN true
-     ELSE EXISTS (
-       SELECT FROM jsonb_array_elements(saved.categories) WITH ORDINALITY cat(item,ordinal)
-       WHERE cat.item->>'name' IN ('recall_feedback_events','recall_outcomes','recall_rerank_outcomes')
-         AND cat.item->'rows' IS DISTINCT FROM (
-           SELECT to_jsonb(count(*)) FROM team_transfer_record_copies c
-           WHERE c.job_id=j.id AND c.section=cat.ordinal-1))
-     END)
-   OR EXISTS (SELECT FROM copies WHERE COALESCE(relation,'')='')
-   OR EXISTS (SELECT FROM feedback_copies c
-              WHERE c.phase<>'completed' OR c.state IN ('held','disposal_pending')
-                 OR NOT EXISTS (SELECT FROM team_transfer_copies root
-                     WHERE root.job_id=c.job_id AND root.team_id=c.team_id AND root.space_id=c.space_id
-                       AND root.generation=c.space_generation AND root.state IN ('retained','active'))
-                 OR NOT EXISTS (SELECT FROM team_transfer_privacy_operations p
-                     WHERE p.job_id=c.job_id AND p.kind='staging_disposal' AND p.phase='completed'
-                       AND p.local_receipt<>'' AND p.peer_receipt<>''))
-   OR EXISTS (SELECT FROM lineage l JOIN team_transfer_copies c USING(team_id,space_id)
-              WHERE c.local_hold OR c.state='held')
- THEN 'reconcile retained or unaccounted Recall copies on both peers'
- -- Private holds retire automatically on this upgrade. Transfer copy
- -- holds above remain independent and continue to block disposal.
- WHEN EXISTS (SELECT FROM lineage l JOIN private_memory_erasure_operations op USING(space_id)
-              WHERE op.status <> 'completed'
+ WHEN EXISTS (SELECT FROM lineage l JOIN private_memory_erasure_operations op USING(team_id,space_id)
+              JOIN memory_spaces s ON s.team_id=op.team_id AND s.id=op.space_id
+              WHERE op.status <> 'completed' AND NOT s.migration_archive
+                AND NOT (s.lifecycle_state='sealed' AND s.generation=op.target_generation+1 AND EXISTS (
+                  SELECT FROM team_transfer_privacy_operations p
+                  JOIN team_transfer_jobs j ON j.id=p.job_id
+                  JOIN private_memory_erasure_operations current_op ON current_op.id=p.local_operation_id
+                  WHERE j.team_id=op.team_id AND p.kind='erasure' AND p.space_id=op.space_id
+                    AND p.owner_membership_id IS NOT DISTINCT FROM s.owner_membership_id
+                    -- The initial request can precede the local inventory. After inspection
+                    -- its originating generation can differ from the local sealed target.
+                    AND CASE WHEN p.body ? 'local_inventory'
+                        THEN p.body#>'{local_inventory,generation}'=to_jsonb(op.target_generation)
+                        ELSE p.generation=op.target_generation END
+                    AND current_op.team_id=op.team_id
+                    AND current_op.space_id=op.space_id AND current_op.target_generation=op.target_generation
+                    AND (op.id=current_op.id OR op.status='failed')))
                 -- Recovery creates a new operation for the same sealed generation.
                 AND NOT (op.status='failed' AND EXISTS (
                   SELECT FROM private_memory_erasure_operations done

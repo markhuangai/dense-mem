@@ -25,14 +25,14 @@ func (r *Store) purgeExpiredPrivateDiagnostics(ctx context.Context, table string
 	}
 	var deleted int64
 	err := r.withSystemTx(ctx, func(tx *gorm.DB) error {
-		// Take the transfer guard's team locks before lineage or diagnostic
+		// Lock teams before lineage or diagnostic
 		// locks, even for an invocation that failed before selecting a space.
 		var teams pq.StringArray
 		var after *string
 		for len(teams) == 0 {
 			var page []string
 			if err := tx.Raw(`SELECT DISTINCT team_id FROM `+pq.QuoteIdentifier(table)+`
- WHERE expires_at<=clock_timestamp() AND dense_mem_team_transfer_available(team_id)
+ WHERE expires_at<=clock_timestamp()
  AND ($1::uuid IS NULL OR team_id>$1) ORDER BY team_id LIMIT $2`, after, batchSize).Scan(&page).Error; err != nil {
 				return err
 			}
@@ -48,7 +48,7 @@ func (r *Store) purgeExpiredPrivateDiagnostics(ctx context.Context, table string
 		}
 		var spaces pq.StringArray
 		if err := tx.Raw(`SELECT COALESCE(array_agg(space_id::text),ARRAY[]::text[]) FROM (
-    SELECT DISTINCT space_id FROM `+pq.QuoteIdentifier(table)+` WHERE team_id=ANY(?::uuid[]) AND space_id IS NOT NULL AND expires_at<=clock_timestamp() AND dense_mem_team_transfer_available(team_id)
+    SELECT DISTINCT space_id FROM `+pq.QuoteIdentifier(table)+` WHERE team_id=ANY(?::uuid[]) AND space_id IS NOT NULL AND expires_at<=clock_timestamp()
      ORDER BY space_id LIMIT ?
   ) candidates`, teams, batchSize).Row().Scan(&spaces); err != nil {
 			return err
@@ -85,7 +85,7 @@ func (r *Store) purgeExpiredPrivateDiagnostics(ctx context.Context, table string
 		}
 		result := tx.Exec(`WITH candidates AS (
     SELECT team_id,space_id,`+pq.QuoteIdentifier(idColumn)+` AS id FROM `+pq.QuoteIdentifier(table)+`
-    WHERE team_id=ANY(?::uuid[]) AND (space_id IS NULL OR space_id=ANY(?::uuid[])) AND expires_at<=clock_timestamp() AND dense_mem_team_transfer_available(team_id)
+    WHERE team_id=ANY(?::uuid[]) AND (space_id IS NULL OR space_id=ANY(?::uuid[])) AND expires_at<=clock_timestamp()
     ORDER BY expires_at,team_id,`+pq.QuoteIdentifier(idColumn)+` LIMIT ?`+rowLockClause+`
   ) DELETE FROM `+pq.QuoteIdentifier(table)+` diagnostic USING candidates
    WHERE diagnostic.team_id=candidates.team_id AND diagnostic.space_id IS NOT DISTINCT FROM candidates.space_id AND diagnostic.`+pq.QuoteIdentifier(idColumn)+`=candidates.id`, teams, pq.Array(spaces), batchSize)

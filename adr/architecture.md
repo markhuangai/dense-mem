@@ -175,86 +175,35 @@ A page of previews cannot supply batch provenance. Memory packs, import,
 export and the export prompt remain retired. See the [inventory contract](../internal/recall/README.md#mcp-inventory-contract)
 for continuation and truncation rules.
 
-## Control-authorized team transfer
+## Independent installations
 
-A complete team move preserves knowledge across installations without making
-private memory or operational credentials into a browser export. This separate
-operator-authorized operation does not restore MCP memory packs, import or
-export. The maintainer approved transfer plan revision 4, fingerprint
-`9d2bf3414e92855d2d83fffb55aa2128f3f2d526d1c55d0f37cee3ad5d8ce569`,
-for [the implementation](https://github.com/markhuangai/dense-mem/pull/1015).
-Deployment and actual data movement need their own operational authorization.
+An installation owns its local teams, credentials, settings and privacy
+decisions. A team already published here is an ordinary team, even if
+another host never acknowledged publication. Requiring the two installations
+to coordinate would make local writes, erasure and upgrades depend on a
+remote service that may no longer exist. The server offers no team movement
+protocol. [Issue #1235](https://github.com/markhuangai/dense-mem/issues/1235)
+tracks a separate offline utility.
 
-Move one complete team into a separate team on another installation through
-independently authenticated Control Portals. B pulls from a dedicated,
-authenticated transfer route on A's regular HTTPS service. Keep both control
-listeners private. Browsers carry a public pairing request, approvals and
-bounded summaries. Transfer payloads and credential verifiers travel directly
-between servers with recipient encryption and authenticated messages. Pin peer
-identities and enforce TLS and public-address checks on every connection.
-
-Settle moves on matching versions before schema changes. Before release,
-finish or abort on A, explicitly reopen and reconcile. After release, finish
-on B. Repeat stale previews. Upgrading cannot release a fence or discard
-staging safely because a peer may already hold a signed decision.
-
-A authorizes a limited set of teams for preview. B requires explicit selection,
-a current compatibility review, acknowledgement of warnings and confirmation
-of the complete scope before recording a job. Preview cannot pause a team,
-reserve a destination, stage or download business data, or invoke a provider.
-Bind confirmation to its operator, peers, selected team, inventory, mappings,
-effective settings, compatibility results and expiry. Revalidate on confirmation
-and after the separately approved source pause. Changed terms require renewed
-review. Consume an approval once and return the original job for a matching retry.
-
-Preserve canonical Evidence and exact provenance, lifecycle, history, private
-ownership, users, memberships, eligible API credentials, team settings and
-privacy obligations. Reject identifier and credential lookup collisions. Match
-people by verified provider and subject, with consistent external identity.
-Reuse only compatible providers. Add new provider configuration disabled and
-without secret bindings or administrative grants. Sessions, OAuth grants,
-upstream secrets, deployment policy and host authority remain local. Require
-separate informed consent before sending memory to B's embedding provider to
-rebuild search.
-
-PostgreSQL owns grants, immutable snapshots, staging, checkpoints, worker
-leases, reservations and receipts. Pause and drain all selected-team writers.
-Save each complete verified part with its checkpoint atomically. Retry bounded
-transient failures and resume from verified progress. Retry and resume cannot
-grant missing approval. Keep prepared data until A's durable decision is recovered.
-
-A records a single signed release and fences source access before B can
-activate. B publishes once after validating that release. Recover lost responses
-from durable receipts. Before release, A may cancel and reopen only after
-recording its abort. After release, recover forward on B. A retains the source
-inactive without automatic deletion.
-
-Track retained, staged and supporting copies under the [privacy rules](domain-model.md#lifecycle-and-privacy).
-Revocation, transfer copy hold and erasure changes invalidate an unreleased snapshot. Later
-privacy operations need separate authority for the affected lineage on both
-hosts. Keep erasure pending while any recoverable copy is unaccounted for.
-An offline peer cannot be treated as successful disposal.
+During the [offline upgrade](../migrations/postgres/README.md#independent-teams),
+preserve published identities, access restrictions, Evidence, search data
+and history. Reopen a temporarily paused original. Keep a released source
+archived and detach its automatic provisioning. A local deletion stays
+deleted. Discard unpublished staging and protocol state without consulting
+another host. Preserve only the protected lineage needed to validate
+existing ownership, erasure, audit and omission records.
 
 For [local team deletion](domain-model.md#local-team-deletion), Access locks
-provisioning, transfer, team, spaces and claims in that order. Privacy follows
+provisioning, privacy, team, spaces and claims in that order. Privacy follows
 the verified erasure inventory in the same forced-RLS transaction. Fence
 queued work, remove shared organization and recoverable local copies, scrub
 audit payloads and logs, and record the deletion audit before commit.
-Retain usage totals, signed decisions and non-content ownership receipts.
+Retain usage totals and non-content ownership receipts.
 Verify detached links against exact row and target IDs. Keep confirmed mixed
 content sealed and report its count in the audit, result and protected logs.
 Later erasure of the human contribution also removes orphaned support.
 A retired identity can verify historical lineage but grants no live access.
-Invalidate mutable transfer reviews. Never issue a peer receipt for local
-deletion. Report postcommit cache failures separately from the durable result.
-
-Require real policy and PostgreSQL regressions for preview isolation, consent,
-unchanged-count drift, replay, RLS, ownership, leases, checkpoints and handoff.
-A two-installation production-entry scenario verifies portal selection and
-review, credential continuity, SSO restrictions, rebuild consent, interruption
-and recovery, and later privacy handling. Retain hosted CI and production-image
-E2E gates. Follow the [manual evaluation policy](testing-principles.md#evaluation-and-release-evidence)
-for separate quality measurements.
+Report postcommit cache failures separately from the durable result.
 
 ## Decision providers
 
@@ -384,17 +333,17 @@ Keep audit history append-only for callers. Only scheduled system retention
 may delete expired local events, including maintenance commands and erasure
 events. An independent finite policy limits the lifetime of operational
 identifiers and payloads without deleting accounting, Evidence, erasure
-proof, transfer archives or replay receipts. Team deletion alone does not
+proof, historical audit projections or replay receipts. Team deletion alone does not
 remove audit events. When retention expires a team deletion event, the same
 transaction records the expiry time, sealed count and integrity digest on
 the protected team receipt. Startup rejects an unexplained missing event.
 
 Use the saved installation-wide window, default 30 elapsed days and range
 1–365. Recheck it under lock for every short batch. A missing setting uses
-the default. A corrupt or unreadable setting stops deletion. Respect holds
-on all affected copies, transfer fences and active erasure. A queued
-erasure alone cannot extend retention indefinitely. Revisit protected
-rows after release. Only committed deletion changes visibility. A resumed
+the default. A corrupt or unreadable setting stops deletion. Skip teams locked for
+local deletion and spaces affected by active erasure. A queued
+erasure alone cannot extend retention indefinitely. Revisit those rows
+after release. Only committed deletion changes visibility. A resumed
 export returns surviving events and cannot detect an expired gap.
 
 ## Operator diagnostics
@@ -453,12 +402,10 @@ Search documents are derived. A missing search entry does not block team
 deletion or count as a purge. Verify the original Evidence, ownership and
 audit history independently. Remove every targeted search entry still present.
 
-Both origins install the same assessment placement trigger at v3 entry.
-A legacy assessment can be sealed separately from its parent ingest. Only
-a fenced destination transfer may preserve that placement on insert. Other
-inserts inherit the ingest's space and generation. Verify the original
-trigger at the v2 checkpoint and the corrected trigger on v3. Refuse
-inconsistent placements without rewriting history.
+New assessments inherit the ingest's space and generation. A legacy
+assessment can be sealed separately from its parent ingest. Preserve
+that existing placement and verify the expected trigger at each historical
+checkpoint. Refuse inconsistent placements without rewriting history.
 
 Historical copies use bounded transactions and durable checkpoints. Verify
 the committed prefix and reconcile identities, counts and fingerprints
@@ -467,7 +414,7 @@ mappings, [erasure obligations](domain-model.md#lifecycle-and-privacy) and proof
 The offline deletion migration automatically retires private legal holds,
 including imported holds. It removes their enforcement and diagnostic
 exemptions without purging data. Queued erasures and expired data can be
-processed as soon as workers restart. Transfer copy holds remain effective.
+processed as soon as workers restart. The final step retires copy holds.
 Refuse incompatible writers or an incomplete cutover.
 
 Before reopening writes, recovery can use the verified backup. After writes

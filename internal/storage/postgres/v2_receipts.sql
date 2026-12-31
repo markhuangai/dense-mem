@@ -92,7 +92,7 @@ WITH layouts(migration_version, key_types, names) AS (VALUES
             ELSE ARRAY['snapshot','verify'] END AS matched
     FROM checkpoints GROUP BY migration_version, work_unit
 ), imported AS (
-    SELECT team_id FROM team_transfer_fences WHERE direction='destination' AND state='active'
+    SELECT team_id FROM historical_team_origins h
 )
 SELECT
  (SELECT bool_and(matched) FROM units) IS TRUE AND

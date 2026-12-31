@@ -346,8 +346,6 @@ func (s *TeamServiceImpl) Delete(ctx context.Context, id uuid.UUID, actorKeyID *
 			code, remedy string
 		}{
 			{accesscontract.ErrTeamProvisioned, "directory_provisioned", "Remove the directory assignment before deleting the team."},
-			{accesscontract.ErrTeamTransferBusy, "transfer_in_progress", "Finish or recover the outstanding transfer or privacy decision first."},
-			{accesscontract.ErrTeamCopyHeld, "transfer_copy_held", "Release the affected local transfer copy hold before deleting the team."},
 			{accesscontract.ErrTeamOwnership, "private_lineage_conflict", "Review the sealed records. Their owners could not be separated safely."},
 		} {
 			if errors.Is(err, conflict.cause) {

@@ -36,11 +36,16 @@ type progressLog struct {
 
 func newProgressLog(t testing.TB) *progressLog {
 	t.Helper()
+	return newProgressLogAt(t, slog.LevelInfo)
+}
+
+func newProgressLogAt(t testing.TB, level slog.Level) *progressLog {
+	t.Helper()
 	file, err := os.Create(filepath.Join(t.TempDir(), "progress.jsonl"))
 	require.NoError(t, err)
 	original := os.Stdout
 	os.Stdout = file
-	logger := observability.NewWithProtector(slog.LevelInfo, observability.NewCredentialProtector("progress-credential-canary"))
+	logger := observability.NewWithProtector(level, observability.NewCredentialProtector("progress-credential-canary"))
 	os.Stdout = original
 	logger = logger.With(observability.String("diagnostic_canary", "progress-credential-canary")).(*observability.Logger)
 	t.Cleanup(func() { _ = file.Close() })

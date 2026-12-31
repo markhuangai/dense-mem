@@ -54,52 +54,38 @@ func (v *Argon2Verifier) Verify(ctx context.Context, rawValue, encodedHash strin
 }
 
 func verifyArgon2id(rawValue, encodedHash string) bool {
-	salt, expectedHash, valid := parseArgon2id(encodedHash)
-	if !valid {
-		return false
-	}
-	computedHash := argon2.IDKey([]byte(rawValue), salt, argon2Time, argon2Memory, argon2Threads, argon2KeyLength)
-	return subtle.ConstantTimeCompare(computedHash, expectedHash) == 1
-}
-
-// ValidateKeyHash checks the stored verifier format and supported parameters without hashing a credential.
-func ValidateKeyHash(encodedHash string) bool {
-	_, _, valid := parseArgon2id(encodedHash)
-	return valid
-}
-
-func parseArgon2id(encodedHash string) ([]byte, []byte, bool) {
 	parts := strings.Split(encodedHash, "$")
 	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" || parts[2] != "v=19" {
-		return nil, nil, false
+		return false
 	}
 	params := map[string]uint32{}
 	for _, item := range strings.Split(parts[3], ",") {
 		pieces := strings.SplitN(item, "=", 2)
 		if len(pieces) != 2 || pieces[0] == "" {
-			return nil, nil, false
+			return false
 		}
 		value, err := strconv.ParseUint(pieces[1], 10, 32)
 		if err != nil {
-			return nil, nil, false
+			return false
 		}
 		if _, exists := params[pieces[0]]; exists {
-			return nil, nil, false
+			return false
 		}
 		params[pieces[0]] = uint32(value)
 	}
 	if len(params) != 3 || params["m"] != argon2Memory || params["t"] != argon2Time || params["p"] != argon2Threads {
-		return nil, nil, false
+		return false
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
 	if err != nil || len(salt) != argon2SaltLength {
-		return nil, nil, false
+		return false
 	}
 	expectedHash, err := base64.RawStdEncoding.DecodeString(parts[5])
 	if err != nil || len(expectedHash) != argon2KeyLength {
-		return nil, nil, false
+		return false
 	}
-	return salt, expectedHash, true
+	computedHash := argon2.IDKey([]byte(rawValue), salt, argon2Time, argon2Memory, argon2Threads, argon2KeyLength)
+	return subtle.ConstantTimeCompare(computedHash, expectedHash) == 1
 }
 
 // VerifyKey preserves the package's historical boolean API while using the

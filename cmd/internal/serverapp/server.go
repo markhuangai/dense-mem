@@ -207,7 +207,6 @@ func runActiveServer(
 	securityService := buildSecurityApplication(securityRepo, auditService, diagnosticProtector, logger)
 	usageMetricsService := buildUsageMetricsApplication(usageMetricsRepo, logger)
 	accessApplication := buildAccessApplication(accessApplicationDependencies{
-		ControlToken:          cfg.GetControlPortalToken(),
 		UserPortalBasePath:    cfg.UserPortalBasePath,
 		TeamRepo:              teamRepo,
 		CredentialRepo:        credentialRepo,
@@ -264,10 +263,6 @@ func runActiveServer(
 	searchApplication := buildSearchProviders(cfg, searchRepo, searchContract, knowledgeStore, discoverabilityMetrics, logger, diagnosticProtector)
 	openaiProvider := searchApplication.EmbeddingProvider
 	retryEmbedder := searchApplication.RetryEmbedding
-	teamTransfer, err := buildTeamTransferApplication(startupCtx, cfg, pgDB.GetDB(), rlsHelper, controlIdentityService, searchRepo, knowledgeStore, topicStore, openaiProvider, appConfigService, privateMemoryRepo, logger)
-	if err != nil {
-		return fmt.Errorf("team transfer boot blocked: %w", err)
-	}
 	sessionModels := aiSessionModelsForConfig(&cfg)
 	assessmentLimits := config.SemanticAssessmentLimitsForConfig(&cfg)
 	assessmentLimits.ProviderModel = sessionModels.remember
@@ -376,7 +371,6 @@ func runActiveServer(
 		portalSession:            portalSessionService,
 		directoryIdentity:        directoryIdentityService,
 		controlIdentity:          controlIdentityService,
-		teamTransfer:             teamTransfer,
 		onboarding:               onboardingStatus,
 		providerTest:             providerTest,
 		privateMemory:            privateMemoryService,
@@ -506,18 +500,6 @@ func runActiveServer(
 	}
 	if privateMemoryDone := privateMemoryService.Start(lifecycle.Context()); privateMemoryDone != nil {
 		lifecycle.add(managedRuntimeWorker{name: "private memory", done: privateMemoryDone, shutdown: privateMemoryService.Shutdown})
-	}
-	if teamTransfer != nil {
-		lifecycle.start("team transfer", func(ctx context.Context) {
-			if err := teamTransfer.Run(ctx); err != nil && ctx.Err() == nil {
-				runtimeFailures <- runtimeWorkerFailure{cause: err}
-			}
-		})
-		lifecycle.start("team transfer privacy", func(ctx context.Context) {
-			if err := teamTransfer.RunPrivacy(ctx); err != nil && ctx.Err() == nil {
-				runtimeFailures <- runtimeWorkerFailure{cause: err}
-			}
-		})
 	}
 	if err := startupCheck(); err != nil {
 		return abortStartup(err)

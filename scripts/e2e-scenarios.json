@@ -11,14 +11,6 @@
       "playwright": true
     },
     {
-      "name": "team_transfer",
-      "isolation": "exclusive",
-      "runtime": "production",
-      "helper_profiles": ["synchronous_write", "oauth_compatibility", "playwright"],
-      "timeout_minutes": 30,
-      "playwright": true
-    },
-    {
       "name": "ontology_organization",
       "isolation": "exclusive",
       "runtime": "production",

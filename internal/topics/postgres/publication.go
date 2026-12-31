@@ -208,8 +208,8 @@ func (s *Store) writePublication(tx *gorm.DB, fence scope, input topic.Publicati
 	return result, nil
 }
 
-// Transfer preserves historical revisions but does not advance the host sequence.
-// Disjoint foreground publications can race on the same imported maximum. Retry
+// Historical revisions can exceed the host sequence. Concurrent foreground
+// publications can race on the same maximum. Retry
 // only a revision collision, keeping the operation key and publication ID fixed.
 func insertPublication(tx *gorm.DB, fence scope, input topic.Publication, origin, actor, hash string, result *topic.PublicationResult) error {
 	const maxRevisionAttempts = 8

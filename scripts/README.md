@@ -133,7 +133,7 @@ gh workflow run development-e2e.yml --repo markhuangai/dense-mem --ref main \
 
 Development is optional. Select registered scenario names or `all`.
 For `postgres_shards` use `all`, a capability like `topics`, or an exact
-precheck ID like `transfer/TestTeamTransferImportedAccessDenials`. Combine
+precheck ID like `migration/TestV3Installer`. Combine
 disjoint selections with commas. Leave either group blank to run only the
 other. Numbered inputs are retired. The scenario `full` is one scenario.
 
@@ -163,24 +163,6 @@ rejected response width. The ordinary `synchronous_write` scenario retains expli
 Both `scripts/e2e.sh synchronous_write_telemetry_disabled` and the Development E2E
 workflow's `synchronous_write_telemetry_disabled` selection run this case through
 the host controller. Hosted receipts must identify the source and image digest.
-
-### Two-host team transfer
-
-The exclusive `team_transfer` scenario runs two copies of the same candidate
-image with independent PostgreSQL, Redis and credentials. Its destination uses
-an internal test network with a disposable trusted CA and a transfer-only TLS
-ingress at `source.transfer.test`. The production HTTPS and address checks stay
-enabled. The fixture checks DNS, routes, network membership and host-port
-isolation before traffic. Embeddings are deterministic and never forwarded to
-an upstream provider in this scenario.
-
-Desktop and mobile portal flows require explicit selection, compatibility
-review, complete-scope confirmation, a separate pause and final handoff. The
-ingress holds and interrupts a full encrypted reply while both portals are
-closed. Safe source and checkpoint logs identify the retried ordinal. Private
-run-owned fixture files stay in the scenario container and are removed after
-verification. Hosted receipts must include the exact source, candidate digest,
-both browser projects, registered PostgreSQL cases and cleanup outcome.
 
 ### Guided onboarding
 

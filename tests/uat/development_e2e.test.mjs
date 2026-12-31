@@ -99,14 +99,14 @@ test("development selections support E2E-only, PostgreSQL-only, subsets, and all
   const witness = "repository/TestOrganizationDiagnosticCoverageWitnessResultProtection";
   assert.equal((await policy.selectDevelopmentTests(registry, "", witness)).count, 1);
   assert.ok(postgres.postgres_matrix.include.length > 1);
-  const forward = await policy.selectDevelopmentTests(registry, "", "topics,transfer");
-  const reversed = await policy.selectDevelopmentTests(registry, "", "transfer,topics");
+  const forward = await policy.selectDevelopmentTests(registry, "", "topics,migration");
+  const reversed = await policy.selectDevelopmentTests(registry, "", "migration,topics");
   assert.ok(forward.count > postgres.count);
   assert.equal(forward.count, reversed.count);
   assert.deepEqual(forward.postgres_matrix, reversed.postgres_matrix);
-  const id = "transfer/TestTeamTransferImportedAccessDenials";
+  const id = "migration/TestV3Installer";
   assert.equal((await policy.selectDevelopmentTests(registry, "", id)).count, 1);
-  for (const selection of ["0","2,0","6","transfer,"+id,"topics,,transfer","all,topics"])
+  for (const selection of ["0","2,0","6","migration,"+id,"topics,,migration","all,topics"])
     await assert.rejects(policy.selectDevelopmentTests(registry, "", selection));
   const all = await policy.selectDevelopmentTests(registry, "all", "all");
   assert.equal(all.scenario_matrix.include.length, registry.scenarios.length);

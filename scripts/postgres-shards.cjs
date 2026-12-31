@@ -64,7 +64,7 @@ function estimates(rows, history, coverage) {
   for (const row of rows) {
     if (timings.has(row.id)) continue;
     const local = packages.get(row.package);
-    const cold = coverage && !local && (row.package === "./internal/topics/postgres" || row.package === "./internal/transfer/postgres");
+    const cold = coverage && !local && row.package === "./internal/topics/postgres";
     const estimate = cold ? Math.ceil(1_334_000/counts.get(row.package)) : local ? percentile(local,.9) : global;
     timings.set(row.id, Math.max(11000, estimate));
   }

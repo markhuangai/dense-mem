@@ -29,37 +29,36 @@ func publishHolds(ctx context.Context, tx *sql.Tx) (inventoryDigest, error) {
  ) SELECT count(*) FROM local_holds`, holdsPerPage).Scan(&count); err != nil {
 		return inventoryDigest{}, err
 	}
-	return readHoldPages(ctx, tx, count)
+	return readHoldPages(ctx, tx, count, false)
 }
 
-func verifyHolds(ctx context.Context, tx gorm.ConnPool, want inventoryDigest, origin string) error {
-	got, err := readHoldPages(ctx, tx, want.Count)
+func verifyHolds(ctx context.Context, tx gorm.ConnPool, want inventoryDigest, a admission) error {
+	got, err := readHoldPages(ctx, tx, want.Count, a.localHistory())
 	if err != nil {
 		return err
 	}
-	if got != want || (origin == domain.V3Fresh && got.Count != 0) {
+	if got != want || (a.origin == domain.V3Fresh && got.Count != 0) {
 		return refused("private_memory_legal_holds", "hold inventory changed")
 	}
 	return nil
 }
 
-func readHoldPages(ctx context.Context, tx gorm.ConnPool, total int64) (inventoryDigest, error) {
+func readHoldPages(ctx context.Context, tx gorm.ConnPool, total int64, local bool) (inventoryDigest, error) {
 	var out inventoryDigest
 	if total < 0 {
 		return out, refused("private_memory_legal_holds", "invalid hold count")
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT version, status='compatible',
+	rows, err := tx.QueryContext(ctx, originSQL(`SELECT version, status='compatible',
  CASE WHEN jsonb_typeof(metadata->'ids')='array' THEN jsonb_array_length(metadata->'ids') ELSE 0 END,
  CASE WHEN jsonb_typeof(metadata->'ids') IS DISTINCT FROM 'array' THEN false
  WHEN jsonb_array_length(metadata->'ids') BETWEEN 1 AND $1 THEN
    (SELECT bool_and((k=jsonb_build_array(h.team_id,h.space_id,h.id) AND h.id IS NOT NULL
-      AND NOT EXISTS(SELECT FROM team_transfer_fences f WHERE f.team_id=h.team_id
-      AND f.direction='destination' AND f.state='active')) IS TRUE)
+      AND NOT EXISTS(SELECT FROM historical_team_origins f WHERE f.team_id=h.team_id)) IS TRUE)
     FROM jsonb_array_elements(metadata->'ids') k
     LEFT JOIN private_memory_legal_holds h ON h.id=CASE WHEN pg_input_is_valid(k->>2,'uuid') THEN (k->>2)::uuid END)
  ELSE false END,
  sha256(convert_to(metadata::text,'UTF8'))
- FROM v2_compatibility_markers WHERE marker_kind='v3_hold_page' ORDER BY version COLLATE "C"`, holdsPerPage)
+ FROM v2_compatibility_markers WHERE marker_kind='v3_hold_page' ORDER BY version COLLATE "C"`, local), holdsPerPage)
 	if err != nil {
 		return out, err
 	}

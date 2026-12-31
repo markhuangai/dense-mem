@@ -86,11 +86,6 @@ func retireCredentialTx(ctx context.Context, tx *gorm.DB, teamID, id uuid.UUID, 
 		}
 		return 0, nil, err
 	}
-	if memorySpaceID.Valid && memorySpaceID.String != "" {
-		if err := tx.Exec("SELECT set_config('app.private_memory_requested_space_id',?,true),set_config('app.private_memory_action','request',true)", memorySpaceID.String).Error; err != nil {
-			return 0, nil, err
-		}
-	}
 
 	res := tx.WithContext(ctx).Exec(`
 			UPDATE credentials
