@@ -132,6 +132,30 @@ func headingEvent(message string) bool {
 	return false
 }
 
+// The console writes the top-level msg before its attributes. A damaged
+// payload can make the rest of the record undecodable, even as raw JSON.
+func isTopicFailurePayload(line string) bool {
+	decoder := json.NewDecoder(strings.NewReader(line))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		if key == "msg" {
+			var name string
+			return decoder.Decode(&name) == nil && name == "topic_failure_payload"
+		}
+		var skip json.RawMessage
+		if err := decoder.Decode(&skip); err != nil {
+			return false
+		}
+	}
+	return false
+}
+
 func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Capture, usage map[string]evalharness.UsageTotals) error {
 	var topics *evalharness.TopicReport
 	if capture != nil {
@@ -145,12 +169,13 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64<<10), 1<<20)
 	type captured struct {
-		Count int
-		Seen  map[int]bool
-		Parts []string
-		Hash  string
-		Bytes int
-		First evalharness.CaptureFailure
+		Count         int
+		Seen          map[int]bool
+		Parts         []string
+		Hash          string
+		Bytes         int
+		OriginalBytes int
+		First         evalharness.CaptureFailure
 	}
 	groups := map[string]*captured{}
 	type exchange struct {
@@ -225,7 +250,12 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			Chunk          *observability.DiagnosticBodyChunk `json:"payload_chunk"`
 			CaptureState   string                             `json:"capture_state"`
 		}
+		failure := evalharness.CaptureFailure{Kind: "runtime_log", Sequence: lineNumber}
 		if json.Unmarshal([]byte(line), &record) != nil {
+			if isTopicFailurePayload(line) {
+				reject(failure, "invalid_payload_chunk", "malformed Topic failure payload")
+				continue
+			}
 			if search != nil && !search.answers {
 				if err := search.diagnostic(ctx, capture, "unstructured", line); err != nil {
 					return err
@@ -237,7 +267,11 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			}
 			continue
 		}
-		failure := evalharness.CaptureFailure{Kind: "runtime_log", Sequence: lineNumber}
+		packed := record.Message == "topic_failure_payload"
+		if packed && record.Chunk == nil {
+			reject(failure, "invalid_payload_chunk", "missing Topic failure payload")
+			continue
+		}
 		if capture != nil && capture.InitialRecalls != nil && record.Message == "recall_hop_finished" {
 			var f struct {
 				Recall    string `json:"recall_id"`
@@ -461,6 +495,21 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 			reject(failure, "invalid_chunk_identity", "runtime payload identity is malformed")
 			continue
 		}
+		limit := 2048
+		if packed {
+			// Maintenance packs already protected bytes. Index zero and an
+			// empty body are valid, but their fields must still be present.
+			var required struct {
+				Index         *int    `json:"index"`
+				Body          *string `json:"body"`
+				OriginalBytes *int    `json:"original_bytes"`
+			}
+			if json.Unmarshal(identity["payload_chunk"], &required) != nil || required.Index == nil || required.Body == nil || required.OriginalBytes == nil || chunk.OriginalBytes < 0 {
+				reject(failure, "invalid_payload_chunk", "incomplete Topic failure payload")
+				continue
+			}
+			limit = observability.MaxOperationMetadataBytes
+		}
 		for _, key := range []string{"time", "level", "payload_chunk"} {
 			delete(identity, key)
 		}
@@ -475,10 +524,14 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		}
 		group := groups[key]
 		if group == nil {
-			group = &captured{Count: chunk.Count, Seen: map[int]bool{}, Parts: make([]string, chunk.Count), Hash: chunk.SHA256, First: failure}
+			group = &captured{Count: chunk.Count, Seen: map[int]bool{}, Parts: make([]string, chunk.Count), Hash: chunk.SHA256, OriginalBytes: chunk.OriginalBytes, First: failure}
 			groups[key] = group
 		}
-		if len(chunk.Body) > 2048 || chunk.Count != group.Count || chunk.Index < 0 || chunk.Index >= chunk.Count || group.Seen[chunk.Index] {
+		if packed && chunk.OriginalBytes != group.OriginalBytes {
+			reject(failure, "chunk_length_mismatch", "inconsistent Topic failure payload lengths")
+			continue
+		}
+		if len(chunk.Body) > limit || chunk.Count != group.Count || chunk.Index < 0 || chunk.Index >= chunk.Count || group.Seen[chunk.Index] {
 			reject(failure, "inconsistent_chunks", "runtime payload chunks are inconsistent")
 			continue
 		}
@@ -492,7 +545,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		group.Parts[chunk.Index] = chunk.Body
 		if len(group.Seen) == group.Count {
 			body := []byte(strings.Join(group.Parts, ""))
-			if record.ProtectedBytes != nil && *record.ProtectedBytes != len(body) {
+			if (record.ProtectedBytes != nil && *record.ProtectedBytes != len(body)) || (packed && group.OriginalBytes != len(body)) {
 				reject(failure, "chunk_length_mismatch", "runtime payload length mismatch")
 				delete(groups, key)
 				continue

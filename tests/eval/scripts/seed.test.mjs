@@ -14,7 +14,7 @@ import { RegistryClient } from "../../../.github/scripts/oci-registry-client.cjs
 import { seedGitHubPages } from "../../../.github/scripts/seed-validation.mjs";
 import { seedRepository, requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { bootstrapMigration, location, runBinary, setup } from "./workflow.mjs";
-import { saveTopicStage, verifyStagedDataset, hasPendingCheckpoint, prepareTopicBatch, findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
+import { checkpointAdvice, saveTopicStage, verifyStagedDataset, hasPendingCheckpoint, prepareTopicBatch, findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
@@ -141,6 +141,15 @@ test("resume restores the original seed build settings and locks its local direc
   try { assert.throws(() => lockSeedBuild(directory), /already running/); }
   finally { unlock(); }
   lockSeedBuild(directory)();
+
+  const paths = { directory, checkpointFile: path.join(directory, "import-checkpoint.json"), dataset: "hotpotqa", seedBuildID: id };
+  fs.writeFileSync(paths.checkpointFile, '{"operation":"backfill-headings"}');
+  assert.ok(checkpointAdvice(paths).includes(`--resume ${id}`));
+  fs.writeFileSync(paths.checkpointFile, '{"operation":"prepare-topics"}');
+  assert.match(checkpointAdvice(paths), /hotpotqa.*receipt is missing/);
+  assert.doesNotMatch(checkpointAdvice(paths), /--resume/);
+  fs.writeFileSync(path.join(directory, "topic-capture.json"), "{}");
+  assert.match(checkpointAdvice(paths), /must pass capture verification.*terminal failures/);
 });
 
 test("seed publication resume checks the verified image identity before updating latest", async (t) => {

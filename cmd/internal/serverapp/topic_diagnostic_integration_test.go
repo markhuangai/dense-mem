@@ -99,7 +99,7 @@ func TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads(t *testing.T)
 							require.NoError(t, json.Unmarshal([]byte(envelope.Messages[len(envelope.Messages)-1].Content), &feedback))
 							require.Len(t, feedback.ValidationErrors, 1)
 							if mode == "quote_exhausted" {
-								require.Equal(t, "proposals.quote", feedback.ValidationErrors[0].Field)
+								require.Equal(t, "proposals[0].quote", feedback.ValidationErrors[0].Field)
 							} else {
 								require.Equal(t, "matches", feedback.ValidationErrors[0].Field)
 							}

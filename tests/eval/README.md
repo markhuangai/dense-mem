@@ -403,10 +403,13 @@ The command waits for all four, names every failed dataset and withholds
 uploads if any failed. An operator interrupt still stops the whole build.
 
 Keep the private checkpoints and verified exports on the same Docker daemon.
+If a checkpoint contains prior batches, the builder must verify them against
+its private `topic-capture.json` receipt. Without that proof, preserve the
+checkpoint for diagnosis and request a fresh build. A stored terminal failure
+requires a separate repair decision. Resume never retries or skips it.
 After reviewing the failure and authorizing recovery, use `--resume "$build_id"`
 with the original checkout and credentials. The builder rechecks completed
-exports without repeating their provider work. A stored terminal failure
-requires a separate repair decision. Resume never retries or skips it.
+exports without repeating their provider work.
 
 After all five cold restores pass, the builder stages dated tags. Separately
 request Smoke 10 from the PR branch using its preview and that dated suffix.

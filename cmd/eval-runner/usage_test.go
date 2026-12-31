@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,9 +20,128 @@ import (
 	"github.com/markhuangai/dense-mem/internal/config"
 	embedprovider "github.com/markhuangai/dense-mem/internal/embedding"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/topics"
+	"github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 )
+
+type topicDiagnosticSink struct{}
+
+func (topicDiagnosticSink) WriteLog(context.Context, observability.LogRecord) error { return nil }
+
+func TestPackedTopicFailureCapture(t *testing.T) {
+	const secret = "fixture-credential-123456789"
+	var logs, output bytes.Buffer
+	protector := evalharness.NewRunnerCredentialProtector(secret)
+	logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &logs).ContextSlog()
+	diagnostics := topics.MaintenanceDiagnostics(topicDiagnosticSink{}, protector, logger)
+	recorder := diagnostics.NewRecorder()
+	request := []byte(`{"content":"` + strings.Repeat("evidence ", 1000) + secret + `"}`)
+	recorder.RecordProviderExchange(t.Context(), modelprovider.ProviderExchange{
+		Component: "organizer", Model: "fixture", StatusCode: 200, CaptureState: "captured",
+		RequestBody: request, ResponseBody: []byte(`{"result":"invalid"}`),
+	})
+	claim := contract.MaintenanceClaim{ID: uuid.NewString(), TeamID: uuid.NewString(), RunID: uuid.NewString(), Kind: "assignment"}
+	require.NoError(t, diagnostics.RecordFailure(t.Context(), claim, contract.OrganizationResult{FailureCode: "provider_response_invalid"}, recorder.Snapshot()))
+	require.NotContains(t, logs.String(), secret)
+	require.Contains(t, logs.String(), observability.CredentialProtectionRedacted)
+	var first struct {
+		Message string                            `json:"msg"`
+		Chunk   observability.DiagnosticBodyChunk `json:"payload_chunk"`
+	}
+	require.NoError(t, json.NewDecoder(bytes.NewReader(logs.Bytes())).Decode(&first))
+	require.Equal(t, "topic_failure_payload", first.Message)
+	require.Greater(t, len(first.Chunk.Body), 2048)
+	require.Equal(t, 1, first.Chunk.Count)
+	single, _, _ := bytes.Cut(logs.Bytes(), []byte("\n"))
+
+	// A paused batch can span multiple packed chunks in the same log.
+	start := logs.Len()
+	paused := diagnostics.NewRecorder()
+	paused.RecordProviderExchange(t.Context(), modelprovider.ProviderExchange{
+		RequestBody:  []byte(`{"content":"` + strings.Repeat("evidence ", 3000) + secret + `"}`),
+		ResponseBody: []byte("{}"), CaptureState: "captured",
+	})
+	require.NoError(t, diagnostics.RecordFailure(t.Context(), claim, contract.OrganizationResult{FailureCode: "maintenance_paused"}, paused.Snapshot()))
+	require.NotContains(t, logs.String(), secret)
+	part, rest, ok := bytes.Cut(logs.Bytes()[start:], []byte("\n"))
+	require.True(t, ok)
+	var multi map[string]any
+	require.NoError(t, json.Unmarshal(part, &multi))
+	require.Greater(t, multi["payload_chunk"].(map[string]any)["count"].(float64), 1.0)
+	capture := evalharness.NewConsoleCapture(&output, nil, protector, "fixture")
+	capture.Topics = &evalharness.TopicReport{Phases: map[string]*evalharness.TopicPhase{}}
+	usage := map[string]evalharness.UsageTotals{}
+	require.NoError(t, logReader(t.Context(), bytes.NewReader(logs.Bytes()), capture, usage))
+	require.Empty(t, usage, "failure diagnostics must not count as additional provider calls")
+	dir := filepath.Join(t.TempDir(), "public")
+	require.NoError(t, os.Mkdir(dir, 0700))
+	require.NoError(t, capture.Topics.VerifyPreparationCapture(dir))
+	require.FileExists(t, filepath.Join(dir, "topic-usage.json"))
+	require.FileExists(t, filepath.Join(filepath.Dir(dir), "topic-capture.json"))
+
+	// Cut the real record inside the body, after the console's event name.
+	cut := bytes.Index(single, []byte("evidence "))
+	require.Positive(t, cut)
+	truncated := evalharness.NewConsoleCapture(io.Discard, nil, protector, "fixture")
+	require.ErrorContains(t, logReader(t.Context(), bytes.NewReader(single[:cut+1]), truncated, usage), "invalid_payload_chunk")
+	var warnings bytes.Buffer
+	warningCapture := evalharness.NewConsoleCapture(&warnings, nil, protector, "fixture")
+	warning := "Docker warning mentioning topic_failure_payload\n" + `{"detail":{"msg":"topic_failure_payload"},"msg":"other","data":`
+	require.NoError(t, logReader(t.Context(), strings.NewReader(warning), warningCapture, usage))
+	events := runtimeCaptureEvents(t, warnings.Bytes())
+	require.Len(t, events, 2)
+	for _, event := range events {
+		require.Equal(t, "runtime_log", event.Kind)
+		require.Contains(t, string(event.Payload), "topic_failure_payload")
+	}
+
+	checkRejected := func(event map[string]any, tail []byte, reason string) {
+		t.Helper()
+		var damaged bytes.Buffer
+		require.NoError(t, json.NewEncoder(&damaged).Encode(event))
+		damaged.Write(tail)
+		c := evalharness.NewConsoleCapture(io.Discard, nil, protector, "fixture")
+		require.ErrorContains(t, logReader(t.Context(), &damaged, c, usage), reason)
+	}
+	// The last part still carries the correct size. Checking only it would pass.
+	multi["payload_chunk"].(map[string]any)["original_bytes"] = 1
+	checkRejected(multi, rest, "chunk_length_mismatch")
+	for _, tc := range []struct {
+		field  string
+		value  any
+		reason string
+	}{
+		{"payload_chunk", nil, "invalid_payload_chunk"},
+		{"payload_chunk", json.RawMessage("null"), "invalid_payload_chunk"},
+		{"payload_chunk", observability.CredentialProtectionRedacted, "invalid_payload_chunk"},
+		{"original_bytes", "invalid", "invalid_payload_chunk"},
+		{"original_bytes", nil, "invalid_payload_chunk"},
+		{"original_bytes", -1, "invalid_payload_chunk"},
+		{"original_bytes", 1, "chunk_length_mismatch"},
+		{"index", nil, "invalid_payload_chunk"},
+		{"body", nil, "invalid_payload_chunk"},
+		{"body", "x" + first.Chunk.Body[1:], "chunk_hash_mismatch"},
+		{"count", 2, "missing_chunks"},
+		{"body", strings.Repeat("x", observability.MaxOperationMetadataBytes+1), "inconsistent_chunks"},
+		{"msg", "ai_exchange_payload", "inconsistent_chunks"},
+	} {
+		var event map[string]any
+		require.NoError(t, json.Unmarshal(single, &event))
+		fields := event["payload_chunk"].(map[string]any)
+		if tc.field == "payload_chunk" || tc.field == "msg" {
+			fields = event
+		}
+		if tc.value == nil {
+			delete(fields, tc.field)
+		} else {
+			fields[tc.field] = tc.value
+		}
+		checkRejected(event, nil, tc.reason)
+	}
+}
 
 func TestRuntimeLogCollectorProviderUsageFieldReceipts(t *testing.T) {
 	for _, tc := range []struct {

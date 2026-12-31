@@ -144,7 +144,7 @@ export async function withOwnedRuntime(env, action, { resumable = false } = {}) 
       const paths = location(env);
       const retainVolume = failed && resumable && hasPendingCheckpoint(paths);
       await cleanup(env, { retainVolume });
-      if (retainVolume) process.stdout.write(`Resume the saved seed build with --resume ${paths.seedBuildID}.\n`);
+      if (retainVolume) process.stdout.write(checkpointAdvice(paths) + "\n");
     } catch (error) {
       if (!failed) throw error;
       process.stderr.write("Owned seed runtime cleanup was incomplete. Private runtime receipt retained.\n");
@@ -156,6 +156,14 @@ const verifiedExportFile = (paths) => path.join(paths.directory, "verified-expor
 
 export function hasPendingCheckpoint(paths) {
   return fs.existsSync(paths.checkpointFile) && !fs.existsSync(verifiedExportFile(paths));
+}
+
+export function checkpointAdvice(paths) {
+  if (read(paths.checkpointFile).operation !== "prepare-topics") return `Resume the saved seed build with --resume ${paths.seedBuildID}.`;
+  const capture = fs.existsSync(path.join(paths.directory, "topic-capture.json"))
+    ? "Prior work must pass capture verification."
+    : "The capture receipt is missing. A checkpoint with previous batches cannot resume without it.";
+  return `Retained the ${paths.dataset} Topic checkpoint for ${paths.seedBuildID}. ${capture} Review any terminal failures before authorizing recovery.`;
 }
 
 export async function verifiedSeedExport(paths, build, prepare) {

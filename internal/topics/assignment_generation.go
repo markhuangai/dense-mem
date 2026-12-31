@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -45,7 +46,7 @@ func (s *AssignmentService) generate(ctx context.Context, input assignmentReques
 	task := generation.Task[assignment.Outcome]{
 		ID: input.RequestID, Capability: "topic_assignment", Tokenizer: limits.Tokenizer,
 		InitialInputLimit: assessor.SemanticAssessmentConversationInputLimit(limits),
-		Correction:        "Return the entire corrected assignment response using the same request_id, candidate IDs and exact source quotes.",
+		Correction:        "Return the entire corrected assignment response using the same request_id and candidate IDs. Copy each quote exactly from the evidence, preserving capitalization even at the start of the quote.",
 		Request: modelprovider.StructuredRequest{
 			Model: model, SchemaName: "topic_assignment_v1", Schema: responseSchema(input.RequestID),
 			Messages:       []modelprovider.Message{{Role: "system", Content: systemPrompt}, {Role: "user", Content: string(body)}},
@@ -128,33 +129,41 @@ func validateGeneration(input assignmentRequest, raw []byte) (assignment.Outcome
 	}
 	seen := map[string]bool{}
 	out := assignment.Outcome{Method: "generation", Proposals: answer.Proposals}
-	for _, match := range answer.Matches {
+	for i, match := range answer.Matches {
 		topic, ok := candidates[match.ID]
 		if !ok || seen[topic.ID] {
 			return assignment.Outcome{}, invalid("matches", "unknown or repeated topic id")
 		}
 		if err := validateQuote(input.Text, match.Quote); err != nil {
-			return assignment.Outcome{}, invalid("matches.quote", err.Error())
+			issues = append(issues, jsonstrict.Issue{Field: fmt.Sprintf("matches[%d].quote", i), Message: err.Error()})
 		}
 		seen[topic.ID] = true
 		out.Matches = append(out.Matches, assignment.Match{ID: topic.ID, Version: topic.Version, Quote: match.Quote})
 	}
-	for _, proposal := range answer.Proposals {
+	for i, proposal := range answer.Proposals {
 		name := organization.NormalizeName(proposal.Label)
 		if name == "" || names[name] || strings.ContainsRune(proposal.Label, 0) || strings.ContainsRune(proposal.Description, 0) || utf8.RuneCountInString(proposal.Label) > 128 || strings.TrimSpace(proposal.Description) == "" || utf8.RuneCountInString(proposal.Description) > 1000 {
 			return assignment.Outcome{}, invalid("proposals", "each proposed topic needs a new name and bounded description")
 		}
 		if err := validateQuote(input.Text, proposal.Quote); err != nil {
-			return assignment.Outcome{}, invalid("proposals.quote", err.Error())
+			issues = append(issues, jsonstrict.Issue{Field: fmt.Sprintf("proposals[%d].quote", i), Message: err.Error()})
 		}
 		names[name] = true
+	}
+	if len(issues) > 0 {
+		return assignment.Outcome{}, &jsonstrict.ValidationError{Stage: "topic_assignment", Errors: issues}
 	}
 	return out, nil
 }
 
 func validateQuote(text, quote string) error {
-	if strings.TrimSpace(quote) == "" || utf8.RuneCountInString(quote) > 1024 || !strings.Contains(text, quote) {
-		return errors.New("quote must be a bounded exact passage from the evidence")
+	if strings.TrimSpace(quote) != "" && utf8.RuneCountInString(quote) <= 1024 {
+		if strings.Contains(text, quote) {
+			return nil
+		}
+		if strings.Contains(strings.ToLower(text), strings.ToLower(quote)) {
+			return errors.New("quote differs in capitalization. Copy the exact letter case from the evidence")
+		}
 	}
-	return nil
+	return errors.New("quote must be a bounded exact passage from the evidence")
 }

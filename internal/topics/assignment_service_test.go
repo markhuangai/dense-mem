@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/jsonstrict"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/topics/assessment"
 	"github.com/markhuangai/dense-mem/internal/topics/assignment"
@@ -229,6 +230,60 @@ func TestAssignmentAuthoritativeDecisionRoutingAndLogs(t *testing.T) {
 			require.Equal(t, tc.generation, calls)
 		})
 	}
+}
+
+func TestAssignmentRepairIdentifiesQuoteCaseWithoutChangingEvidence(t *testing.T) {
+	const text = "Restore the database from last night's backup."
+	scope := assignment.Scope{TeamID: uuid.NewString(), SpaceID: uuid.NewString(), Generation: 1, OperationID: uuid.NewString()}
+	proposals := []assignment.Proposal{
+		{Label: "Recovery", Description: "Restoring service.", Quote: "Restore"},
+		{Label: "Storage", Description: "Database storage.", Quote: "database"},
+		{Label: "Backups", Description: "Backup timing.", Quote: "Last night's backup"},
+	}
+	var requests []modelprovider.StructuredRequest
+	generate := testTransport(func(_ context.Context, req modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
+		requests = append(requests, req)
+		var input assignmentRequest
+		if err := json.Unmarshal([]byte(req.Messages[1].Content), &input); err != nil {
+			return modelprovider.StructuredResult{}, err
+		}
+		if len(requests) == 2 {
+			proposals[2].Quote = "last night's backup"
+		}
+		body, err := json.Marshal(modelAnswer{RequestID: input.RequestID, Status: "assigned", Matches: []modelMatch{}, Proposals: proposals})
+		return modelprovider.StructuredResult{Content: string(body)}, err
+	})
+	service := NewAssignmentService(testCatalog{}, testConfig(true), generate, nil, assessor.DefaultSemanticAssessmentLimits(), "fixture", nil)
+	out, err := service.Prepare(t.Context(), scope, []assignment.Slice{{Text: text}}, nil)
+	require.NoError(t, err)
+	require.Len(t, requests, 2)
+	messages := requests[1].Messages
+	feedback := messages[len(messages)-1].Content
+	var repair struct {
+		Errors []jsonstrict.Issue `json:"validation_errors"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(feedback), &repair))
+	require.Len(t, repair.Errors, 1)
+	require.Equal(t, "proposals[2].quote", repair.Errors[0].Field)
+	require.Contains(t, repair.Errors[0].Message, "capitalization")
+	require.NotContains(t, feedback, "night's backup")
+	require.Equal(t, text, out[0].Text)
+	require.Equal(t, proposals, out[0].Proposals)
+}
+
+func TestAssignmentRejectsEveryBadQuoteWithoutPartialResults(t *testing.T) {
+	input := assignmentRequest{RequestID: "fixture", Text: "Restore the database.", Topics: []assignment.Topic{{ID: "topic", Label: "Storage"}}}
+	raw := `{"request_id":"fixture","status":"assigned","matches":[{"id":"topic","quote":"Database"}],"proposals":[{"label":"Backups","description":"Backup schedule.","quote":"unrelated"}]}`
+	out, err := validateGeneration(input, []byte(raw))
+	var invalid *jsonstrict.ValidationError
+	require.ErrorAs(t, err, &invalid)
+	require.Zero(t, out)
+	require.Len(t, invalid.Errors, 2)
+	require.Equal(t, "matches[0].quote", invalid.Errors[0].Field)
+	require.Contains(t, invalid.Errors[0].Message, "capitalization")
+	require.Equal(t, "proposals[0].quote", invalid.Errors[1].Field)
+	require.NotContains(t, invalid.Errors[1].Message, "capitalization")
+	require.NotContains(t, err.Error(), "unrelated")
 }
 
 func TestAssignmentAllowsAbstentionAndRejectsUngroundedOrMalformedResponses(t *testing.T) {
