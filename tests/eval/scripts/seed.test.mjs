@@ -784,6 +784,19 @@ test("local heading checkpoints pin all five stable parents independently of the
   }
 });
 
+test("Topic argument errors show safe guidance before a build receipt exists", () => {
+  for (const [args, message] of [
+    [["--parent-release", "invalid-parent-canary"], "Seed build for Topic preparation requires --pr and --parent-release v2.9.9"],
+    [["--parent-release", "v2.9.9", "--workers", "33"], "Seed build for Topic preparation requires --workers to be a multiple of four between 4 and 64"],
+  ]) {
+    const result = spawnSync(process.execPath, ["tests/eval/scripts/local-seeds.mjs", "--prepare-topics", "--pr", "43", ...args],
+      { env: {}, encoding: "utf8", timeout: 10_000 });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr.trim(), message);
+  }
+});
+
 test("Topic generation workers split evenly and survive checkpoint recovery", () => {
   const args = ["--pr", "43", "--prepare-topics", "--parent-release", "v2.9.9"];
   const id = "local-" + "a".repeat(32);

@@ -31,9 +31,9 @@ export function localSeedRequest(args, registry) {
   if (pr !== undefined && (!/^[1-9][0-9]*$/.test(values.pr) || !Number.isSafeInteger(pr))) throw new Error("Seed build --pr must be a valid pull request number");
   if (values["promote-after-smoke"] !== undefined) throw new Error("Seed publication requires the staged build ID");
   if (values["prepare-topics"]) {
-    if (!pr || values["parent-release"] !== "v2.9.9" || Object.keys(values).some(key => !["prepare-topics", "pr", "parent-release", "workers"].includes(key))) throw new Error("Topic preparation requires --pr and --parent-release v2.9.9");
+    if (!pr || values["parent-release"] !== "v2.9.9" || Object.keys(values).some(key => !["prepare-topics", "pr", "parent-release", "workers"].includes(key))) throw new Error("Seed build for Topic preparation requires --pr and --parent-release v2.9.9");
     const { dataset, workers } = seedBuildRequest(registry, "all", values.workers ?? "64");
-    if (workers > 64 || workers % 4 !== 0) throw new Error("Topic workers must be a multiple of four between 4 and 64");
+    if (workers > 64 || workers % 4 !== 0) throw new Error("Seed build for Topic preparation requires --workers to be a multiple of four between 4 and 64");
     return { topics: true, pr, parentRelease: "v2.9.9", dataset, workers, skipAISecurityReview: false };
   }
   if (values["backfill-headings"] || values["parent-release"] !== undefined) {
