@@ -36,10 +36,18 @@ func TestMigratorRunUpSerializesConcurrentStartup(t *testing.T) {
 		require.NoError(t, err)
 		dbs[i] = sqlDB
 		defer sqlDB.Close()
+		if i == 0 {
+			cancelled, stop := context.WithCancel(ctx)
+			stop()
+			require.ErrorIs(t, RunV2Checkpoint(cancelled, db), context.Canceled)
+			var empty bool
+			require.NoError(t, sqlDB.QueryRowContext(ctx, "SELECT to_regclass('public.goose_db_version') IS NULL").Scan(&empty))
+			require.True(t, empty)
+			require.NoError(t, RunV2Checkpoint(ctx, db))
+		}
 	}
 
 	// Two independent pools must serialize entry from the same checkpoint.
-	require.NoError(t, NewLegacyMigratorWithDB(dbs[0]).RunUp(ctx))
 	start := make(chan struct{})
 	errs := make(chan error, len(dbs))
 	var ready sync.WaitGroup

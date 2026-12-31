@@ -681,7 +681,7 @@ test("one exact package/root join preserves the full registry and all five Postg
   const registered=profiles.filter(r=>cases.has(key(r))).length;
   assert.equal(registered,227);
   assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,122);
-  assert.equal(inventory.length,710);
+  assert.equal(inventory.length,686);
   assert.equal(inventory.flatMap(r=>r.subs).length,120);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);
@@ -759,7 +759,7 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
   const live=new Set(rows.map(r=>r.id));
   const archived=Object.entries(seed).filter(([id])=>!live.has(id))
     .map(([id,[pkg]])=>({id,name:id.split("/")[1],package:pkg,subs:[]}));
-  assert.equal(archived.length,21+88+1+5+3); // #1154, #1188, #1195, #1194 and #1191
+  assert.equal(archived.length,21+88+1+5+3+24); // #1154, #1188, #1195, #1194, #1191 and #1189
   const original=[...rows.filter(r=>!unobserved.has(r.id)),...archived];
   assert.equal(original.length,788);
   const keys=original.map(key).sort();

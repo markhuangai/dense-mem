@@ -30,9 +30,6 @@ import (
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
@@ -499,12 +496,12 @@ func TestValidateStagingDSN(t *testing.T) {
 
 func stagingMigrationTestDatabase(t *testing.T, ctx context.Context) (*gorm.DB, string) {
 	t.Helper()
-	container, err := testfixture.Run(ctx, "pgvector/pgvector:0.8.2-pg18-trixie",
-		tcpostgres.WithDatabase("rehearsal"), tcpostgres.WithUsername("testuser"), tcpostgres.WithPassword("testpass"),
-		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(30*time.Second)))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, container.Terminate(context.Background())) })
-	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
+	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	container, dsn, err := testfixture.StartDedicated(startup)
+	if container != nil {
+		t.Cleanup(func() { require.NoError(t, container.Terminate(context.Background())) })
+	}
 	require.NoError(t, err)
 	admin, err := gorm.Open(gormpostgres.Open(dsn), &gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent)})
 	require.NoError(t, err)
@@ -538,30 +535,7 @@ func TestPrivateMemoryRehearsalFromDeployedSchema(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	db, dsn := stagingMigrationTestDatabase(t, ctx)
-	source := storagepostgres.LegacyMigrationsDir()
-	legacyRoot := t.TempDir()
-	files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
-	require.NoError(t, err)
-	for _, file := range files {
-		name := filepath.Base(file)
-		if strings.SplitN(name, "_", 2)[0] > "20261003010001" {
-			continue
-		}
-		relative, err := filepath.Rel(source, file)
-		require.NoError(t, err)
-		destination := filepath.Join(legacyRoot, "migrations", "postgres", relative)
-		require.NoError(t, os.MkdirAll(filepath.Dir(destination), 0o755))
-		data, err := os.ReadFile(file)
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(destination, data, 0o600))
-	}
-	cwd, err := os.Getwd()
-	require.NoError(t, err)
-	t.Chdir(legacyRoot)
-	old, err := storagepostgres.NewLegacyMigrator(db)
-	require.NoError(t, err)
-	require.NoError(t, old.RunUp(ctx))
-	t.Chdir(cwd)
+	require.NoError(t, storagepostgres.RunV2Fixture(ctx, db, "deployed"))
 	team, issuer, writer, membership, credential, ingest, fragment := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	space := uuid.New()
 	rls := storagepostgres.NewRLS()
@@ -590,13 +564,13 @@ func TestPrivateMemoryRehearsalFromDeployedSchema(t *testing.T) {
 		return tx.Exec(`INSERT INTO evidence_fragments(team_id,fragment_id,ingest_id,owner_profile_id,space_id,evidence_index,content,content_hash) VALUES(?,?,?,?,?,0,'Synthetic private upgrade evidence.','synthetic-fragment-hash')`, team, fragment, ingest, writer, space).Error
 	}))
 	var output bytes.Buffer
-	err = serverapp.RunPrivateMemoryPreflight(ctx, &output)
+	err := serverapp.RunPrivateMemoryPreflight(ctx, &output)
 	require.ErrorContains(t, err, "manifest")
 	imageSnapshot := filepath.Join(t.TempDir(), "legacy-image-evidence.json")
 	writeStagingEvidenceSnapshot(t, ctx, db, imageSnapshot)
 	require.False(t, stagingPrivateMemoryComplete(t, ctx, db))
 	require.ErrorIs(t, storagepostgres.RunUp(ctx, db), storagepostgres.ErrInvalidMigrationState)
-	require.NoError(t, migrationapp.RunLegacyPrivateMemoryMigration(ctx, db, "", slog.Default()))
+	require.NoError(t, storagepostgres.RunV2Fixture(ctx, db, "private-upgrade"))
 	for range 2 {
 		rehearseStagingMigrations(t, ctx, db, dsn)
 	}
@@ -712,7 +686,7 @@ func TestStagingMigrationRehearsalFreshDatabase(t *testing.T) {
 	})
 	t.Run("pending post-private-memory migrations verify fingerprints twice then skip", func(t *testing.T) {
 		pendingDB, pendingDSN := stagingMigrationTestDatabase(t, ctx)
-		require.NoError(t, storagepostgres.RunLegacyUp(ctx, pendingDB))
+		require.NoError(t, storagepostgres.RunV2Checkpoint(ctx, pendingDB))
 		require.True(t, stagingPrivateMemoryComplete(t, ctx, pendingDB))
 		checkpoint := storagepostgres.LegacyMigrationsDir()
 		legacy, err := validateStagingImageMigrations(t, ctx, pendingDB, checkpoint)

@@ -23,6 +23,8 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	privacypg "github.com/markhuangai/dense-mem/internal/privacy/postgres"
+	"github.com/markhuangai/dense-mem/internal/recall"
+	recallpg "github.com/markhuangai/dense-mem/internal/recall/postgres"
 	access "github.com/markhuangai/dense-mem/internal/service/access"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
@@ -935,9 +937,7 @@ func migratedPrivacyHostAt(t *testing.T, beforeDeletion bool) (*privacyHost, []*
 	var writers, ingests []uuid.UUID
 	var team uuid.UUID
 	source := newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, func(ctx context.Context, db *gorm.DB) error {
-		legacy, err := storage.NewLegacyMigrator(db)
-		require.NoError(t, err)
-		require.NoError(t, legacy.RunUpTo(ctx, 20261013010000))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "before-private"))
 		rls := storage.NewRLS()
 		team, writers, ingests = testfixture.SeedLegacyPrivateHistory(t, db, rls, 3)
 		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
@@ -979,13 +979,9 @@ func migratedPrivacyHostAt(t *testing.T, beforeDeletion bool) (*privacyHost, []*
                     row_number() OVER (ORDER BY fragment_id),content,content_hash
                 FROM evidence_fragments WHERE team_id=? AND owner_profile_id<>?`, ingests[2], writers[2], team, writers[2]).Error
 		}))
-		require.NoError(t, legacy.PreparePrivateMemoryMigration(ctx))
-		repo := privacypg.NewPrivateMemoryRepository(db, rls)
-		report, err := repo.InspectPrivateMemoryMigration(ctx)
-		require.NoError(t, err)
-		require.NoError(t, repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
-		require.NoError(t, legacy.RunUpThroughEvidenceOnly(ctx))
-		require.NoError(t, legacy.RunUp(ctx))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "move-private"))
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "evidence"))
+		require.NoError(t, storage.RunV2Checkpoint(ctx, db))
 		if beforeDeletion {
 			return storage.StopBeforeDeletionForTest(t)(ctx, db)
 		}
@@ -1043,7 +1039,7 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 	priorDestination := func(t *testing.T) *transferDatabaseFixture {
 		t.Helper()
 		return newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, func(ctx context.Context, db *gorm.DB) error {
-			if err := storage.RunLegacyUp(ctx, db); err != nil {
+			if err := storage.RunV2Checkpoint(ctx, db); err != nil {
 				return err
 			}
 			return storage.StopBeforeDeletionForTest(t)(ctx, db)
@@ -1181,6 +1177,41 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 		host.verifySupport(t, job, secondCopy, holder, holder.MemorySpaceGeneration, false)
 		runPrivacyWorker(t, host.Service)
 	}
+	// A surviving row alone cannot prove that its search document follows
+	// each generation change, or that the other writers cannot read it.
+	other := b.credential(t, team, "unrelated owner")
+	_, outsider := b.team(t, "unrelated destination team")
+	independent := b.remember(t, outsider, domain.MemorySpacePrivate, "Independent evidence in the destination space.")
+	checkSearch := func(generation int64) {
+		t.Helper()
+		imported, err := accesspg.NewCredentialRepository(b.App, b.RLS, nil).GetByIDForTeam(t.Context(), team, holder.ID)
+		require.NoError(t, err)
+		require.NotNil(t, imported)
+		require.Equal(t, generation, imported.MemorySpaceGeneration)
+		var documentGeneration int64
+		require.NoError(t, b.Admin.Raw(`SELECT space_generation FROM search_documents
+			WHERE team_id=? AND space_id=? AND source_kind='evidence' AND source_id=?`,
+			team, holder.MemorySpaceID, kept).Row().Scan(&documentGeneration))
+		require.Equal(t, generation, documentGeneration)
+		retrieval := recall.NewRetrieval(recallpg.NewStore(b.App, b.RLS, b.Search, recallpg.LoadRecallEvidenceConflictRecords))
+		for _, tc := range []struct {
+			key  *domain.Credential
+			want string
+		}{{imported, kept}, {other, ""}, {outsider, independent}} {
+			key := tc.key
+			result, err := retrieval.RecallEvidence(transferHistoryContext(t.Context(), key), recallpg.RecallEvidenceInput{
+				TeamID: key.TeamID.String(), Query: "Independent", SpaceID: key.MemorySpaceID.String(), SpaceKind: string(domain.MemorySpacePrivate), Limit: 10,
+			})
+			require.NoError(t, err)
+			if tc.want != "" {
+				require.Len(t, result.Results, 1)
+				require.Equal(t, tc.want, result.Results[0].EvidenceID)
+			} else {
+				require.Empty(t, result.Results)
+			}
+		}
+	}
+	checkSearch(holder.MemorySpaceGeneration)
 	for index, origin := range []*domain.Credential{first, second} {
 		id, _ := b.request(t, job, origin.MemorySpaceID)
 		if index == 0 {
@@ -1268,6 +1299,7 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 			host.verifySupport(t, job, secondCopy, holder, generation, index == 1)
 			require.NoError(t, storage.RunUp(t.Context(), host.App))
 		}
+		checkSearch(generation)
 	}
 	operations, err := a.Service.ListPrivacy(t.Context(), a.Actor, job, 0, 0)
 	require.NoError(t, err)

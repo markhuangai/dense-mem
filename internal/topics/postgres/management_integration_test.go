@@ -94,9 +94,8 @@ func seedLegacyManagement(t *testing.T, f *ontologyFixture) ([]legacyDraftReceip
 
 func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
 	f := newHistoricalOntologyFixture(t)
-	migrator, err := storage.NewLegacyMigrator(f.admin)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUpThroughEvidenceOnly(t.Context()))
+
+	require.NoError(t, storage.RunV2Fixture(t.Context(), f.admin, "evidence"))
 	repository := access.NewCredentialRepository(f.app, f.rls, nil)
 	keys := make([]string, 3)
 	for index := range keys {
@@ -115,7 +114,7 @@ func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
 		keys[index] = key
 	}
 	receipts, published, rolledBack := seedLegacyManagement(t, f)
-	require.NoError(t, migrator.RunUp(t.Context()))
+	require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 	evidence := f.evidence(t, 0, "Atlas uses PostgreSQL.")
 	before := f.canonicalSnapshot(t)
 	service := managementService(f)
@@ -246,9 +245,8 @@ func TestOntologyManagementHTTPPersistedWorkflow(t *testing.T) {
 
 func TestOntologyManagementDraftIsolationReplayAndRLS(t *testing.T) {
 	f := newHistoricalOntologyFixture(t)
-	migrator, err := storage.NewLegacyMigrator(f.admin)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUpThroughEvidenceOnly(t.Context()))
+
+	require.NoError(t, storage.RunV2Fixture(t.Context(), f.admin, "evidence"))
 	managementOwnerC(t, f)
 	service := managementService(f)
 	ctx := f.actor(0, "manager")
@@ -256,7 +254,7 @@ func TestOntologyManagementDraftIsolationReplayAndRLS(t *testing.T) {
 	input := legacyManagementCreate()
 	draft := topiccontract.ManagementDraft{ID: uuid.NewString(), Version: 1, State: "open", Reason: input.Reason, Edits: input.Edits, UpdatedAt: time.Now().UTC().Truncate(time.Microsecond)}
 	seedHistoricalDraftRevision(t, f, f.owners[0], input.OperationKey, legacyManagementCreateHash, storedManagementDraft{Draft: draft, Prepared: testPublication(input.OperationKey, 0)})
-	require.NoError(t, migrator.RunUp(t.Context()))
+	require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 	page, err := service.Drafts(ctx, "", 50)
 	require.NoError(t, err)
 	require.Equal(t, []topiccontract.ManagementDraft{draft}, page.Drafts)

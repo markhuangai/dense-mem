@@ -39,8 +39,11 @@ while read -r tag revision digest count; do
   image[$tag]=$ref
   git cat-file -e "$revision^{commit}" || git fetch --no-tags origin "$revision"
   [[ $(git rev-parse "$revision^{commit}") == "$revision" ]]
-  docker image inspect "$ref" >/dev/null 2>&1 || docker pull --platform linux/amd64 "$ref"
-  [[ $(docker image inspect --format '{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref") == "amd64 $revision" ]]
+  docker image inspect "$ref" >/dev/null 2>&1 || docker pull --platform linux/amd64 "$ref" ||
+    fail "$tag image $ref unavailable, preload the pinned linux/amd64 image before rehearsal"
+  observed=$(docker image inspect --format '{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")
+  [[ $observed == "amd64 $revision" ]] ||
+    fail "$tag image check failed, expected amd64 $revision, got $observed, restore $ref before rehearsal"
   mkdir "$work/$tag"
   git archive "$revision" migrations/postgres internal/storage/postgres README.md | tar -x -C "$work/$tag"
   postgres_inventory "$work/$tag" >"$work/source"

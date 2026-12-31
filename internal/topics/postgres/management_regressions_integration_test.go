@@ -130,17 +130,16 @@ func TestOntologyManagementEditAndUnpinTogether(t *testing.T) {
 
 func TestOntologyManagementRemovesWithdrawnCorrection(t *testing.T) {
 	f := newHistoricalOntologyFixture(t)
-	migrator, err := storage.NewLegacyMigrator(f.admin)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUpThroughEvidenceOnly(context.Background()))
+
+	require.NoError(t, storage.RunV2Fixture(t.Context(), f.admin, "evidence"))
 	topic := testTopic("source-lifecycle")
 	handle := f.organizationEvidence(t, 0, "Withdraw this classification source.", nil)
 	override := topiccontract.Record{ID: uuid.NewString(), Kind: topiccontract.OverrideKind, Override: &topiccontract.Override{Action: topiccontract.SetClassification, DefinitionID: topic.ID, Members: []topiccontract.SourceHandle{handle}}, Sources: []topiccontract.SourceDependency{f.source(t, handle)}}
 	original := seedHistoricalRecords(t, f, "historic-correction", topic, override)
-	require.NoError(t, migrator.RunUp(context.Background()))
+	require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 	manager := managementService(f)
 	ctx := f.actor(0, "manager")
-	_, err = f.knowledge.RetractEvidence(ctx, knowledge.RetractEvidenceInput{TeamID: f.team, OwnerProfileID: f.owners[0], EvidenceIDs: []string{handle.ID}, IdempotencyKey: uuid.NewString(), RequestHash: testHash("withdraw-correction-source"), Reason: "Withdraw source"})
+	_, err := f.knowledge.RetractEvidence(ctx, knowledge.RetractEvidenceInput{TeamID: f.team, OwnerProfileID: f.owners[0], EvidenceIDs: []string{handle.ID}, IdempotencyKey: uuid.NewString(), RequestHash: testHash("withdraw-correction-source"), Reason: "Withdraw source"})
 	require.NoError(t, err)
 	_, err = manager.SaveEdits(ctx, managementEdits(topiccontract.ManagementEdit{Action: "remove_override", RecordID: override.ID, ExpectedVersion: 1}))
 	require.ErrorIs(t, err, topiccontract.ErrInvalid)

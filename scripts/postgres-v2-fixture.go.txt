@@ -1,0 +1,91 @@
+//go:build ignore
+
+// Compiled as a single file inside cmd/ of the pinned v2.9.9 module.
+// The parent owns the disposable database, seed data and current assertions.
+package main
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+
+	"github.com/markhuangai/dense-mem/cmd/internal/migrationapp"
+	"github.com/markhuangai/dense-mem/internal/observability"
+	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres"
+	pg "gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+func main() {
+	dsn, err := io.ReadAll(os.Stdin)
+	if err != nil || len(dsn) == 0 || len(os.Args) != 2 {
+		os.Exit(2)
+	}
+	db, err := gorm.Open(pg.Open(string(dsn)), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		os.Exit(3)
+	}
+	if !prepare(context.Background(), db, os.Args[1]) {
+		// Driver errors can contain the connection string or private fixture rows.
+		os.Exit(4)
+	}
+}
+
+func prepare(ctx context.Context, db *gorm.DB, step string) bool {
+	m, err := postgres.NewMigrator(db)
+	if err != nil {
+		return false
+	}
+	switch step {
+	case "checkpoint", "preflight":
+		return m.RunUp(ctx) == nil
+	case "partition-validation":
+		return m.RunUpTo(ctx, 20261129020002) == nil
+	case "seed":
+		return m.RunUpTo(ctx, 20261201010001) == nil
+	case "headings":
+		return m.RunUpTo(ctx, 20261221141226) == nil
+	case "down":
+		return m.RunDown(ctx) == nil
+	case "startup":
+		var log strings.Builder
+		const canary = "progress-credential-canary"
+		logger := observability.NewConsoleWithProtector(slog.LevelInfo, observability.NewCredentialProtector(canary), &log)
+		err := migrationapp.RunUp(ctx, db, 0, logger.Slog().With("diagnostic_canary", canary))
+		return err == nil && strings.Contains(log.String(), `"msg":"postgres migrations completed"`) &&
+			!strings.Contains(log.String(), canary) && !strings.Contains(log.String(), "Exact progress Evidence. café 🧭")
+	case "deployed":
+		return m.RunUpTo(ctx, 20261003010001) == nil
+	case "private-upgrade":
+		return migrationapp.RunPrivateMemoryMigration(ctx, db, "", slog.Default()) == nil
+	case "before-private":
+		return m.RunUpTo(ctx, 20261013010000) == nil
+	case "move-private":
+		if m.PreparePrivateMemoryMigration(ctx) != nil {
+			return false
+		}
+		repo := privacy.NewPrivateMemoryRepository(db, postgres.NewRLS())
+		report, err := repo.InspectPrivateMemoryMigration(ctx)
+		return err == nil && repo.MigratePrivateMemory(ctx, report.SourceFingerprint) == nil
+	case "before-budget-retirement":
+		return m.RunUpTo(ctx, 20261021010000) == nil
+	case "before-evidence":
+		return m.PrepareEvidenceOnlyMigration(ctx) == nil
+	case "evidence":
+		return m.RunUpThroughEvidenceOnly(ctx) == nil
+	case "v2.8.1":
+		return m.RunUpTo(ctx, 20261114010000) == nil
+	case "before-transfer":
+		return m.RunUpTo(ctx, 20261211010000) == nil
+	case "transfer":
+		return m.RunUpTo(ctx, 20261213030000) == nil
+	case "retire-controls":
+		return m.RunMigrationControlRetirement(ctx) == nil
+	default:
+		return false
+	}
+}

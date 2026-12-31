@@ -145,9 +145,7 @@ func TestTeamTransferMigrationAndManifestDrift(t *testing.T) {
 	}))
 
 	app := transferUpgradeDatabase(t, f)
-	migrator, err := storage.NewLegacyMigrator(app)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUpTo(ctx, 20261211010000))
+	require.NoError(t, storage.RunV2Fixture(ctx, app, "before-transfer"))
 	team, identity, membership := uuid.New(), uuid.New(), uuid.New()
 	require.NoError(t, f.RLS.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
 		var previous bool
@@ -166,7 +164,7 @@ func TestTeamTransferMigrationAndManifestDrift(t *testing.T) {
 		return tx.Exec(`INSERT INTO team_memberships(id,actor_identity_id,team_id,maximum_grants)
 			VALUES (?,?,?,ARRAY['read'])`, membership, identity, team).Error
 	}))
-	require.NoError(t, migrator.RunUpTo(ctx, 20261213030000))
+	require.NoError(t, storage.RunV2Fixture(ctx, app, "transfer"))
 	require.NoError(t, f.RLS.WithSystemTx(ctx, app, func(tx *gorm.DB) error {
 		var preserved int
 		if err := tx.Raw(`SELECT count(*) FROM teams t JOIN team_memberships m ON m.team_id=t.id
@@ -180,11 +178,11 @@ func TestTeamTransferMigrationAndManifestDrift(t *testing.T) {
 	}))
 	assertTransferPolicies(t, app, f.RLS, team)
 	// The current manifests require all migrations after the transfer upgrade.
-	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, storage.RunV2Checkpoint(ctx, app))
 	require.NoError(t, storage.RunUp(ctx, app))
 	repository := NewStore(app, f.RLS)
 	privacy := privacypg.NewPrivateMemoryRepository(app, f.RLS)
-	_, err = repository.Schema(ctx)
+	_, err := repository.Schema(ctx)
 	require.NoError(t, err)
 	require.NoError(t, privacy.Prepare(ctx))
 	require.NoError(t, app.Exec("ALTER TABLE team_transfer_fragments NO FORCE ROW LEVEL SECURITY").Error)
@@ -562,7 +560,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 				sort.Slice(inventory, func(i, j int) bool { return inventory[i].Name < inventory[j].Name })
 			}
 			if upgrade {
-				install := storage.RunLegacyUp
+				install := storage.RunV2Checkpoint
 				switch prefix {
 				case storage.V3IntegrityVersion:
 					install = func(_ context.Context, db *gorm.DB) error {

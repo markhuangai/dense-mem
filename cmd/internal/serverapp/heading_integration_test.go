@@ -152,7 +152,7 @@ type headingFixture struct {
 
 func newHeadingFixture(t *testing.T) *headingFixture {
 	t.Helper()
-	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, 0)
+	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, "")
 	t.Cleanup(cleanup)
 	team, id := uuid.New(), uuid.New()
 	require.NoError(t, access.NewTeamRepository(admin, rls).Create(t.Context(), &domain.Team{ID: team, Name: "heading-" + team.String()}))
@@ -243,7 +243,7 @@ func TestHeadingAtomicRemember(t *testing.T) {
 	})
 	t.Run("populated_upgrade", func(t *testing.T) {
 		// Start at the reversible heading migration, before the forward-only Topic upgrade.
-		admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, 20261221141226)
+		admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, "headings")
 		t.Cleanup(cleanup)
 		ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
 		team := &domain.Team{ID: uuid.New(), Name: "historical headings"}
@@ -254,7 +254,7 @@ func TestHeadingAtomicRemember(t *testing.T) {
 		req := headingRequest("Atlas", domain.MemorySpacePrivate)
 		storage.SeedLegacyPrivateEvidenceForTest(t, admin, key, strings.SplitAfter(req.Evidence[0].Content, "\n")...)
 		// Return the populated fixture to the schema immediately before headings.
-		require.NoError(t, storage.RunLegacyDown(t.Context(), admin))
+		require.NoError(t, storage.RunV2Fixture(t.Context(), admin, "down"))
 		snapshot := func() string {
 			var state string
 			require.NoError(t, rls.WithSystemTx(t.Context(), app, func(tx *gorm.DB) error {
@@ -269,7 +269,7 @@ func TestHeadingAtomicRemember(t *testing.T) {
 		}
 		before := snapshot()
 		require.Contains(t, before, knowledge.EvidenceContentHash(req.Evidence[0].Content))
-		require.NoError(t, storage.RunLegacyUp(t.Context(), admin))
+		require.NoError(t, storage.RunV2Checkpoint(t.Context(), admin))
 		require.Equal(t, before, snapshot())
 		require.NoError(t, storage.RunUp(t.Context(), admin))
 		require.NoError(t, admin.Exec("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "+rememberProcessorIntegrationRole).Error)

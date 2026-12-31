@@ -1063,7 +1063,7 @@ func TestOAuthASClientRegistrationRevocationAndPrune(t *testing.T) {
 
 func testRetireLegacyGrants(t *testing.T) {
 	// Use an independent disposable server because this case starts on v2.
-	admin, app, rls, cleanup := setupLedgerWithInstaller(t, "", storagepostgres.RunLegacyUp)
+	admin, app, rls, cleanup := setupLedgerWithInstaller(t, "", storagepostgres.RunV2Checkpoint)
 	defer cleanup()
 	ctx := t.Context()
 	repo := NewOAuthASRepository(app, rls)

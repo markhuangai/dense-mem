@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -73,29 +71,7 @@ func legacyWriterFixture(t *testing.T, humanB, keyArchive bool) *privateMigratio
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	source := storage.LegacyMigrationsDir()
-	root := t.TempDir()
-	files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
-	require.NoError(t, err)
-	for _, file := range files {
-		if strings.SplitN(filepath.Base(file), "_", 2)[0] >= "20261014010001" {
-			continue
-		}
-		relative, err := filepath.Rel(source, file)
-		require.NoError(t, err)
-		destination := filepath.Join(root, "migrations", "postgres", relative)
-		require.NoError(t, os.MkdirAll(filepath.Dir(destination), 0755))
-		body, err := os.ReadFile(file)
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(destination, body, 0600))
-	}
-	cwd, err := os.Getwd()
-	require.NoError(t, err)
-	t.Chdir(root)
-	migrator, err := storage.NewLegacyMigrator(db)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUp(context.Background()))
-	t.Chdir(cwd)
+	require.NoError(t, storage.RunV2Fixture(t.Context(), db, "before-private"))
 	f := &privateMigrationFixture{db: db, dsn: dsn, rls: storage.NewRLS(), team: uuid.New(), user: uuid.New(), ownerA: uuid.New(), ownerB: uuid.New(), memberA: uuid.New(), memberB: uuid.New(), evidence: uuid.New(), independent: uuid.New(), duplicate: uuid.New(), relationship: uuid.New(), ingestA: uuid.New(), ingestB: uuid.New()}
 	f.repo = NewPrivateMemoryRepository(db, f.rls)
 	f.auditID = uuid.New()

@@ -117,69 +117,6 @@
       "source": "internal/storage/postgres/schema_integration_test.go"
     },
     {
-      "id": "postgres/TestEvidenceConflictMigrationEnforcesLedgerAndRollbackBoundary",
-      "package": "./internal/storage/postgres",
-      "run": "^TestEvidenceConflictMigrationEnforcesLedgerAndRollbackBoundary$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/evidence_conflict_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestEvidenceFirstRememberPrimitivesMigrationEnforcesDurableContract",
-      "package": "./internal/storage/postgres",
-      "run": "^TestEvidenceFirstRememberPrimitivesMigrationEnforcesDurableContract$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/evidence_first_remember_primitives_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestEvidenceOccurrenceMigrationBackfillPrefersCurrentSourceRevision",
-      "package": "./internal/storage/postgres",
-      "run": "^TestEvidenceOccurrenceMigrationBackfillPrefersCurrentSourceRevision$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/evidence_occurrence_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestEvidenceOccurrenceMigrationBackfillsAliasesAndOccurrencesInBatches",
-      "package": "./internal/storage/postgres",
-      "run": "^TestEvidenceOccurrenceMigrationBackfillsAliasesAndOccurrencesInBatches$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/evidence_occurrence_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestEvidenceOccurrenceMigrationKeepsIndependentSourceLineagesSeparate",
-      "package": "./internal/storage/postgres",
-      "run": "^TestEvidenceOccurrenceMigrationKeepsIndependentSourceLineagesSeparate$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/evidence_occurrence_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestEvidenceSecurityScanPolicyMigrationPreservesEventHistory",
-      "package": "./internal/storage/postgres",
-      "run": "^TestEvidenceSecurityScanPolicyMigrationPreservesEventHistory$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/evidence_security_scan_policy_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestIdentityBridgeBackfillsStableIDsAndLegacyGovernance",
-      "package": "./internal/storage/postgres",
-      "run": "^TestIdentityBridgeBackfillsStableIDsAndLegacyGovernance$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/identity_bridge_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestIdentityBridgeKeepsSSOActorTeamNeutralAcrossMemberships",
-      "package": "./internal/storage/postgres",
-      "run": "^TestIdentityBridgeKeepsSSOActorTeamNeutralAcrossMemberships$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/identity_bridge_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestIdentityBridgePreservesGovernanceAliasesAndSSOExternalLinks",
-      "package": "./internal/storage/postgres",
-      "run": "^TestIdentityBridgePreservesGovernanceAliasesAndSSOExternalLinks$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/identity_bridge_migration_integration_test.go"
-    },
-    {
       "id": "postgres/TestIdentityCleanupComposeSeed",
       "package": "./internal/storage/postgres",
       "run": "^TestIdentityCleanupComposeSeed$",
@@ -226,13 +163,6 @@
       "phase": "scenario",
       "scenario": "identity_cleanup",
       "source": "internal/storage/postgres/identity_cleanup_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestMemorySpaceBackfillPreservesAppendOnlyGuards",
-      "package": "./internal/storage/postgres",
-      "run": "^TestMemorySpaceBackfillPreservesAppendOnlyGuards$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/memory_space_migration_integration_test.go"
     },
     {
       "id": "postgres/TestMemorySpacePrivateInitializerCanUpsertUnderForceRLS",
@@ -292,13 +222,6 @@
       "source": "internal/storage/postgres/oauth_as_migration_integration_test.go"
     },
     {
-      "id": "postgres/TestOAuthProtectedResourceMigrationDefaultsDormantAndRetainsSystemRLS",
-      "package": "./internal/storage/postgres",
-      "run": "^TestOAuthProtectedResourceMigrationDefaultsDormantAndRetainsSystemRLS$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/oauth_protected_resource_migration_integration_test.go"
-    },
-    {
       "id": "postgres/TestOpenSuccess",
       "package": "./internal/storage/postgres",
       "run": "^TestOpenSuccess$",
@@ -311,20 +234,6 @@
       "run": "^TestOpenWithClient$",
       "phase": "precheck",
       "source": "internal/storage/postgres/client_integration_test.go"
-    },
-    {
-      "id": "postgres/TestOrganizationDirectoryIdentityMigrationSeedsConfigAndBackfillsLegacyAzureIdentity",
-      "package": "./internal/storage/postgres",
-      "run": "^TestOrganizationDirectoryIdentityMigrationSeedsConfigAndBackfillsLegacyAzureIdentity$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/organization_directory_identity_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestOrganizationDirectoryIdentityMigrationUsesSystemRLSMode",
-      "package": "./internal/storage/postgres",
-      "run": "^TestOrganizationDirectoryIdentityMigrationUsesSystemRLSMode$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/organization_directory_identity_migration_integration_test.go"
     },
     {
       "id": "postgres/TestReadOnlyRepeatableReadTransactionOptions",
@@ -396,69 +305,6 @@
       "phase": "precheck",
       "source": "internal/storage/postgres/client_integration_test.go",
       "required_subtests": ["fresh", "checkpoint"]
-    },
-    {
-      "id": "postgres/TestRememberAttemptDiagnosticsMigrationCopiesRetainedLegacyBytesAndHidesHashSummaries",
-      "package": "./internal/storage/postgres",
-      "run": "^TestRememberAttemptDiagnosticsMigrationCopiesRetainedLegacyBytesAndHidesHashSummaries$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/remember_attempt_diagnostics_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestSynchronousWriteFoundationAppendOnlyRowsAndGuardedDown",
-      "package": "./internal/storage/postgres",
-      "run": "^TestSynchronousWriteFoundationAppendOnlyRowsAndGuardedDown$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/synchronous_write_foundation_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestSynchronousWriteFoundationConstrainsReplayAndAssessmentLineage",
-      "package": "./internal/storage/postgres",
-      "run": "^TestSynchronousWriteFoundationConstrainsReplayAndAssessmentLineage$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/synchronous_write_foundation_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestSynchronousWriteFoundationRLSIsolatesProfileWritesWithinTeam",
-      "package": "./internal/storage/postgres",
-      "run": "^TestSynchronousWriteFoundationRLSIsolatesProfileWritesWithinTeam$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/synchronous_write_foundation_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestSynchronousWriteFoundationStoresAdditiveLineage",
-      "package": "./internal/storage/postgres",
-      "run": "^TestSynchronousWriteFoundationStoresAdditiveLineage$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/synchronous_write_foundation_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestTelemetryPricingMigrationsCreateRatesAndMarkerUniqueness",
-      "package": "./internal/storage/postgres",
-      "run": "^TestTelemetryPricingMigrationsCreateRatesAndMarkerUniqueness$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/telemetry_pricing_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestTelemetryModelPriceMigrationPreservesExistingRates",
-      "package": "./internal/storage/postgres",
-      "run": "^TestTelemetryModelPriceMigrationPreservesExistingRates$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/telemetry_pricing_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestUsageCredentialBucketMigrationUpAndDown",
-      "package": "./internal/storage/postgres",
-      "run": "^TestUsageCredentialBucketMigrationUpAndDown$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/telemetry_pricing_migration_integration_test.go"
-    },
-    {
-      "id": "postgres/TestTransitionalSchemaCleanupPreservesSemanticOwnersAndInstallsDirectForeignKeys",
-      "package": "./internal/storage/postgres",
-      "run": "^TestTransitionalSchemaCleanupPreservesSemanticOwnersAndInstallsDirectForeignKeys$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/transitional_schema_cleanup_migration_integration_test.go"
     },
     {
       "id": "postgres/TestWithSystemTx",

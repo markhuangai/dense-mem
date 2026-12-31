@@ -882,7 +882,7 @@ func (r *canonicalSSORefreshGroups) ResolveGroups(context.Context, domain.SSOPro
 }
 func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.T) {
 	t.Run("independent jobs cross cutover without an issuer check", checkIndependentJobCutover)
-	admin, app, rls, cleanup := setupLedgerWithInstaller(t, "", storagepostgres.RunLegacyUp)
+	admin, app, rls, cleanup := setupLedgerWithInstaller(t, "", storagepostgres.RunV2Checkpoint)
 	defer cleanup()
 	ctx := context.Background()
 	team := uuid.MustParse(createLedgerTeam(t, admin, rls, "cache-refresh-auth"))
@@ -1042,7 +1042,7 @@ func createLegacyKey(t *testing.T, db *gorm.DB, rls *storagepostgres.RLS, team u
 }
 
 func checkIndependentJobCutover(t *testing.T) {
-	admin, app, rls, cleanup := setupLedgerWithInstaller(t, "", storagepostgres.RunLegacyUp)
+	admin, app, rls, cleanup := setupLedgerWithInstaller(t, "", storagepostgres.RunV2Checkpoint)
 	defer cleanup()
 	ctx := t.Context()
 	team := uuid.MustParse(createLedgerTeam(t, admin, rls, "nightly-import"))

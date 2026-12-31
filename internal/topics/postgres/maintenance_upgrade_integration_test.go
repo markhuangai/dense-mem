@@ -99,7 +99,9 @@ func upgradeSnapshot(t *testing.T, x legacyMaintenance) map[string]string {
 func upgradedPlacementFixture(t *testing.T, changeParent bool, neighbors ...topic.Record) *ontologyFixture {
 	t.Helper()
 	ctx := t.Context()
-	f := newOntologyFixtureThrough(t, false, true, 20261221141226)
+	f := newOntologyFixtureWithInstaller(t, func(db *gorm.DB) {
+		require.NoError(t, storage.RunV2Fixture(ctx, db, "headings"))
+	})
 	var changes []topic.Change
 	for _, name := range []string{"linked", "unlinked", "resolved", "retired"} {
 		changes = append(changes, topic.Change{Record: testTopic(name)})
@@ -138,9 +140,8 @@ func upgradedPlacementFixture(t *testing.T, changeParent bool, neighbors ...topi
 		require.NoError(t, f.admin.Exec(`INSERT INTO community_placement_outcomes(team_id,shared_space_id,space_generation,topic_id,topic_version,input_hash,method,status)
  SELECT team_id,shared_space_id,space_generation,topic_id,definition_version,'after-parent-edit','fixture','failed' FROM topics WHERE topic_key='unlinked'`).Error)
 	}
-	migrator, err := storage.NewLegacyMigrator(f.admin)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUpTo(ctx, 20261223120001))
+
+	require.NoError(t, storage.RunV2Checkpoint(ctx, f.admin))
 	return f
 }
 
