@@ -7,6 +7,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestV3RecallRetirement$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "functional",
       "source": "cmd/internal/migrationapp/v3_recall_retirement_integration_test.go"
     },
     {
@@ -14,6 +16,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestPostgresSchemaEquivalence$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "functional",
       "source": "cmd/internal/migrationapp/schema_equivalence_integration_test.go",
       "required_subtests": ["fresh", "v280", "v281", "extra_index", "changed_policy", "invalid_index", "schema_only"]
     },
@@ -22,6 +26,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestV3Installer$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "functional",
       "source": "cmd/internal/migrationapp/v3_installer_integration_test.go",
       "required_subtests": ["fresh", "checkpoint", "rc", "retired", "subsequent", "readers", "sources", "integrity", "oauth_retirement"]
     },
@@ -30,6 +36,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestV3RetentionMeasurement$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "load",
       "source": "cmd/internal/migrationapp/v3_retention_integration_test.go",
       "required_subtests": ["fresh", "upgrade"]
     },
@@ -38,6 +46,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestV3Recovery$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "recovery",
       "source": "cmd/internal/migrationapp/v3_recovery_integration_test.go",
       "required_subtests": ["refusal", "zero", "interrupted", "concurrent", "fence", "retirement", "retirement/remove_fresh", "retirement/remove_upgrade", "restore", "hold_pages"]
     },
@@ -46,6 +56,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestRunDownTimeoutRollsBackBlockedMigration$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "recovery",
       "source": "cmd/internal/migrationapp/migration_integration_test.go"
     },
     {
@@ -53,6 +65,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestRunUpAutomaticallyMigratesLegacyPrivateHistory$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "recovery",
       "source": "cmd/internal/migrationapp/private_memory_integration_test.go"
     },
     {
@@ -60,6 +74,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestRunUpBlocksAmbiguousPrivateWriter$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "functional",
       "source": "cmd/internal/migrationapp/private_memory_integration_test.go"
     },
     {
@@ -67,6 +83,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestRunUpSerializesPrivateMigrationAndCancelsWaitingStarter$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "recovery",
       "source": "cmd/internal/migrationapp/private_memory_integration_test.go"
     },
     {
@@ -74,6 +92,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestRunUpTimeoutRollsBackBlockedMigrationAndReleasesLock$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "recovery",
       "source": "cmd/internal/migrationapp/migration_integration_test.go"
     },
     {
@@ -81,6 +101,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestRunUpAutomaticallyRecoversStoppedOntology$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "recovery",
       "source": "cmd/internal/migrationapp/topic_upgrade_integration_test.go"
     },
     {
@@ -88,6 +110,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestRunUpOntologyWaitAndConcurrentStarters$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "recovery",
       "source": "cmd/internal/migrationapp/topic_upgrade_integration_test.go"
     },
     {
@@ -103,6 +127,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestEvidenceOnlyPostgresMigrationDiagnostics$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "functional",
       "source": "cmd/internal/migrationapp/migration_integration_test.go"
     },
     {
@@ -110,6 +136,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestEvidenceOnlyPostgresMigrationRollbackLogs$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "recovery",
       "source": "cmd/internal/migrationapp/migration_integration_test.go"
     },
     {
@@ -117,6 +145,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestEvidenceOnlyPostgresProgressLiveSQL$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "functional",
       "source": "cmd/internal/migrationapp/progress_integration_test.go"
     },
     {
@@ -124,6 +154,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestEvidenceOnlyPostgresProgressWaitCancellation$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "recovery",
       "source": "cmd/internal/migrationapp/progress_integration_test.go"
     },
     {
@@ -131,6 +163,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestEvidenceOnlyPostgresProgressConcurrentStarters$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "recovery",
       "source": "cmd/internal/migrationapp/progress_integration_test.go"
     },
     {
@@ -138,6 +172,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestFeatureStoragePostgresLogOnlyFailureAndRecovery$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "recovery",
       "source": "cmd/internal/migrationapp/feature_storage_integration_test.go"
     },
     {
@@ -145,6 +181,8 @@
       "package": "./cmd/internal/migrationapp",
       "run": "^TestFeatureStoragePostgresRestrictedRuntimeReceipt$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "recovery",
       "source": "cmd/internal/migrationapp/feature_storage_integration_test.go"
     }
   ]

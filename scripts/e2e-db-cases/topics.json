@@ -7,6 +7,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestEvidenceGroupingRecovery$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/publication_recovery_integration_test.go"
     },
     {
@@ -14,6 +16,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestCommunityPlacementRecovery$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/publication_recovery_integration_test.go"
     },
     {
@@ -21,6 +25,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicConsolidationRecovery$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/recovery_integration_test.go"
     },
     {
@@ -28,6 +34,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicAssignmentRecovery$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/recovery_integration_test.go"
     },
     {
@@ -35,6 +43,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicPG18AccessPaths$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/pg18_access_paths_integration_test.go"
     },
     {
@@ -42,6 +52,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicMaintenanceFiveStageInterleaving$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/scheduler_interleaving_integration_test.go"
     },
     {
@@ -49,6 +61,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicHybridSearchIndexTiersAndIsolation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/topic_embeddings_integration_test.go"
     },
     {
@@ -56,6 +70,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicHybridSearchSkipsStaleCandidates$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/topic_embeddings_integration_test.go"
     },
     {
@@ -63,6 +79,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicAssignmentVectorQueryPlans$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/topic_query_plans_integration_test.go"
     },
     {
@@ -70,6 +88,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicAssignmentHeadAndLockQueryPlans$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/topic_query_plans_integration_test.go"
     },
     {
@@ -77,6 +97,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicAssignmentCandidateQueryPlansAndReuse$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/topic_query_plans_integration_test.go"
     },
     {
@@ -84,6 +106,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicReadSourcesBatchIsolation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/topic_query_plans_integration_test.go"
     },
     {
@@ -91,6 +115,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicMaintenancePartialAssignmentCommitAndRetry$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_service_integration_test.go"
     },
     {
@@ -98,6 +124,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicConsolidationConcurrentPublishers$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/consolidation_integration_test.go"
     },
     {
@@ -105,6 +133,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicMaintenanceReassessmentReplayAndIsolation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_invalidation_integration_test.go"
     },
     {
@@ -112,6 +142,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicConsolidationOverBoundRollsBack$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/consolidation_integration_test.go"
     },
     {
@@ -119,6 +151,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicConsolidationPreservesMembershipsAndHierarchy$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/consolidation_integration_test.go"
     },
     {
@@ -126,6 +160,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicConsolidationDefersPairsTouchingMergedTopics$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/consolidation_integration_test.go"
     },
     {
@@ -133,6 +169,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestCommunityHierarchyRejectionPersistenceFailureFailsBatch$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/community_integration_test.go"
     },
     {
@@ -140,6 +178,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestCommunityBatchEligibilityAndPerItemFences$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/community_integration_test.go"
     },
     {
@@ -147,6 +187,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicEmbeddingBackfillRevisionAndScopeFences$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/topic_embeddings_integration_test.go"
     },
     {
@@ -154,6 +196,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestConcurrentTopicProposalsReuseScopedName$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/community_integration_test.go"
     },
     {
@@ -161,6 +205,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestCommunityPlacementChecksRevisionsAndAccountsForProviderWork$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/community_integration_test.go"
     },
     {
@@ -168,6 +214,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyCoverageFailureWitnesses$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/coverage_witness_integration_test.go"
     },
     {
@@ -175,6 +223,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceClaimErrorReleasesReturnedTurn$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_service_integration_test.go"
     },
     {
@@ -182,6 +232,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMatchingVocabularyAndInvalidation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/matching_integration_test.go"
     },
     {
@@ -189,6 +241,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMatchingConcurrentInvalidation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/matching_concurrency_integration_test.go"
     },
     {
@@ -196,6 +250,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMatchingRefreshMigration$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/matching_migration_integration_test.go"
     },
     {
@@ -203,6 +259,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMatchingHistoricalReceiptRefresh$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/matching_receipt_integration_test.go"
     },
     {
@@ -210,6 +268,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceMatchingCohort$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_integration_test.go"
     },
     {
@@ -217,6 +277,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyDefinitionChangesValidateActiveChildren$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/dependencies_integration_test.go"
     },
     {
@@ -224,6 +286,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyRollbackRefreshesDependencyVersions$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/dependencies_integration_test.go"
     },
     {
@@ -231,6 +295,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyTransitiveSourceFreshness$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/dependencies_integration_test.go"
     },
     {
@@ -238,6 +304,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMismatchedSourceVersionDoesNotCommit$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/dependencies_integration_test.go"
     },
     {
@@ -245,6 +313,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyEnrichmentBoundRejectsAtomically$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/dependencies_integration_test.go"
     },
     {
@@ -252,6 +322,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMigrationRLSAndHistory$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/publication_integration_test.go"
     },
     {
@@ -259,6 +331,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyAtomicPublicationReplayAndRaces$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/publication_integration_test.go"
     },
     {
@@ -266,6 +340,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyRejectedInputsDoNotCommit$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/publication_integration_test.go"
     },
     {
@@ -273,6 +349,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologySharedSourceIsolationAndFreshness$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/sources_integration_test.go"
     },
     {
@@ -280,6 +358,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagerOverridesAndRollback$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/sources_integration_test.go"
     },
     {
@@ -287,6 +367,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyRollbackRejectsStaleSources$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/sources_integration_test.go"
     },
     {
@@ -294,6 +376,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyExcludesOldSharedGeneration$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/sources_integration_test.go"
     },
     {
@@ -301,6 +385,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationAtomicReplayAndIsolation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_integration_test.go"
     },
     {
@@ -308,6 +394,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationRejectsStaleAndMalformedPublication$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/organization_integration_test.go"
     },
     {
@@ -315,6 +403,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationOverridesAndIncompleteGroups$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_integration_test.go"
     },
     {
@@ -322,6 +412,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationCohort$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_integration_test.go"
     },
     {
@@ -329,6 +421,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationVocabularyAndSourceFences$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_integration_test.go"
     },
     {
@@ -336,6 +430,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationAmbiguousComparisonReceipt$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_integration_test.go"
     },
     {
@@ -343,6 +439,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationCompletedReceiptInvalidation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_integration_test.go"
     },
     {
@@ -350,6 +448,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationCancellationReceipt$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/organization_integration_test.go"
     },
     {
@@ -357,6 +457,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationRejectsSplitGroupIdentityConflict$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_integration_test.go"
     },
     {
@@ -364,6 +466,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceAttemptCommitCancellation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_integration_test.go"
     },
     {
@@ -371,6 +475,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceConcurrentDecisionBatchAccounting$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_integration_test.go"
     },
     {
@@ -378,6 +484,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceGlobalAccounting$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_integration_test.go"
     },
     {
@@ -385,6 +493,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenancePauseCommandsAndWindows$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_integration_test.go"
     },
     {
@@ -392,6 +502,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceExpiredLeaseAndNewInvalidation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_integration_test.go"
     },
     {
@@ -399,6 +511,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceMarkerRollbackAndRLS$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_integration_test.go"
     },
     {
@@ -406,6 +520,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceCohort$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_integration_test.go"
     },
     {
@@ -413,6 +529,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceLargeBacklogAndFairTurns$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "load",
       "source": "internal/topics/postgres/maintenance_backlog_integration_test.go"
     },
     {
@@ -420,6 +538,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceOversizedGroupClosure$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_backlog_integration_test.go"
     },
     {
@@ -427,6 +547,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceOperatorHTTPAndScheduler$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_service_integration_test.go"
     },
     {
@@ -434,6 +556,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceRegenerationFailureRetry$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_service_integration_test.go"
     },
     {
@@ -441,6 +565,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceProviderPauseDrain$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_service_integration_test.go"
     },
     {
@@ -448,6 +574,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceProviderDisableDrain$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_service_integration_test.go"
     },
     {
@@ -455,6 +583,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceAccountingFailurePreventsPublication$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_service_integration_test.go"
     },
     {
@@ -462,6 +592,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceTransitiveInvalidation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_regressions_integration_test.go"
     },
     {
@@ -469,6 +601,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceControlInterruptionResumesSameWindow$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_regressions_integration_test.go"
     },
     {
@@ -476,6 +610,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceRetryDoesNotReleaseUnselectedFailures$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_regressions_integration_test.go"
     },
     {
@@ -483,6 +619,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceCompetingAdmissionAndCrashRecovery$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_regressions_integration_test.go"
     },
     {
@@ -490,6 +628,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceClaimRefreshesCurrentVersion$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_regressions_integration_test.go"
     },
     {
@@ -497,6 +637,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceInvalidationFamilies$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_invalidation_integration_test.go"
     },
     {
@@ -504,6 +646,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenancePrivateGenerationAndABCIsolation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_invalidation_integration_test.go"
     },
     {
@@ -511,6 +655,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceMarkerFrameRLS$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_invalidation_integration_test.go"
     },
     {
@@ -518,6 +664,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenancePopulatedMigrationCannotRollback$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_integration_test.go"
     },
     {
@@ -525,6 +673,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceQueuedMarkerCoalescingAndConsumption$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_regressions_integration_test.go"
     },
     {
@@ -532,6 +682,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceRunCompletionUsesActiveScope$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_regressions_integration_test.go"
     },
     {
@@ -539,6 +691,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceDefinitionMarkersTargetReceiptsAndVocabulary$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_regressions_integration_test.go"
     },
     {
@@ -546,6 +700,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceIndexMigrationRestoresLockTimeout$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_regressions_integration_test.go"
     },
     {
@@ -553,6 +709,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceCommandAuditIsAtomic$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_service_integration_test.go"
     },
     {
@@ -560,6 +718,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyUnavailableSnapshotRetainsScopedHandleForMaintenance$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/sources_integration_test.go"
     },
     {
@@ -567,6 +727,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationPreservesValidLargeSourceContext$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/sources_integration_test.go"
     },
     {
@@ -574,6 +736,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationPreservesPerRecordDependencyBounds$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/sources_integration_test.go"
     },
     {
@@ -581,6 +745,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyAutomaticRetirementPreservesGroupingOverrides$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/followup_freshness_integration_test.go"
     },
     {
@@ -588,6 +754,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyCurrentReadersDistinguishDependencyAndSourceChanges$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/followup_freshness_integration_test.go"
     },
     {
@@ -595,6 +763,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyGroupingOverridesPreserveAssignmentFreshness$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/followup_freshness_integration_test.go"
     },
     {
@@ -602,6 +772,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyVocabularyUsesCurrentCandidateWindow$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/followup_vocabulary_integration_test.go"
     },
     {
@@ -609,6 +781,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyVocabularyWindowPreservesTeamIsolationAndNameReuse$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/followup_vocabulary_integration_test.go"
     },
     {
@@ -616,6 +790,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyFollowupCohort$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/followup_vocabulary_integration_test.go"
     },
     {
@@ -623,6 +799,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceBoundedCompletionUsesPersistedOutcomes$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/followup_completion_integration_test.go"
     },
     {
@@ -630,6 +808,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceEarlierAmbiguityKeepsBoundedRunIncomplete$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/followup_completion_integration_test.go"
     },
     {
@@ -637,6 +817,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceScheduledRecoveryClearsCurrentReason$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/followup_completion_integration_test.go"
     },
     {
@@ -644,6 +826,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceCompletedRunDoesNotHideUnrelatedFailures$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/followup_completion_integration_test.go"
     },
     {
@@ -651,6 +835,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceConcurrentInterruptionPreservesRunWork$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/followup_completion_integration_test.go"
     },
     {
@@ -658,6 +844,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMixedSeparationOverrideProtectsEvidenceGroups$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/followup_freshness_integration_test.go"
     },
     {
@@ -665,6 +853,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyCrossOwnerMultipleRelativeDays$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/followup_freshness_integration_test.go"
     },
     {
@@ -672,6 +862,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyCrossOwnerSpatialContextRemainsSeparate$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/followup_freshness_integration_test.go"
     },
     {
@@ -679,6 +871,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementPinUnpinRollbackAndHistory$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/management_corrections_integration_test.go"
     },
     {
@@ -686,6 +880,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementPreviewsAreBoundedAndPreserveOtherGroups$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/management_corrections_integration_test.go"
     },
     {
@@ -693,6 +889,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementRejectsCyclesAndExplicitReplacementCollisions$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/management_corrections_integration_test.go"
     },
     {
@@ -700,6 +898,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementCorrectionWhileMaintenanceInFlight$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/management_corrections_integration_test.go"
     },
     {
@@ -707,6 +907,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementHTTPPersistedWorkflow$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/management_integration_test.go"
     },
     {
@@ -714,6 +916,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementDraftIsolationReplayAndRLS$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/management_integration_test.go"
     },
     {
@@ -721,6 +925,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementAuditFailureIsAtomic$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/management_integration_test.go"
     },
     {
@@ -728,6 +934,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementCompetingDraftsAndPublications$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/management_integration_test.go"
     },
     {
@@ -735,6 +943,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementPrivateForeignAndStaleSources$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/management_integration_test.go"
     },
     {
@@ -742,6 +952,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementCompetingSavesKeepLosingEdits$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/management_saves_integration_test.go"
     },
     {
@@ -749,6 +961,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementRetiredGroupSplitsIntoDistinctRecords$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/management_regressions_integration_test.go"
     },
     {
@@ -756,6 +970,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementEditAndUnpinTogether$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/management_regressions_integration_test.go"
     },
     {
@@ -763,6 +979,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementExcludesManagersOwnPrivateSpaces$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/management_regressions_integration_test.go"
     },
     {
@@ -770,6 +988,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementStatusCountsOnlyAuthenticatedTeam$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/management_regressions_integration_test.go"
     },
     {
@@ -777,6 +997,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceEnrollsActiveTeamsDespiteRetiredOptouts$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_integration_test.go"
     },
     {
@@ -784,6 +1006,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelClaimsAndLimits$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_concurrency_integration_test.go"
     },
     {
@@ -791,6 +1015,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelWindowPolicy$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_concurrency_integration_test.go"
     },
     {
@@ -798,6 +1024,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceConcurrentAccountingAndCompletionAvoidsGlobalLockStarvation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_lock_contention_integration_test.go"
     },
     {
@@ -805,6 +1033,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceBatchDefersContendedTeamLease$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_lock_contention_integration_test.go"
     },
     {
@@ -812,6 +1042,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicMaintenanceFinalizationTakesRunRowLast$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
     },
     {
@@ -819,6 +1051,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicMaintenanceEmbeddingCompletionAndFinalizationNoDeadlock$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
     },
     {
@@ -826,6 +1060,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicMaintenanceFailedCommunityFinalizationRacesEmbeddingCompletion$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
     },
     {
@@ -833,6 +1069,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicMaintenanceWindowFastPathTakesNoStateLock$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
     },
     {
@@ -840,6 +1078,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicMaintenanceAdmissionReportsRefusalReason$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
     },
     {
@@ -847,6 +1087,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicMaintenanceLockWaitLogged$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
     },
     {
@@ -854,6 +1096,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestCommunityLeaseRenewalScopedRows$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
     },
     {
@@ -861,6 +1105,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestConsolidationLeaseRenewalScopedRows$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_lock_order_integration_test.go"
     },
     {
@@ -868,6 +1114,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceEmptyPreviewUsesCurrentSources$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_lock_contention_integration_test.go"
     },
     {
@@ -875,6 +1123,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelIndependentPublication$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_concurrency_integration_test.go"
     },
     {
@@ -882,6 +1132,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelDefaultAndManualBound$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_concurrency_integration_test.go"
     },
     {
@@ -889,6 +1141,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelClosureAndLeaseRecovery$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_concurrency_integration_test.go"
     },
     {
@@ -896,6 +1150,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelTokenAdmissionAndDrain$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_concurrency_integration_test.go"
     },
     {
@@ -903,6 +1159,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelSchedulerExecution$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_concurrency_integration_test.go"
     },
     {
@@ -910,6 +1168,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelMigrationGuard$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_concurrency_integration_test.go"
     },
     {
@@ -917,6 +1177,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceFinalizationCancellationAndDiscovery$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_finalization_integration_test.go"
     },
     {
@@ -924,6 +1186,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceFinalizationReceiptsAndAccounting$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_finalization_integration_test.go"
     },
     {
@@ -931,6 +1195,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceFinalizationRacesAndFences$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_finalization_integration_test.go"
     },
     {
@@ -938,6 +1204,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceFinalizationAdmissionAndIsolation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_finalization_integration_test.go"
     },
     {
@@ -945,6 +1213,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceFinalizationRejectsMismatchedReceipt$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_finalization_integration_test.go"
     },
     {
@@ -952,6 +1222,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelSchedulerAttemptBounds$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/scheduler_bounds_integration_test.go"
     },
     {
@@ -959,6 +1231,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelSchedulerUnavailableCapacity$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/scheduler_fences_integration_test.go"
     },
     {
@@ -966,6 +1240,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelSchedulerFillsAvailableSlots$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/scheduler_interleaving_integration_test.go"
     },
     {
@@ -973,6 +1249,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelSchedulerDrainControls$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/scheduler_interleaving_integration_test.go"
     },
     {
@@ -980,6 +1258,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceParallelSchedulerMeasurement$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "load",
       "source": "internal/topics/postgres/scheduler_measurement_integration_test.go"
     },
     {
@@ -987,6 +1267,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceContextConfigurationAndManualReuse$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_service_integration_test.go"
     },
     {
@@ -994,6 +1276,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceLeaseInterruptionReturnsPending$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_integration_test.go"
     },
     {
@@ -1001,6 +1285,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceProgressBeyondFormerBudgets$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_concurrency_integration_test.go"
     },
     {
@@ -1008,6 +1294,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyEvidenceOnlyResetRebuildsExistingEvidence$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_retirement_integration_test.go"
     },
     {
@@ -1015,6 +1303,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceBudgetRetirementHistoryAndRequeue$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_retirement_integration_test.go"
     },
     {
@@ -1022,6 +1312,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceBudgetRetirementRejectsLegacyWriters$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_retirement_integration_test.go"
     },
     {
@@ -1029,6 +1321,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceProviderFailureReleasesCapacity$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_service_integration_test.go"
     },
     {
@@ -1036,6 +1330,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceDirectOrganizationRejectsMissingContext$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_service_integration_test.go"
     },
     {
@@ -1043,6 +1339,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceBudgetRetirementExpiredWindowActivatesImmediately$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_retirement_integration_test.go"
     },
     {
@@ -1050,6 +1348,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationBatchedSources$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_batch_reads_integration_test.go"
     },
     {
@@ -1057,6 +1357,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationBatchedQueryCounts$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_batch_reads_integration_test.go"
     },
     {
@@ -1064,6 +1366,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationBatchedDependencyBounds$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_batch_reads_integration_test.go"
     },
     {
@@ -1071,6 +1375,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationFreshnessStopsAfterStaleBatch$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_batch_reads_integration_test.go"
     },
     {
@@ -1078,6 +1384,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationBatchedVocabulary$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/organization_batch_reads_integration_test.go"
     },
     {
@@ -1085,6 +1393,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyOrganizationBatchedPublicationFences$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/organization_batch_reads_integration_test.go"
     },
     {
@@ -1092,6 +1402,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceReadMeasurement$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "load",
       "source": "internal/topics/postgres/organization_read_measurement_integration_test.go"
     },
     {
@@ -1099,6 +1411,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceAttemptDiagnosticsPersistenceAndFailureBoundaries$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_diagnostics_integration_test.go"
     },
     {
@@ -1106,6 +1420,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceAttemptDiagnosticsOperatorLogIsBounded$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_diagnostics_integration_test.go"
     },
     {
@@ -1113,6 +1429,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceUpgradePreservesHistoryAndAdmission$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_upgrade_integration_test.go"
     },
     {
@@ -1120,6 +1438,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceUpgradeWaitCancellationAndUnreconciledRefusal$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_upgrade_integration_test.go"
     },
     {
@@ -1127,6 +1447,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceUpgradeAuditRollbackAndConcurrentReplay$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_upgrade_integration_test.go"
     },
     {
@@ -1134,6 +1456,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceUpgradeRetirementAuditRollback$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_upgrade_integration_test.go"
     },
     {
@@ -1141,6 +1465,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceUpgradeRejectsRequestActorsAndReceiptSpoofing$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_upgrade_integration_test.go"
     },
     {
@@ -1148,6 +1474,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceUpgradePreservesPrivateAndGenerationFences$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_upgrade_integration_test.go"
     },
     {
@@ -1155,6 +1483,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceRevalidationMeasurement$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "load",
       "source": "internal/topics/postgres/maintenance_revalidation_measurement_integration_test.go"
     },
     {
@@ -1162,6 +1492,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceRevalidationChurn$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_revalidation_integration_test.go"
     },
     {
@@ -1169,6 +1501,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceCurrentReceiptCompletion$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_completion_revalidation_integration_test.go"
     },
     {
@@ -1176,6 +1510,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceRevalidationRecovery$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_revalidation_recovery_integration_test.go"
     },
     {
@@ -1183,6 +1519,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestRunnerCampaignTerminalUnknownUsageAndReceiptIdentity$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/runner_campaign_integration_test.go"
     },
     {
@@ -1190,6 +1528,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestRunnerCampaignCapacityActivationAndPausedAdmission$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/runner_campaign_integration_test.go"
     },
     {
@@ -1197,6 +1537,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceCoalescingMeasurement$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "load",
       "source": "internal/topics/postgres/maintenance_coalescing_measurement_integration_test.go"
     },
     {
@@ -1204,6 +1546,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceRevalidationDiscoveryMeasurement$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "load",
       "source": "internal/topics/postgres/maintenance_discovery_measurement_integration_test.go"
     },
     {
@@ -1211,6 +1555,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceRevalidationDiscoveryConcurrency$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_discovery_concurrency_integration_test.go"
     },
     {
@@ -1218,6 +1564,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceRevalidationDiscoveryCancellation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_discovery_concurrency_integration_test.go"
     },
     {
@@ -1225,6 +1573,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceRevalidationDiscoveryIsolation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_discovery_isolation_integration_test.go"
     },
     {
@@ -1232,6 +1582,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceRevalidationDiscoveryLockCancellation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_discovery_isolation_integration_test.go"
     },
     {
@@ -1239,6 +1591,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceCoalescingLockedPrefix$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_coalescing_concurrency_integration_test.go"
     },
     {
@@ -1246,6 +1600,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceCoalescingConcurrentPublicationRetained$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "recovery",
       "source": "internal/topics/postgres/maintenance_coalescing_concurrency_integration_test.go"
     },
     {
@@ -1253,6 +1609,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceCoalescingPages$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_coalescing_integration_test.go"
     },
     {
@@ -1260,6 +1618,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceCoalescingCursorAndGroupBounds$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_coalescing_integration_test.go"
     },
     {
@@ -1267,6 +1627,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceCoalescingPreservesNonDefinitionOrder$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_coalescing_integration_test.go"
     },
     {
@@ -1274,6 +1636,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyMaintenanceDiscoveryCommittedDiagnostics$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/maintenance_discovery_diagnostics_integration_test.go"
     },
     {
@@ -1281,6 +1645,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestOntologySemanticPublicationLogOnlyDiagnostics$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/topic_semantic_diagnostic_integration_test.go"
     },
     {
@@ -1288,6 +1654,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementEvidenceLookupBeyondFirstPage$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/management_regressions_integration_test.go"
     },
     {
@@ -1295,6 +1663,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOntologyManagementRemovesWithdrawnCorrection$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/management_regressions_integration_test.go"
     },
     {
@@ -1302,6 +1672,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestFeatureStoragePostgresPreservesOrganizationDraftsAndIsolation$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/feature_storage_integration_test.go"
     },
     {
@@ -1309,6 +1681,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestTopicPolicyScopeEvaluatesOncePerStatement$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/topic_query_plans_integration_test.go"
     },
     {
@@ -1316,6 +1690,8 @@
       "package": "./internal/topics/postgres",
       "run": "^TestOrganizationDiagnosticCoverageWitnessResultProtection$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "internal/topics/postgres/coverage_witness_protection_test.go"
     }
   ]

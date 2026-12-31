@@ -76,6 +76,20 @@ files and are covered by the normal Go test suite. The frozen baseline preserves
 IDs, run expressions, phases, and scenario ownership while allowing a
 capability to relocate a fixture to its native package.
 
+Each `precheck` root declares one Development `area` and `purpose` alongside
+its existing ID. Classify the primary assertion and keep all children together.
+Choose the area from `topics`, `access` (including privacy and audit),
+`database` (including upgrades), `memory` (writes and sessions), `recall`
+(including search and trace), `operations` (including server)
+and `redis`. Use `functional` for behavior and state, `recovery` for
+concurrency, interruption, rollback or retries, and `load` for measurements
+and sustained workloads. For example, skipping a held lock within a deadline
+tests recovery. A timed comparison of two implementations tests load.
+
+The [trusted planner](../scripts/postgres-shards.cjs) validates these codes
+before selecting Development cases. Filenames still identify capabilities.
+Scenario-owned cases keep their existing production entry points.
+
 ## Coverage and verification
 
 Database-free Go production and evaluation packages, browser modules, and the

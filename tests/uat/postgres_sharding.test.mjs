@@ -735,11 +735,11 @@ test("named subsets create only selected stages and isolate expensive roots",()=
     assert.deepEqual(plan.workers.flatMap(w=>w.stages.flat()).sort(),ids.toSorted());
     assert.ok(plan.workers.every(w=>w.stages.length===1));
   }
-  const items=rows.slice(0,3);
+  const items=readRegistry(root,true,true).slice(0,3);
   const plan=schedule("development",items,[{times:{[key(items[0])]:TARGET}}]);
   assert.deepEqual(plan.workers[0].stages,[[items[0].id]]);
   assert.match(plan.cause,/indivisible/);
-  const growth=Array.from({length:1120},(_,i)=>({package:"./fixture",id:"fixture/Test"+i,name:"Test"+i}));
+  const growth=Array.from({length:1120},(_,i)=>({area:"topics",purpose:"functional",package:"./fixture",id:"fixture/Test"+i,name:"Test"+i}));
   const sample=ms=>({times:Object.fromEntries(growth.map(r=>[key(r),Math.ceil(ms/112)]))});
   const slow=schedule("development",growth,[sample(1058000),sample(1348000),sample(1446000)]);
   assert.ok(slow.workers.length>10 && slow.peak<=TARGET && slow.waves[0]>1);
@@ -764,9 +764,16 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
   assert.equal(original.length,788);
   const keys=original.map(key).sort();
   assert.equal(digest(keys),replay.keys);
+  // Freeze placement on the historical inventory, independently of new live cases.
+  // Computed with the unmodified fork scheduler at f9141d27e.
+  assert.equal(digest(schedule("fork",original).workers),
+    "8e82d7e8f555d735e942cecffd53d0309d7b30f11d08ce26b8be84e96947f72a");
   const lookup=new Map(original.map(r=>[r.id,key(r)])),history=[];
   const pinned=scheduler.manualPlan(root,"development",["all"]).plan;
-  assert.deepEqual(pinned.workers,scheduler.manualPlan(root,"fork",["all"]).plan.workers);
+  const fork=scheduler.manualPlan(root,"fork",["all"]).plan;
+  assert.deepEqual(fork.workers,schedule("fork",rows).workers);
+  assert.deepEqual(pinned.rows.map(({area,purpose,...identity})=>identity),fork.rows);
+  assert.deepEqual(pinned.times,fork.times);
   for (const [run,values] of Object.entries(replay.runs)) {
     assert.equal(values.length,keys.length);
     const times=Object.fromEntries(keys.map((id,i)=>[id,values[i]]));
@@ -783,13 +790,15 @@ test("chronological held-out replay preserves all 788 cases and whole runs",()=>
       const matched=plan.workers.flatMap(w=>w.stages.flat());
       assert.deepEqual(matched.sort(),expected.map(r=>r.id).sort());
       assert.ok(observed.every(Number.isFinite));
-      return {jobs:plan.workers.length,predicted:plan.peak,observed:Math.max(...observed),waves:plan.waves};
+      return {jobs:plan.workers.length,predicted:plan.peak,observed:Math.max(...observed),waves:plan.waves,
+        finish:plan.finish,runner_ms:observed.reduce((a,b)=>a+b,0)};
     };
     const before=forecast(schedule("e2e",original,[],true));
     const manual=forecast(pinned,rows);
     const production=forecast(schedule("precheck",original,history.slice(-3)));
-    console.log({run,before,manual,production});
-    assert.ok(manual.observed<27*60000 && production.observed<27*60000);
+    const forkReplay=forecast(fork,rows);
+    console.log({run,before,manual,forkReplay,production});
+    assert.ok(manual.observed<27*60000 && forkReplay.observed<27*60000 && production.observed<27*60000);
     history.push({times,overheads:[109000]});
   }
   assert.equal(history.length,6);
@@ -878,7 +887,7 @@ test("split Go diagnostics preserve interleaved test lines and report interrupte
 });
 
 test("source receipts bind every attempt to the frozen Go runner",()=>{
-  const row=rows[0];
+  const row=readRegistry(root,true,true)[0];
   const plan=schedule("development",[row]);
   const part=plan.workers[0].part;
   const receipt={part,attempt:2,plan:digest(plan),runner:plan.runner,cleanup:1,times:{[key(row)]:10},
@@ -889,7 +898,7 @@ test("source receipts bind every attempt to the frozen Go runner",()=>{
 });
 
 test("each package and mode pays setup once per forty roots",()=>{
-  const mixed=Array.from({length:700},(_,i)=>({id:"fixture/Test"+i,package:"./fixture",name:"Test"+i,
+  const mixed=Array.from({length:700},(_,i)=>({area:"memory",purpose:"functional",id:"fixture/Test"+i,package:"./fixture",name:"Test"+i,
     ...(i<350?{profile:"session"}:{})}));
   const times=Object.fromEntries(mixed.map(r=>[scheduler.sampleKey(r),1]));
   const plan=schedule("development",mixed,[{times,overheads:[109000]}]);

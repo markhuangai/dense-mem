@@ -7,6 +7,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestHeadingAtomicRemember$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/heading_integration_test.go",
       "required_subtests": [
         "reuse_duplicate_embedding",
@@ -23,6 +25,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRememberPartitionPostgres$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "cmd/internal/serverapp/remember_partition_integration_test.go"
     },
     {
@@ -30,6 +34,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRememberProgressPostgres$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/remember_progress_integration_test.go"
     },
     {
@@ -37,6 +43,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRememberEvaluationImporterAdmission$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "cmd/internal/serverapp/evaluation_import_admission_integration_test.go"
     },
     {
@@ -44,6 +52,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRecordRememberFailurePreservesUnavailableCaptureStateAfterAttemptBudget$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_attempt_repository_integration_test.go"
     },
     {
@@ -51,6 +61,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberInvocationDiagnosticsTrimsAgainstJSONBTextLimit$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_invocation_diagnostics_integration_test.go"
     },
     {
@@ -58,6 +70,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberInvocationDiagnosticsFiltersIdentityAndRetryable$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_invocation_diagnostics_integration_test.go"
     },
     {
@@ -65,6 +79,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptDiagnosticsIncludesReplayedHistoryAndExchanges$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_attempt_diagnostics_repository_integration_test.go"
     },
     {
@@ -72,6 +88,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptDiagnosticsPaginatesOrdersAndIsolatesABC$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_attempt_diagnostics_repository_integration_test.go"
     },
     {
@@ -79,6 +97,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptDiagnosticsPurgeClaimsConcurrentBatches$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_attempt_diagnostics_repository_integration_test.go"
     },
     {
@@ -86,6 +106,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptDiagnosticsDrainRotatesPrivateSpaces$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_attempt_diagnostics_repository_integration_test.go"
     },
     {
@@ -93,6 +115,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptDiagnosticsRepositoryScopesReadsAndPurgesExpiredBytes$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_attempt_diagnostics_repository_integration_test.go"
     },
     {
@@ -100,6 +124,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberProcessorPersistsInvocationDiagnosticsThroughPostgres$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_invocation_diagnostics_integration_test.go"
     },
     {
@@ -107,6 +133,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberInvocationLeavesCanonicalAttemptEmptyAfterRollback$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_invocation_diagnostics_integration_test.go"
     },
     {
@@ -114,6 +142,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberInvocationDiagnosticsScopesBodiesAndPurgesExpiredRows$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_invocation_diagnostics_integration_test.go"
     },
     {
@@ -121,6 +151,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberInvocationDiagnosticsRejectsPrivateSpaceSealRace$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_invocation_diagnostics_integration_test.go"
     },
     {
@@ -136,6 +168,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberPublicDiagnosticsPersistReplayAndIsolateOwners$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_public_diagnostics_integration_test.go"
     },
     {
@@ -143,6 +177,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberPublicDiagnosticsLocateMultiItemSourceConflictAndRollback$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_public_diagnostics_integration_test.go"
     },
     {
@@ -150,6 +186,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestEvidenceOnlyPostgresRetiredRememberReceipts$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/remember_processor_integration_test.go"
     },
     {
@@ -165,6 +203,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRememberPartitionReconstructionValidatesOncePerItem$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/remember_partition_integration_test.go"
     }
   ]

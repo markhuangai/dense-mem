@@ -7,6 +7,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestOAuthFamilyRecovery$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/oauth_recovery_integration_test.go"
     },
     {
@@ -14,6 +16,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestSSOAuthorityRecovery$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/sso_recovery_integration_test.go"
     },
     {
@@ -21,6 +25,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestTeamKeyRevocationRecovery$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/identity_recovery_integration_test.go"
     },
     {
@@ -28,6 +34,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestDirectoryProvisioningRecovery$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/identity_recovery_integration_test.go"
     },
     {
@@ -35,6 +43,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestControlIdentityRecovery$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/identity_recovery_integration_test.go"
     },
     {
@@ -42,6 +52,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestActiveTeamMutationGuardsAllowConcurrentTransactions$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/team_soft_delete_integration_test.go"
     },
     {
@@ -49,6 +61,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestActiveTeamMutationGuardSerializesWithTeamDelete$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/team_soft_delete_integration_test.go"
     },
     {
@@ -56,6 +70,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestCanonicalCredentialLifecycleRetainsDisabledIdentity$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/canonical_credentials_integration_test.go"
     },
     {
@@ -63,6 +79,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestCanonicalCredentialRevocationPreservesSharedActorAcrossTeams$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/canonical_credentials_integration_test.go"
     },
     {
@@ -70,6 +88,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestCanonicalCredentialScopesRespectMembershipGrants$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/canonical_credentials_integration_test.go",
       "required_subtests": [
         "recall_live_read_scope_and_generation"
@@ -80,6 +100,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestCanonicalCredentialSecretMutationHydrationFailureRollsBack$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/canonical_credentials_integration_test.go"
     },
     {
@@ -87,6 +109,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/canonical_credentials_integration_test.go"
     },
     {
@@ -94,6 +118,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestCanonicalSSOOwnedCredentialCollectionAndSpaces$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/canonical_credentials_integration_test.go"
     },
     {
@@ -101,6 +127,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestDeleteForTeamRetiresPromotedSSOCredentialPrivateSpace$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/canonical_credentials_integration_test.go"
     },
     {
@@ -108,6 +136,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestDeleteForTeamWithAuditCommitsBeforePrivateErasureQueue$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/canonical_credentials_integration_test.go"
     },
     {
@@ -115,6 +145,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestDirectoryCredentialsAndProviderRetirementRevokeOAuthAccess$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/directory_identity_repository_integration_test.go"
     },
     {
@@ -122,6 +154,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestDirectoryGroupAndMembershipUpsertIsAtomic$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/directory_identity_repository_integration_test.go"
     },
     {
@@ -129,6 +163,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestDirectoryPageOwnership$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/directory_page_ownership_integration_test.go"
     },
     {
@@ -136,6 +172,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestDirectoryPageQueriesAreScopedAndRejectDuplicateCreates$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/directory_identity_repository_integration_test.go"
     },
     {
@@ -143,6 +181,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/directory_identity_repository_integration_test.go"
     },
     {
@@ -150,6 +190,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestDirectoryReconcileFenceAndDisableRetireOnlyDirectoryGrants$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/directory_identity_repository_integration_test.go"
     },
     {
@@ -157,6 +199,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestOAuthASAuthRequestBindingWithoutTeamForeignKey$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
     },
     {
@@ -164,6 +208,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestOAuthASClientRegistrationRevocationAndPrune$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
     },
     {
@@ -171,6 +217,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestOAuthASCodeRedemptionReplayRevokesFamily$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
     },
     {
@@ -178,6 +226,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestOAuthASConcurrentCodeRedemptionSucceedsOnce$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
     },
     {
@@ -185,6 +235,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestOAuthASLifecycleRevocationUnderForcedRLS$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/oauth_as_repository_integration_test.go",
       "required_subtests": [
         "recall_rechecks_original_access_token"
@@ -195,6 +247,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestOAuthASOwnerFilteredGrantsIsolateOwners$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
     },
     {
@@ -202,6 +256,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestOAuthASRefreshRotationReplayRevokesFamily$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
     },
     {
@@ -209,6 +265,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestOAuthASSSOProviderDisableRevokesSSOGrants$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
     },
     {
@@ -216,6 +274,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestOAuthASTeamHardDeleteRemovesOAuthRowsUnderForcedRLS$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/oauth_as_repository_integration_test.go"
     },
     {
@@ -223,6 +283,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestSSOListMappingsExcludesRetiredMappings$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/directory_identity_repository_integration_test.go"
     },
     {
@@ -230,6 +292,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestSSORuntimeEntitlementsExcludeArchivedTeams$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/team_soft_delete_integration_test.go"
     },
     {
@@ -237,6 +301,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestTeamHardDeletePreservesAuditRowWhenMemorySpaceIsRemoved$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/team_soft_delete_integration_test.go"
     },
     {
@@ -244,6 +310,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestTeamHardDeleteRemovesEmptyTeamMemorySpaceCatalog$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/team_soft_delete_integration_test.go"
     },
     {
@@ -251,6 +319,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestTeamDeletionStillBlockedByPrivateHold$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/team_soft_delete_integration_test.go"
     },
     {
@@ -258,6 +328,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestTeamHardDeleteSerializesInvocationDiagnosticInsert$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/team_soft_delete_integration_test.go"
     },
     {
@@ -265,6 +337,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestTeamHardDeleteSerializesGlobalInvocationDiagnosticInsert$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/team_soft_delete_integration_test.go"
     },
     {
@@ -272,6 +346,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestTeamRepositoryJSONBMapsRoundTrip$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/team_repository_integration_test.go"
     },
     {
@@ -279,6 +355,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestTeamRepositoryNilJSONBMapsReadAsEmptyObjects$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/team_repository_integration_test.go"
     },
     {
@@ -286,6 +364,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestTeamSoftDeletePreservesSemanticLedgerAndRejectsFutureWork$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/team_soft_delete_integration_test.go"
     },
     {
@@ -293,6 +373,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestControlTokenSessionsEnforceRLSRotationAndLogout$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/user_portal_session_repository_integration_test.go"
     },
     {
@@ -300,6 +382,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestUserPortalSessionsEnforceSystemRLSAndProfileLifecycle$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/user_portal_session_repository_integration_test.go"
     },
     {
@@ -307,6 +391,8 @@
       "package": "./internal/service",
       "run": "^TestTeamServiceCreate$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/service/team_service_integration_test.go"
     },
     {
@@ -314,6 +400,8 @@
       "package": "./internal/service",
       "run": "^TestTeamServiceCreateDuplicateName$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/service/team_service_integration_test.go"
     },
     {
@@ -321,6 +409,8 @@
       "package": "./internal/service",
       "run": "^TestTeamServiceDelete$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/service/team_service_integration_test.go"
     },
     {
@@ -328,6 +418,8 @@
       "package": "./internal/service",
       "run": "^TestTeamServiceDeleteRevokesActiveKeys$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/service/team_service_integration_test.go"
     },
     {
@@ -335,6 +427,8 @@
       "package": "./internal/service",
       "run": "^TestTeamServiceGet$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/service/team_service_integration_test.go"
     },
     {
@@ -342,6 +436,8 @@
       "package": "./internal/service",
       "run": "^TestTeamServiceList$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/service/team_service_integration_test.go"
     },
     {
@@ -349,6 +445,8 @@
       "package": "./internal/service",
       "run": "^TestTeamServiceUpdate$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/service/team_service_integration_test.go"
     },
     {
@@ -356,6 +454,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestSSORenewalProviderLocksPermitDirectoryForeignKeys$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/sso_renewal_integration_test.go"
     },
     {
@@ -363,6 +463,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestSSORenewalGuardUsesDirectoryLockOrder$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/sso_renewal_integration_test.go"
     },
     {
@@ -370,6 +472,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestSSOCurrentSessionSupersededReconciliation$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/sso_renewal_integration_test.go"
     },
     {
@@ -377,6 +481,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestSSOEntitlementCheckOrderingAndAuthorityIsolation$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/sso_renewal_integration_test.go"
     },
     {
@@ -384,6 +490,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestSSOProviderLookupPatchPreservesIndependentSettings$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/sso_renewal_integration_test.go"
     },
     {
@@ -391,6 +499,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestSSORenewalTrustChangeRevokesButCredentialRotationPreserves$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "internal/access/postgres/sso_renewal_integration_test.go"
     },
     {
@@ -398,6 +508,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestSSORenewalDirectoryTransitionsDiscardOldResults$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/sso_renewal_integration_test.go"
     },
     {
@@ -405,6 +517,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestSSORenewalOwnersScopesAndConcurrentPatch$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/sso_renewal_integration_test.go"
     },
     {
@@ -412,6 +526,8 @@
       "package": "./internal/access/postgres",
       "run": "^TestSSORenewalIssuanceAndReplayKeepDatabaseFences$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "recovery",
       "source": "internal/access/postgres/sso_renewal_integration_test.go"
     }
   ]

@@ -238,7 +238,7 @@ func (r *Store) WithHeadingPass(ctx context.Context, model string, visit func(co
 	return
 }
 
-// ApprovePause takes the exclusive side of this team lock. Hold the shared
+// Team deletion takes the exclusive side of this team lock. Hold the shared
 // side on the pinned worker session, without a transaction during provider I/O.
 func (p *headingPass) withTeamAdmission(ctx context.Context, team string, due bool, fn func() error) (err error) {
 	if !due {
