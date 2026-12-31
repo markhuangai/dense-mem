@@ -819,7 +819,7 @@ func replaceDirectoryGroupMembersTx(tx *gorm.DB, connectorID, groupID uuid.UUID,
           AND m.sso_provider_id=c.provider_id AND m.actor_identity_id=u.identity_id
           AND m.sso_group_id=coalesce(nullif(g.external_id,''),g.id::text)
           AND m.ended_at IS NULL AND NOT m.transfer_access_denied AND EXISTS(
-              SELECT FROM teams t WHERE t.id=m.team_id AND t.status='active' AND t.deleted_at IS NULL)`,
+              SELECT FROM teams t WHERE t.id=m.team_id AND `+directoryDepartureTeam+`)`,
 		connectorID, groupID, pq.Array(memberIDs)).Error; err != nil {
 		return err
 	}

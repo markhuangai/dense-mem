@@ -74,16 +74,18 @@ func LockCredentialManagerTx(ctx context.Context, tx *gorm.DB, actor requestctx.
 		return accesscontract.ErrSSOEntitlementSuperseded
 	}
 	var id uuid.UUID
+	// Keep GORM's ? bindings when using PostgreSQL's <@ operator.
+	requested := pq.Array(scopes)
 	err := tx.Raw(`SELECT c.id FROM credentials c
         JOIN team_memberships m ON m.actor_identity_id=c.actor_identity_id AND m.team_id=c.team_id
         JOIN actor_identities a ON a.id=m.actor_identity_id AND a.active
-        WHERE c.id=$1 AND c.team_id=$2 AND m.id=$3 AND c.key_revision=$4 AND c.status='active'
+        WHERE c.id=? AND c.team_id=? AND m.id=? AND c.key_revision=? AND c.status='active'
           AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp())
           AND c.management_class='team' AND m.status='active'
-          AND m.team_admin AND NOT m.transfer_access_denied AND $5::text[] <@ c.scopes
-          AND $5::text[] <@ m.maximum_grants AND $5::text[] <@ ARRAY(
+          AND m.team_admin AND NOT m.transfer_access_denied AND ?::text[] <@ c.scopes
+          AND ?::text[] <@ m.maximum_grants AND ?::text[] <@ ARRAY(
               SELECT grant_name::text FROM membership_grants WHERE membership_id=m.id FOR SHARE)
-          FOR SHARE OF c,m,a`, *actor.CredentialID, actor.TeamID, actor.MembershipID, actor.KeyRevision, pq.Array(scopes)).Row().Scan(&id)
+          FOR SHARE OF c,m,a`, *actor.CredentialID, actor.TeamID, actor.MembershipID, actor.KeyRevision, requested, requested, requested).Row().Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return accesscontract.ErrSSOEntitlementSuperseded
 	}

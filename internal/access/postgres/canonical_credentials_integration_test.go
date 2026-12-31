@@ -42,6 +42,24 @@ func TestCanonicalSSOOwnedCredentialCollectionAndSpaces(t *testing.T) {
 	otherTeamOwnerID := createLedgerSSOIdentity(t, adminDB, rls, otherTeamID)
 
 	repo := NewCredentialRepository(appDB, rls, privacypostgres.NewCredentialDeletionRepository(appDB, rls))
+	t.Run("team manager key may issue only its current scopes", func(t *testing.T) {
+		manager := &domain.Credential{TeamID: teamID, Name: "team manager", Role: "manager", Scopes: []string{"read", "write"},
+			KeyHash: uuid.NewString(), KeyPrefix: uuid.NewString()[:20]}
+		require.NoError(t, repo.CreateCredential(ctx, manager))
+		caller := requestctx.WithAuthenticationVerified(requestctx.WithActor(ctx, requestctx.Actor{
+			TeamID: teamID, MembershipID: manager.MembershipID, IdentityID: manager.ActorIdentityID, OwnerID: manager.OwnerID,
+			CredentialID: &manager.ID, KeyRevision: manager.KeyRevision, Role: manager.Role, AuthMethod: "api_key", Grants: manager.Scopes,
+		}))
+		issue := func(name string) error {
+			return repo.CreateCredential(caller, &domain.Credential{TeamID: teamID, Name: name, Role: "member",
+				KeyHash: uuid.NewString(), KeyPrefix: uuid.NewString()[:20], Scopes: []string{"read", "write"}})
+		}
+		require.NoError(t, issue("permitted job"))
+		require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+			return tx.Exec("DELETE FROM membership_grants WHERE membership_id=? AND grant_name='write'", manager.MembershipID).Error
+		}))
+		require.ErrorIs(t, issue("denied job"), accesscontract.ErrSSOEntitlementSuperseded)
+	})
 	profileA := createOwnedCredential(t, repo, teamID, ownerID, "profile-a")
 	profileB := createOwnedCredential(t, repo, teamID, ownerID, "profile-b")
 	credentialA := createOwnedCredential(t, repo, teamID, ownerID, "credential-a")

@@ -58,6 +58,7 @@ type PrivacyRecord struct {
 	LocalPurged            bool                                        `json:"local_purged"`
 	PeerPurged             bool                                        `json:"peer_purged"`
 	LocalRetirementUpgrade bool                                        `json:"local_retirement_upgrade,omitempty"`
+	LocalRetiresMember     bool                                        `json:"local_membership_retirement,omitempty"`
 	LocalCopyHold          bool                                        `json:"local_copy_hold"`
 	ClaimFence             int64                                       `json:"claim_fence"`
 	ClaimAuthorizedUntil   *time.Time                                  `json:"claim_authorized_until,omitempty"`
@@ -178,7 +179,10 @@ func PrivacyReviewVersion(actor Actor, record PrivacyRecord) (string, error) {
 }
 
 func PublicPrivacy(record PrivacyRecord) PrivacyOperation {
-	result := PrivacyOperation{ID: record.Scope.ID, JobID: record.Scope.JobID, Kind: record.Scope.Kind, RetireSpace: record.Scope.RetireSpace || record.LocalRetirementUpgrade, RetireCredential: (record.Scope.RetireSpace || record.LocalRetirementUpgrade) && record.Scope.TargetCredentialID != nil, LocalOperationID: record.Scope.LocalOperationID,
+	// Before membership retirement, every local upgrade retired a key.
+	retireKey := record.Scope.RetireSpace && record.Scope.TargetCredentialID != nil ||
+		record.LocalRetirementUpgrade && !record.LocalRetiresMember
+	result := PrivacyOperation{ID: record.Scope.ID, JobID: record.Scope.JobID, Kind: record.Scope.Kind, RetireSpace: record.Scope.RetireSpace || record.LocalRetirementUpgrade, RetireCredential: retireKey, LocalOperationID: record.Scope.LocalOperationID,
 		OwnerMembershipID: record.Scope.OwnerMembershipID, SpaceID: record.Scope.SpaceID, Generation: record.Scope.Generation, Phase: record.Phase,
 		LocalApproved: record.LocalApproved, PeerApproved: record.PeerApproved, LocalPurged: record.LocalPurged, PeerPurged: record.PeerPurged, LastReason: record.LastReason, NextAttemptAt: record.NextAttemptAt}
 	if record.WorkerID == "" && record.LeaseUntil != nil && (result.NextAttemptAt == nil || record.LeaseUntil.After(*result.NextAttemptAt)) {

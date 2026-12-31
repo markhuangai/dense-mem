@@ -238,19 +238,22 @@ func lockKeyPreviewTx(tx *gorm.DB, hash, binding, csrf string, code *domain.OAut
 		return err
 	}
 	var id uuid.UUID
+	// GORM parses <@ as a named expression, which requires ? placeholders.
+	scopes := pq.Array(code.Scopes)
 	err = tx.Raw(`SELECT c.id FROM credentials c
         JOIN team_memberships m ON m.team_id=c.team_id AND m.actor_identity_id=c.actor_identity_id
         JOIN actor_identities a ON a.id=c.actor_identity_id AND a.active
-        JOIN oauth_auth_requests r ON r.request_hash=$1 AND r.browser_binding_hash=$2 AND r.csrf_hash=$3
-        WHERE r.key_preview=$4::jsonb AND c.team_id=$5 AND c.id=$6 AND c.key_revision=$7 AND c.read_revision=$8
-          AND c.management_class=$9 AND m.id=$10 AND m.status='active'
+        JOIN oauth_auth_requests r ON r.request_hash=? AND r.browser_binding_hash=? AND r.csrf_hash=?
+        WHERE r.key_preview=?::jsonb AND c.team_id=? AND c.id=? AND c.key_revision=? AND c.read_revision=?
+          AND c.management_class=? AND m.id=? AND m.status='active'
           AND NOT m.transfer_access_denied AND c.status='active' AND c.revoked_at IS NULL
-          AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) AND c.read_owner_notes=$11
-          AND $12::text[] <@ c.scopes AND $12::text[] <@ m.maximum_grants
-          AND $12::text[] <@ ARRAY(SELECT grant_name FROM membership_grants WHERE membership_id=m.id FOR SHARE)
-          AND m.team_admin=$13 AND c.owner_membership_id IS NOT DISTINCT FROM NULLIF($14::uuid,'00000000-0000-0000-0000-000000000000'::uuid)
+          AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) AND c.read_owner_notes=?
+          AND ?::text[] <@ c.scopes AND ?::text[] <@ m.maximum_grants
+          AND ?::text[] <@ ARRAY(SELECT grant_name FROM membership_grants WHERE membership_id=m.id FOR SHARE)
+          AND m.team_admin=? AND c.owner_membership_id IS NOT DISTINCT FROM NULLIF(?::uuid,'00000000-0000-0000-0000-000000000000'::uuid)
           FOR UPDATE OF r FOR SHARE OF c,m,a`, hash, binding, csrf, string(payload), preview.TeamID, preview.CredentialID,
-		preview.KeyRevision, preview.ReadRevision, preview.Class, preview.MembershipID, preview.ReadOwnerNotes, pq.Array(code.Scopes), preview.Role == "manager", preview.OwnerMembershipID).Row().Scan(&id)
+		preview.KeyRevision, preview.ReadRevision, preview.Class, preview.MembershipID, preview.ReadOwnerNotes,
+		scopes, scopes, scopes, preview.Role == "manager", preview.OwnerMembershipID).Row().Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return oauthOutcome{domain.ErrOAuthRecordNotFound}
 	}

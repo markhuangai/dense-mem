@@ -110,7 +110,11 @@ func endMembershipTx(ctx context.Context, tx *gorm.DB, team, member uuid.UUID, r
 	if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?::text,573))", team.String()).Error; err != nil {
 		return err
 	}
-	if err := setActiveSSOTeamMutationScope(ctx, tx, team.String()); err != nil {
+	if reason == "directory_removal" {
+		if err := lockDirectoryDepartureTeamTx(ctx, tx, team, member); err != nil {
+			return err
+		}
+	} else if err := setActiveSSOTeamMutationScope(ctx, tx, team.String()); err != nil {
 		return err
 	}
 	now := time.Now().UTC()

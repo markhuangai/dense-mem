@@ -193,7 +193,7 @@ func TestV3Installer(t *testing.T) {
 		require.NoError(t, repo.CreateProvider(ctx, provider))
 		employee := domain.SSOIdentity{ProviderID: provider.ID, Subject: "prior-subject", Active: true}
 		require.NoError(t, repo.UpsertIdentity(ctx, &employee))
-		seed := func(group, status, entitlement string) uuid.UUID {
+		seed := func(group string) uuid.UUID {
 			team := &domain.Team{ID: uuid.New(), Name: group}
 			require.NoError(t, accesspg.NewTeamRepository(db, rls).Create(ctx, team))
 			member := uuid.New()
@@ -206,17 +206,13 @@ func TestV3Installer(t *testing.T) {
 					return err
 				}
 				if err := tx.Exec(`INSERT INTO team_memberships(id,team_id,actor_identity_id,status,maximum_grants,sso_provider_id,sso_group_id,sso_entitlement_status)
- VALUES(?,?,?,?,ARRAY['read'],?,?,?)`, member, team.ID, employee.ID, status, provider.ID, group, entitlement).Error; err != nil {
+ VALUES(?,?,?,'active',ARRAY['read'],?,?,'active')`, member, team.ID, employee.ID, provider.ID, group).Error; err != nil {
 					return err
 				}
 				if err := tx.Exec("INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,reason) VALUES(?,?,?,'membership')", team.ID, member, employee.ID).Error; err != nil {
 					return err
 				}
 				if err := tx.Exec("INSERT INTO membership_grants(membership_id,grant_name,source) VALUES(?,'read','legacy_scope')", member).Error; err != nil {
-					return err
-				}
-				// The historical trigger only initializes active memberships.
-				if err := tx.Exec("SELECT dense_mem_ensure_private_space(?,?)", team.ID, member).Error; err != nil {
 					return err
 				}
 				result := tx.Exec(`INSERT INTO knowledge_ingests(team_id,ingest_id,owner_profile_id,request_hash,source_summary,status,metadata,space_id)
@@ -229,11 +225,15 @@ func TestV3Installer(t *testing.T) {
 			}))
 			return member
 		}
-		finance := seed("Finance", "revoked", "denied")
-		engineering := seed("Engineering", "active", "active")
+		finance := seed("Finance")
+		engineering := seed("Engineering")
 		// The historical display string is not a group ID. An unrelated
 		// retired mapping must not obscure the exact active cache grant.
 		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			// The employee wrote the note before the historical denial.
+			if err := tx.Exec("UPDATE team_memberships SET status='revoked',sso_entitlement_status='denied' WHERE id=?", finance).Error; err != nil {
+				return err
+			}
 			if err := tx.Exec("UPDATE team_memberships SET sso_group_id='Engineering,Additional' WHERE id=?", engineering).Error; err != nil {
 				return err
 			}
@@ -300,7 +300,7 @@ func TestV3Installer(t *testing.T) {
 				{"INSERT INTO actor_identities(id,kind,provider,subject,display_name) VALUES(?,'human',?,'employee','Employee')", []any{identity, provider.String()}},
 				{"INSERT INTO sso_identities(id,provider_id,subject,display_name) VALUES(?,?,'employee','Employee')", []any{identity, provider}},
 				{`INSERT INTO team_memberships(id,team_id,actor_identity_id,status,maximum_grants,sso_provider_id,sso_group_id,sso_entitlement_status)
- VALUES(?,?,?,'revoked',ARRAY[]::text[],?,'former','denied')`, []any{member, team.ID, identity, provider}},
+ VALUES(?,?,?,'active',ARRAY['read'],?,'former','active')`, []any{member, team.ID, identity, provider}},
 				{"INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,reason) VALUES(?,?,?,'employee')", []any{team.ID, member, identity}},
 			} {
 				if err := tx.Exec(q.sql, q.args...).Error; err != nil {
@@ -312,6 +312,9 @@ func TestV3Installer(t *testing.T) {
 			}
 			if err := tx.Exec(`INSERT INTO knowledge_ingests(team_id,ingest_id,owner_profile_id,request_hash,source_summary,status,metadata,space_id)
  VALUES(?,gen_random_uuid(),?,'historical','employee note','queued','{}',?)`, team.ID, member, human).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec("UPDATE team_memberships SET status='revoked',maximum_grants='{}',sso_entitlement_status='denied' WHERE id=?", member).Error; err != nil {
 				return err
 			}
 			if err := tx.Exec("SET LOCAL app.tx_mode='team'").Error; err != nil {

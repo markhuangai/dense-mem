@@ -102,6 +102,8 @@ func registerTransferErasureTx(tx *gorm.DB, space *domain.MemorySpace, operation
 			TargetCredentialID: operation.TargetCredentialID, LegacySourceSpaceID: operation.LegacySourceSpaceID, LocalOperationID: &operation.ID, RequestHash: requestHash}
 		if decision, _ := body["decision"].(string); decision != "" || body["local_prepared"] != nil && body["local_prepared"] != "" {
 			body["local_retirement_upgrade"] = operation.RetireSpace
+			// Keep the local target kind outside the already approved scope.
+			body["local_membership_retirement"] = operation.Action == domain.PrivateMemoryRetireMembership
 			previous, err := json.Marshal(body["scope"])
 			if err != nil {
 				return err

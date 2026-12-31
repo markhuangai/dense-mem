@@ -190,7 +190,7 @@ func (r *directoryIdentityRepository) applyDirectoryReconcilePlan(ctx context.Co
 			if err := tx.Exec(`
 				UPDATE teams
 				SET status = 'archived', updated_at = $1
-				WHERE id = ANY($2::uuid[]) AND deleted_at IS NULL
+				WHERE id = ANY($2::uuid[]) AND status = 'active' AND deleted_at IS NULL
 				  AND directory_managed = true
 				  AND directory_connector_id = $3
 			`, now, pq.Array(directoryUUIDStrings(plan.ArchiveDirectoryTeamIDs)), plan.ConnectorID).Error; err != nil {
@@ -552,6 +552,27 @@ func upsertDirectoryTeamProfileTx(ctx context.Context, tx *gorm.DB, providerID u
 	return err
 }
 
+// An archive can outlast a paused grant. Only its own connector can finish
+// a confirmed departure, and a transfer keeps its existing write fence.
+const directoryDepartureTeam = `t.deleted_at IS NULL AND (t.status='active' OR
+ (t.status='archived' AND t.directory_managed AND t.directory_connector_id=c.id
+  AND dense_mem_team_transfer_available(t.id)))`
+
+func lockDirectoryDepartureTeamTx(ctx context.Context, tx *gorm.DB, team, member uuid.UUID) error {
+	if err := tx.WithContext(ctx).Exec("SELECT set_config('app.current_team_id', ?, true)", team.String()).Error; err != nil {
+		return err
+	}
+	var id uuid.UUID
+	err := tx.Raw(`SELECT t.id FROM teams t
+ JOIN team_memberships m ON m.team_id=t.id
+ JOIN sso_directory_connectors c ON c.provider_id=m.sso_provider_id AND c.status='active'
+ WHERE t.id=? AND m.id=? AND `+directoryDepartureTeam+` FOR SHARE OF t`, team, member).Row().Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrDirectoryReconcileStale
+	}
+	return err
+}
+
 func revokeMissingDirectoryProfilesTx(ctx context.Context, tx *gorm.DB, providerID uuid.UUID, identityIDs []uuid.UUID, grants []domain.DirectoryProfileGrant, now time.Time) error {
 	identityIDs = uniqueDirectoryUUIDs(identityIDs)
 	if len(identityIDs) == 0 {
@@ -562,24 +583,27 @@ func revokeMissingDirectoryProfilesTx(ctx context.Context, tx *gorm.DB, provider
 		desired[directoryProfileGrantKey(grant.IdentityID, grant.TeamID)] = struct{}{}
 	}
 	rows, err := tx.Raw(`
-		SELECT id, team_id, actor_identity_id
-		FROM team_memberships
-		WHERE sso_provider_id = $1
-		  AND actor_identity_id = ANY($2::uuid[])
-		  AND status IN ('active','suspended') AND ended_at IS NULL AND NOT transfer_access_denied
-          AND EXISTS(SELECT FROM teams t WHERE t.id=team_memberships.team_id AND t.status='active' AND t.deleted_at IS NULL)
-          ORDER BY team_id,id
+		SELECT m.id, m.team_id, m.actor_identity_id, t.status='archived'
+		FROM team_memberships m
+		JOIN teams t ON t.id=m.team_id
+		JOIN sso_directory_connectors c ON c.provider_id=m.sso_provider_id AND c.status='active'
+		WHERE m.sso_provider_id = $1
+		  AND m.actor_identity_id = ANY($2::uuid[])
+		  AND m.status IN ('active','suspended') AND m.ended_at IS NULL AND NOT m.transfer_access_denied
+		  AND `+directoryDepartureTeam+`
+		ORDER BY m.team_id,m.id
 	`, providerID, pq.Array(directoryUUIDStrings(identityIDs))).Rows()
 	if err != nil {
 		return err
 	}
 	type profileRef struct {
 		id, teamID, identityID uuid.UUID
+		archived               bool
 	}
 	stale := make([]profileRef, 0)
 	for rows.Next() {
 		var item profileRef
-		if err := rows.Scan(&item.id, &item.teamID, &item.identityID); err != nil {
+		if err := rows.Scan(&item.id, &item.teamID, &item.identityID, &item.archived); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -595,9 +619,6 @@ func revokeMissingDirectoryProfilesTx(ctx context.Context, tx *gorm.DB, provider
 		return err
 	}
 	for _, item := range stale {
-		if err := setActiveSSOTeamMutationScope(ctx, tx, item.teamID.String()); err != nil {
-			return err
-		}
 		var final bool
 		if err := tx.Raw(`SELECT EXISTS(SELECT FROM team_memberships m
            JOIN sso_providers p ON p.id=m.sso_provider_id AND p.enabled AND p.retired_at IS NULL
@@ -622,6 +643,12 @@ func revokeMissingDirectoryProfilesTx(ctx context.Context, tx *gorm.DB, provider
 				return err
 			}
 			continue
+		}
+		if item.archived {
+			continue
+		}
+		if err := setActiveSSOTeamMutationScope(ctx, tx, item.teamID.String()); err != nil {
+			return err
 		}
 		if err := tx.Exec(`UPDATE team_memberships SET status='suspended',sso_entitlement_status='denied',
             sso_last_entitlement_checked_at=$1,updated_at=$1 WHERE id=$2 AND team_id=$3 AND status='active' AND ended_at IS NULL`,

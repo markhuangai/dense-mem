@@ -185,4 +185,13 @@ func TestTeamTransferPrivacyProjectionsOmitPrivateAuthority(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), record.LocalActor.Reference)
 	require.NotContains(t, string(raw), record.LocalActor.AuthorityVersion)
+
+	// A local upgrade after approval must not change the peer's signed scope.
+	record.LocalRetirementUpgrade = true
+	require.True(t, PublicPrivacy(record).RetireCredential)
+	record.LocalRetiresMember = true
+	public = PublicPrivacy(record)
+	require.True(t, public.RetireSpace)
+	require.False(t, public.RetireCredential)
+	require.Equal(t, peer, peerPrivacy(record))
 }
