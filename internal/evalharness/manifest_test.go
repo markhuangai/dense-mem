@@ -208,7 +208,7 @@ func TestReadManifestPermitsOnlyPublicSeedOperationsLocally(t *testing.T) {
 		m.Operation, m.TopicWorkers = "verify-seed", 4
 		require.NoError(t, writeJSON(file, m))
 		_, err := ReadManifest(file)
-		require.ErrorContains(t, err, "Topic workers require local Topic preparation")
+		require.ErrorContains(t, err, "topic workers require local Topic preparation")
 	})
 	for _, tc := range []struct {
 		operation string

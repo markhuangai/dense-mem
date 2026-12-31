@@ -237,7 +237,7 @@ func ReadManifest(path string) (Manifest, error) {
 			return manifest, errors.New("invalid Topic generation worker budget")
 		}
 	} else if manifest.TopicWorkers != 0 {
-		return manifest, errors.New("Topic workers require local Topic preparation")
+		return manifest, errors.New("topic workers require local Topic preparation")
 	}
 	if manifest.Operation == "prepare" || manifest.Operation == "bootstrap" {
 		if err := validateImportWorkers(manifest.ImportWorkers); err != nil {
