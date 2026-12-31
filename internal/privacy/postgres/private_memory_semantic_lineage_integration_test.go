@@ -32,6 +32,7 @@ func TestEvidenceOnlyPostgresPrivateErasureCleansEvidenceAndDiagnosticLineage(t 
 	actor := func(key *domain.Credential) context.Context {
 		return requestctx.WithActor(ctx, requestctx.Actor{
 			TeamID: team, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, CredentialID: &key.ID,
+			KeyRevision: key.KeyRevision, ReadRevision: key.ReadRevision, OwnerRead: key.OwnerRead,
 			AuthMethod: "api_key", Grants: key.Scopes, AllowedSpaces: key.MemorySpaces(),
 		})
 	}

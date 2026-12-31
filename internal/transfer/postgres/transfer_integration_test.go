@@ -1305,6 +1305,9 @@ func checkPausedSecurityChange(t *testing.T, permanent, sealed bool) {
 	require.NoError(t, err)
 	require.NotNil(t, unaffected)
 	if permanent {
+		// Reopening the source leaves staged copies on both hosts. Complete
+		// their separately approved disposal before claiming local retirement.
+		clearHandoffStaging(t, a, b, job.ID)
 		op, err := store.ClaimNext(t.Context(), "reopened", time.Minute)
 		require.NoError(t, err)
 		require.NotNil(t, op)
