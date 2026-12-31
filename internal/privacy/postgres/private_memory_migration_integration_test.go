@@ -778,7 +778,7 @@ func TestPrivateMigrationPreservesSessionIdentityAndRecomputesMixedCheckpoints(t
 		require.Zero(t, sealed)
 		return nil
 	}))
-	actor := requestctx.Actor{TeamID: f.team, IdentityID: f.ownerB, MembershipID: f.memberB, OwnerID: f.ownerB, CredentialID: &f.ownerB, Grants: []string{"read"}, AllowedSpaces: []domain.MemorySpaceAccess{{ID: destination, Kind: domain.MemorySpacePrivate, Generation: generation}}}
+	actor := requestctx.Actor{TeamID: f.team, IdentityID: f.ownerB, MembershipID: f.memberB, OwnerID: f.ownerB, CredentialID: &f.ownerB, KeyRevision: 1, ReadRevision: 1, Grants: []string{"read"}, AllowedSpaces: []domain.MemorySpaceAccess{{ID: destination, Kind: domain.MemorySpacePrivate, Generation: generation}}}
 	actorCtx := requestctx.WithActor(ctx, actor)
 	scope := session.Scope{TeamID: f.team.String(), OwnerProfileID: f.ownerB.String(), SpaceID: destination.String(), SpaceGeneration: generation}
 	store := knowledgepostgres.NewStore(app, f.rls)

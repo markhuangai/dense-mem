@@ -120,35 +120,31 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 	if !ok || actor.TeamID == uuid.Nil || actor.OwnerID == uuid.Nil {
 		return nil, ErrRecallAuthContext
 	}
-	if _, delegated := actor.DelegatedSpace(); delegated {
+	_, delegated := actor.DelegatedSpace()
+	var admissionFailure atomic.Pointer[error]
+	if delegated {
 		if err := requestctx.RecheckDelegatedRead(ctx); err != nil {
 			return nil, err
 		}
-		var denied atomic.Bool
 		prior := modelprovider.AdmissionCallbackFromContext(ctx)
 		ctx = modelprovider.WithAdmissionCallback(modelprovider.WithAdmissionPayloadProtection(ctx), func(attempt context.Context) error {
-			if prior != nil {
-				if err := prior(attempt); err != nil {
-					return err
-				}
+			if failed := admissionFailure.Load(); failed != nil {
+				return *failed
 			}
-			err := requestctx.RecheckDelegatedRead(attempt)
+			var err error
+			if prior != nil {
+				err = prior(attempt)
+			}
+			if err == nil {
+				err = requestctx.RecheckDelegatedRead(attempt)
+			}
+			// Provider wrappers may translate errors into optional degradation. Keep
+			// the original authorization error, including a transient lookup failure.
 			if errors.Is(err, requestctx.ErrRecallReadRecheck) {
-				denied.Store(true)
+				admissionFailure.CompareAndSwap(nil, &err)
 			}
 			return err
 		})
-		defer func() {
-			if denied.Load() {
-				returned, failure = nil, requestctx.ErrRecallReadDenied
-				return
-			}
-			if failure == nil {
-				if err := requestctx.RecheckDelegatedRead(ctx); err != nil {
-					returned, failure = nil, err
-				}
-			}
-		}()
 	}
 	// Freeze the operator setting once, after request and actor validation and
 	// before decision configuration, retrieval, or provider work.
@@ -201,6 +197,15 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 				s.logTopics(ctx, slog.LevelWarn, "recall_hop_degraded", hop.summary(hop.degradation))
 			}
 			s.logTopics(ctx, slog.LevelInfo, "recall_hop_finished", hop.summary(hop.stop))
+		}()
+	}
+	if delegated {
+		// Run before the hop and metric defers so an admission failure cannot
+		// be reported as a successful Recall.
+		defer func() {
+			if failed := admissionFailure.Load(); failed != nil {
+				returned, failure = nil, *failed
+			}
 		}()
 	}
 	originalCtx := ctx
@@ -286,6 +291,14 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 		if hop != nil {
 			if e := hop.recheckRequest(ctx); e != nil {
 				return nil, e
+			}
+		}
+		if delegated {
+			if failed := admissionFailure.Load(); failed != nil {
+				return nil, *failed
+			}
+			if err := requestctx.RecheckDelegatedRead(ctx); err != nil {
+				return nil, err
 			}
 		}
 		if req.MetadataFilter != nil {
@@ -456,11 +469,6 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 	return result, nil
 }
 
-func (s *recallService) queryEmbedding(ctx context.Context, contract *searchcontract.ActiveSearchContract, query string) ([]float32, *RecallDegradationResult) {
-	vector, degradation, _ := s.queryEmbeddingResult(ctx, contract, query)
-	return vector, degradation
-}
-
 func (s *recallService) queryEmbeddingResult(
 	ctx context.Context,
 	contract *searchcontract.ActiveSearchContract,
@@ -525,8 +533,11 @@ func (s *recallService) queryEmbeddingResult(
 		}, nil
 	}
 	vector, model, err := s.provider.Embed(ctx, query)
+	if errors.Is(err, requestctx.ErrRecallReadRecheck) {
+		return nil, nil, err
+	}
 	if t, hop := ctx.Value(hopTraceKey{}).(hopTrace); hop && t.lookup > 0 {
-		if errors.Is(err, requestctx.ErrRecallReadRecheck) || errors.Is(err, errStaleHopEvidence) || errors.Is(err, errHopSearch) || errors.Is(err, errMissingHopScope) || errors.Is(err, context.Canceled) {
+		if errors.Is(err, errStaleHopEvidence) || errors.Is(err, errHopSearch) || errors.Is(err, errMissingHopScope) || errors.Is(err, context.Canceled) {
 			return nil, nil, err
 		}
 		if e := ctx.Err(); e != nil {

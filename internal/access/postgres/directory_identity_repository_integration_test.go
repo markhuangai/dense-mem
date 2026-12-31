@@ -11,6 +11,7 @@ import (
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"log/slog"
 	"strings"
 	"testing"
@@ -380,10 +381,40 @@ func TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam(t *testing
 		}
 		check(true, false)
 		require.NoError(t, directory.ReplaceGroupMembers(ctx, connector.ID, delayed.ID, []uuid.UUID{user.ID}))
-		for _, enabled := range []bool{false, true, false} {
+		note := seedPrivateMemoryIngest(t, adminDB, rls, team, ending.ID, ending.MemorySpaceID, "retained across pause")
+		for step, enabled := range []bool{false, true, false} {
 			manager.Enabled = enabled
 			_, err = service.UpdateMapping(ctx, manager)
 			require.NoError(t, err)
+			if step == 0 {
+				pool, err := adminDB.DB()
+				require.NoError(t, err)
+				require.NoError(t, storage.ValidateStartupMigrationState(ctx, pool, storage.MigrationsDir()))
+				directory = accessservice.NewDirectoryIdentityService(NewDirectoryIdentityRepository(appDB, rls), accessservice.DirectoryIdentityConfig{})
+				require.NoError(t, directory.ResumeMembershipChecks(ctx))
+				service = accessservice.NewSSOService(NewSSORepository(appDB, rls), accessservice.SSOConfig{Directory: directory})
+				keys = NewCredentialRepository(appDB, rls, nil)
+				// A full refresh while paused must still see the same employee.
+				require.NoError(t, directory.ReplaceGroupMembers(ctx, connector.ID, delayed.ID, []uuid.UUID{user.ID}))
+			}
+			active, err := keys.GetActiveByID(ctx, ending.ID)
+			require.NoError(t, err)
+			if enabled {
+				require.NotNil(t, active)
+				require.Equal(t, ending.OwnerMembershipID, active.OwnerMembershipID)
+				require.Equal(t, ending.MemorySpaceID, active.MemorySpaceID)
+			} else {
+				require.Nil(t, active)
+			}
+			require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+				var intact bool
+				err := tx.Raw(`SELECT EXISTS(SELECT FROM knowledge_ingests WHERE ingest_id=? AND space_id=?)
+ AND NOT EXISTS(SELECT FROM private_retirement_intents WHERE membership_id=? OR space_id=?)
+ AND NOT EXISTS(SELECT FROM private_memory_erasure_operations WHERE space_id=?)`, note, ending.MemorySpaceID, ending.OwnerMembershipID, ending.MemorySpaceID, ending.MemorySpaceID).Row().Scan(&intact)
+				require.NoError(t, err)
+				require.True(t, intact)
+				return nil
+			}))
 			check(enabled, false)
 		}
 		require.NoError(t, service.DeleteMapping(ctx, provider.ID, manager.ID))

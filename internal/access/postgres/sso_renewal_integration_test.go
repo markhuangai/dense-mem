@@ -804,7 +804,7 @@ func checkFinalGrant(t *testing.T) {
 			}))
 		})
 	}
-	for _, scenario := range []string{"move unrelated group", "two mappings", "independent loss during pause", "partial observation"} {
+	for _, scenario := range []string{"move with no cache", "ambiguous group name", "move unrelated group", "two mappings", "independent loss during pause", "partial observation"} {
 		t.Run(scenario, func(t *testing.T) {
 			admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
 			defer cleanup()
@@ -845,6 +845,38 @@ func checkFinalGrant(t *testing.T) {
 				}))
 				require.Equal(t, ended, terminal)
 				require.Equal(t, ended, disabled)
+			}
+			switch scenario {
+			case "move with no cache":
+				// The prior writer stored the joined IDs as one display string. Missing
+				// cache evidence cannot make moving one of them an explicit removal.
+				require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+					return tx.Exec("DELETE FROM sso_entitlement_cache WHERE provider_id=?", provider.ID).Error
+				}))
+				a.TeamID = uuid.MustParse(createLedgerTeam(t, admin, rls, "moved-grant"))
+				require.NoError(t, repo.UpdateMapping(ctx, &a))
+				observe(true, a.GroupID)
+				checkState(false)
+				observe(true)
+				checkState(true)
+				return
+			case "ambiguous group name":
+				// The same text can describe a single opaque group. Neither a partial
+				// check nor an unexplained gap can resolve a historically uncertain grant.
+				opaque := both
+				opaque.ID = uuid.New()
+				require.NoError(t, repo.CreateMapping(ctx, &opaque))
+				require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+					return tx.Exec("UPDATE team_memberships SET departure_evidence='legacy_uncertain' WHERE id=?", original.ID).Error
+				}))
+				observe(false, a.GroupID)
+				observe(true)
+				checkState(false)
+				observe(true, opaque.GroupID)
+				checkState(false)
+				observe(true)
+				checkState(true)
+				return
 			}
 			if scenario == "partial observation" {
 				observe(false, a.GroupID)

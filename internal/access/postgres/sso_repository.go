@@ -551,21 +551,28 @@ func (r *sSORepository) UpdateMapping(ctx context.Context, mapping *domain.SSOGr
 		// listing that same group must not turn the move into a departure.
 		if currentTeamID != mapping.TeamID.String() || priorGroup != mapping.GroupID {
 			if err := tx.Exec(`WITH grants AS (
-   SELECT m.id,CASE WHEN dc.id IS NOT NULL THEN ARRAY(
+   SELECT m.id,m.sso_group_id,CASE WHEN dc.id IS NOT NULL THEN ARRAY(
       SELECT coalesce(nullif(g.external_id,''),g.id::text) FROM sso_directory_users u
       JOIN sso_directory_group_memberships e ON e.user_id=u.id AND e.connector_id=u.connector_id
       JOIN sso_directory_groups g ON g.id=e.group_id AND g.connector_id=e.connector_id
       WHERE u.connector_id=dc.id AND u.identity_id=m.actor_identity_id AND g.removed_at IS NULL)
-     ELSE coalesce(c.groups,ARRAY[m.sso_group_id]) END AS ids
+     ELSE c.groups END AS ids
    FROM team_memberships m JOIN sso_identities i ON i.id=m.actor_identity_id AND i.provider_id=m.sso_provider_id
    LEFT JOIN sso_directory_connectors dc ON dc.provider_id=i.provider_id AND dc.status='active'
-   LEFT JOIN sso_entitlement_cache c ON c.provider_id=i.provider_id AND c.subject=i.subject AND c.status='active'
+   LEFT JOIN sso_entitlement_cache c ON c.provider_id=i.provider_id AND c.subject=i.subject
+     AND c.status IN ('active','denied') AND c.complete_groups AND c.expires_at>clock_timestamp()
+     AND c.authority_revision=(SELECT authority_revision FROM sso_providers WHERE id=i.provider_id)
+     AND (c.checked_at>=m.created_at OR c.checked_at=m.sso_last_entitlement_checked_at)
    WHERE m.team_id=$2 AND m.sso_provider_id=$3 AND m.ended_at IS NULL
      AND NOT m.transfer_access_denied AND m.departure_evidence IS NULL)
  UPDATE team_memberships m SET departure_evidence='mapping_moved:' || $1::text
- FROM grants WHERE m.id=grants.id AND $1=ANY(grants.ids) AND NOT EXISTS(
+ FROM grants WHERE m.id=grants.id AND (
+   -- An opaque group ID may itself contain commas. A possible match
+   -- without exact evidence can only protect a move, never prove loss.
+   (grants.ids IS NULL AND strpos(',' || grants.sso_group_id || ',', ',' || $1 || ',')>0)
+   OR ($1=ANY(grants.ids) AND NOT EXISTS(
    SELECT FROM sso_group_mappings g WHERE g.team_id=$2 AND g.provider_id=$3
-     AND g.group_id=ANY(grants.ids) AND NOT g.explicitly_deleted)`, priorGroup, currentTeamID, mapping.ProviderID).Error; err != nil {
+     AND g.group_id=ANY(grants.ids) AND NOT g.explicitly_deleted)))`, priorGroup, currentTeamID, mapping.ProviderID).Error; err != nil {
 				return err
 			}
 		}

@@ -558,17 +558,42 @@ async function assertNativeSSORenewal(client) {
   ({ session, csrf, cookie } = await login());
   second = await connect(secondTeam.id);
   assert(nativeMembership() === original, "reactivation replaced the membership");
+  const contribution = oauthRememberInput("prior native tenure", "team_shared");
+  const saved = await mcpRPC(second.access, second.path, "tools/call", { name: "remember", arguments: contribution });
+  const evidenceID = saved.payload.result?.structuredContent?.evidence?.find(item => item.disposition === "stored")?.evidence_id;
+  assertUUID(evidenceID, "prior shared contribution");
+  const reader = await createOAuthKey(secondTeam.id, "independent shared reader", ["read"]);
+  const verifyShared = async () => {
+    const recalled = await mcpRPC(reader.apiKey, "/mcp", "tools/call", {
+      name: "recall_memory", arguments: { query: contribution.evidence[0].content, limit: 20 },
+    });
+    assert(recalled.payload.result?.structuredContent?.results?.some(item => item.evidence_id === evidenceID),
+      "independent reader lost the former employee's shared contribution");
+    const trace = await mcpRPC(reader.apiKey, "/mcp", "tools/call", {
+      name: "trace_memory", arguments: { evidence_id: evidenceID, include_evidence_content: true },
+    });
+    const evidence = trace.payload.result?.structuredContent?.evidence;
+    assert(evidence?.evidence_id === evidenceID && evidence.content === contribution.evidence[0].content,
+      "former contribution was missing or changed in Trace");
+  };
   await setMockState("native",{roles:{"native-a":[]}});expire();
   const denied=await refreshRequest(client,second.refresh);assert(denied.status===400 && denied.payload.error==="invalid_grant","empty native roles retained access");
   assert(nativeMembership() === "", "complete absence did not end membership");
   await setMockState("native",{roles:{"native-a":["native-reader","native-writer"]},user_active:false});expire();
   const inactive=await refreshRequest(client,second.refresh);assert(inactive.status===400 && inactive.payload.error==="invalid_grant","inactive native user retained access");
   await setMockState("native",{user_active:true});expire();
+  await verifyShared();
   const former = await refreshRequest(client,second.refresh);
   assert(former.status === 400 && former.payload.error === "invalid_grant", "return restored a retired grant");
   ({ session, csrf, cookie } = await login());
   second = await connect(secondTeam.id);
   await assertOAuthMCP(second, "fresh grant after rejoin");
+  const retraction = await mcpRPC(second.access, second.path, "tools/call", {
+    name: "retract_evidence", arguments: { evidence_ids: [evidenceID], reason: "prior tenure", idempotency_key: randomUUID() },
+  });
+  assert(retraction.payload.result?.isError === true && retraction.payload.result.structuredContent?.reason_code === "reference_not_found",
+    "returning employee could change a previous tenure's shared contribution");
+  await verifyShared();
   const oldRefresh=second.refresh;second={...second,...issuedTokenPair(await refreshRequest(client,oldRefresh),"native final rotation")};
   const beforeReplay=await mockJSON("/fixture/stats",{profile:"native"});
   const replay=await refreshRequest(client,oldRefresh);assert(replay.status===400 && replay.payload.error==="invalid_grant","native refresh replay was accepted");

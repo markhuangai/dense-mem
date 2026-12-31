@@ -525,7 +525,7 @@ func rememberProcessorActorContext(t *testing.T, ctx context.Context, db *gorm.D
 	t.Helper()
 	key, err := accesspostgres.NewCredentialRepository(db, rls, nil).GetByIDForTeam(ctx, teamID, ownerID)
 	require.NoError(t, err)
-	return requestctx.WithActor(ctx, requestctx.Actor{TeamID: teamID, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, CredentialID: &key.ID, AuthMethod: "api_key", Role: key.Role, Grants: key.Scopes, AllowedSpaces: key.MemorySpaces()})
+	return requestctx.WithActor(ctx, requestctx.Actor{TeamID: teamID, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, CredentialID: &key.ID, KeyRevision: key.KeyRevision, ReadRevision: key.ReadRevision, AuthMethod: "api_key", Role: key.Role, Grants: key.Scopes, AllowedSpaces: key.MemorySpaces()})
 }
 
 func setupRememberProcessorIntegrationDB(t *testing.T) (*gorm.DB, *gorm.DB, *storagepostgres.RLS, func()) {

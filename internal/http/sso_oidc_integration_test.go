@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/labstack/echo/v5"
+	cryptoutil "github.com/markhuangai/dense-mem/internal/crypto"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -180,6 +182,86 @@ func TestSSOOIDCCallbackSkipsArchivedTeamMappingIntegration(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, profiles, 1)
 	assert.Equal(t, activeTeamID, profiles[0].Team.ID)
+
+	t.Run("SCIM rename cannot undo suspension or deletion", func(t *testing.T) {
+		checkDelayedSCIMRename(t, db)
+	})
+}
+
+// Interleave two real requests at the boundary between the handler's read
+// and the database's version-checked write.
+type scimRenameStore struct {
+	accessservice.DirectoryIdentityStore
+	afterRead func()
+}
+
+func (s *scimRenameStore) GetDirectoryUser(ctx context.Context, connector, id uuid.UUID) (*domain.DirectoryUser, error) {
+	user, err := s.DirectoryIdentityStore.GetDirectoryUser(ctx, connector, id)
+	if err == nil && s.afterRead != nil {
+		next := s.afterRead
+		s.afterRead = nil
+		next()
+	}
+	return user, err
+}
+
+func checkDelayedSCIMRename(t *testing.T, db *gorm.DB) {
+	ctx, rls := t.Context(), storagepostgres.NewRLS()
+	provider := &domain.SSOProvider{Name: "SCIM rename", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://rename.example.test", ClientID: "scim", GroupsScopes: []string{}, Enabled: true}
+	repo := accesspostgres.NewSSORepository(db, rls)
+	require.NoError(t, repo.CreateProvider(ctx, provider))
+	token := uuid.NewString()
+	hash, err := cryptoutil.HashKey(token)
+	require.NoError(t, err)
+	directoryRepo := accesspostgres.NewDirectoryIdentityRepository(db, rls)
+	conn := &domain.DirectoryConnector{ProviderID: provider.ID, BearerTokenHash: hash, CredentialVersion: 1, Status: domain.DirectoryConnectorActive, MaxAutoTeams: 5,
+		GroupPattern: "^(?P<team>.+?)(?P<role>Member)$", RoleEntitlements: map[string]domain.DirectoryRoleEntitlement{"Member": {Role: "member", Scopes: []string{"read"}}}}
+	require.NoError(t, directoryRepo.CreateDirectoryConnector(ctx, conn))
+	store := &scimRenameStore{DirectoryIdentityStore: directoryRepo}
+	directory := accessservice.NewDirectoryIdentityService(store, accessservice.DirectoryIdentityConfig{})
+	server := echo.New()
+	require.NoError(t, RegisterDirectorySCIM(server, directory, DirectorySCIMConfig{}))
+	for _, action := range []string{"suspend", "remove"} {
+		person, err := directory.UpsertUser(ctx, conn.ID, domain.DirectoryUser{ExternalID: action, UserName: action + "@example.test", Active: true})
+		require.NoError(t, err)
+		_, err = directory.UpsertGroupWithMembers(ctx, conn.ID, domain.DirectoryGroup{ExternalID: "group-" + action, DisplayName: "Rename" + action + "Member", Active: true}, []uuid.UUID{person.ID})
+		require.NoError(t, err)
+		before, err := repo.ListTeamMembershipsForIdentity(ctx, person.IdentityID)
+		require.NoError(t, err)
+		require.Len(t, before, 1)
+		request := func(method, operation string) int {
+			body := ""
+			if operation != "" {
+				body = `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[` + operation + `]}`
+			}
+			req := httptest.NewRequest(method, "/scim/v2/"+conn.ID.String()+"/Users/"+person.ID.String(), strings.NewReader(body))
+			req.Header.Set(echo.HeaderAuthorization, "Bearer "+token)
+			req.Header.Set(echo.HeaderContentType, "application/scim+json")
+			rec := httptest.NewRecorder()
+			server.ServeHTTP(rec, req)
+			return rec.Code
+		}
+		store.afterRead = func() {
+			if action == "remove" {
+				require.Equal(t, 204, request("DELETE", ""))
+			} else {
+				require.Equal(t, 200, request("PATCH", `{"op":"Replace","path":"active","value":false}`))
+			}
+		}
+		require.Equal(t, 409, request("PATCH", `{"op":"Replace","path":"displayName","value":"late rename"}`))
+		require.Nil(t, store.afterRead)
+		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			var intact bool
+			err := tx.Raw(`SELECT NOT u.active AND u.display_name<>'late rename'
+ AND NOT EXISTS(SELECT FROM sso_sessions WHERE identity_id=u.identity_id)
+ AND (SELECT count(*)=1 AND bool_and(id=? AND status<>'active' AND (ended_at IS NOT NULL)=?)
+      FROM team_memberships WHERE actor_identity_id=u.identity_id)
+ FROM sso_directory_users u WHERE u.id=?`, before[0].Membership.ID, action == "remove", person.ID).Row().Scan(&intact)
+			require.NoError(t, err)
+			require.True(t, intact)
+			return nil
+		}))
+	}
 }
 
 func setupSSOHTTPIntegrationDB(t *testing.T) *gorm.DB {

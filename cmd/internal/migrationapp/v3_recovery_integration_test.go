@@ -379,7 +379,7 @@ func TestV3Recovery(t *testing.T) {
 		v3Startup(t, db, domain.V3Fresh)
 		var ids []int64
 		require.NoError(t, db.Raw("SELECT id FROM goose_db_version ORDER BY id").Scan(&ids).Error)
-		require.Equal(t, []int64{1, 3, 4, 5, 6, 7, 8}, ids)
+		require.Equal(t, []int64{1, 3, 4, 5, 6, 7, 8, 9, 10}, ids)
 		traceImport := s.addImportedMapping(t, "zero_state", db)
 		v3Startup(t, db, domain.V3Fresh)
 		traceImport()

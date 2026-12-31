@@ -63,7 +63,10 @@ func (s *recallService) recallAcrossSpaces(ctx context.Context, req recallExecut
 		req.recallEmbeddingReady = true
 		if req.Query != "" && !s.disableQueryEmbedding {
 			embedCtx := observability.WithAIOperation(ctx, observability.AIOperationRecallEmbedding, 1)
-			req.recallEmbedding, req.recallEmbeddingDegradation = s.queryEmbedding(embedCtx, contract, req.Query)
+			req.recallEmbedding, req.recallEmbeddingDegradation, err = s.queryEmbeddingResult(embedCtx, contract, req.Query)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	embeddingDegradation := req.recallEmbeddingDegradation

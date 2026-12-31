@@ -215,18 +215,41 @@ func TestV3Installer(t *testing.T) {
 				if err := tx.Exec("INSERT INTO membership_grants(membership_id,grant_name,source) VALUES(?,'read','legacy_scope')", member).Error; err != nil {
 					return err
 				}
-				return tx.Exec(`INSERT INTO knowledge_ingests(team_id,ingest_id,owner_profile_id,request_hash,source_summary,status,metadata,space_id)
- SELECT team_id,gen_random_uuid(),?,gen_random_uuid()::text,?,'queued','{}',id FROM memory_spaces WHERE owner_membership_id=? AND kind='private'`, member, group, member).Error
+				// The historical trigger only initializes active memberships.
+				if err := tx.Exec("SELECT dense_mem_ensure_private_space(?,?)", team.ID, member).Error; err != nil {
+					return err
+				}
+				result := tx.Exec(`INSERT INTO knowledge_ingests(team_id,ingest_id,owner_profile_id,request_hash,source_summary,status,metadata,space_id)
+ SELECT team_id,gen_random_uuid(),?,gen_random_uuid()::text,?,'queued','{}',id FROM memory_spaces WHERE owner_membership_id=? AND kind='private'`, member, group, member)
+				if result.Error != nil {
+					return result.Error
+				}
+				require.EqualValues(t, 1, result.RowsAffected)
+				return nil
 			}))
 			return member
 		}
 		finance := seed("Finance", "revoked", "denied")
 		engineering := seed("Engineering", "active", "active")
+		// The historical display string is not a group ID. An unrelated
+		// retired mapping must not obscure the exact active cache grant.
+		require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+			if err := tx.Exec("UPDATE team_memberships SET sso_group_id='Engineering,Additional' WHERE id=?", engineering).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`INSERT INTO sso_group_mappings(provider_id,team_id,group_id,scopes,enabled,retired_at)
+ SELECT sso_provider_id,team_id,g,ARRAY['read'],g='Additional',CASE WHEN g='Past' THEN now() END
+ FROM team_memberships CROSS JOIN unnest(ARRAY['Additional','Past']) g WHERE id=?`, engineering).Error; err != nil {
+				return err
+			}
+			return tx.Exec(`INSERT INTO sso_entitlement_cache(provider_id,subject,groups,status,checked_at,expires_at,authority_revision)
+ SELECT id,?,ARRAY['Engineering','Additional'],'active',now(),now()+interval '1 hour',authority_revision FROM sso_providers WHERE id=?`, employee.Subject, provider.ID).Error
+		}))
 		verify := func(financePresent bool) {
 			require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 				var kept, other bool
 				err := tx.Raw(`SELECT EXISTS(SELECT FROM knowledge_ingests WHERE owner_profile_id=? AND source_summary='Finance'),
- EXISTS(SELECT FROM knowledge_ingests k JOIN team_memberships m ON m.id=k.owner_profile_id WHERE m.id=? AND m.ended_at IS NULL AND k.source_summary='Engineering')`, finance, engineering).Row().Scan(&kept, &other)
+ EXISTS(SELECT FROM knowledge_ingests k JOIN team_memberships m ON m.id=k.owner_profile_id WHERE m.id=? AND m.ended_at IS NULL AND m.departure_evidence IS NULL AND k.source_summary='Engineering')`, finance, engineering).Row().Scan(&kept, &other)
 				require.NoError(t, err)
 				require.Equal(t, financePresent, kept)
 				require.True(t, other)

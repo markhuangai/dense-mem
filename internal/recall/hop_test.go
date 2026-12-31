@@ -886,6 +886,61 @@ func (hopFenceEmbedding) ModelName() string { return "fixture" }
 func (hopFenceEmbedding) Dimensions() int   { return 1 }
 func (hopFenceEmbedding) IsAvailable() bool { return true }
 
+func TestDelegatedRecallPreservesRequiredAdmissionFailure(t *testing.T) {
+	outage := errors.New("entitlement lookup temporarily unavailable")
+	for _, tc := range []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{"unavailable", outage, "authorization_unavailable"},
+		{"denied", requestctx.ErrRecallReadDenied, "scope_denied"},
+	} {
+		for _, stage := range []string{"embedding", "hop embedding", "reranking"} {
+			t.Run(tc.name+"/"+stage, func(t *testing.T) {
+				own := hopFixtureSpace(domain.MemorySpacePrivate)
+				actor := hopFixtureActor(own)
+				actor.KeyRevision, actor.ReadRevision = 1, 2
+				actor.OwnerRead = domain.OwnerRead{MembershipID: uuid.New(), Space: hopFixtureSpace(domain.MemorySpacePrivate)}
+				var unavailable atomic.Bool
+				ctx := hopFixtureContext(t.Context(), actor, func(context.Context) (requestctx.Actor, error) {
+					if unavailable.Load() {
+						return requestctx.Actor{}, tc.err
+					}
+					return actor, nil
+				})
+				f := &hopPolicyStore{q: "where", base: map[string][]rc.RecallEvidenceHit{own.ID.String(): {hopFixtureHit("Harbor"), hopFixtureHit("Citrine")}}}
+				admission := func(c context.Context) error {
+					unavailable.Store(true)
+					return modelprovider.NotifyAdmission(c)
+				}
+				embedding := hopFenceEmbedding(func(c context.Context, _ string) ([]float32, string, error) { return nil, "", admission(c) })
+				decisions := hopPolicyDecision(func(c context.Context, _ modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
+					return modelprovider.DecisionResult{}, admission(c)
+				})
+				var console bytes.Buffer
+				protector := observability.NewCredentialProtector()
+				svc := NewRecallService(RecallDependencies{Search: f, Provider: embedding, DisableQueryEmbedding: stage == "reranking", Decisions: decisions, DecisionSettings: hopPolicySettings{rerank: stage == "reranking"}, Hop: HopConfig{ReadEnabled: readHopFixture(stage == "hop embedding")}, Logger: observability.NewConsoleWithProtector(slog.LevelDebug, protector, &console), DiagnosticProtector: protector})
+				zero := 0
+				result, err := svc.Recall(ctx, RecallRequest{Query: "where", Limit: 1, TopicLimit: &zero})
+				require.True(t, unavailable.Load())
+				require.Nil(t, result)
+				require.ErrorIs(t, err, requestctx.ErrRecallReadRecheck)
+				require.ErrorIs(t, err, tc.err)
+				require.Equal(t, tc.err == requestctx.ErrRecallReadDenied, errors.Is(err, requestctx.ErrRecallReadDenied))
+				if stage != "reranking" {
+					require.Empty(t, f.reads)
+				}
+				require.NotContains(t, console.String(), "recall_hop_finished")
+				if stage == "hop embedding" {
+					require.Contains(t, console.String(), "recall_hop_failed")
+					require.Contains(t, console.String(), tc.reason)
+				}
+			})
+		}
+	}
+}
+
 func TestRecallHopPostEmbeddingFencePrecedesTargetSearch(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string

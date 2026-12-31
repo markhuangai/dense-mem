@@ -35,7 +35,7 @@ func sessionIntakeFixture(t *testing.T, admin, app *gorm.DB, rls *storage.RLS, t
 	credential, err := testfixture.LegacyCredential(context.Background(), app, rls, uuid.MustParse(team), uuid.MustParse(owner))
 	require.NoError(t, err)
 	require.NotNil(t, credential)
-	ctx := requestctx.WithActor(context.Background(), requestctx.Actor{TeamID: credential.TeamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID, MembershipID: credential.MembershipID, CredentialID: &credential.ID, Grants: credential.Scopes, AllowedSpaces: credential.MemorySpaces()})
+	ctx := requestctx.WithActor(context.Background(), requestctx.Actor{TeamID: credential.TeamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID, MembershipID: credential.MembershipID, CredentialID: &credential.ID, KeyRevision: 1, ReadRevision: 1, Grants: credential.Scopes, AllowedSpaces: credential.MemorySpaces()})
 	req := session.Request{IdempotencyKey: "original-key", Framework: "generic", AppName: "notes", UserID: "external-user", SessionID: "external-session", Events: []session.Event{{EventID: "one", Text: "  Ari uses Go. café 🧭\n"}}}
 	windows, err := sessionservice.BuildWindows(req, "o200k_base")
 	require.NoError(t, err)

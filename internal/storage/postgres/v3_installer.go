@@ -460,6 +460,22 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 		if _, err = tx.ExecContext(ctx, body); err != nil {
 			return err
 		}
+		if version == V3PersonalVersion {
+			// The old writer joined group IDs with commas, which can also occur
+			// inside a single ID. Only an exact positive grant can disambiguate it.
+			if _, err = tx.ExecContext(ctx, `UPDATE team_memberships m SET departure_evidence=NULL
+ FROM sso_identities i JOIN sso_providers p ON p.id=i.provider_id
+ JOIN sso_entitlement_cache c ON c.provider_id=p.id AND c.subject=i.subject
+ WHERE m.departure_evidence='legacy_uncertain' AND m.actor_identity_id=i.id
+ AND m.sso_provider_id=p.id AND m.status='active' AND m.sso_entitlement_status='active'
+ AND i.active AND p.enabled AND p.retired_at IS NULL AND c.status='active'
+ AND c.authority_revision=p.authority_revision AND c.expires_at>clock_timestamp()
+ AND NOT EXISTS(SELECT FROM sso_directory_connectors d WHERE d.provider_id=p.id AND d.status='active')
+ AND EXISTS(SELECT FROM sso_group_mappings g WHERE g.team_id=m.team_id AND g.provider_id=p.id
+   AND g.enabled AND g.retired_at IS NULL AND g.group_id=ANY(c.groups))`); err != nil {
+				return err
+			}
+		}
 		a.applied++
 		return verifyTransition(ctx, tx, a)
 	}

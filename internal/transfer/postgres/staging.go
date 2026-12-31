@@ -294,6 +294,8 @@ func transferInsertOrderTx(tx *gorm.DB) ([]string, error) {
 	dependencies = append(dependencies,
 		// Recorded-owner triggers check these identities immediately even
 		// when the surrounding import defers its foreign keys.
+		dependency{Child: "credentials", Parent: "team_memberships"},
+		dependency{Child: "ownership_aliases", Parent: "team_memberships"},
 		dependency{Child: "private_memory_migration_records", Parent: "memory_spaces"},
 		dependency{Child: "private_memory_migration_records", Parent: "team_memberships"},
 		dependency{Child: "private_memory_erased_operations", Parent: "teams"},

@@ -661,6 +661,9 @@ func upsertDirectoryGroupTx(tx *gorm.DB, group domain.DirectoryGroup, createOnly
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
 	if group.ExplicitRemoval && !group.Active {
 		if err := tx.Exec("UPDATE sso_directory_groups SET removed_at=? WHERE connector_id=? AND id=?", now, group.ConnectorID, item.ID).Error; err != nil {
 			return nil, err

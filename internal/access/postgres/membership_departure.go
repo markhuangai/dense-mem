@@ -22,6 +22,22 @@ func reconcileObservedLossTx(ctx context.Context, tx *gorm.DB, cache domain.SSOE
 		cache.ProviderID != cache.Check.ProviderID || cache.Subject != cache.Check.Subject {
 		return nil
 	}
+	// Resolve ambiguous historical or moved grants only from a new, complete
+	// positive observation. A negative check alone cannot explain a retired
+	// mapping. A subsequent loss can now retire the verified membership.
+	if cache.Status == "active" {
+		if err := tx.Exec(`UPDATE team_memberships m SET departure_evidence=NULL
+ FROM sso_identities i
+ WHERE i.provider_id=$1 AND i.subject=$2 AND i.active AND m.actor_identity_id=i.id
+ AND m.sso_provider_id=i.provider_id AND m.status='active' AND m.ended_at IS NULL
+ AND NOT m.transfer_access_denied AND m.created_at<=$4
+ AND (m.departure_evidence='legacy_uncertain' OR m.departure_evidence LIKE 'mapping_moved:%')
+ AND EXISTS(SELECT FROM teams t WHERE t.id=m.team_id AND t.status='active' AND t.deleted_at IS NULL)
+ AND EXISTS(SELECT FROM sso_group_mappings g WHERE g.team_id=m.team_id AND g.provider_id=i.provider_id
+    AND g.enabled AND g.retired_at IS NULL AND g.group_id=ANY($3::text[]))`, cache.ProviderID, cache.Subject, pq.Array(cache.Groups), cache.Check.StartedAt).Error; err != nil {
+			return err
+		}
+	}
 	var candidates []struct{ TeamID, ID uuid.UUID }
 	err := tx.Raw(`SELECT m.team_id,m.id FROM team_memberships m
         JOIN teams t ON t.id=m.team_id AND t.status='active' AND t.deleted_at IS NULL
