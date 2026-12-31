@@ -189,7 +189,10 @@ const migrated = postgresRow(`
   WHERE c.team_id=${sqlLiteral(upgradeTeamID)}::uuid AND c.name LIKE 'legacy-%'
     AND NOT c.read_owner_notes AND s.lifecycle_state='active';
 `);
-if (migrated.join("|") !== "4|2|2|1") throw new Error("legacy key permissions or deleted-team cleanup did not survive upgrade");
+if (migrated.join("|") !== "4|2|2|1") {
+  const counts = migrated.length === 4 && migrated.every(value => /^\d+$/.test(value)) ? migrated.join("|") : "invalid counts";
+  throw new Error(`Upgrade counts (keys|personal|team|cleaned teams) expected 4|2|2|1, got ${counts}`);
+}
 
 await mcpList(upgradeCredential);
 const upgradeState = postgresRow(`
