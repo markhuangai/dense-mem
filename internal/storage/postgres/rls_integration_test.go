@@ -519,7 +519,8 @@ func createTestTeam(t *testing.T, db *gorm.DB, name string) uuid.UUID {
 func createTestCredential(t *testing.T, db *gorm.DB, teamID uuid.UUID, name string) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
-	err := NewRLS().WithTeamTx(context.Background(), db, teamID.String(), func(tx *gorm.DB) error {
+	// Credential issuance binds the membership's private space in system mode.
+	err := NewRLS().WithSystemTx(context.Background(), db, func(tx *gorm.DB) error {
 		if err := tx.Exec(`
 			INSERT INTO actor_identities (id, kind, team_id, display_name)
 			VALUES (?, 'api_client', ?, ?)

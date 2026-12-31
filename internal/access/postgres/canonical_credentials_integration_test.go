@@ -433,6 +433,10 @@ func createLedgerSSOIdentity(t *testing.T, db *gorm.DB, rls *storagepostgres.RLS
 		`, membershipID, identityID, teamID, providerID, now, now).Error; err != nil {
 			return err
 		}
+		if err := tx.Exec(`INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,reason)
+			VALUES(?,?,?,'membership')`, teamID, membershipID, identityID).Error; err != nil {
+			return err
+		}
 		if err := tx.Exec(`INSERT INTO sso_group_mappings(provider_id,team_id,group_id,scopes) VALUES(?,?,'test-group',ARRAY['read','write'])`, providerID, teamID).Error; err != nil {
 			return err
 		}
@@ -894,6 +898,8 @@ func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.
 	var revision int64
 	require.NoError(t, admin.Raw("SELECT authority_revision FROM sso_providers").Row().Scan(&revision))
 	require.NoError(t, storagepostgres.RunUp(ctx, admin))
+	// The restricted runtime role predates the new retirement table.
+	require.NoError(t, admin.Exec("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "+ledgerTestRole).Error)
 	ssoRepo := NewSSORepository(app, rls)
 	provider, err := ssoRepo.GetProvider(ctx, *credential.SSOProviderID)
 	require.NoError(t, err)

@@ -477,13 +477,9 @@ func assertFrozenGrantProjection(t *testing.T, source *transferDatabaseFixture, 
 	require.Equal(t, []string{"read", "feedback:read"}, stored)
 }
 
-// Seed two grants hidden by the old installation-wide provider. Only the
-// team still served here can have its rows changed after the handoff.
-func seedTransferOAuthHistory(t *testing.T, source *transferDatabaseFixture, moving, staying *domain.Credential) func() {
+func seedTransferOAuthGrants(t *testing.T, source *transferDatabaseFixture, keys ...*domain.Credential) {
 	t.Helper()
-	ctx := t.Context()
-	keys := []*domain.Credential{moving, staying}
-	require.NoError(t, source.RLS.WithSystemTx(ctx, source.App, func(tx *gorm.DB) error {
+	require.NoError(t, source.RLS.WithSystemTx(t.Context(), source.App, func(tx *gorm.DB) error {
 		if err := tx.Exec(`INSERT INTO oauth_clients(client_id,registration_kind,redirect_uris)
             VALUES('transfer-client','dcr',ARRAY['http://127.0.0.1/callback'])`).Error; err != nil {
 			return err
@@ -503,8 +499,19 @@ func seedTransferOAuthHistory(t *testing.T, source *transferDatabaseFixture, mov
             INSERT INTO oauth_access_tokens(token_hash,grant_id,expires_at)
                 SELECT id::text,id,expires_at FROM oauth_grants WHERE client_id='transfer-client';
             INSERT INTO oauth_refresh_tokens(id,token_hash,grant_id,expires_at)
-                SELECT gen_random_uuid(),id::text,id,expires_at FROM oauth_grants WHERE client_id='transfer-client';
-            INSERT INTO sso_providers(name,kind,issuer_url,client_id,enabled,protected_resource_config)
+                SELECT gen_random_uuid(),id::text,id,expires_at FROM oauth_grants WHERE client_id='transfer-client'`).Error
+	}))
+}
+
+// Seed two grants hidden by the old installation-wide provider. Only the
+// team still served here can have its rows changed after the handoff.
+func seedTransferOAuthHistory(t *testing.T, source *transferDatabaseFixture, moving, staying *domain.Credential) func() {
+	t.Helper()
+	ctx := t.Context()
+	keys := []*domain.Credential{moving, staying}
+	seedTransferOAuthGrants(t, source, keys...)
+	require.NoError(t, source.RLS.WithSystemTx(ctx, source.App, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO sso_providers(name,kind,issuer_url,client_id,enabled,protected_resource_config)
                 VALUES('legacy','generic_oidc','https://issuer.example.test','browser',true,'{"enabled":true}')`).Error
 	}))
 	return func() {

@@ -1196,8 +1196,7 @@ func checkPausedSecurityChange(t *testing.T, permanent, sealed bool) {
 	spare := &domain.Credential{ID: uuid.New(), TeamID: team, Name: "unaffected team credential", KeyHash: transferFixtureVerifier(t), KeyPrefix: strings.ReplaceAll(uuid.NewString(), "-", "")[:24], Scopes: []string{"read"}}
 	require.NoError(t, accesspg.NewCredentialRepository(a.App, a.RLS, nil).CreateCredential(t.Context(), spare))
 	if permanent {
-		_, staying := a.team(t, "staying")
-		seedTransferOAuthHistory(t, a, key, staying)
+		seedTransferOAuthGrants(t, a, key)
 	}
 	if sealed {
 		store := privacypg.NewStore(a.App, a.RLS)
