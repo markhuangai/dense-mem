@@ -717,31 +717,10 @@ func TestPrivateMigrationPreservesSessionIdentityAndRecomputesMixedCheckpoints(t
 	intake.Windows, err = sessionservice.BuildWindows(req, intake.Tokenizer)
 	require.NoError(t, err)
 	require.Len(t, intake.Windows, 1)
-	intakeBody, err := json.Marshal(intake)
+	cached, err := json.Marshal(migrationEmptyExtraction(session.ExtractionRequest{RequestID: fmt.Sprintf("session:%s:window:0", submissionID), Window: intake.Windows[0]}))
 	require.NoError(t, err)
 	receipt := `{"contract_version":"dense-mem.v2.7.0","processing_state":"failed","errors":[{"code":"provider_unavailable","retryable":true}]}`
-	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
-		if err := tx.Exec(`INSERT INTO session_submissions(team_id,owner_profile_id,space_id,space_generation,submission_id,idempotency_key,request_hash,intake,prior_context,new_event_indices,accepted_event_count,duplicate_event_count,result)
- VALUES(?,?,?,1,?,?,?,?::jsonb,'[]','[0]',1,0,?::jsonb)`, f.team, f.ownerB, f.legacy, submissionID, req.IdempotencyKey, intake.RequestHash, string(intakeBody), receipt).Error; err != nil {
-			return err
-		}
-		body, err := json.Marshal(req.Events[0])
-		if err != nil {
-			return err
-		}
-		if err := tx.Exec(`INSERT INTO session_events(team_id,owner_profile_id,space_id,space_generation,identity_hash,submission_id,event_index,framework,app_name,user_id,session_id,event_id,body)
- VALUES(?,?,?,1,?,?,0,?,?,?,?,?,?::jsonb)`, f.team, f.ownerB, f.legacy, session.IdentityHash(req, "one"), submissionID, req.Framework, req.AppName, req.UserID, req.SessionID, "one", string(body)).Error; err != nil {
-			return err
-		}
-		cached, err := json.Marshal(migrationEmptyExtraction(session.ExtractionRequest{RequestID: fmt.Sprintf("session:%s:window:0", submissionID), Window: intake.Windows[0]}))
-		if err != nil {
-			return err
-		}
-		if err := tx.Exec(`INSERT INTO session_extraction_checkpoints(team_id,owner_profile_id,space_id,space_generation,submission_id,window_index,body) VALUES(?,?,?,1,?,0,?::jsonb)`, f.team, f.ownerB, f.legacy, submissionID, string(cached)).Error; err != nil {
-			return err
-		}
-		return tx.Exec(`INSERT INTO session_submission_receipts(team_id,owner_profile_id,space_id,space_generation,submission_id,body) VALUES(?,?,?,1,?,?::jsonb)`, f.team, f.ownerB, f.legacy, submissionID, receipt).Error
-	}))
+	testfixture.SeedLegacySession(t, f.db, f.rls, submissionID, intake, cached, json.RawMessage(receipt))
 	report, err := f.repo.InspectPrivateMemoryMigration(ctx)
 	require.NoError(t, err)
 	migrator, err := storage.NewLegacyMigrator(f.db)
@@ -749,7 +728,6 @@ func TestPrivateMigrationPreservesSessionIdentityAndRecomputesMixedCheckpoints(t
 	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
 	require.NoError(t, f.repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
 	require.NoError(t, migrator.RunUp(ctx))
-	app := f.applicationDB(t)
 	var destination uuid.UUID
 	var generation int64
 	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
@@ -778,6 +756,18 @@ func TestPrivateMigrationPreservesSessionIdentityAndRecomputesMixedCheckpoints(t
 		require.Zero(t, sealed)
 		return nil
 	}))
+	// A false purge must block startup while the original event is live.
+	err = f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
+		result := tx.Exec(`UPDATE private_memory_migration_records SET purged_at=now()
+            WHERE source_table='session_events' AND destination_space_id=?`, destination)
+		require.NoError(t, result.Error)
+		require.EqualValues(t, 1, result.RowsAffected)
+		return storage.VerifyV3Lineage(ctx, tx.Statement.ConnPool, domain.V3Upgrade)
+	})
+	require.ErrorIs(t, err, storage.ErrInvalidMigrationState)
+
+	require.NoError(t, storage.RunUp(ctx, f.db))
+	app := f.applicationDB(t)
 	actor := requestctx.Actor{TeamID: f.team, IdentityID: f.ownerB, MembershipID: f.memberB, OwnerID: f.ownerB, CredentialID: &f.ownerB, KeyRevision: 1, ReadRevision: 1, Grants: []string{"read"}, AllowedSpaces: []domain.MemorySpaceAccess{{ID: destination, Kind: domain.MemorySpacePrivate, Generation: generation}}}
 	actorCtx := requestctx.WithActor(ctx, actor)
 	scope := session.Scope{TeamID: f.team.String(), OwnerProfileID: f.ownerB.String(), SpaceID: destination.String(), SpaceGeneration: generation}
@@ -815,17 +805,6 @@ func TestPrivateMigrationPreservesSessionIdentityAndRecomputesMixedCheckpoints(t
 	require.NoError(t, err)
 	require.Equal(t, string(expectedReceipt), string(replayedReceipt))
 	require.Len(t, transport.requests, 1)
-	// A false purge must block startup while the original event is live.
-	err = f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
-		result := tx.Exec(`UPDATE private_memory_migration_records SET purged_at=now()
-            WHERE source_table='session_events' AND destination_space_id=?`, destination)
-		require.NoError(t, result.Error)
-		require.EqualValues(t, 1, result.RowsAffected)
-		return storage.VerifyV3Lineage(ctx, tx.Statement.ConnPool, domain.V3Upgrade)
-	})
-	require.ErrorIs(t, err, storage.ErrInvalidMigrationState)
-
-	require.NoError(t, storage.RunUp(ctx, f.db))
 	// Erasing and reopening a space permits the same external event identity
 	// under a fresh operation key. The earlier mapping stays purged.
 	repo := NewPrivateMemoryRepository(app, f.rls)

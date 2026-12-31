@@ -573,7 +573,7 @@ func TestV3Installer(t *testing.T) {
 			_, restart := s.dump(t, name, "--data-only")
 			require.Empty(t, schemaDiff(t, data, restart))
 			if name != "fresh" {
-				fixture.verify(t, db, true)
+				fixture.verifyV3(t, db)
 				require.Equal(t, before, preservedData(t, db, spans))
 			}
 

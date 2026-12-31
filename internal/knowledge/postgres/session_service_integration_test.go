@@ -34,6 +34,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/settings"
 	settingspostgres "github.com/markhuangai/dense-mem/internal/settings/postgres"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -62,7 +63,6 @@ func TestEvidenceOnlyPostgresMigratedSessionResumesUnchangedRequest(t *testing.T
 	other := createLedgerProfile(t, admin, rls, team, "other")
 	ctx, original := sessionIntakeFixture(t, admin, app, rls, team, owner, domain.MemorySpacePrivate)
 	otherCtx, _ := sessionIntakeFixture(t, admin, app, rls, team, other, domain.MemorySpacePrivate)
-	store := newSessionFixtureStore(app, rls)
 	type retainedSession struct {
 		intake session.Intake
 		id     string
@@ -76,19 +76,23 @@ func TestEvidenceOnlyPostgresMigratedSessionResumesUnchangedRequest(t *testing.T
 		var err error
 		intake.RequestHash, err = service.RequestHash(intake.Request)
 		require.NoError(t, err)
-		staged, err := store.StageSession(ctx, intake)
-		require.NoError(t, err)
-		require.NoError(t, store.SaveSessionExtraction(ctx, intake.Scope, staged.ID, 0, json.RawMessage(`{"entities":[],"relationships":[],"coverage":[]}`)))
+		id := uuid.New()
+		intake.DuplicateResults = map[string]session.EventResult{}
+		var receipt json.RawMessage
 		if mode == "retryable" || mode == "policy" {
 			code := "provider_unavailable"
 			if mode == "policy" {
 				code = "submission_policy_rejected"
 			}
-			require.NoError(t, store.RecordSessionFailure(ctx, intake.Scope, staged.ID, session.Result{ContractVersion: "dense-mem.v2.7.0", SubmissionID: staged.ID, ProcessingState: "failed", SearchState: "not_required", Errors: []session.Error{{Code: code, Retryable: mode == "retryable"}}}))
+			receipt, err = json.Marshal(session.Result{ContractVersion: "dense-mem.v2.7.0", SubmissionID: id.String(), ProcessingState: "failed", SearchState: "not_required", Errors: []session.Error{{Code: code, Retryable: mode == "retryable"}}})
+			require.NoError(t, err)
 		}
-		retained[mode] = retainedSession{intake: intake, id: staged.ID}
+		testfixture.SeedLegacySession(t, admin, rls, id, intake, json.RawMessage(`{"entities":[],"relationships":[],"coverage":[]}`), receipt)
+		retained[mode] = retainedSession{intake: intake, id: id.String()}
 	}
 	require.NoError(t, storagepostgres.RunLegacyUp(ctx, admin))
+	require.NoError(t, storagepostgres.RunUp(ctx, admin))
+	store := newSessionFixtureStore(app, rls)
 	installOwnerSearchContract(t, admin, rls, "migrated-session", 3, 1)
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

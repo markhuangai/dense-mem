@@ -627,7 +627,7 @@ func TestV3Recovery(t *testing.T) {
 			v3Startup(t, copyDB, domain.V3Upgrade)
 			require.Equal(t, history, v3History(t, copyDB, 20261223120001))
 			require.Equal(t, before, preservedData(t, copyDB, true))
-			fixture.verify(t, copyDB, true)
+			fixture.verifyV3(t, copyDB)
 			assertMarkerProtected(t, copyDB)
 		}
 	})
