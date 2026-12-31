@@ -59,7 +59,7 @@ Select **Show guided setup** in the same spot to restore the checklist and refre
 | --- | --- |
 | Private Control operator | Select an active team to inspect credential inventory. Use the team directory and **Credentials** for initial setup. A count of active keys does not verify scopes, current grants, rate policy, or client connectivity. |
 | API-key manager | Use **Team** for ordinary member credentials in the current team. This does not grant SSO-owned personal credential creation. An ordinary API-key member cannot issue team credentials. |
-| Employee using SSO | Sign in with an enabled provider and select an entitled team. An eligible member uses **My credentials**; a manager uses **Team**, not a personal issuance shortcut. Employee sign-in verifies this portal session, not MCP access. |
+| Employee using SSO | Sign in with an enabled provider and select an entitled team. Members and managers use **My credentials** for personal keys. Managers use **Team** for jobs and contractors. Employee sign-in verifies this portal session, not MCP access. |
 | No key and no employee SSO | Ask the private Control operator for a team credential through your usual approved channel. The public portal cannot infer an administrative URL or issue the first key. |
 
 Employee SSO, Control SSO, typed Decisions, and installing a particular client are optional. A configured provider is not a successful sign-in. For the MCP authority, access-token audience, and consent policy see [MCP OAuth authority]({{ '/Configuration/#mcp-oauth-authority' | relative_url }}) and [Browser sign-in]({{ '/MCP-Clients/#browser-sign-in' | relative_url }}).
@@ -74,7 +74,15 @@ Employee SSO, Control SSO, typed Decisions, and installing a particular client a
 | Scopes | Read/write grants; shared writes still require current write permission. |
 | `memory_access` | Effective private/shared read/write capability shown by the portals. |
 
-Credentials issued by one SSO user have independent private spaces. The issuing user's SSO/OAuth membership-private space remains separate. No memory-binding selector is needed or accepted.
+The following rules apply to installations that have completed the private access upgrade (`20261230194715`). Check the deployed version before relying on these controls.
+
+| Where you create a key | Team memory | Private notes | When its creator leaves |
+|---|---|---|---|
+| **My credentials**, for members and managers | Read only | Saves to its own space. You may let it read your notes in this team | The personal key and its notes are retired |
+| **Team**, for managers | Read or read/write | Its own space only | The job or contractor key keeps working |
+| **Control**, for operators | Selected team permissions | Its own space only | The key keeps working |
+
+Maya manages Finance. She uses **My credentials** for an assistant and **Team** for the nightly import. The import runs after Maya leaves. The next manager must delete a contractor's team key when the engagement ends.
 
 ## Create And Rotate
 
@@ -86,9 +94,9 @@ Credentials issued by one SSO user have independent private spaces. The issuing 
 
 In Control's team **Credentials** view and an authorized manager's **Team** panel, **Expiration (UTC, optional)** accepts a future UTC date and time when creating a credential. Leave it empty to create a credential without an expiration. The **Expires (UTC)** column shows the stored timestamp or **Never**. These controls require deployment of the [implementing application source](https://github.com/markhuangai/dense-mem/blob/main/web/src/credentialExpiry.ts).
 
-Rotation replaces key material in place, preserving identity and private-space ownership. The previous raw key becomes invalid. An existing API-key portal session follows the stable credential ID and survives rotation, subject to current authorization. Built-in OAuth connections approved with the key do not survive: rotation, revocation, deletion, or expiry ends them, and their hosts must sign in again with a current key. See [Connected apps](#connected-apps).
+Rotation retains the key's identity and notes, invalidates its old secret and signs out every browser using that key. Copy the replacement immediately. Reconnect clients and [OAuth apps](#connected-apps). Other credentials and employee sessions keep working.
 
-Team managers use `/ui/api/team/credentials` and its per-credential routes. A current API-key credential can rotate through `POST /ui/api/credential/rotate`. Control administration uses `/control/api/teams/{teamId}/credentials` and per-credential routes.
+Team managers use `/ui/api/team/credentials` and its per-credential routes. A team key with write permission can rotate through `POST /ui/api/credential/rotate`. Control administration uses `/control/api/teams/{teamId}/credentials` and per-credential routes.
 
 Team managers can open **Team** in the user portal; control administrators can open a team's **Credentials** view. Enter part of a stored display name in **Filter credential names**, such as `production billing` to find `Production Billing Worker`. Matching trims surrounding spaces, ignores case, and finds the literal text within stored names in the authorized team. Clear the field to show all entries again.
 
@@ -100,17 +108,20 @@ Deployments containing team transfer expose **Teams → Import from another host
 
 ## SSO-Owned Credentials
 
-SSO members use **My credentials**; managers use **Team**. Operations address a selected stable credential ID, not an arbitrary newest key.
+In **My credentials**, choose whether the new key may read your private notes in the selected team. Choose **No** for a key that only needs its own notes and shared read access. Choose **Yes** only if you trust every holder with your history. The owner can change this setting later. Existing apps and remembered browsers receive the extra access immediately, with the same secret. Rotate a shared secret before enabling this access.
+
+If the key has 20 notes and Maya has 100, enabling access lets the key search, list and trace both sets. The next private save goes to the key's space, bringing it to 21 notes. Turning access off hides Maya's 100 notes again. Previously disclosed copies cannot be recalled. No API key can change Maya's own notes.
 
 | Route under `/ui/api/sso` | Purpose |
 | --- | --- |
 | `GET /credentials` | List owned credentials in the selected team. |
 | `POST /credentials` | Create an owned credential and return its key once. |
 | `GET /credentials/{credentialId}` | Inspect one owned credential. |
-| `POST /credentials/{credentialId}/rotate` | Rotate the selected writable credential. |
+| `POST /credentials/{credentialId}/rotate` | Rotate your selected personal key. |
+| `PATCH /credentials/{credentialId}/private-memory` | Change read permission for your notes. |
 | `DELETE /credentials/{credentialId}` | Disable it and queue private-space erasure/retirement. |
 
-Creation and rotation cannot exceed current membership grants. Team-read-only members can create read-only credentials and write their own private memory; existing rotation/deletion routes retain their required write scopes. API-key portal sessions do not mint SSO-owned credentials.
+Only the signed-in owner can rotate a personal key or change access to their notes. A current member with team read access can still do both. Managers and Control may permanently delete the key without acquiring its secret.
 
 IdP configuration, claim/group mapping, directory provisioning, and entitled-team selection belong to [User Portal SSO]({{ '/User-Portal-SSO/' | relative_url }}).
 
@@ -147,6 +158,8 @@ flowchart TB
 | --- | --- |
 | `DELETE /ui/api/credential/private-memory` | Current credential's private memory. |
 | `DELETE /ui/api/sso/private-memory` | Selected SSO membership's private memory. |
+| `GET /ui/api/private-memory/erasures` | Your personal key cleanup requests in this team. |
+| `POST /ui/api/private-memory/erasures/{operationId}/retry` | Retry an eligible failed retirement against the original target. |
 | `GET /ui/api/private-memory/erasures/{operationId}` | Owner-visible operation status. |
 
 Erasure and SSO-owned credential deletion require a retained `Idempotency-Key` and exactly `{"acknowledge_irreversible":true}`. Poll the returned owner-visible erasure operation until its terminal status; this is separate from synchronous Remember/session processing.
@@ -155,18 +168,9 @@ Deleting a credential disables that credential and retires its own private space
 
 ## Deleting a team
 
-In an image with migration `20261230121500`, a Control administrator opens
-**Team settings**, chooses **Delete** and confirms **Delete team**. Cancel
-leaves the team unchanged. Team managers receive `403` from `DELETE /ui/api/team`.
+With migration `20261230194715`, a Control administrator opens **Team settings**, chooses **Delete** and confirms **Delete team**. Cancel leaves the team unchanged. A team manager cannot delete a team.
 
-Deleting Finance immediately erases this installation’s shared notes, Topics,
-assignments and all Finance keys with their private spaces. If Maya issued
-a Finance key, its notes disappear. Her own SSO notes stay in an inaccessible
-space. If an older sealed record contains both her own notes and key text
-that cannot be separated, Control reports how many such records remain
-sealed. Her account and other teams keep working. Reusing the team name
-creates a new identity with no access to the old notes. See the
-[operator procedure]({{ '/Operations-Runbook/#local-team-deletion' | relative_url }}).
+Deleting Finance permanently erases all local Finance memory, including shared notes, Topics, API keys, employee private notes and sealed migration copies. Maya keeps her account and her notes in other teams. Reusing the team name creates a different team. See the [operator procedure]({{ '/Operations-Runbook/#local-team-deletion' | relative_url }}).
 
 ## Control Workspace
 

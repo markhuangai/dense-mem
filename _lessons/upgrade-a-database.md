@@ -22,7 +22,7 @@ frames:
   - id: preserve
     title: "Keep the original sources"
     behavior: "The rehearsal note and its source are still available after the upgrade."
-    mechanics: "The earlier v2.8.0 cutover resets derived organization. Entry from the v2.9.9 checkpoint preserves accepted Evidence, ownership, replay receipts and Topic history. Verify them after a cold restart. Restore the tested backup only before reopening writes. Repair forward afterward."
+    mechanics: "The earlier v2.8.0 cutover resets derived organization. Entry from the v2.9.9 checkpoint preserves accepted Evidence, ownership, replay receipts and Topic history. When the upgrade includes personal keys, also check that the band’s team job keeps its original grants even if the issuer’s session has expired. Private notes from permanently deleted teams are removed. Verify the active team after a cold restart. Restore the tested backup only before reopening writes. Repair forward afterward."
     story:
       - ["room", "Original Evidence", "$room", "result"]
       - ["topic", "Derived topics", "Preserve current history", "quiet"]

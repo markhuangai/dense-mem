@@ -36,6 +36,22 @@ Register `<base>/ui/api/sso/callback` with your employee OIDC provider. Control 
 
 One SSO identity can have memberships in several teams. Each membership has its own permanent owner alias and private space. Team selection never creates API-key material. Owned API credentials have separate private spaces; their administration is in [Portals And API Keys]({{ '/Portals-And-API-Keys/#sso-owned-credentials' | relative_url }}).
 
+With the personal key upgrade, turning **Enabled** off pauses that group mapping.
+If no other active group grants Finance access, Maya loses access while the
+mapping is paused. Her notes and keys remain. Enabling it again requires current
+membership. Deleting the last applicable mapping permanently withdraws access.
+Add replacement access first if you are moving a group.
+
+Earlier versions recorded a pause and a deletion identically. That old record
+alone cannot establish departure. Access stays blocked and private data stays
+in place until fresh evidence resolves the membership.
+
+Confirmed final departure retires the employee's private notes in that team
+and their personal keys. Shared contributions and team-managed credentials
+remain. A returning employee receives a fresh membership and cannot edit
+earlier shared contributions. A failed login, provider outage or a suspended
+directory user alone never triggers permanent removal.
+
 `POST /ui/api/sso/logout` expires the browser SSO cookies and attempts best-effort server-side session revocation. The `signed_out` response carries the cookie-expiry headers even if server-side session deletion fails. It is not an OIDC post-logout landing page. If an IdP requires a post-logout URL, use `/ui`; Dense-Mem does not implement RP-initiated logout as part of this flow.
 
 Provider setup is version-sensitive: match the deployed release and the provider's current configuration.

@@ -67,7 +67,7 @@ Topic filters use current direct memberships, without child-topic expansion. Rea
 
 ### Browse A Collection
 
-Use `list_evidence` to browse current canonical Evidence in your private memory or the shared team collection. It requires ordinary `read` access. Authentication selects the actual space. Do not supply team, owner, or space IDs. Browsing works independently of ranked Recall and search-projection readiness.
+Use `list_evidence` to browse current canonical Evidence in your private memory or the shared team collection. It requires ordinary `read` access. Authentication selects the readable spaces. On builds with the personal key upgrade, the private list can also include the employee's notes with permission. The cursor applies to both sets in one order. Do not supply team, owner, or space IDs. Browsing works independently of ranked Recall and search-projection readiness.
 
 Refresh authenticated `tools/list` first. The deployed image must include this tool. It uses the unchanged `dense-mem.v2.8.0` contract. [Application source](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/README.md#mcp-inventory-contract).
 

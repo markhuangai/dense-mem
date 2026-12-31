@@ -45,6 +45,8 @@ A team reader can submit its own exact source but cannot supersede another owner
 
 Use `retract_evidence` with owned Evidence IDs, a reason, and a retained operation key. It appends lifecycle history and removes current eligibility while retaining provenance. Resend only the unchanged original request when recovery permits.
 
+A personal key can correct its own private contributions. Even if Maya lets the key read her private Finance notes, she must correct her own notes through her employee session. A returning member receives a new writer identity and cannot edit shared work from an earlier membership.
+
 Physical private erasure is a separate operation with generation fencing and transfer copy checks. See [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}).
 
 ## Evidence Conflicts

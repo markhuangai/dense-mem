@@ -10,7 +10,7 @@ frames:
   - id: sign-in
     title: "Sign in and choose a team"
     behavior: "Maya signs in and chooses her band’s workspace."
-    mechanics: "On deployments with the Workspace redesign, sign in with an API key or company SSO. Check the team and role in the workspace. SSO users can switch among eligible teams. Navigation reflects the selected membership and permissions."
+    mechanics: "On deployments with the Workspace redesign, sign in with an API key or company SSO. Check the team and role in the workspace. SSO users can switch among eligible teams. On builds with personal keys, Maya opens My credentials for her own assistant. A manager uses Team to issue a key for a shared job that must keep working after the manager leaves."
     story:
       - ["identity", "Maya", "Sign in", ""]
       - ["team", "Workspace picker", "Band", "result"]

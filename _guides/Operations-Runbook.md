@@ -111,6 +111,38 @@ Keep the [v2.9.9 SQL archive and release guides](https://github.com/markhuangai/
 
 If this installation originally ran v0.1.0 or v0.1.1, its seven original Goose rows can precede the full v2.9.9 history. Preserve them through the upgrade. They do not replace any later migration.
 
+#### Personal and team key upgrade
+
+Check jobs and contractor access that use SSO-issued keys, including keys
+that managers created in the old Team form. That form required a positive
+rate limit, just like the personal form. The old audit record alone cannot
+distinguish those requests if the issuer switched teams in another tab.
+Those ambiguous keys become personal, lose shared writes and stop working
+when the issuer leaves. Arrange replacement team keys for jobs that need
+shared writes or continuity before offboarding the issuer. Take and verify a backup, stop all
+writers, finish any outstanding handoffs and resolve protected copies for
+previously deleted teams before starting the updated installer.
+
+Before removing a directory user or group, check for other grants to each team.
+Confirmed loss of the last grant permanently removes personal keys and private
+notes in that team. A historical group mapping marked retired may have been
+paused. Those records remain inaccessible until fresh independent evidence
+establishes the outcome.
+
+The installer classifies every key under lock. Independent keys and proven
+manager-issued jobs keep their own permissions. A missing or expired SSO
+cache cannot delay a job. A current manager role alone cannot prove the
+original issuer's role. Ambiguous employee-issued keys become personal and
+lose shared writes. No existing key receives access to an employee's notes.
+
+The preparation step `20261230194714` records the inventory. The next step
+processes earlier team deletions one team at a time, including retained
+human content. The server opens only after `20261230194715` verifies completion.
+Use the protected installer logs to identify a blocked stage. Resume with the
+same version after resolving the cause. Restore a verified backup only before
+reopening writes. After reopening, repair forward. Check the application
+role's table grants before restarting a separate restricted runtime.
+
 #### V3 integrity migration
 
 The [integrity step]({{ '/PostgreSQL-Cluster-Safe-Schema/#migrations-and-proof' | relative_url }}) follows entry on `main`. Check the image digest and its `migrations/postgres/v3.sha256` for `20261228010000_v3_integrity.sql`. For images also containing `20261229031632_retire_external_mcp_oauth.sql`, follow the [MCP reconnect procedure](#mcp-oauth-connections) before stopping the service.
@@ -348,18 +380,12 @@ Use the control Evidence-conflict workspace. Inspect exact positions and provena
 
 ## Local team deletion
 
-For builds containing `20261230121500`, follow [Deleting a team]({{ '/Portals-And-API-Keys/#deleting-a-team' | relative_url }}).
+For builds containing `20261230194715`, follow [Deleting a team]({{ '/Portals-And-API-Keys/#deleting-a-team' | relative_url }}).
 Check the installation before confirming. Deletion is permanent and local.
 Remove active directory provisioning first. Recover incomplete local handoffs
-and frozen operations that affect the deletion. Resolve overlapping transfer
-copy holds with the responsible operator. A hold limited to preserved SSO
-notes can stay in place.
-
-A positive `retained_sealed_records` count means that many sealed records
-contain verified SSO notes inseparable from key content. Review the count
-in the deletion audit. The records remain inaccessible. Unverified legacy
-content is erased. A separate `coordination_cleanup_failed` warning can
-appear alongside the count.
+and frozen operations. Resolve local copy holds, including holds on employee
+notes. Older deletion receipts may contain a count for sealed records.
+This historical count survives removal of the remaining content.
 
 If a key erasure was still waiting for transfer approval, its earlier local
 request shows `failed` with `superseded_by_team_deletion`. The separate
