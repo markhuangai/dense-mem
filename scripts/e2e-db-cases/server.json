@@ -7,6 +7,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRecallRetirementIsolation$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/mcp_tool_progress_integration_test.go"
     },
     {
@@ -14,6 +16,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestServerLifecycleControlPortalRecovery$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "cmd/internal/serverapp/control_recovery_integration_test.go"
     },
     {
@@ -21,6 +25,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestHeadingRestoredSeedReadiness$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/heading_integration_test.go",
       "required_subtests": [
         "startup_to_freeze",
@@ -34,6 +40,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRememberEvaluationAuthenticatedSustainedImport$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "load",
       "source": "cmd/internal/serverapp/evaluation_import_admission_integration_test.go"
     },
     {
@@ -41,6 +49,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/topic_diagnostic_integration_test.go"
     },
     {
@@ -48,6 +58,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestServerLifecycleDrainsRequestsBeforeAdapters$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "cmd/internal/serverapp/lifecycle_runtime_integration_test.go"
     },
     {
@@ -55,6 +67,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestServerLifecycleRejectsOccupiedListenerBeforeWorkers$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/lifecycle_runtime_integration_test.go"
     },
     {
@@ -62,6 +76,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestServerLifecycleBuildWorkerFailureUsesStartupAbort$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "cmd/internal/serverapp/lifecycle_runtime_integration_test.go"
     },
     {
@@ -69,6 +85,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestServerLifecycleForcesListenerCloseAfterCancellation$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "cmd/internal/serverapp/lifecycle_runtime_integration_test.go"
     },
     {
@@ -76,6 +94,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRunActiveServerCanceledBeforeWorkersDoesNotBuildRuntimeWorker$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "cmd/internal/serverapp/lifecycle_runtime_integration_test.go"
     },
     {
@@ -83,6 +103,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestServerLifecycleCancelsPreHandoffRuntimeWorkerBeforeRun$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "cmd/internal/serverapp/lifecycle_runtime_integration_test.go"
     },
     {
@@ -90,6 +112,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRunnerCampaignNativeMappingsFreezeAndRecall$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/runner_campaign_integration_test.go"
     },
     {
@@ -97,6 +121,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRunnerCampaignConditionsAndCapture$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/runner_campaign_integration_test.go"
     },
     {
@@ -104,6 +130,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRunnerOntologyPacingUnderForegroundLoad$",
       "phase": "precheck",
+      "area": "topics",
+      "purpose": "load",
       "source": "cmd/internal/serverapp/runner_topic_pacing_integration_test.go"
     },
     {
@@ -111,6 +139,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestMCPToolProgressPostgres$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/mcp_tool_progress_integration_test.go"
     },
     {
@@ -118,6 +148,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/runner_seed_integration_test.go",
       "required_subtests": [
         "untitled_seed_restore"
@@ -128,6 +160,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestOAuthASServerCompositionIntegration$",
       "phase": "precheck",
+      "area": "access",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/oauth_as_integration_test.go"
     }
   ]

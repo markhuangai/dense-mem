@@ -75,22 +75,22 @@ function selection(value) {
   return names;
 }
 
-async function selectDevelopmentTests(registry, scenarios, postgresShards, root = process.cwd()) {
+async function selectDevelopmentTests(registry, scenarios, integration, root = process.cwd()) {
   const { matrixFor } = await import("../../scripts/e2e-scenario-registry.mjs");
   const available = matrixFor(registry, "all").include;
   const names = selection(scenarios);
-  const shards = selection(postgresShards);
+  const selectors = selection(integration).sort();
   const unknown = names.filter((name) => name !== "all" && !available.some((row) => row.name === name));
   if (unknown.length) throw new Error(`unknown development scenarios: ${unknown.join(", ")}`);
-  const pg = shards.length ? require("../../scripts/postgres-shards.cjs").manualPlan(root, "development", shards) : null;
-  if (names.length === 0 && shards.length === 0) throw new Error("select at least one E2E scenario or PostgreSQL test");
+  const pg = selectors.length ? require("../../scripts/postgres-shards.cjs").manualPlan(root, "development", selectors) : null;
+  if (names.length === 0 && selectors.length === 0) throw new Error("select at least one E2E scenario or integration test");
   return {
     scenario_matrix: { include: available.filter((row) => names.includes("all") || names.includes(row.name)) },
     postgres_matrix: pg?.matrix || { include: [] },
-    selectors: shards,
+    selectors,
     count: pg?.plan.rows.length || 0,
     has_scenarios: names.length > 0,
-    has_postgres: shards.length > 0,
+    has_postgres: selectors.length > 0,
   };
 }
 
@@ -119,16 +119,51 @@ function assertTrustedDevelopmentRun(run, repository) {
   runTag(run.id, run.run_attempt);
 }
 
-async function verifyDevelopmentPostgres(github, context, expected, wait) {
+// The report checkout has only .github/scripts. Consume the names issued by
+// trusted selection rather than reconstructing them from the tested checkout.
+async function integrationReport(github, context, expected, wait) {
   const { attemptJobs } = require("./prerelease-history.cjs");
   const attempt = Number(context.runAttempt);
-  const jobs = await attemptJobs(github, context.repo, context.runId, attempt, wait);
-  const observed = jobs.filter(job => job.name.startsWith("Development PostgreSQL shard "));
-  if (!expected.length || observed.length !== expected.length || expected.some(({ shard }) => !observed.some(job =>
-      job.run_id === context.runId && job.run_attempt === attempt &&
-      job.name === "Development PostgreSQL shard " + shard && job.conclusion === "success" &&
-      job.steps?.some(step => step.name === "Run selected PostgreSQL tests and cleanup" && step.conclusion === "success"))))
-    throw new Error("missing Development PostgreSQL execution or cleanup");
+  const names = new Set(expected.map(worker => worker.name));
+  const groups = new Map();
+  let jobs = [], error;
+  try {
+    jobs = await attemptJobs(github, context.repo, context.runId, attempt, wait);
+  } catch (cause) {
+    error = new Error("Development job history unavailable. Inspect this run before a fresh dispatch.", { cause });
+  }
+  const observed = jobs.filter(job => job.name.startsWith("Development integration · "));
+  if (!expected.length || names.size !== expected.length || observed.some(job => !names.has(job.name))) {
+    error ??= new Error("unexpected or ambiguous Development integration jobs");
+  }
+  for (const worker of expected) {
+    const group = groups.get(worker.group) ?? { count: 0, outcomes: new Set(), links: [] };
+    groups.set(worker.group, group);
+    group.count += worker.count;
+    const matching = observed.filter(job => job.name === worker.name);
+    const job = matching[0];
+    let outcome = "incomplete";
+    if (names.size === expected.length && matching.length === 1 && job.run_id === context.runId && job.run_attempt === attempt) {
+      if (Number.isSafeInteger(job.id)) {
+        const url = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}/job/${job.id}`;
+        group.links.push(`<a href="${url}">${job.id}</a>`);
+      }
+      const steps = job.steps?.filter(step => step.name === "Run integration tests and cleanup") ?? [];
+      if (job.status === "completed" && job.conclusion === "success" && steps.length === 1 &&
+          steps[0].status === "completed" && steps[0].conclusion === "success") {
+        outcome = "passed";
+      } else if (["failure", "cancelled", "timed_out"].includes(job.conclusion)) {
+        outcome = job.conclusion;
+      }
+    }
+    group.outcomes.add(outcome);
+    if (outcome !== "passed") error ??= new Error("missing or unsuccessful Development integration execution or cleanup. Inspect the affected jobs before a fresh dispatch.");
+  }
+  const rows = Array.from(groups, ([name, group]) => {
+    if (group.outcomes.size > 1) group.outcomes.delete("passed");
+    return [name, String(group.count), [...group.outcomes].join(", "), group.links.join(" ") || "—"];
+  });
+  return { rows, error };
 }
 
 function assertDevelopmentResults({ authorize, build, scenarios, postgres, hasScenarios, hasPostgres }) {
@@ -141,5 +176,5 @@ function assertDevelopmentResults({ authorize, build, scenarios, postgres, hasSc
 module.exports = {
   WORKFLOW_PATH, SHA_PATTERN, RUN_TAG_PATTERN, imageName, runTag,
   authorizeDevelopmentExecution, authorizeDevelopmentJob, resolveDevelopmentRequest, selectDevelopmentTests,
-  assertDevelopmentImage, assertTrustedDevelopmentRun, verifyDevelopmentPostgres, assertDevelopmentResults,
+  assertDevelopmentImage, assertTrustedDevelopmentRun, integrationReport, assertDevelopmentResults,
 };
