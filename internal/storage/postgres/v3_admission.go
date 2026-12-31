@@ -67,6 +67,7 @@ var (
 	deletionCatalog        = catalogDigests("v3_deletion.sha256")
 	personalCatalog        = catalogDigests("v3_personal.sha256")
 	cleanupCatalog         = catalogDigests("v3_cleanup.sha256")
+	spaceProofCatalog      = catalogDigests("v3_space_proof.sha256")
 	dailyPartition         = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
 )
 
@@ -337,10 +338,10 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 			}
 		}
 		allowed, known := checkpointCatalog[name]
-		if !known && personalCatalog[name] == nil && cleanupCatalog[name] == nil && integrityCatalog[name] == nil && auditRetentionCatalog[name] == nil && deletionCatalog[name] == nil {
+		if !known && spaceProofCatalog[name] == nil && personalCatalog[name] == nil && cleanupCatalog[name] == nil && integrityCatalog[name] == nil && auditRetentionCatalog[name] == nil && deletionCatalog[name] == nil {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(personalCatalog[name], digest) && !slices.Contains(cleanupCatalog[name], digest) && !slices.Contains(auditRetentionCatalog[name], digest) && !slices.Contains(deletionCatalog[name], digest) && !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !(name == transferGuardName && digest == retiredTransferGuardDigest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
+		if !slices.Contains(spaceProofCatalog[name], digest) && !slices.Contains(personalCatalog[name], digest) && !slices.Contains(cleanupCatalog[name], digest) && !slices.Contains(auditRetentionCatalog[name], digest) && !slices.Contains(deletionCatalog[name], digest) && !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !(name == transferGuardName && digest == retiredTransferGuardDigest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
 		observed[name] = digest
@@ -349,13 +350,18 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 }
 
 func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string, a admission) error {
+	for name, hashes := range spaceProofCatalog {
+		if slices.Contains(hashes, observed[name]) != (a.applied >= 9) {
+			return refused(name, "deletion space proof catalog disagrees with journal")
+		}
+	}
 	for name, hashes := range cleanupCatalog {
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 8) {
 			return refused(name, "cleanup catalog disagrees with journal")
 		}
 	}
 	for name, hashes := range personalCatalog {
-		if a.applied >= 8 && cleanupCatalog[name] != nil {
+		if (a.applied >= 9 && spaceProofCatalog[name] != nil) || (a.applied >= 8 && cleanupCatalog[name] != nil) {
 			continue
 		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 7) {

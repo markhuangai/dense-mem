@@ -60,7 +60,7 @@ func v3Startup(t *testing.T, db *gorm.DB, origin string) *strings.Replacer {
 	require.NoError(t, m.Status(ctx))
 	var latest int64
 	require.NoError(t, db.Raw("SELECT max(version_id) FROM goose_db_version").Row().Scan(&latest))
-	if latest == storage.V3CleanupVersion {
+	if latest == storage.V3SpaceProofVersion {
 		require.ErrorIs(t, m.RunDown(ctx), storage.ErrInvalidMigrationState)
 	}
 	return checkPartitions(t, db)
@@ -287,6 +287,7 @@ func TestV3Installer(t *testing.T) {
 		team := &domain.Team{ID: uuid.New(), Name: "former team"}
 		require.NoError(t, accesspg.NewTeamRepository(db, rls).Create(ctx, team))
 		provider, identity, member, deletion := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+		formerIdentity, unprovisioned := uuid.New(), uuid.New()
 		var human uuid.UUID
 		// Reproduce the prior deletion writer on its own schema. The shared
 		// space is retired and the denied employee still has private content.
@@ -302,11 +303,20 @@ func TestV3Installer(t *testing.T) {
 				{`INSERT INTO team_memberships(id,team_id,actor_identity_id,status,maximum_grants,sso_provider_id,sso_group_id,sso_entitlement_status)
  VALUES(?,?,?,'active',ARRAY['read'],?,'former','active')`, []any{member, team.ID, identity, provider}},
 				{"INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,reason) VALUES(?,?,?,'employee')", []any{team.ID, member, identity}},
+				// An already revoked membership was ineligible for the original private-space backfill.
+				{"INSERT INTO actor_identities(id,kind,provider,subject,display_name) VALUES(?,'human',?,'former','Former')", []any{formerIdentity, provider.String()}},
+				{"INSERT INTO sso_identities(id,provider_id,subject,display_name) VALUES(?,?,'former','Former')", []any{formerIdentity, provider}},
+				{`INSERT INTO team_memberships(id,team_id,actor_identity_id,status,maximum_grants,sso_provider_id,sso_group_id,sso_entitlement_status)
+ VALUES(?,?,?,'revoked','{}',?,'former','denied')`, []any{unprovisioned, team.ID, formerIdentity, provider}},
 			} {
 				if err := tx.Exec(q.sql, q.args...).Error; err != nil {
 					return err
 				}
 			}
+			var neverProvisioned bool
+			require.NoError(t, tx.Raw(`SELECT EXISTS(SELECT FROM team_memberships m
+ WHERE m.team_id=? AND m.id=? AND NOT EXISTS(SELECT FROM memory_spaces WHERE owner_membership_id=m.id))`, team.ID, unprovisioned).Row().Scan(&neverProvisioned))
+			require.True(t, neverProvisioned)
 			if err := tx.Raw("SELECT dense_mem_ensure_private_space(?,?)", team.ID, member).Row().Scan(&human); err != nil {
 				return err
 			}
@@ -344,10 +354,13 @@ func TestV3Installer(t *testing.T) {
 				var valid bool
 				err := tx.Raw(`SELECT EXISTS(SELECT FROM team_deletions d JOIN private_cleanup_inventory i USING(team_id,deletion_id,origin)
  JOIN audit_log a ON d.deletion_id=a.id AND a.team_id=d.team_id
- WHERE d.team_id=$1 AND d.deletion_id=$2 AND d.origin='control' AND d.deleting_xid<>i.completed_xid)
+ WHERE d.team_id=$1 AND d.deletion_id=$2 AND d.origin='control' AND d.deleting_xid<>i.completed_xid
+ AND length(d.retired_spaces_sha256)=64)
  AND NOT EXISTS(SELECT FROM teams WHERE id=$1)
  AND NOT EXISTS(SELECT FROM knowledge_ingests WHERE team_id=$1)
- AND EXISTS(SELECT FROM retired_memory_spaces WHERE team_id=$1 AND space_id=$3)`, team.ID, deletion, human).Row().Scan(&valid)
+ AND EXISTS(SELECT FROM retired_memory_spaces WHERE team_id=$1 AND space_id=$3)
+ AND EXISTS(SELECT FROM retired_team_memberships WHERE team_id=$1 AND id=$4 AND human)
+ AND NOT EXISTS(SELECT FROM retired_memory_spaces WHERE team_id=$1 AND owner_membership_id=$4)`, team.ID, deletion, human, unprovisioned).Row().Scan(&valid)
 				require.NoError(t, err)
 				require.True(t, valid)
 				return nil
@@ -496,7 +509,7 @@ func TestV3Installer(t *testing.T) {
 	up, _, found = strings.Cut(string(ddl), "-- +goose Down")
 	require.True(t, found)
 	require.NoError(t, ref.Exec(up).Error)
-	for _, file := range []string{"20261230194714_prepare_personal_credentials.sql", "20261230194715_complete_private_cleanup.sql"} {
+	for _, file := range []string{"20261230194714_prepare_personal_credentials.sql", "20261230194715_complete_private_cleanup.sql", "20261231121755_verify_deleted_spaces.sql"} {
 		ddl, err = os.ReadFile(filepath.Join(storage.MigrationsDir(), "v2_9", file))
 		require.NoError(t, err)
 		up, _, found = strings.Cut(string(ddl), "-- +goose Down")
@@ -564,7 +577,7 @@ func TestV3Installer(t *testing.T) {
 				require.JSONEq(t, assertDefaults(t, ref, "", true), assertDefaults(t, db, "", true))
 				var versions []int64
 				require.NoError(t, db.Raw("SELECT version_id FROM goose_db_version ORDER BY id").Scan(&versions).Error)
-				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3OAuthRetirementVersion, storage.V3RecallRetirementVersion, storage.V3AuditRetentionVersion, storage.V3DeletionVersion, storage.V3PersonalVersion, storage.V3CleanupVersion}, versions)
+				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3OAuthRetirementVersion, storage.V3RecallRetirementVersion, storage.V3AuditRetentionVersion, storage.V3DeletionVersion, storage.V3PersonalVersion, storage.V3CleanupVersion, storage.V3SpaceProofVersion}, versions)
 			} else {
 				checkReceipts(true)
 				require.Equal(t, history, v3History(t, db, 20261223120001))
@@ -663,9 +676,9 @@ func TestV3Installer(t *testing.T) {
 			require.NoError(t, m.RunUp(t.Context()))
 			assertCurrentAuthority(t, target)
 			assertNextMigration(t, target)
-			before := v3History(t, target, storage.V3CleanupVersion+1)
+			before := v3History(t, target, storage.V3SpaceProofVersion+1)
 			require.NoError(t, m.RunUp(t.Context()))
-			require.Equal(t, before, v3History(t, target, storage.V3CleanupVersion+1))
+			require.Equal(t, before, v3History(t, target, storage.V3SpaceProofVersion+1))
 			require.NoError(t, m.RunDown(t.Context()))
 			assertCurrentAuthority(t, target)
 			require.ErrorIs(t, m.RunDown(t.Context()), storage.ErrInvalidMigrationState)
@@ -708,7 +721,7 @@ func TestV3Installer(t *testing.T) {
 			require.NoError(t, err)
 			version, err := evalharness.SeedSchemaVersion(t.Context(), pool)
 			require.NoError(t, err)
-			require.Equal(t, storage.V3CleanupVersion, version)
+			require.Equal(t, storage.V3SpaceProofVersion, version)
 		}
 		require.Equal(t, hashes[0], hashes[1])
 		s.verifySeparateRoles(t)
@@ -868,7 +881,7 @@ func installerCopy(t *testing.T) string {
 func extraMigration(t *testing.T) {
 	t.Helper()
 	root := installerCopy(t)
-	name := "v2_9/20261230194716_test_next.sql"
+	name := fmt.Sprintf("v2_9/%d_test_next.sql", storage.V3SpaceProofVersion+1)
 	body := []byte(`-- +goose Up
 SET LOCAL app.tx_mode='system';
 INSERT INTO app_config(key,value) VALUES ('fixture_next', 'applied');
@@ -889,7 +902,7 @@ func assertNextMigration(t *testing.T, db *gorm.DB) {
 	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {
 		var ok bool
 		require.NoError(t, tx.Raw(`SELECT (SELECT count(*)=1 FROM app_config WHERE key='fixture_next' AND value='applied')
- AND (SELECT count(*)=1 FROM goose_db_version WHERE version_id=20261230194716 AND is_applied)`).Row().Scan(&ok))
+ AND (SELECT count(*)=1 FROM goose_db_version WHERE version_id=? AND is_applied)`, storage.V3SpaceProofVersion+1).Row().Scan(&ok))
 		require.True(t, ok)
 		return nil
 	}))
@@ -943,7 +956,7 @@ func assertV3Failure(t *testing.T, logs *progressLog, stage, object, checkpoint,
 		} else if object == "v3_retirement" {
 			version = storage.V3RetirementVersion
 		} else if object == "v3_migration" {
-			version = storage.V3CleanupVersion + 1
+			version = storage.V3SpaceProofVersion + 1
 		}
 		require.EqualValues(t, version, event["migration_version"])
 		if stage == "fence" {

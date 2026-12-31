@@ -359,7 +359,7 @@ func TestV3Recovery(t *testing.T) {
 			log.SetFlags(0)
 			log.SetPrefix("")
 			require.NoError(t, m.Status(ctx))
-			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n20261229031632 pending\n20261229032116 pending\n20261229180059 pending\n20261230121500 pending\n20261230194714 pending\n20261230194715 pending\n", output.String())
+			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n20261229031632 pending\n20261229032116 pending\n20261229180059 pending\n20261230121500 pending\n20261230194714 pending\n20261230194715 pending\n20261231121755 pending\n", output.String())
 		}()
 		_, afterStatus := s.dump(t, "zero_state", "--format=plain")
 		require.Empty(t, schemaDiff(t, original, afterStatus))
@@ -379,7 +379,7 @@ func TestV3Recovery(t *testing.T) {
 		v3Startup(t, db, domain.V3Fresh)
 		var ids []int64
 		require.NoError(t, db.Raw("SELECT id FROM goose_db_version ORDER BY id").Scan(&ids).Error)
-		require.Equal(t, []int64{1, 3, 4, 5, 6, 7, 8, 9, 10}, ids)
+		require.Equal(t, []int64{1, 3, 4, 5, 6, 7, 8, 9, 10, 11}, ids)
 		traceImport := s.addImportedMapping(t, "zero_state", db)
 		v3Startup(t, db, domain.V3Fresh)
 		traceImport()
@@ -553,7 +553,7 @@ func TestV3Recovery(t *testing.T) {
 			require.NoError(t, run())
 			assertRetired(t, db, storage.V3RetirementVersion)
 			require.Equal(t, markers, retirementMarkers(t, db))
-			before = v3History(t, db, storage.V3CleanupVersion+1)
+			before = v3History(t, db, storage.V3SpaceProofVersion+1)
 			require.NoError(t, run())
 			pool, err := db.DB()
 			require.NoError(t, err)
@@ -564,7 +564,7 @@ func TestV3Recovery(t *testing.T) {
 				origin = domain.V3Upgrade
 			}
 			v3Startup(t, db, origin)
-			require.Equal(t, before, v3History(t, db, storage.V3CleanupVersion+1))
+			require.Equal(t, before, v3History(t, db, storage.V3SpaceProofVersion+1))
 			assertRetired(t, db, storage.V3RetirementVersion)
 			assertNextMigration(t, db)
 			require.Equal(t, markers, retirementMarkers(t, db))

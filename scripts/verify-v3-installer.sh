@@ -307,7 +307,7 @@ verify_origin() {
   local db=$1 origin=$2 count=$3
   [[ $(sql "$db" -c "SELECT count(*) FROM goose_db_version WHERE is_applied") == "$count" ]]
   [[ $(sql "$db" -c "SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind='$origin' AND status='compatible' AND version='dense-mem.v3.entry.v1'") == 1 ]]
-  [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20261230194715 ]]
+  [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20261231121755 ]]
   [[ $(sql "$db" -c "SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind='v3_integrity' AND version='dense-mem.v3.integrity.v1' AND status='compatible' AND metadata->>'origin'='$origin'") == 1 ]]
   if [[ $origin == v3_upgrade ]]; then
     history "$db" >"$work/history-after"
@@ -344,10 +344,10 @@ for n in 6 7 8 integrity oauth recall audit deletion; do
     db="rc${n}_${origin}"
     if [[ $origin == v3_fresh ]]; then
       create_db "$db"
-      rows=9
+      rows=10
     else
       restore checkpoint "$db"
-      rows=182
+      rows=183
     fi
     upgrade "$tag" "$db"
     [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == "$prefix" ]]
@@ -389,9 +389,9 @@ for n in 6 7 8 integrity oauth recall audit deletion; do
 done
 create_db fresh
 upgrade candidate fresh
-verify_origin fresh v3_fresh 9
+verify_origin fresh v3_fresh 10
 upgrade candidate fresh
-verify_origin fresh v3_fresh 9
+verify_origin fresh v3_fresh 10
 refuse v2.9.9 fresh 'newer than|missing migration|migration state is invalid'
 restore floor older
 refuse candidate older 'v3 preflight'
@@ -408,15 +408,15 @@ SQL
 refuse candidate legacy 'v3 publish'
 sql legacy -c 'DROP EVENT TRIGGER interrupt_installer; DROP FUNCTION rehearsal.interrupt(); DROP SCHEMA rehearsal'
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 182
+verify_origin legacy v3_upgrade 183
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 182
+verify_origin legacy v3_upgrade 183
 refuse v2.9.9 legacy 'newer than|missing migration|migration state is invalid'
 upgrade candidate rc
-verify_origin rc v3_upgrade 182
+verify_origin rc v3_upgrade 183
 restore checkpoint restored
 upgrade candidate restored
-verify_origin restored v3_upgrade 182
+verify_origin restored v3_upgrade 183
 # The stopped servers can straddle UTC midnight. Verify the default and
 # every dated child against the installation window before replacing dates.
 # If startup maintenance extended the horizon, compare both overlapping

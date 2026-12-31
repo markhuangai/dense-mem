@@ -37,5 +37,6 @@ test -f v2_9/20261229180059_audit_log_retention.sql
 test -f v2_9/20261230121500_local_team_deletion.sql
 test -f v2_9/20261230194714_prepare_personal_credentials.sql
 test -f v2_9/20261230194715_complete_private_cleanup.sql
+test -f v2_9/20261231121755_verify_deleted_spaces.sql
 sha256sum -c v3.sha256
 chmod -R a+rX .

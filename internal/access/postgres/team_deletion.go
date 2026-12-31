@@ -66,13 +66,16 @@ func (r *teamRepository) DeleteLocal(ctx context.Context, team uuid.UUID, event 
 			if err := tx.Exec("SET LOCAL app.tx_mode='system'").Error; err != nil {
 				return err
 			}
-			if err := tx.Exec("INSERT INTO team_deletions(team_id,deletion_id) VALUES(?,?)", team, event.ID).Error; err != nil {
+			checksum, err := storage.DeletionSpaceChecksum(bounded, tx.Statement.ConnPool, team.String())
+			if err != nil {
+				return err
+			}
+			if err := tx.Exec("INSERT INTO team_deletions(team_id,deletion_id,retired_spaces_sha256) VALUES(?,?,?)", team, event.ID, checksum).Error; err != nil {
 				return err
 			}
 			if err := tx.Exec("SET CONSTRAINTS ALL DEFERRED").Error; err != nil {
 				return err
 			}
-			var err error
 			revoked, err = deleteOAuthTeamRowsTx(tx, team)
 			if err != nil {
 				return err

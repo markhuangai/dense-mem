@@ -45,10 +45,10 @@ func VerifyV3Authority(ctx context.Context, tx gorm.ConnPool, origin string) err
 	if err != nil {
 		return err
 	}
-	if a.origin != origin || len(versions) < 8 || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3AuditRetentionVersion || versions[5] != V3DeletionVersion || versions[6] != V3PersonalVersion || versions[7] != V3CleanupVersion {
+	if a.origin != origin || len(versions) < 9 || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3AuditRetentionVersion || versions[5] != V3DeletionVersion || versions[6] != V3PersonalVersion || versions[7] != V3CleanupVersion || versions[8] != V3SpaceProofVersion {
 		return refused("v3 authority", "missing integrity history or incompatible origin")
 	}
-	for i := 8; i < len(versions); i++ {
+	for i := 9; i < len(versions); i++ {
 		if versions[i] <= versions[i-1] {
 			return refused("v3 authority", "invalid subsequent history")
 		}
@@ -282,6 +282,21 @@ func DeletionAuditProof(ctx context.Context, tx gorm.ConnPool, teamID string) (i
 	return count, digest, err
 }
 
+// Match the ordered tuples in the space proof migration. The checksum covers
+// empty spaces too, without assuming that every membership had a space.
+const spaceChecksumSQL = `encode(sha256(convert_to(string_agg(
+ jsonb_build_array(team_id,space_id,owner_membership_id,generation,migration_archive)::text,
+ E'\n' ORDER BY space_id),'UTF8')),'hex')`
+
+// DeletionSpaceChecksum records the locked, live inventory before removal.
+func DeletionSpaceChecksum(ctx context.Context, tx gorm.ConnPool, teamID string) (string, error) {
+	var checksum string
+	err := tx.QueryRowContext(ctx, `SELECT `+spaceChecksumSQL+` FROM (
+ SELECT team_id,id AS space_id,owner_membership_id,generation,migration_archive
+ FROM memory_spaces WHERE team_id=$1) spaces`, teamID).Scan(&checksum)
+	return checksum, err
+}
+
 // VerifyDeletionReceipts checks the same proof before commit and at startup.
 // A detached space must have a deletion audit or proof of its expiry.
 // The one shared-space receipt distinguishes team deletion from individual erasure.
@@ -289,7 +304,10 @@ func VerifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool) error {
 	var invalid bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT FROM team_deletions d LEFT JOIN audit_log a ON a.id=d.deletion_id
- WHERE (coalesce(to_jsonb(d)->>'origin','control')='legacy_upgrade' AND (a.id IS NOT NULL OR d.audit_expired_at IS NOT NULL))
+ LEFT JOIN (SELECT team_id,`+spaceChecksumSQL+` AS checksum FROM retired_memory_spaces GROUP BY team_id) s ON s.team_id=d.team_id
+ WHERE ((to_jsonb(d) ? 'retired_spaces_sha256' OR EXISTS(SELECT FROM goose_db_version WHERE version_id=$1 AND is_applied))
+        AND (to_jsonb(d)->>'retired_spaces_sha256') IS DISTINCT FROM s.checksum)
+ OR (coalesce(to_jsonb(d)->>'origin','control')='legacy_upgrade' AND (a.id IS NOT NULL OR d.audit_expired_at IS NOT NULL))
  OR (coalesce(to_jsonb(d)->>'origin','control')='control' AND (a.id IS NULL) <> (d.audit_expired_at IS NOT NULL))
  OR (a.id IS NOT NULL AND (a.team_id IS DISTINCT FROM d.team_id OR a.operation<>'DELETE'
      OR a.entity_type<>'team' OR a.entity_id IS DISTINCT FROM d.team_id::text OR a.actor_role IS DISTINCT FROM 'control'))
@@ -379,7 +397,7 @@ func VerifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool) error {
    AND NOT EXISTS(SELECT FROM retired_team_memberships r WHERE r.team_id=p.team_id AND r.id=p.destination_membership_id))
  OR EXISTS (SELECT FROM usage_metric_buckets u
    WHERE NOT EXISTS(SELECT FROM ownership_aliases a WHERE a.team_id=u.team_id AND a.legacy_owner_id=u.key_id)
-   AND NOT EXISTS(SELECT FROM retired_ownership_aliases r WHERE r.team_id=u.team_id AND r.legacy_owner_id=u.key_id))`).Scan(&invalid)
+   AND NOT EXISTS(SELECT FROM retired_ownership_aliases r WHERE r.team_id=u.team_id AND r.legacy_owner_id=u.key_id))`, V3SpaceProofVersion).Scan(&invalid)
 	if err != nil {
 		return err
 	}

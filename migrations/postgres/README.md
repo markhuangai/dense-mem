@@ -134,6 +134,12 @@ team-managed keys. Surviving keys keep their own notes. Confirmed departures and
   run resumes at the first unverified team. The installer checks receipts,
   local custody and content absence before reopening. Historical mapping
   retirements alone cannot prove a departure in a surviving team.
+- `20261231121755` adds one SHA-256 checksum per deleted team. It covers
+  the actual space IDs, owners, generations and archive flags, including
+  empty spaces. A membership that never had a space requires no space record.
+  For past deletions the upgrade can verify only the records that survive
+  to this point. New deletions record the checksum before removing the
+  spaces. Startup rejects a restore if the records disagree with the checksum.
 
 The offline executor takes ordered exclusive locks with a five-second lock
 wait. Allow time and WAL capacity for the grant and alias backfills, indexes,
