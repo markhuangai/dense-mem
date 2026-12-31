@@ -3,14 +3,14 @@ slug: "control-teams"
 area: "control-portal"
 order: 1
 title: "Set up a team"
-summary: "Create a team and grant the assistant a scoped credential."
+summary: "Create a team and give the band assistant access to the right workspace."
 references: [["Portals and API keys", "/Portals-And-API-Keys/"], ["Request lifecycle and security", "/Request-Lifecycle-And-Security/"], ["Configuration", "/Configuration/"]]
 covers: ["control:all-teams", "control:overview", "control:credentials", "control:settings"]
 frames:
   - id: create
     title: "Create the team"
     behavior: "An operator makes a private workspace for the band in the Control Portal."
-    mechanics: "On deployments with the Workspace redesign, each page has one menu entry. Open All teams to create or select a team. Check its name before opening Credentials, Remember history, Evidence conflicts or Team settings. Each team has its own administrative URL."
+    mechanics: "Open All teams to create or select Band. Check the team name in Overview before opening Credentials or Team settings. Each workspace has its own URL and a stable team ID."
     story:
       - ["operator", "Control Portal · All teams", "Create Band", ""]
       - ["team", "New team", "Band", "result"]
@@ -29,5 +29,5 @@ frames:
       - ["team", "Selected team", "Scope the creation route", ""]
       - ["key", "Credential record", "Identity and effective access", "result"]
     fields: ["credential", "private-read", "control-team"]
-sources: [["Control Portal workspaces", "web/src/App.tsx#L297-L308"], ["Control credential routes", "internal/http/control_portal.go#L177-L181"]]
+sources: [["Control Portal workspaces", "web/src/App.tsx#L302-L308"], ["Team creation", "internal/http/control_portal.go#L168-L171"], ["Control credential routes", "internal/http/control_portal.go#L177-L181"]]
 ---

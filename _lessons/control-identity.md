@@ -29,5 +29,5 @@ frames:
       - ["ip", "Ban record", "Recorded network address", ""]
       - ["scope", "Security middleware", "Enforce current policy", "gate"]
     fields: ["ban-address", "correlation"]
-sources: [["Control Portal administration", "web/src/App.tsx#L289"]]
+sources: [["Control Portal administration", "web/src/App.tsx#L307-L312"]]
 ---

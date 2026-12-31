@@ -64,7 +64,7 @@ Rebuildability is not permission to omit required foreground work. Remember succ
 
 Team, owner, memory-space, and generation fields participate in constraints, query scope, and RLS. Both candidate queries and hydration enforce visibility. [PostgreSQL Cluster-Safe Schema]({{ '/PostgreSQL-Cluster-Safe-Schema/' | relative_url }}) owns the database mechanics; [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}) owns policy.
 
-Private erasure and retention use a catalog-complete inventory, seal the target, fence stale writers, honor transfer copy holds, and verify completion. Erasure covers exact intake and session checkpoints as well as accepted memory. Use the storage inventory for the authoritative list of affected tables.
+Both owner requests and retention jobs seal the target space against stale writes. The worker follows local migration records to find supporting copies, removes covered data including raw intake and session checkpoints, then verifies the purge. A completed operation covers only this installation. See [private erasure recovery]({{ '/Operations-Runbook/#private-memory-erasure' | relative_url }}).
 
 ## Backup And Operations
 
