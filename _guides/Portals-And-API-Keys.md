@@ -96,7 +96,7 @@ These instructions describe [source revision `0904d84`](https://github.com/markh
 
 ## Move An Existing Team
 
-Deployments containing team transfer expose **Teams → Import from another host** on the private Control Portal. B checks compatibility and offers only the teams A has authorized for preview. Select a team explicitly and review its contents, permissions, settings and required setup before confirming. The [transfer procedure]({{ '/Operations-Runbook/#transfer-a-team-between-installations' | relative_url }}) covers the separate source pause, rebuild consent, handoff and interrupted-transfer recovery.
+In builds containing [PR #1240](https://github.com/markhuangai/dense-mem/pull/1240), Control no longer offers **Import from another host**. If the team was already active here, open **All teams** and select it as usual. See the [upgrade outcomes]({{ '/Operations-Runbook/#interrupted-transfer' | relative_url }}) for paused originals and incomplete imports.
 
 ## SSO-Owned Credentials
 
@@ -137,10 +137,10 @@ The list contains only your grants: those approved with the API credential you s
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart TB
-  Owner["Authorized owner request<br/>Retained key + irreversible acknowledgement"] --> Queue["202: durable erasure operation"]
-  Queue --> Seal["Seal/fence exact private target"]
-  Seal --> Purge["Purge covered data and verify"]
-  Purge --> Done["Completed operation status"]
+  Owner["Owner confirms permanent erasure<br/>and supplies an idempotency key"] --> Seal["Seal the private space and queue the operation"]
+  Seal --> Queue["202 Accepted"]
+  Queue --> Purge["Worker purges and verifies local data"]
+  Purge --> Done["Status is completed on this installation"]
 ```
 
 | Route | Target |
@@ -151,11 +151,15 @@ flowchart TB
 
 Erasure and SSO-owned credential deletion require a retained `Idempotency-Key` and exactly `{"acknowledge_irreversible":true}`. Poll the returned owner-visible erasure operation until its terminal status; this is separate from synchronous Remember/session processing.
 
-Deleting a credential disables that credential and retires its own private space. It does not erase the issuing user's separate space or team-shared memory. Expiry alone does not erase history. Retention, migration-copy lineage, and transfer copy holds are handled by the privacy owner; see [Operations Runbook]({{ '/Operations-Runbook/#private-memory-erasure' | relative_url }}).
+Deleting a credential disables that credential and retires its own private space. It does not erase the issuing user's separate space or team-shared memory. Expiry alone does not erase history. A completed erasure covers this installation only. See [operator recovery]({{ '/Operations-Runbook/#private-memory-erasure' | relative_url }}) for a failed request.
 
 ## Deleting a team
 
-In an image with migration `20261230121500`, a Control administrator opens
+Local deletion requires `20261230121500`. These steps assume the installation
+has also applied `20261231135819`. If it has not, check the release guide for
+transfer restrictions before deleting a team.
+
+A Control administrator opens
 **Team settings**, chooses **Delete** and confirms **Delete team**. Cancel
 leaves the team unchanged. Team managers receive `403` from `DELETE /ui/api/team`.
 

@@ -10,7 +10,7 @@ frames:
   - id: request
     title: "Ask to erase private memory"
     behavior: "Maya requests erasure of her own private memory and confirms the action."
-    mechanics: "The service authorizes the exact target and saves a durable erasure operation for the worker."
+    mechanics: "The service checks that Maya owns the selected space, seals it against stale writes and queues an erasure for that generation."
     story:
       - ["space", "Maya", "Erase my private memory", ""]
       - ["operation", "Request status", "Queued", "gate"]
@@ -21,7 +21,7 @@ frames:
   - id: verify
     title: "Wait for the worker"
     behavior: "Maya checks the erasure status to see when the job has finished."
-    mechanics: "The worker seals the selected space against changes, checks transfer copies, then verifies what it erased."
+    mechanics: "The worker removes covered data and local migration copies, then verifies the purge. Completion applies only to this installation."
     story:
       - ["operation", "Erasure status", "Checking the requested space", ""]
       - ["verified", "Owner’s status", "Completed", "result"]
@@ -32,7 +32,7 @@ frames:
   - id: retention
     title: "Run a retention policy"
     behavior: "An operator can configure how long eligible private memory is kept."
-    mechanics: "The retention scheduler checks its settings and records a selection run. Eligible targets become erasure work under the same transfer checks."
+    mechanics: "The scheduler records which spaces qualify under the local retention policy. The same worker processes and verifies each queued erasure."
     story:
       - ["policy", "Retention setting", "30 days for this example", ""]
       - ["operation", "Eligible private memory", "Selected for erasure", "result"]
@@ -40,6 +40,6 @@ frames:
       - ["policy", "Runtime retention policy", "Calculate age cutoff", ""]
       - ["operation", "Retention run", "Queue eligible operations", "result"]
     fields: ["retention-days", "erase-id"]
-sources: [["Worker and retention scheduler", "internal/privacy/service/service.go#L302"], ["Owner’s operation status route", "internal/http/user_portal_routes.go#L72"]]
+sources: [["Seal the private space", "internal/privacy/postgres/store.go#L716-L736"], ["Purge and verify", "internal/privacy/postgres/store_operations.go#L517-L550"], ["Worker and retention scheduler", "internal/privacy/service/service.go#L309-L321"], ["Owner’s operation status route", "internal/http/user_portal_routes.go#L72-L73"]]
 
 ---
