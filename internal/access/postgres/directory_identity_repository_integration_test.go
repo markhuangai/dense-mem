@@ -913,12 +913,12 @@ func TestDirectoryReconcileFenceAndDisableRetireOnlyDirectoryGrants(t *testing.T
 
 	require.NoError(t, directoryRepo.SetDirectoryConnectorStatus(ctx, connector.ID, domain.DirectoryConnectorDisabled, nil))
 	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
-		var directoryEnabled, directoryRetired, manualEnabled, manualRetired, profileRevoked bool
+		var directoryEnabled, directoryRetired, directoryDeleted, manualEnabled, manualRetired, suspended bool
 		if err := tx.Raw(`
-			SELECT enabled, retired_at IS NOT NULL
+			SELECT enabled, retired_at IS NOT NULL, explicitly_deleted
 			FROM sso_group_mappings
 			WHERE provider_id = $1 AND team_id = $2 AND group_id = $3
-		`, provider.ID, directoryTeamID, group.ExternalID).Row().Scan(&directoryEnabled, &directoryRetired); err != nil {
+		`, provider.ID, directoryTeamID, group.ExternalID).Row().Scan(&directoryEnabled, &directoryRetired, &directoryDeleted); err != nil {
 			return err
 		}
 		if err := tx.Raw(`
@@ -929,17 +929,19 @@ func TestDirectoryReconcileFenceAndDisableRetireOnlyDirectoryGrants(t *testing.T
 			return err
 		}
 		if err := tx.Raw(`
-			SELECT status = 'revoked'
+			SELECT status = 'suspended' AND sso_entitlement_status = 'denied' AND ended_at IS NULL
+			       AND NOT EXISTS (SELECT FROM private_retirement_intents WHERE team_id = $1)
 			FROM team_memberships
 			WHERE team_id = $1 AND actor_identity_id = $2
-		`, directoryTeamID, user.IdentityID).Row().Scan(&profileRevoked); err != nil {
+		`, directoryTeamID, user.IdentityID).Row().Scan(&suspended); err != nil {
 			return err
 		}
 		require.False(t, directoryEnabled)
 		require.True(t, directoryRetired)
+		require.False(t, directoryDeleted)
 		require.True(t, manualEnabled)
 		require.False(t, manualRetired)
-		require.True(t, profileRevoked)
+		require.True(t, suspended)
 		return nil
 	}))
 

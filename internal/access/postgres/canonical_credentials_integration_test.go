@@ -1098,6 +1098,28 @@ func checkIndependentJobCutover(t *testing.T) {
 			}
 			personal, err := repo.GetByIDForTeam(ctx, team, ambiguous.ID)
 			require.NoError(t, err)
+			if step == "former issuer" {
+				require.Nil(t, personal)
+				inactive, err := repo.GetActiveByPrefix(ctx, ambiguous.KeyPrefix)
+				require.NoError(t, err)
+				require.Nil(t, inactive)
+				var retired bool
+				require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, admin, func(tx *gorm.DB) error {
+					return tx.Raw(`SELECT c.management_class='personal' AND c.status='disabled'
+ AND c.revoked_at IS NOT NULL AND NOT c.read_owner_notes AND c.scopes=ARRAY['read']
+ AND h.status='revoked' AND h.ended_at IS NOT NULL AND h.end_reason='verified_group_loss'
+ AND k.status='revoked' AND EXISTS(SELECT FROM private_retirement_intents i
+   WHERE i.team_id=c.team_id AND i.reason=h.end_reason AND i.membership_id=h.id AND i.credential_id IS NULL)
+ AND EXISTS(SELECT FROM private_retirement_intents i
+   WHERE i.team_id=c.team_id AND i.reason=h.end_reason AND i.membership_id=k.id AND i.credential_id=c.id)
+ FROM credentials c JOIN team_memberships h ON h.id=c.owner_membership_id AND h.team_id=c.team_id
+ JOIN team_memberships k ON k.team_id=c.team_id AND k.actor_identity_id=c.actor_identity_id
+ WHERE c.team_id=? AND c.id=? AND h.actor_identity_id=? AND k.id=?`, team, ambiguous.ID, owner, ambiguous.MembershipID).Row().Scan(&retired)
+				}))
+				require.True(t, retired)
+				return
+			}
+			require.NotNil(t, personal)
 			require.Equal(t, domain.PersonalCredential, personal.Class)
 			require.Equal(t, []string{"read"}, personal.Scopes)
 			require.False(t, personal.ReadOwnerNotes)
