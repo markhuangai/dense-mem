@@ -562,20 +562,3 @@ func RunDown(ctx context.Context, db *gorm.DB) error {
 	}
 	return m.RunDown(ctx)
 }
-
-// RunLegacyUp is for explicit historical recovery and test fixtures.
-func RunLegacyUp(ctx context.Context, db *gorm.DB) error {
-	m, err := NewLegacyMigrator(db)
-	if err != nil {
-		return err
-	}
-	return m.RunUp(ctx)
-}
-
-func RunLegacyDown(ctx context.Context, db *gorm.DB) error {
-	m, err := NewLegacyMigrator(db)
-	if err != nil {
-		return err
-	}
-	return m.RunDown(ctx)
-}

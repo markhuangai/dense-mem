@@ -66,12 +66,12 @@ type runnerServiceFixture struct {
 
 func newRunnerServiceFixture(t *testing.T) *runnerServiceFixture {
 	t.Helper()
-	return newRunnerServiceFixtureAtMigration(t, 0)
+	return newRunnerServiceFixtureAtMigration(t, "")
 }
 
-func newRunnerServiceFixtureAtMigration(t *testing.T, version int64) *runnerServiceFixture {
+func newRunnerServiceFixtureAtMigration(t *testing.T, step string) *runnerServiceFixture {
 	t.Helper()
-	return runnerFixtureWithDecision(t, version, true, false, nil)
+	return runnerFixtureWithDecision(t, step, true, false, nil)
 }
 
 type runnerRecallTraffic struct {
@@ -90,9 +90,9 @@ func (p *runnerRecallTraffic) Decide(ctx context.Context, req modelprovider.Deci
 	return new(headingDecisionProvider).Decide(ctx, req)
 }
 
-func runnerFixtureWithDecision(t *testing.T, version int64, configured, failAssignment bool, traffic *runnerRecallTraffic) *runnerServiceFixture {
+func runnerFixtureWithDecision(t *testing.T, step string, configured, failAssignment bool, traffic *runnerRecallTraffic) *runnerServiceFixture {
 	t.Helper()
-	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, version)
+	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, step)
 	t.Cleanup(cleanup)
 	ctx := context.Background()
 	teamID, ownerID := uuid.New(), uuid.New()
@@ -157,7 +157,7 @@ func runnerFixtureWithDecision(t *testing.T, version int64, configured, failAssi
 	transport := structured.NewOpenAI(&config.Config{AIVerifierAPIURL: upstream.URL, AIVerifierAPIKey: "synthetic", AIVerifierModel: "runner-ontology"}, upstream.Client())
 	limits := assessor.DefaultSemanticAssessmentLimits()
 	var maintenanceStore topicMaintenanceStore = topicStore
-	if version != 0 {
+	if step != "" {
 		maintenanceStore = legacyRunnerTopicStore{Store: topicStore, db: app, rls: rls}
 	}
 	maintenance := buildTopicMaintenance(maintenanceStore, configuration, transport, limits, "runner-ontology", 0, 0, audit, nil, organization.MaintenanceDiagnosticCapture{})

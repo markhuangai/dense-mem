@@ -93,9 +93,8 @@ func TestOntologySharedSourceIsolationAndFreshness(t *testing.T) {
 func TestOntologyManagerOverridesAndRollback(t *testing.T) {
 	f := newHistoricalOntologyFixture(t)
 	ctx := context.Background()
-	migrator, err := storage.NewLegacyMigrator(f.admin)
-	require.NoError(t, err)
-	require.NoError(t, migrator.RunUpThroughEvidenceOnly(ctx))
+
+	require.NoError(t, storage.RunV2Fixture(t.Context(), f.admin, "evidence"))
 	people, engineer := testTopic("people"), testTopic("engineer")
 	handle := f.organizationEvidence(t, 0, "Ada works on Atlas.", nil)
 	dependencies := []topiccontract.SourceDependency{f.source(t, handle)}
@@ -104,12 +103,12 @@ func TestOntologyManagerOverridesAndRollback(t *testing.T) {
 	seedHistoricalRecords(t, f, "seed", people, engineer, membership)
 	original := seedHistoricalRecords(t, f, "historic-classification", override)
 	before := f.canonicalSnapshot(t)
-	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 
 	manager := f.actor(0, "manager")
 	newOverride := override
 	newOverride.ID = uuid.NewString()
-	_, err = f.store.PublishManager(manager, f.team, testPublication("new-classification", 2, topiccontract.Change{Record: newOverride}))
+	_, err := f.store.PublishManager(manager, f.team, testPublication("new-classification", 2, topiccontract.Change{Record: newOverride}))
 	require.ErrorIs(t, err, topiccontract.ErrOverride)
 	history, err := f.store.History(manager, f.team, 0, 20)
 	require.NoError(t, err)

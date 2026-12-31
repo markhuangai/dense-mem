@@ -157,13 +157,7 @@ func assertGate(t *testing.T, db *gorm.DB, ready bool) {
 
 func (s schemaCluster) verifyHoldPages(t *testing.T) {
 	base := s.open(t, "hold_seed", "")
-	legacy, err := storage.NewLegacyMigrator(base)
-	require.NoError(t, err)
-	require.NoError(t, legacy.PrepareEvidenceOnlyMigration(t.Context()))
-	seedProgressMigration(t, base, 2, 0)
-	require.NoError(t, legacy.RunUpThroughEvidenceOnly(t.Context()))
-	seedFeatureStorageProgress(t, base, 2)
-	seedSchemaData(t, base)
+	seedV2Schema(t, base, false)
 	const retention = `INSERT INTO private_memory_retention_runs(id,actor_class,idempotency_scope_hash,request_hash,cutoff,retention_days,status)
  VALUES ('00000000-0000-0000-0000-00000000000%d','control',repeat('%d',64),repeat('1',64),now(),1,'completed')`
 	s.setup(t, "hold_seed", fmt.Sprintf(retention, 1, 1))

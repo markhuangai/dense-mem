@@ -139,9 +139,7 @@ func checkStartup(t *testing.T, db *gorm.DB) *strings.Replacer {
 	ctx, cancel := context.WithTimeout(t.Context(), migrationTestOperationTimeout)
 	defer cancel()
 	require.NoError(t, storage.ValidateSinglePrimaryTopology(ctx, db))
-	logs := newProgressLog(t)
-	require.NoError(t, runLegacyUp(ctx, db, migrationTestOperationTimeout, logs.logger))
-	require.True(t, progressHas(t, logs, "postgres migrations completed", ""))
+	require.NoError(t, storage.RunV2Fixture(ctx, db, "startup"))
 	pool, err := db.DB()
 	require.NoError(t, err)
 	require.NoError(t, storage.ValidateLegacyStartupMigrationState(ctx, pool, storage.LegacyMigrationsDir()))
@@ -198,18 +196,8 @@ func TestPostgresSchemaEquivalence(t *testing.T) {
 	for _, name := range []string{"v280", "v281"} {
 		t.Run(name, func(t *testing.T) {
 			upgraded := s.open(t, name, "")
-			m, err := storage.NewLegacyMigrator(upgraded)
-			require.NoError(t, err)
-			require.NoError(t, m.PrepareEvidenceOnlyMigration(t.Context()))
-			seedProgressMigration(t, upgraded, 2, 0)
-			require.NoError(t, m.RunUpThroughEvidenceOnly(t.Context()))
-			seedFeatureStorageProgress(t, upgraded, 2)
-			fixture := seedSchemaData(t, upgraded)
 			spans := name == "v281"
-			if spans {
-				require.NoError(t, m.RunUpTo(t.Context(), topicUpgradeV281))
-				seedOriginalSpans(t, upgraded)
-			}
+			fixture := seedV2Schema(t, upgraded, spans)
 			snap := preservedData(t, upgraded, spans)
 			days := checkStartup(t, upgraded)
 			assertDefaultsAndReceipts(t, upgraded, "https://example.org/dense", 174)

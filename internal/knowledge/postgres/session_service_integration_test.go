@@ -49,11 +49,7 @@ type sessionOutbound struct {
 
 func TestEvidenceOnlyPostgresMigratedSessionResumesUnchangedRequest(t *testing.T) {
 	admin, app, rls, cleanup := setupLedgerRepositoryDBWithInstaller(t, func(ctx context.Context, db *gorm.DB) error {
-		migrator, err := storagepostgres.NewLegacyMigrator(db)
-		if err != nil {
-			return err
-		}
-		return migrator.PrepareEvidenceOnlyMigration(ctx)
+		return storagepostgres.RunV2Fixture(ctx, db, "before-evidence")
 	})
 	defer cleanup()
 	team := createLedgerTeam(t, admin, rls, "migrated-session")
@@ -87,7 +83,7 @@ func TestEvidenceOnlyPostgresMigratedSessionResumesUnchangedRequest(t *testing.T
 		}
 		retained[mode] = retainedSession{intake: intake, id: staged.ID}
 	}
-	require.NoError(t, storagepostgres.RunLegacyUp(ctx, admin))
+	require.NoError(t, storagepostgres.RunV2Checkpoint(ctx, admin))
 	installOwnerSearchContract(t, admin, rls, "migrated-session", 3, 1)
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

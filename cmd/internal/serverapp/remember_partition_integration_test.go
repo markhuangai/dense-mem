@@ -326,7 +326,7 @@ func TestRememberPartitionPostgres(t *testing.T) {
 // 20261129020002: each submitted item is reconstructed once at commit, and
 // every adverse partition layout is still rejected.
 func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
-	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, 20261129020002)
+	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, "partition-validation")
 	t.Cleanup(cleanup)
 	model, dimensions := ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
 	service := remember.NewService(remember.Dependencies{Synchronous: remember.NewSynchronousProcessor(remember.ProcessorDependencies{
@@ -505,7 +505,6 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 			return source
 		}
 		current := definition()
-		migrator := storagepostgres.NewLegacyMigratorWithDB(sqlDB)
 		const partitionValidationVersion int64 = 20261129020002
 		var version int64
 		for range 20 {
@@ -513,11 +512,11 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 			if version < partitionValidationVersion {
 				break
 			}
-			require.NoError(t, migrator.RunDown(t.Context()))
+			require.NoError(t, storagepostgres.RunV2Fixture(t.Context(), admin, "down"))
 		}
 		require.Less(t, version, partitionValidationVersion)
 		require.NotEqual(t, current, definition(), "down must restore the previous validator")
-		require.NoError(t, migrator.RunUpTo(t.Context(), partitionValidationVersion))
+		require.NoError(t, storagepostgres.RunV2Fixture(t.Context(), admin, "partition-validation"))
 		require.Equal(t, current, definition(), "up must reapply the once-per-item validator")
 		// This historical schema predates heading writes. Exercise its
 		// deferred validator with the same partition fixture as above.

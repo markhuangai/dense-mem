@@ -150,11 +150,11 @@ type headingFixture struct {
 }
 
 func newHeadingFixture(t *testing.T) *headingFixture {
-	return newHeadingFixtureAtMigration(t, 0)
+	return newHeadingFixtureAtMigration(t, "")
 }
-func newHeadingFixtureAtMigration(t *testing.T, version int64) *headingFixture {
+func newHeadingFixtureAtMigration(t *testing.T, step string) *headingFixture {
 	t.Helper()
-	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, version)
+	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, step)
 	t.Cleanup(cleanup)
 	model, width := ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
 	team, id := uuid.New(), uuid.New()
@@ -240,13 +240,13 @@ func TestHeadingAtomicRemember(t *testing.T) {
 	})
 	t.Run("populated_upgrade", func(t *testing.T) {
 		// Start at the reversible heading migration, before the forward-only Topic upgrade.
-		f := newHeadingFixtureAtMigration(t, 20261221141226)
+		f := newHeadingFixtureAtMigration(t, "headings")
 		req := headingRequest("Atlas", domain.MemorySpacePrivate)
 		_, err := f.service.Remember(f.ctx, req)
 		require.NoError(t, err)
 		// Return the populated fixture to the schema immediately before headings.
 		f.historical(t)
-		require.NoError(t, storage.RunLegacyDown(t.Context(), f.admin))
+		require.NoError(t, storage.RunV2Fixture(t.Context(), f.admin, "down"))
 		snapshot := func() string {
 			var state string
 			require.NoError(t, f.rls.WithSystemTx(t.Context(), f.app, func(tx *gorm.DB) error {
@@ -261,7 +261,7 @@ func TestHeadingAtomicRemember(t *testing.T) {
 		}
 		before := snapshot()
 		require.Contains(t, before, knowledge.EvidenceContentHash(req.Evidence[0].Content))
-		require.NoError(t, storage.RunLegacyUp(t.Context(), f.admin))
+		require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
 		require.NoError(t, f.admin.Exec("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "+rememberProcessorIntegrationRole).Error)
 		require.Zero(t, f.count(t, "remember_headings"))
 		require.Equal(t, before, snapshot())

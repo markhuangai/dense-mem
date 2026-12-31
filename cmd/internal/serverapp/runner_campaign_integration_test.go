@@ -58,7 +58,7 @@ func testRunnerOffCampaign(t *testing.T, scenario string) {
 	if absent || scenario == "topics settled" {
 		traffic = &runnerRecallTraffic{multiHop: !followup}
 	}
-	f := runnerFixtureWithDecision(t, 0, !absent, failedAssignment, traffic)
+	f := runnerFixtureWithDecision(t, "", !absent, failedAssignment, traffic)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	setOntology := func(value string) error {

@@ -21,6 +21,22 @@ func LegacyMigrationsDir() string {
 	return dir
 }
 
+// Archive extraction and the optional release build can run after a test
+// configures application credentials. Never pass the application environment.
+func v2ArchiveEnv() []string {
+	env := []string{"GOENV=off", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+	for _, name := range []string{"PATH", "HOME", "TMPDIR", "DENSE_MEM_V2_ARCHIVE_REPO", "GOPATH", "GOCACHE", "GOMODCACHE", "GOMAXPROCS"} {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
+		}
+	}
+	switch proxy := os.Getenv("GOPROXY"); proxy {
+	case "off", "direct", "https://proxy.golang.org|direct", "https://proxy.golang.org,direct":
+		env = append(env, "GOPROXY="+proxy)
+	}
+	return env
+}
+
 // RunLegacyMigrationTests gives a test process one lazy, verified v2 fixture.
 // The ordinary installer and v3-only tests never need Git or network access.
 func RunLegacyMigrationTests(run func() int) int {
@@ -35,6 +51,7 @@ func RunLegacyMigrationTests(run func() int) int {
 		dest := filepath.Join(tmp, "archive")
 		cmd := exec.Command("bash", "scripts/postgres-v2-archive.sh", dest)
 		cmd.Dir = filepath.Dir(filepath.Dir(legacyTestRoot))
+		cmd.Env = v2ArchiveEnv()
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
 			if cleanupErr := os.RemoveAll(tmp); cleanupErr != nil {

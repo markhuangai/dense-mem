@@ -5,9 +5,6 @@ package migrationapp
 import (
 	"context"
 	"net/url"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -50,26 +47,7 @@ func openOntologyUpgradeRuntimeDB(t *testing.T) (*gorm.DB, *gorm.DB) {
 
 func seedOntologyUpgrade(t *testing.T, db *gorm.DB) string {
 	t.Helper()
-	source, root := storage.LegacyMigrationsDir(), t.TempDir()
-	files, err := filepath.Glob(filepath.Join(source, "*", "*.sql"))
-	require.NoError(t, err)
-	for _, file := range files {
-		if strings.SplitN(filepath.Base(file), "_", 2)[0] >= "20261023020000" {
-			continue
-		}
-		relative, err := filepath.Rel(source, file)
-		require.NoError(t, err)
-		destination := filepath.Join(root, "migrations", "postgres", relative)
-		require.NoError(t, os.MkdirAll(filepath.Dir(destination), 0o755))
-		body, err := os.ReadFile(file)
-		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(destination, body, 0o600))
-	}
-	cwd, err := os.Getwd()
-	require.NoError(t, err)
-	t.Chdir(root)
-	require.NoError(t, storage.RunLegacyUp(context.Background(), db))
-	t.Chdir(cwd)
+	require.NoError(t, storage.RunV2Fixture(t.Context(), db, "before-budget-retirement"))
 	pool, err := db.DB()
 	require.NoError(t, err)
 	require.NoError(t, testfixture.InstallLegacyOntologyStorage(context.Background(), pool))
