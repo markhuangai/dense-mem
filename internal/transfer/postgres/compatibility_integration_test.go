@@ -293,12 +293,15 @@ func testDirectoryMappingOrder(t *testing.T) {
 		validator := accessservice.NewSSOService(sso, accessservice.SSOConfig{})
 		credentials := accesspg.NewCredentialRepository(host.App, host.RLS, nil)
 		return identity.ID, func(writerFirst bool, prefix string) {
+			// Replacing members also advances the group's edit version.
+			current, err := syncer.GetGroup(ctx, connector.ID, write.ID)
+			require.NoError(t, err)
 			if writerFirst {
-				write.DisplayName = "First"
+				current.DisplayName = "First"
 			} else {
-				write.DisplayName = "Third"
+				current.DisplayName = "Third"
 			}
-			_, err := directory.UpsertDirectoryGroup(ctx, *write)
+			_, err = directory.UpsertDirectoryGroup(ctx, *current)
 			require.NoError(t, err)
 			for range 2 {
 				require.NoError(t, syncer.ReplaceGroupMembers(ctx, connector.ID, write.ID, []uuid.UUID{user.ID}))
@@ -456,8 +459,18 @@ func TestTeamTransferSSOIdentityAndPersonalCredentials(t *testing.T) {
 		require.ErrorIs(t, err, accesscontract.ErrImportedMembershipDenied)
 		loadedDenied, err := credentials.GetActiveByPrefix(ctx, denied.KeyPrefix)
 		require.NoError(t, err)
-		require.NotNil(t, loadedDenied)
-		valid, err = validator.ValidateCredential(ctx, loadedDenied)
+		require.Nil(t, loadedDenied)
+		// The key transfers with its owner, but authentication excludes it.
+		storedDenied, err := credentials.GetByIDForTeam(ctx, team, denied.ID)
+		require.NoError(t, err)
+		require.NotNil(t, storedDenied)
+		require.Equal(t, domain.PersonalCredential, storedDenied.Class)
+		require.Equal(t, &deniedIdentity.ID, storedDenied.OwnerIdentityID)
+		require.Equal(t, denied.OwnerMembershipID, storedDenied.OwnerMembershipID)
+		require.Equal(t, &destinationProvider.ID, storedDenied.SSOProviderID)
+		require.Equal(t, deniedIdentity.Subject, storedDenied.SSOSubject)
+		require.Empty(t, storedDenied.EffectiveMemoryGrants)
+		valid, err = validator.ValidateCredential(ctx, storedDenied)
 		require.ErrorIs(t, err, accessservice.ErrSSOAccessDenied)
 		require.Nil(t, valid)
 		require.NoError(t, b.RLS.WithSystemTx(ctx, b.App, func(tx *gorm.DB) error {
