@@ -7,6 +7,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationLogRootFanoutPersistsOneEventWithoutRepositoryRecursion$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/operation_log_service_integration_test.go"
     },
     {
@@ -14,6 +16,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationLogServicePersistsQueueGapRecoveryInPostgres$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "internal/operations/postgres/operation_log_service_integration_test.go"
     },
     {
@@ -21,6 +25,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationLogServiceShutdownFlushPersistsPendingEventInPostgres$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "internal/operations/postgres/operation_log_service_integration_test.go"
     },
     {
@@ -28,6 +34,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationLogRepositoryRetriesStableEventIDWithoutDuplication$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "internal/operations/postgres/migration_control_retirement_integration_test.go"
     },
     {
@@ -35,6 +43,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationLogSinkPoolAppendsAttributedEventWhileApplicationPoolIsHeld$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "internal/operations/postgres/migration_control_retirement_integration_test.go"
     },
     {
@@ -42,6 +52,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationLogRepositoryInvocationLookupUsesIdentityIndex$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/operation_log_repository_integration_test.go"
     },
     {
@@ -49,6 +61,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationLogRepositoryDynamicFiltersUseIndexes$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/operation_log_repository_integration_test.go"
     },
     {
@@ -56,6 +70,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationLogRepositoryAppendBatchSingleStatementPreservesRows$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/operation_log_repository_integration_test.go"
     },
     {
@@ -63,6 +79,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestUsageMetricsSnapshotLabelsSSOOwnershipAlias$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/usage_metrics_repository_integration_test.go"
     },
     {
@@ -70,6 +88,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestUsageCredentialBucketsEnforceTeamRLS$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/usage_metrics_repository_integration_test.go"
     },
     {
@@ -77,6 +97,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestUsageMetricsPruneKeepsThirtyDayBoundaryInBothBucketTables$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/usage_metrics_repository_integration_test.go"
     },
     {
@@ -84,6 +106,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestUsageMetricsFlushRetryIsIdempotentAndAtomic$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "internal/operations/postgres/usage_metrics_repository_integration_test.go"
     },
     {
@@ -91,6 +115,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestUsageMetricsFlushScalingCardinalities$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/usage_metrics_repository_integration_test.go"
     },
     {
@@ -98,6 +124,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestUsageMetricsFlushScalingCommittedRetryPreservesNewEvents$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "internal/operations/postgres/usage_metrics_repository_integration_test.go"
     },
     {
@@ -105,6 +133,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestUsageMetricsFlushScalingFailureRollsBackLedgerAndBothTables$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "internal/operations/postgres/usage_metrics_repository_integration_test.go"
     },
     {
@@ -112,6 +142,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestUsageMetricsFlushScalingConcurrentRecording$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "internal/operations/postgres/usage_metrics_repository_integration_test.go"
     },
     {
@@ -119,6 +151,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationLogOwnershipEquivalentFilters$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/operation_log_ownership_integration_test.go"
     },
     {
@@ -126,6 +160,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationLogOwnershipWritesFlushBeforeReadsAndPreserveFailures$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "internal/operations/postgres/operation_log_ownership_integration_test.go"
     },
     {
@@ -133,6 +169,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestEvidenceOnlyPostgresOperationalTelemetryCountsActiveGenerations$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/telemetry_repository_integration_test.go"
     },
     {
@@ -140,6 +178,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestEvidenceOnlyPostgresOperationalTelemetryFailureIsVisible$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/telemetry_repository_integration_test.go"
     },
     {
@@ -147,6 +187,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationalTelemetryWindowsMatchLegacy$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/telemetry_repository_integration_test.go"
     },
     {
@@ -154,6 +196,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestFeatureStoragePostgresRetentionCountsAndConfigurationFailure$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/feature_storage_retention_integration_test.go"
     },
     {
@@ -161,6 +205,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationLogPartitionsPruneAndProbeRealStorage$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "internal/operations/postgres/operation_log_partition_maintenance_integration_test.go"
     },
     {
@@ -168,6 +214,8 @@
       "package": "./internal/operations/postgres",
       "run": "^TestOperationLogActiveDayBudgetSheddingAndRecovery$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "internal/operations/postgres/operation_log_partition_maintenance_integration_test.go"
     }
   ]

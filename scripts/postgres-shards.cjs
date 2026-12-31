@@ -12,8 +12,23 @@ const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const key = row => row.package + "/" + row.name;
 const validTime = n => Number.isSafeInteger(n) && n >= 0 && n <= 1_800_000;
 
-function readRegistry(root, includeCapability=false) {
+const areas = {
+  topics: "Topics", access: "Access & privacy", database: "Database & upgrades",
+  memory: "Memory writes & sessions", recall: "Recall & search",
+  operations: "Server & operations", transfer: "Team transfer", redis: "Redis coordination",
+};
+const purposes = {functional:"Functional", recovery:"Concurrency & recovery", load:"Measurements & load"};
+
+function classification({id,area,purpose}) {
+  if (typeof area !== "string" || !Object.hasOwn(areas,area) ||
+      typeof purpose !== "string" || !Object.hasOwn(purposes,purpose))
+    throw Error("Missing or invalid integration classification for " + id + ". Update the source branch from main and classify every precheck.");
+  return {area,purpose};
+}
+
+function readRegistry(root, includeCapability=false, development=false) {
   const dir = path.resolve(root, "scripts/e2e-db-cases");
+  if (development && !fs.existsSync(dir)) throw Error("Missing integration registry. Update the source branch from main.");
   if (fs.realpathSync(dir) !== dir) throw Error("unsafe registry directory");
   const rows = [], ids = new Set();
   for (const file of fs.readdirSync(dir).filter(f => f.endsWith(".json")).sort()) {
@@ -26,12 +41,15 @@ function readRegistry(root, includeCapability=false) {
       if (ids.has(item.id) || ids.size >= 10000 || !["precheck", "scenario"].includes(item.phase)) throw Error("duplicate or invalid registry entry");
       ids.add(item.id);
       if (item.phase !== "precheck") continue;
-      const name = /^[-\w]+\/(Test\w+)$/.exec(item.id)?.[1];
+      const name = typeof item.id === "string" && /^[-\w]+\/(Test\w+)$/.exec(item.id)?.[1];
       const subs = item.required_subtests ?? [];
       if (!name || item.id.length > 320 || item.run !== "^" + name + "$" || !/^\.\/[\w/-]+$/.test(item.package) ||
           !Array.isArray(subs) || subs.length > 128 || subs.some(s => !/^[\w/-]{1,256}$/.test(s)) ||
           new Set(subs).size !== subs.length) throw Error("invalid precheck identity");
-      rows.push({ id: item.id, name, package: item.package, subs, ...(includeCapability ? {capability:fragment.capability} : {}) });
+      // Automatic coverage and fork proofs retain their original execution identity.
+      rows.push({id:item.id, name, package:item.package, subs,
+        ...(includeCapability ? {capability:fragment.capability} : {}),
+        ...(development ? classification(item) : {})});
     }
   }
   return rows;
@@ -150,8 +168,9 @@ function schedule(lane, inventory, history = [], fixedSeven = false) {
 
 
 // Keep legacy plan decoding separate. All newly issued plans use this packer.
-function selectCases(root, selectors) {
-  const inventory = readRegistry(root, true);
+function selectCases(root, selectors, development=false) {
+  const inventory = readRegistry(root, true, development);
+  if (development && !inventory.length) throw Error("No integration prechecks. Update the source branch from main.");
   if (selectors.length === 1 && selectors[0] === "all") {
     if (!measurements.every(id=>inventory.some(r=>r.id===id))) throw Error("incomplete measurement inventory");
     return inventory;
@@ -159,10 +178,12 @@ function selectCases(root, selectors) {
   const selected = new Set();
   for (const selector of selectors) {
     if (/^\d+$/.test(selector)) throw Error("Numbered selections retired. Use topics, an exact case ID or all.");
-    const matches = inventory.filter(r => r.capability === selector || r.id === selector);
-    if (!matches.length) throw Error("unknown PostgreSQL precheck or capability: " + selector);
+    const matches = inventory.filter(r => r.capability === selector || r.id === selector ||
+      development && (selector === "area:"+r.area || selector === "purpose:"+r.purpose ||
+        selector === "area:"+r.area+"/"+r.purpose));
+    if (!matches.length) throw Error("unknown integration selector or empty group: " + selector.slice(0,320));
     for (const row of matches) {
-      if (selected.has(row.id)) throw Error("duplicate PostgreSQL case: " + row.id);
+      if (selected.has(row.id)) throw Error("duplicate integration case: " + row.id);
       selected.add(row.id);
     }
   }
@@ -240,16 +261,19 @@ function assign(rows, times, count, overhead, prefix, samples) {
   }));
 }
 
-function sizeJobs(rows, times, overhead, slots, prefix, history, capacity=255) {
+function minimumJobs(rows) {
+  return Math.max(1,rows.filter(r=>measurements.includes(r.id)).length);
+}
+
+function sizeJobs(rows, times, overhead, slots, prefix, history, capacity=255, firstFit=false) {
   if (!rows.length) return {workers:[],peak:0,waves:0,finish:0};
   const limit = Math.min(capacity,rows.length);
-  const isolated = rows.filter(r=>measurements.includes(r.id));
-  const minimum = Math.max(1,isolated.length);
+  const minimum = minimumJobs(rows);
   // Leave indivisible tests alone even if the other work could fit beside them.
   const pinned = rows.filter(r=>times[r.id]+overhead+(measurements.includes(r.id)?stageCost:setupCost(r,0))>TARGET);
-  if (pinned.length && pinned.length<rows.length && pinned.length<limit) {
-    const rest=rows.filter(r=>!pinned.includes(r));
-    const smaller=sizeJobs(rest,times,overhead,slots,prefix,history,limit-pinned.length);
+  const rest=pinned.length && pinned.length<limit ? rows.filter(r=>!pinned.includes(r)) : [];
+  if (pinned.length && rest.length && limit-pinned.length>=(firstFit ? minimumJobs(rest) : 1)) {
+    const smaller=sizeJobs(rest,times,overhead,slots,prefix,history,limit-pinned.length,firstFit);
     const workers=[...pinned.map(row=>assign([row],times,1,overhead,prefix,history)[0]),...smaller.workers];
     const queue=Array(slots).fill(0);
     for (const [i,w] of workers.entries()) {
@@ -277,11 +301,42 @@ function sizeJobs(rows, times, overhead, slots, prefix, history, capacity=255) {
         (finish<best.finish || finish===best.finish && cost<best.cost))) {
       best={workers,peak,finish,cost,fit,waves:Math.ceil(count/slots)};
     }
+    // Development shares its slots across groups. Never optimize one group for all seven slots.
+    if (firstFit && fit) break;
     // No larger matrix can finish sooner once its setup alone erases the gain.
     if (best.fit && (total+(count+1)*overhead)/slots>=best.finish) break;
   }
   if (!best) throw Error("no complete PostgreSQL matrix within platform limits");
   return best;
+}
+
+function developmentJobs(rows,times,overhead,slots,history,capacity=255) {
+  const groups = Object.groupBy(rows, row => {
+    const {area,purpose} = classification(row);
+    return areas[area]+" · "+purposes[purpose];
+  });
+  // Reserve a place for every group, including both fresh measurement stages.
+  let spare = capacity - Object.values(groups).reduce((n,items)=>n+minimumJobs(items),0);
+  if (spare<0) throw Error("insufficient capacity for integration groups");
+  const workers = [];
+  for (const group of Object.keys(groups).sort()) {
+    const items=groups[group], minimum=minimumJobs(items);
+    const sized=sizeJobs(items,times,overhead,slots,"source-",history,minimum+spare,true);
+    spare -= sized.workers.length-minimum;
+    sized.workers.forEach((worker,i)=>{
+      const suffix = sized.workers.length===1 ? "" : " · "+(i+1)+"/"+sized.workers.length;
+      workers.push({...worker,group,name:"Development integration · "+group+suffix});
+    });
+  }
+  // Stable ties retain the sorted group and local part order.
+  workers.sort((a,b)=>b.predicted-a.predicted);
+  const queue=Array(slots).fill(0);
+  workers.forEach((worker,i)=>{
+    worker.part="source-"+i;
+    queue[queue.indexOf(Math.min(...queue))]+=worker.predicted;
+  });
+  return {workers,peak:Math.max(...workers.map(w=>w.predicted)),waves:Math.ceil(workers.length/slots),
+    finish:Math.max(...queue),cost:workers.reduce((sum,w)=>sum+w.predicted,0)};
 }
 
 function sourcePlan(lane, inventory, history=[]) {
@@ -308,7 +363,9 @@ function sourcePlan(lane, inventory, history=[]) {
   const overhead=Math.max(109000,medianOrZero(history.map(h=>residual(h,false))));
   const coverageOverhead=Math.max(150000,medianOrZero(history.map(h=>residual(h,true))));
   const slots=["development","fork"].includes(lane)?7:10;
-  const db=sizeJobs(source,times,overhead,slots,"source-",history);
+  if (lane==="development" && coverage.length) throw Error("unexpected coverage-only Development case");
+  const db=lane==="development" ? developmentJobs(source,times,overhead,slots,history)
+    : sizeJobs(source,times,overhead,slots,"source-",history);
   const cov=sizeJobs(coverage,times,coverageOverhead,10,"postgres-",history);
   const workers=[...db.workers,...cov.workers];
   if (digest(workers.flatMap(w=>w.stages.flat()).sort())!==digest(rows.map(r=>r.id)))
@@ -317,15 +374,20 @@ function sourcePlan(lane, inventory, history=[]) {
   const peak=Math.max(db.peak,cov.peak);
   const large=rows.filter(r=>times[r.id]+(r.coverageOnly?coverageOverhead:overhead)+(measurements.includes(r.id)?stageCost:setupCost(r,0))>TARGET);
   return {lane,runner:SOURCE_RUNNER,rows,times,workers,peak,overhead,coverageOverhead,slots,waves:[db.waves,cov.waves],finish:Math.max(db.finish,cov.finish),
+    ...(lane==="development" ? {cost:db.cost} : {}),
     cap:255,cold:cold.map(r=>r.id),cause:peak<=TARGET?null:large.length?"indivisible: "+large[0].id:"capacity"};
 }
 function medianOrZero(values) { return values.length ? median(values) : 0; }
 
 function manualPlan(root, lane, selectors) {
   if (!["fork","development"].includes(lane)) throw Error("invalid manual PostgreSQL lane");
-  const plan=sourcePlan(lane,selectCases(root,selectors));
+  const development=lane==="development";
+  const plan=sourcePlan(lane,selectCases(root,selectors,development));
   const hash=digest(plan);
-  return {plan,hash,matrix:{include:plan.workers.map(({part})=>({shard:Number(part.slice(7)),hash}))}};
+  const include=plan.workers.map(({part,name,group,stages})=>({
+    shard:Number(part.slice(7)),hash,...(development ? {name,group,count:stages.flat().length} : {}),
+  }));
+  return {plan,hash,matrix:{include}};
 }
 
 module.exports = { SOURCE_RUNNER, selectCases, manualPlan, joinInventory, sampleKey, pack, schedule, readRegistry, digest, validTime, key, TARGET, measurements };

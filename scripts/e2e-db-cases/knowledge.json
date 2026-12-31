@@ -7,6 +7,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestKnowledgeOwnerTerminalReplay$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/owner_write_integration_test.go"
     },
     {
@@ -14,6 +16,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestKnowledgeOwnerLateFailureRollsBack$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/owner_write_integration_test.go"
     },
     {
@@ -21,6 +25,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestKnowledgeOwnerConcurrentRetryUsesOneCommit$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/owner_write_integration_test.go"
     },
     {
@@ -28,6 +34,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestKnowledgeOwnerRejectsStaleEmbeddingFence$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/owner_write_integration_test.go"
     },
     {
@@ -35,6 +43,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestKnowledgeOwnerTeamProfileIsolation$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/owner_write_integration_test.go"
     },
     {
@@ -42,6 +52,8 @@
       "package": "./internal/storage/postgres",
       "run": "^TestSemanticLedgerMigrationUpgradesPopulated1703$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "functional",
       "source": "internal/storage/postgres/client_integration_test.go"
     },
     {
@@ -49,6 +61,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestActiveSpaceGenerationHelperHonorsLifecycleAndExecutionPrivilege$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/semantic_space_generation_integration_test.go"
     },
     {
@@ -56,6 +70,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestLedgerDirectEvidenceSupersessionRejectsCrossSpaceReplacement$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_lifecycle_repository_integration_test.go"
     },
     {
@@ -63,6 +79,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestLedgerDirectEvidenceSupersessionRejectsSameTeamCrossOwnerReplacement$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_lifecycle_repository_integration_test.go"
     },
     {
@@ -70,6 +88,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestLedgerEvidenceLifecyclePersistsTargetSpaceAndRejectsMixedSpaces$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_lifecycle_repository_integration_test.go"
     },
     {
@@ -77,6 +97,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestEvidenceOnlyPostgresRetractionReplaysAndKeepsAuthorizedProvenance$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/evidence_lifecycle_repository_integration_test.go"
     },
     {
@@ -84,6 +106,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestEvidenceOnlyPostgresSupersessionRetainsLineageForQuarantinedReplacement$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_lifecycle_repository_integration_test.go"
     },
     {
@@ -91,6 +115,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestEvidenceOnlyPostgresMigratedSessionResumesUnchangedRequest$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/session_service_integration_test.go"
     }
   ]
