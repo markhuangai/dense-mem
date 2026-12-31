@@ -248,12 +248,7 @@ test("production E2E runs the complete exact-source registry on hosted isolated 
     readPreviewWorkflow(),
     readFile(new URL("../../scripts/e2e-ci-bootstrap.sh", import.meta.url), "utf8"),
   ]);
-  assert.equal(matrixFor(registry, "all").include.length, 34);
-  const transfer = classifyScenario(registry, "team_transfer");
-  assert.equal(transfer.isolation, "exclusive");
-  assert.equal(transfer.playwright, true);
-  assert.equal(transfer.timeout_minutes, 30);
-  assert.deepEqual(transfer.helper_profiles, ["synchronous_write", "oauth_compatibility", "playwright"]);
+  assert.equal(matrixFor(registry, "all").include.length, 33);
   const loggingBrowser = classifyScenario(registry, "operation_logging_browser");
   assert.equal(loggingBrowser.isolation, "exclusive");
   assert.equal(loggingBrowser.playwright, true);

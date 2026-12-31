@@ -62,12 +62,10 @@ func TestCredentialRepositoryTouchLastUsedBatchKeepsNewestTimestamp(t *testing.T
 	mock.ExpectQuery("SELECT DISTINCT team_id::text FROM credentials").
 		WithArgs(pq.Array([]string{id.String()})).
 		WillReturnRows(sqlmock.NewRows([]string{"team_id"}).AddRow(team))
-	mock.ExpectExec("SELECT pg_advisory_xact_lock_shared").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("SELECT set_config").WithArgs(team).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery("SELECT deleted_at IS NULL FROM teams .* FOR SHARE").WithArgs(team).
 		WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(true))
 	mock.ExpectExec("SELECT set_config").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("SELECT pg_advisory_xact_lock_shared").WithArgs(team).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE credentials AS credential")).
 		WithArgs(id, newer, pq.Array([]string{team})).
 		WillReturnResult(sqlmock.NewResult(0, 1))

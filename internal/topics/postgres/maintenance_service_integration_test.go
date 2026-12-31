@@ -1084,38 +1084,6 @@ func TestOntologyMaintenanceRegenerationFailureRetry(t *testing.T) {
 		t.Run("sparse "+mode, func(t *testing.T) { testSparseDecision(t, mode) })
 	}
 	t.Run("generative overlap publishes once for both owners", testPositiveSeedOverlap)
-	t.Run("transfer restores individual seeds across growing neighborhoods", func(t *testing.T) {
-		f := newOrganizationFixture(t)
-		config := maintenanceSettings(t, f)
-		assignments, _ := maintenanceServiceFixture(t, f, config, nil)
-		var compared atomic.Int32
-		service := organization.NewMaintenanceService(organization.MaintenanceDependencies{Repository: f.store, Config: config, Equivalence: f.store, ProviderTimeout: time.Minute,
-			Organizer: func(model string, capacity int64, accounting assessment.AttemptAccounting) *organization.Service {
-				organizer, _ := organizationFixtureServiceWithAccounting(t, f, func(left, right assessment.Item) bool { compared.Add(1); return false }, nil, model, maintenanceFixtureLimits(), accounting, int(capacity))
-				return organizer
-			}})
-		add := func(text string) {
-			source := f.organizationEvidence(t, 0, text, nil)
-			seedOrganizationVectors(t, f, []topic.SourceHandle{source})
-			drainMaintenance(t, assignments)
-			drainMaintenance(t, service)
-		}
-		add("Atlas stores records in PostgreSQL.")
-		add("Atlas stores backups on tape.")
-		require.EqualValues(t, 1, compared.Load())
-		// A destination has the canonical receipts but no source host queue.
-		require.NoError(t, f.admin.Exec("DELETE FROM topic_maintenance_sources WHERE team_id=?::uuid", f.team).Error)
-		require.NoError(t, RestoreTransferredSeeds(f.admin, f.team))
-		require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_teams SET next_discovery_at=now() WHERE team_id=?::uuid", f.team).Error)
-		drainMaintenance(t, assignments)
-		drainMaintenance(t, service)
-		status, err := service.Status(t.Context())
-		require.NoError(t, err)
-		require.EqualValues(t, 2, status.Equivalence.Completed)
-		require.EqualValues(t, 1, compared.Load())
-		add("Atlas stores logs on disk.")
-		require.EqualValues(t, 3, compared.Load())
-	})
 	t.Run("paid overrun rejects both exchanges until explicit retry", func(t *testing.T) { testEquivalenceReportedLimit(t, "") })
 	t.Run("oversize estimate stops before dispatch", func(t *testing.T) {
 		testEquivalenceReportedLimit(t, "request")

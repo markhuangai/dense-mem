@@ -20,7 +20,6 @@ import (
 	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
-	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/audit"
@@ -1071,7 +1070,7 @@ func checkMixedArchive(t *testing.T, ctx context.Context, keyArchive bool) {
 		status = "processing"
 	}
 	staleID := uuid.New()
-	require.NoError(t, storage.StopBeforeDeletionForTest(t)(ctx, f.db))
+	storage.StopBeforeDeletionForTest(t, f.db)
 	// Exercise both a projection missing at upgrade and one lost later.
 	// The original Evidence and its ownership proof remain intact.
 	var missing uuid.UUID
@@ -1145,7 +1144,6 @@ func checkMixedArchive(t *testing.T, ctx context.Context, keyArchive bool) {
  USING(team_id,occurrence_id) WHERE p.conflict_id=? AND o.canonical_fragment_id<>p.canonical_evidence_id`, duplicates).Row().Scan(&remapped))
 		require.Equal(t, 2, remapped)
 	}
-	f.checkConflictCopySelection(t, owner, duplicates, conflict, keyArchive)
 	// Exercise the real Control endpoint with an unavailable coordination
 	// client. No external Redis endpoint is contacted.
 	client := redis.NewClient(&redis.Options{Network: "unix", Addr: t.TempDir() + "/no-redis", MaxRetries: -1})
@@ -1344,54 +1342,3 @@ func (f *privateMigrationFixture) checkDamagedDeletionProof(t *testing.T, diagno
 // Use the migrated positions' real copy keys and stop before the first
 // durable change. Exercise exact hold intersection without adding a second
 // installation to the subsequent independent human erasure test.
-func (f *privateMigrationFixture) checkConflictCopySelection(t *testing.T, owner *Store, duplicates, mixed uuid.UUID, humanOnly bool) {
-	t.Helper()
-	ctx := t.Context()
-	for _, held := range []uuid.UUID{duplicates, mixed} {
-		reached := false
-		err := f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {
-			job, review := uuid.New(), uuid.New()
-			if err := tx.Exec(`WITH pairing AS (INSERT INTO team_transfer_pairings(id,direction,body,expires_at)
- VALUES(gen_random_uuid(),'source','{}',now()) RETURNING id)
- INSERT INTO team_transfer_jobs(id,team_id,pairing_id,direction,phase,expires_at,body)
- SELECT ?,?,id,'source','aborted',now(),'{"review":{"inventory":{"categories":[{"name":"evidence_conflict_positions"}]}}}' FROM pairing`, job, f.team).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec(`INSERT INTO team_transfer_record_copies(job_id,copy_id,section,current_key_hash,space_id,space_generation,state)
- SELECT ?,copy_id,0,copy_id,space_id,space_generation,'retained' FROM (
- SELECT dense_mem_transfer_copy_key('evidence_conflict_positions',jsonb_build_array(team_id,position_id)) copy_id,space_id,space_generation
- FROM evidence_conflict_positions WHERE team_id=?) c`, job, f.team).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec(`INSERT INTO team_transfer_privacy_operations(id,job_id,space_id,generation,request_hash,phase,body)
- SELECT ?,?,id,generation,?,'held','{"local_copy_hold":true}' FROM memory_spaces
- WHERE owner_membership_id=? AND NOT migration_archive`, review, job, privacy.Hash("hold", review.String()), f.memberB).Error; err != nil {
-				return err
-			}
-			if err := tx.Exec(`INSERT INTO team_transfer_privacy_targets(operation_id,origin,kind,key_hash)
- SELECT ?,'local','copy',dense_mem_transfer_copy_key('evidence_conflict_positions',jsonb_build_array(team_id,position_id))
- FROM evidence_conflict_positions WHERE team_id=? AND conflict_id=?`, review, f.team, held).Error; err != nil {
-				return err
-			}
-			return owner.PurgeTeamMemoryTx(ctx, tx, f.team, func() error {
-				reached = true
-				var selected, mixedCount int
-				if err := tx.Raw(`SELECT count(*),count(*) FILTER(WHERE p.conflict_id=?) FROM local_purge_copies c
- JOIN evidence_conflict_positions p ON c.copy_id=dense_mem_transfer_copy_key('evidence_conflict_positions',jsonb_build_array(p.team_id,p.position_id))
- WHERE c.job_id=?`, mixed, job).Row().Scan(&selected, &mixedCount); err != nil {
-					return err
-				}
-				require.Equal(t, 2, selected)
-				require.Equal(t, 2, mixedCount)
-				return context.Canceled
-			})
-		})
-		if held == duplicates && humanOnly {
-			require.True(t, reached)
-			require.ErrorIs(t, err, context.Canceled)
-		} else {
-			require.False(t, reached)
-			require.ErrorIs(t, err, accesscontract.ErrTeamCopyHeld)
-		}
-	}
-}

@@ -267,8 +267,7 @@ func (s *Store) RecordVectorUsage(ctx context.Context, c topic.MaintenanceClaim,
  AND b.run_id=? AND b.window_id=? AND b.lease_token=? AND b.lease_until>clock_timestamp()
  AND b.shared_space_id IS NULL AND b.status='lost' AND b.space_generation=?
  AND r.team_id=b.team_id AND r.space_id=? AND r.owner_membership_id IS NULL AND r.generation=b.space_generation
- AND b.vector_exchanges='[{"pending":true}]'::jsonb AND b.vector_calls>b.vector_reports
- AND dense_mem_team_transfer_available(b.team_id)`, tokens, c.ID, c.TeamID, c.RunID, c.WindowID, c.LeaseToken, c.Generation, c.SpaceID)
+ AND b.vector_exchanges='[{"pending":true}]'::jsonb AND b.vector_calls>b.vector_reports`, tokens, c.ID, c.TeamID, c.RunID, c.WindowID, c.LeaseToken, c.Generation, c.SpaceID)
 			if report.Error != nil {
 				return report.Error
 			}

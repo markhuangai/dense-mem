@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestTeamTransferPublicAddressGuard(t *testing.T) {
+func TestPublicAddressGuard(t *testing.T) {
 	for _, raw := range []string{"127.0.0.1", "::1", "::ffff:127.0.0.1", "10.0.0.1", "172.31.0.1", "192.168.0.1", "169.254.169.254", "100.64.0.1", "192.0.2.1", "198.51.100.1", "203.0.113.1", "224.0.0.1", "255.255.255.255", "2001:db8::1", "64:ff9b::a00:1", "2002:a00:1::", "fec0::1"} {
 		t.Run(raw, func(t *testing.T) { require.False(t, GlobalAddress(netip.MustParseAddr(raw))) })
 	}

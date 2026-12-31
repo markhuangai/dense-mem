@@ -71,9 +71,7 @@ func controlPortalMiddleware(token string, securitySvc settings.SecurityService,
 						authErr := identityService.AuthenticateTokenSession(c.Request().Context(), cookie.Value, token, csrf, requireCSRF)
 						if authErr == nil {
 							actor = "control_portal:token_session"
-						} else if errors.Is(authErr, accessservice.ErrControlCSRFInvalid) {
-							markTransferCSRFRejection(c)
-						} else if !errors.Is(authErr, accessservice.ErrControlSessionInvalid) {
+						} else if !errors.Is(authErr, accessservice.ErrControlSessionInvalid) && !errors.Is(authErr, accessservice.ErrControlCSRFInvalid) {
 							return httperr.New(httperr.SERVICE_UNAVAILABLE, "control session unavailable")
 						}
 					} else if identity, authErr := identityService.AuthenticateSession(c.Request().Context(), cookie.Value, csrf, requireCSRF); authErr == nil {
@@ -81,8 +79,6 @@ func controlPortalMiddleware(token string, securitySvc settings.SecurityService,
 						if identity != nil && identity.ID != uuid.Nil {
 							actorIdentity = identity.ID.String()
 						}
-					} else if errors.Is(authErr, accessservice.ErrControlCSRFInvalid) {
-						markTransferCSRFRejection(c)
 					}
 				}
 			}

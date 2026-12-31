@@ -178,19 +178,6 @@ func purgePrivateMemoryLineageTx(ctx context.Context, tx *gorm.DB, space *domain
 
 func purgePreparedLineageTx(ctx context.Context, tx *gorm.DB, space *domain.MemorySpace, legacy *uuid.UUID, destinations []privateErasureDestination, ordered []string, tables map[string]*privateMigrationTable, observe privacycontract.ErasureProgressObserver, actual pq.StringArray, originOwner *uuid.UUID) (map[string]int64, error) {
 	var err error
-	var transferOperation string
-	if err := tx.Raw("SELECT COALESCE(current_setting('app.private_erasure_operation_id',true),'')").Row().Scan(&transferOperation); err != nil {
-		return nil, err
-	}
-	if transferOperation != "" {
-		id, err := uuid.Parse(transferOperation)
-		if err != nil {
-			return nil, err
-		}
-		if err := verifyTransferCanonicalTargetsTx(tx, id); err != nil {
-			return nil, err
-		}
-	}
 	counts := map[string]int64{}
 	for _, id := range actual {
 		locked := false
@@ -205,9 +192,6 @@ func purgePreparedLineageTx(ctx context.Context, tx *gorm.DB, space *domain.Memo
 		}
 	}
 	if space.Kind == domain.MemorySpaceTeamShared {
-		if err := purgeLocalTransferCopies(tx, space.TeamID); err != nil {
-			return nil, err
-		}
 		if err := purgeOrganizationTx(tx, space.TeamID); err != nil {
 			return nil, err
 		}

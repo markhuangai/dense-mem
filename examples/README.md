@@ -194,7 +194,7 @@ docker compose logs --no-color server
 curl -fsS http://127.0.0.1:8080/ready
 ```
 
-Settle transfers and stop running instances before the [offline upgrade](../migrations/postgres/README.md). The server applies pending migrations before serving. Existing databases need
+Verify a backup and stop running instances before the [offline upgrade](../migrations/postgres/README.md). The server applies pending migrations before serving. Existing databases need
 the backup and compatibility checks in the
 [Operations Runbook](https://markhuang.ai/docs/dense-mem/guides/operations-runbook).
 Before upgrading from separate SSO and MCP public URLs, verify a backup, drain

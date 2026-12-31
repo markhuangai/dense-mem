@@ -51,12 +51,10 @@ func TestRenewClaimMapsLockTimeoutToBoundedError(t *testing.T) {
 			mock.ExpectExec(regexp.QuoteMeta(`SELECT set_config('lock_timeout', $1, true)`)).
 				WithArgs("5000ms").WillReturnResult(sqlmock.NewResult(0, 1))
 			team := uuid.New()
-			mock.ExpectExec("SELECT pg_advisory_xact_lock_shared").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectQuery("SELECT team_id FROM private_memory_erasure_operations").WithArgs(operationID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(team.String()))
 			mock.ExpectExec("SELECT set_config").WithArgs(team.String()).WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectQuery("SELECT deleted_at IS NULL FROM teams").WithArgs(team.String()).WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(true))
 			mock.ExpectExec("SELECT set_config").WillReturnResult(sqlmock.NewResult(0, 1))
-			mock.ExpectExec("SELECT pg_advisory_xact_lock_shared").WithArgs(team.String()).WillReturnResult(sqlmock.NewResult(0, 1))
 			update := mock.ExpectExec(regexp.QuoteMeta(`UPDATE private_memory_erasure_operations`)).
 				WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), operationID, "worker-a", int64(7))
 			if test.updateErr != nil {

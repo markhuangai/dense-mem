@@ -15,7 +15,7 @@ const validTime = n => Number.isSafeInteger(n) && n >= 0 && n <= 1_800_000;
 const areas = {
   topics: "Topics", access: "Access & privacy", database: "Database & upgrades",
   memory: "Memory writes & sessions", recall: "Recall & search",
-  operations: "Server & operations", transfer: "Team transfer", redis: "Redis coordination",
+  operations: "Server & operations", redis: "Redis coordination",
 };
 const purposes = {functional:"Functional", recovery:"Concurrency & recovery", load:"Measurements & load"};
 
@@ -82,7 +82,7 @@ function estimates(rows, history, coverage) {
   for (const row of rows) {
     if (timings.has(row.id)) continue;
     const local = packages.get(row.package);
-    const cold = coverage && !local && (row.package === "./internal/topics/postgres" || row.package === "./internal/transfer/postgres");
+    const cold = coverage && !local && row.package === "./internal/topics/postgres";
     const estimate = cold ? Math.ceil(1_334_000/counts.get(row.package)) : local ? percentile(local,.9) : global;
     timings.set(row.id, Math.max(11000, estimate));
   }

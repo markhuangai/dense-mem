@@ -46,7 +46,7 @@ func (s expiredVectorPublication) CompleteTopicEmbeddingBatch(ctx context.Contex
 }
 
 func checkDeletedVectorUsage(t *testing.T) {
-	for _, mode := range []string{"late", "expired", "released"} {
+	for _, mode := range []string{"late", "expired"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newOrganizationFixture(t)
 			ctx := topic.WithTopicEmbeddingStage(t.Context())
@@ -69,14 +69,6 @@ func checkDeletedVectorUsage(t *testing.T) {
 			// can still deliver one when deletion commits.
 			require.NoError(t, f.store.AdmitVectorExchange(ctx, claim))
 			require.NoError(t, f.store.AdmitVectorExchange(ctx, claim))
-			if mode == "released" {
-				require.NoError(t, f.admin.Exec(`WITH pairing AS (
- INSERT INTO team_transfer_pairings(id,direction,body,expires_at) VALUES(gen_random_uuid(),'source','{}',now()) RETURNING id
- ), job AS (
- INSERT INTO team_transfer_jobs(id,team_id,pairing_id,direction,phase,expires_at,body)
- SELECT gen_random_uuid(),?,id,'source','completed',now(),'{}' FROM pairing RETURNING id,team_id)
- INSERT INTO team_transfer_fences(team_id,job_id,direction,state) SELECT team_id,id,'source','released' FROM job`, f.team).Error)
-			}
 			repo := accesspg.NewTeamRepository(f.app, f.rls).WithTeamMemoryPurger(privacy.NewPrivateMemoryRepository(f.app, f.rls))
 			_, err = repo.DeleteLocal(ctx, uuid.MustParse(f.team), audit.Entry{ID: uuid.NewString(), ProfileID: &f.team, EntityID: f.team,
 				Timestamp: time.Now().UTC(), ActorRole: "control", Operation: "DELETE", EntityType: "team", Metadata: []byte("{}"), CorrelationID: uuid.NewString()})

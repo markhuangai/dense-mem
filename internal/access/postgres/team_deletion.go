@@ -132,7 +132,7 @@ const deletionProviders = `SELECT c.provider_id FROM sso_directory_connectors c
  JOIN sso_directory_group_bindings b ON b.connector_id=c.id WHERE b.team_id=$1
  UNION SELECT provider_id FROM sso_group_mappings WHERE team_id=$1 AND origin='manual'`
 
-// Lock the directory, privacy and transfer owners in their existing order.
+// Lock provisioning and privacy before the team, its spaces and claims.
 // A fresh statement after the waits sees any committed changes at READ COMMITTED.
 func lockDeletionTx(tx *gorm.DB, id uuid.UUID) error {
 	if err := tx.Exec(`SELECT set_config('lock_timeout','5s',true), set_config('statement_timeout','60s',true),
@@ -148,15 +148,10 @@ func lockDeletionTx(tx *gorm.DB, id uuid.UUID) error {
           ORDER BY id FOR NO KEY UPDATE`,
 		`SELECT id FROM sso_directory_connectors WHERE provider_id IN (` + deletionProviders + `) ORDER BY id FOR UPDATE`,
 		`SELECT pg_advisory_xact_lock(hashtextextended(?::text,573))`,
-		`SELECT id FROM team_transfer_jobs WHERE team_id=? ORDER BY id FOR UPDATE`,
-		`SELECT id FROM team_transfer_pairings WHERE id IN (SELECT pairing_id FROM team_transfer_choices WHERE team_id=?) ORDER BY id FOR UPDATE`,
 	} {
 		if err := tx.Exec(q, id).Error; err != nil {
 			return err
 		}
-	}
-	if err := tx.Exec("SELECT pg_advisory_xact_lock_shared(28130002)").Error; err != nil {
-		return err
 	}
 	if err := tx.Exec("SET LOCAL app.tx_mode='team'").Error; err != nil {
 		return err
@@ -172,11 +167,8 @@ func lockDeletionTx(tx *gorm.DB, id uuid.UUID) error {
 		return err
 	}
 	for _, q := range []string{
-		`SELECT pg_advisory_xact_lock(hashtextextended(?::text,2813))`,
 		`SELECT id FROM memory_spaces WHERE team_id=? ORDER BY id FOR UPDATE`,
 		`SELECT id FROM private_memory_erasure_operations WHERE team_id=? ORDER BY id FOR UPDATE`,
-		`SELECT job_id FROM team_transfer_copies WHERE team_id=? ORDER BY job_id,space_id FOR UPDATE`,
-		`SELECT id FROM team_transfer_privacy_operations WHERE job_id IN (SELECT id FROM team_transfer_jobs WHERE team_id=?) ORDER BY id FOR UPDATE`,
 	} {
 		if err := tx.Exec(q, id).Error; err != nil {
 			return err
@@ -186,26 +178,20 @@ func lockDeletionTx(tx *gorm.DB, id uuid.UUID) error {
 }
 
 func admitDeletionTx(tx *gorm.DB, id uuid.UUID) error {
-	var provisioned, busy bool
-	err := tx.Raw(`WITH jobs AS (SELECT id,phase FROM team_transfer_jobs WHERE team_id=$1)
- SELECT EXISTS (SELECT FROM sso_directory_group_bindings b JOIN sso_directory_groups g
+	var provisioned bool
+	err := tx.Raw(`SELECT EXISTS (SELECT FROM sso_directory_group_bindings b JOIN sso_directory_groups g
     ON g.id=b.group_id AND g.connector_id=b.connector_id JOIN sso_directory_connectors c ON c.id=b.connector_id
     WHERE b.team_id=$1 AND g.active AND c.status='active')
  OR EXISTS(SELECT FROM sso_group_mappings m JOIN teams t ON t.id=m.team_id
  JOIN sso_directory_connectors c ON c.provider_id=m.provider_id
  JOIN sso_directory_groups g ON g.connector_id=c.id AND m.group_id=coalesce(nullif(g.external_id,''),g.id::text)
  WHERE m.team_id=$1 AND m.origin='manual' AND m.enabled AND m.retired_at IS NULL
- AND t.status='active' AND t.deleted_at IS NULL AND g.active AND c.status='active'),
- EXISTS(SELECT FROM jobs WHERE phase NOT IN ('completed','aborted'))
- OR EXISTS(SELECT FROM team_transfer_fences WHERE team_id=$1 AND state IN ('paused','staging'))
- `, id).Row().Scan(&provisioned, &busy)
+ AND t.status='active' AND t.deleted_at IS NULL AND g.active AND c.status='active')`, id).Row().Scan(&provisioned)
 	switch {
 	case err != nil:
 		return err
 	case provisioned:
 		return access.ErrTeamProvisioned
-	case busy:
-		return access.ErrTeamTransferBusy
 	}
 	return nil
 }
@@ -219,7 +205,6 @@ func detachTeamAccessTx(tx *gorm.DB, id uuid.UUID) error {
 		`DELETE FROM sso_directory_group_bindings WHERE team_id=$1`,
 		`DELETE FROM sso_group_mappings WHERE team_id=$1`,
 		`DELETE FROM sso_sessions WHERE team_id=$1`,
-		`DELETE FROM team_transfer_choices WHERE team_id=$1`,
 		`INSERT INTO retired_team_memberships(team_id,id,actor_identity_id) SELECT team_id,id,actor_identity_id FROM team_memberships m
       WHERE team_id=$1 AND NOT EXISTS(SELECT FROM memory_spaces s WHERE s.team_id=m.team_id AND s.owner_membership_id=m.id)
  AND NOT EXISTS(SELECT FROM archive_rows ar JOIN ownership_aliases a ON a.legacy_owner_id=ar.author

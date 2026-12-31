@@ -19,12 +19,9 @@ func lockPrivacyTeam(tx *gorm.DB, team uuid.UUID) error {
 	return tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?::text,573))", team.String()).Error
 }
 
-// Acquire the locks the transfer guard will take, before touching the claim.
+// Lock the team before its claim, in the same order as local deletion.
 // The operation ID alone never establishes the worker's authority.
 func lockClaimTeam(tx *gorm.DB, operation uuid.UUID) error {
-	if err := tx.Exec("SELECT pg_advisory_xact_lock_shared(28130002)").Error; err != nil {
-		return err
-	}
 	var team uuid.UUID
 	row := tx.Raw("SELECT team_id FROM private_memory_erasure_operations WHERE id=?", operation).Row()
 	if err := row.Scan(&team); err != nil {
@@ -39,7 +36,7 @@ func lockClaimTeam(tx *gorm.DB, operation uuid.UUID) error {
 		}
 		return err
 	}
-	return tx.Exec("SELECT pg_advisory_xact_lock_shared(hashtextextended(?::text,2813))", team.String()).Error
+	return nil
 }
 
 const claimPageSize = 8
@@ -49,8 +46,7 @@ type claimCandidate struct {
 	RequestedAt time.Time
 }
 
-// Use the same eligibility predicate at discovery and claim. An unfinished
-// transfer review must not cause a team lock on every worker poll.
+// Use the same eligibility predicate at discovery and claim.
 func eligibleClaimPage(tx *gorm.DB, now time.Time, after *claimCandidate) ([]claimCandidate, error) {
 	var cursor *time.Time
 	var id uuid.UUID
@@ -90,17 +86,17 @@ func lockClaimPage(tx *gorm.DB, page []claimCandidate) (pq.StringArray, pq.Strin
 }
 
 // Both retention passes use one sorted set of privacy locks. A team being
-// deleted, transferred or erased is skipped until a later run.
+// deleted or erased is skipped until a later run.
 func retentionTeams(tx *gorm.DB, cutoff time.Time, limit int) (pq.StringArray, error) {
 	var teams pq.StringArray
 	err := tx.Raw(`WITH candidates AS MATERIALIZED (
  (SELECT team_id FROM memory_spaces s WHERE kind='private' AND NOT migration_archive
- AND lifecycle_state='active' AND private_content_at < ? AND dense_mem_team_transfer_available(team_id)
+ AND lifecycle_state='active' AND private_content_at < ?
  AND NOT EXISTS(SELECT FROM private_memory_erasure_operations o WHERE o.space_id=s.id AND o.status IN ('queued','processing'))
  ORDER BY private_content_at,id LIMIT ?)
  UNION
  (SELECT team_id FROM memory_spaces s WHERE kind='private' AND NOT migration_archive
- AND private_content_at IS NULL AND dense_mem_team_transfer_available(team_id)
+ AND private_content_at IS NULL
  AND (EXISTS(SELECT FROM knowledge_ingests i WHERE i.team_id=s.team_id AND i.space_id=s.id)
  OR EXISTS(SELECT FROM session_events e WHERE e.team_id=s.team_id AND e.space_id=s.id))
  ORDER BY id LIMIT ?)

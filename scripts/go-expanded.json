@@ -11,8 +11,7 @@
       "./internal/storage/postgres",
       "./internal/storage/redis",
       "./internal/topics/postgres",
-      "./internal/trace/postgres",
-      "./internal/transfer/postgres"
+      "./internal/trace/postgres"
     ],
     "run": "^Test($|[^a-z])",
     "skip": "^TestMain$",
