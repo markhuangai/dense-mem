@@ -150,13 +150,17 @@ func TestTeamTransferRetentionAndPublicationDrift(t *testing.T) {
 func TestTeamTransferPreservesExistingPrivacyHistory(t *testing.T) {
 	ctx := t.Context()
 	source := newTransferDatabaseWithInstaller(t, "transfer-fixture-model", 3, storage.StopBeforeDeletionForTest(t))
-	team, retained := source.team(t, "existing-privacy-history")
+	team, historical := source.legacyTeam(t, "existing-privacy-history")
 	hold := uuid.New()
 	require.NoError(t, source.RLS.WithSystemTx(ctx, source.Admin, func(tx *gorm.DB) error {
 		return tx.Exec(`INSERT INTO private_memory_legal_holds(id,team_id,space_id,reason_code,actor_class)
- VALUES(?,?,?,'historical','control')`, hold, team, retained.MemorySpaceID).Error
+ VALUES(?,?,?,'historical','control')`, hold, team, historical.MemorySpaceID).Error
 	}))
 	require.NoError(t, storage.RunUp(ctx, source.Admin))
+	retained, err := accesspg.NewCredentialRepository(source.App, source.RLS, nil).GetByIDForTeam(ctx, team, historical.ID)
+	require.NoError(t, err)
+	require.NotNil(t, retained)
+	require.Equal(t, historical.MemorySpaceID, retained.MemorySpaceID)
 	a, b := privacyHostFor(t, source), newPrivacyHost(t)
 	erased := a.credential(t, team, "erased-before-transfer")
 	old := time.Now().UTC().Add(-90 * 24 * time.Hour).Truncate(time.Microsecond)

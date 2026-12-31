@@ -185,6 +185,8 @@ func waitPrivacy(t *testing.T, a, b *privacyHost, job, id uuid.UUID, stage strin
 			return left, right
 		}
 		if time.Now().After(deadline) {
+			logPrivacyWait(t, "source", a, job, left, right)
+			logPrivacyWait(t, "destination", b, job, right, left)
 			t.Fatalf("waiting for %s, source %s (%s), destination %s (%s)", stage, left.Phase, left.LastReason, right.Phase, right.LastReason)
 		}
 		// Make only the waiting operation due, preserving the real worker leases and authorization deadlines.
@@ -196,6 +198,32 @@ func waitPrivacy(t *testing.T, a, b *privacyHost, job, id uuid.UUID, stage strin
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// Only log scheduling state and comparisons. Never print worker IDs,
+// inventory fingerprints, transfer bodies or database errors.
+func logPrivacyWait(t *testing.T, side string, host *privacyHost, job uuid.UUID, local, remote transfer.PrivacyRecord) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var pollLease, pollDue *time.Time
+	err := host.RLS.WithSystemReadOnlyRepeatableTx(ctx, host.App, func(tx *gorm.DB) error {
+		return tx.Raw("SELECT lease_until,next_attempt_at FROM team_transfer_privacy_peer_polls WHERE job_id=?", job).
+			Row().Scan(&pollLease, &pollDue)
+	})
+	now := time.Now()
+	delta := func(at *time.Time) string {
+		if at == nil {
+			return "unset"
+		}
+		return at.Sub(now).Round(time.Millisecond).String()
+	}
+	own, peer := local.LocalInventory, local.PeerInventory
+	match := peer != nil && remote.LocalInventory != nil && peer.Fingerprint == remote.LocalInventory.Fingerprint
+	t.Logf("%s worker=%t fence=%d lease_in=%s due_in=%s poll_loaded=%t poll_lease_in=%s poll_due_in=%s page_done=%t local_inventory=%t peer_inventory=%t local_held=%t peer_held=%t peer_matches=%t",
+		side, local.WorkerID != "", local.Fence, delta(local.LeaseUntil), delta(local.NextAttemptAt),
+		err == nil, delta(pollLease), delta(pollDue), local.PeerPageDone, own != nil, peer != nil,
+		own != nil && own.Held, peer != nil && peer.Held, match)
 }
 
 func waitPrivacyReview(t *testing.T, a, b *privacyHost, job, id uuid.UUID, heldA, heldB bool) {
@@ -899,10 +927,10 @@ func TestTeamTransferPrivacyFailedOperationAndRetirement(t *testing.T) {
 
 func migratedPrivacyHost(t *testing.T) (*privacyHost, []*domain.Credential, []uuid.UUID) {
 	t.Helper()
-	return migratedPrivacyHostAt(t, storage.RunUp)
+	return migratedPrivacyHostAt(t, false)
 }
 
-func migratedPrivacyHostAt(t *testing.T, install func(context.Context, *gorm.DB) error) (*privacyHost, []*domain.Credential, []uuid.UUID) {
+func migratedPrivacyHostAt(t *testing.T, beforeDeletion bool) (*privacyHost, []*domain.Credential, []uuid.UUID) {
 	t.Helper()
 	var writers, ingests []uuid.UUID
 	var team uuid.UUID
@@ -958,13 +986,22 @@ func migratedPrivacyHostAt(t *testing.T, install func(context.Context, *gorm.DB)
 		require.NoError(t, repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
 		require.NoError(t, legacy.RunUpThroughEvidenceOnly(ctx))
 		require.NoError(t, legacy.RunUp(ctx))
-		return install(ctx, db)
+		if beforeDeletion {
+			return storage.StopBeforeDeletionForTest(t)(ctx, db)
+		}
+		return storage.RunUp(ctx, db)
 	})
 
 	repo := accesspg.NewCredentialRepository(source.App, source.RLS, nil)
 	var keys []*domain.Credential
 	for _, id := range writers {
-		key, err := repo.GetByIDForTeam(t.Context(), team, id)
+		var key *domain.Credential
+		var err error
+		if beforeDeletion {
+			key, err = testfixture.LegacyCredential(t.Context(), source.App, source.RLS, team, id)
+		} else {
+			key, err = repo.GetByIDForTeam(t.Context(), team, id)
+		}
 		require.NoError(t, err)
 		require.NotNil(t, key)
 		keys = append(keys, key)
@@ -1027,10 +1064,12 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 
 	t.Run("projected_history_missing_at_upgrade", func(t *testing.T) {
 		ctx := t.Context()
-		a, keys, _ := migratedPrivacyHostAt(t, storage.StopBeforeDeletionForTest(t))
+		a, keys, _ := migratedPrivacyHostAt(t, true)
 		b := privacyHostFor(t, priorDestination(t))
 		team := keys[0].TeamID
+		restore := a.legacyRetirementView(t)
 		job := moveWithHistory(t, a, b, team)
+		restore()
 		// Restore a database missing only the projected event. Its transfer
 		// copy distinguishes this loss from the converter's graph omission.
 		var event string
@@ -1074,13 +1113,15 @@ func TestTeamTransferPrivacyLineageRebase(t *testing.T) {
 
 	t.Run("prior_direct_archive_requests", func(t *testing.T) {
 		ctx := t.Context()
-		a, keys, _ := migratedPrivacyHostAt(t, storage.StopBeforeDeletionForTest(t))
+		a, keys, _ := migratedPrivacyHostAt(t, true)
 		b := priorDestination(t)
 		team := keys[0].TeamID
+		restore := a.legacyRetirementView(t)
 		job := confirmTransfer(t, a.transferDatabaseFixture, b, team)
 		beginTransferDownload(t, a.transferDatabaseFixture, b, job)
 		_, err := a.Service.Cancel(ctx, a.Actor, job.ID)
 		require.NoError(t, err)
+		restore()
 		var archive uuid.UUID
 		require.NoError(t, a.Admin.Raw("SELECT id FROM memory_spaces WHERE team_id=? AND migration_archive", team).Row().Scan(&archive))
 		for _, target := range []uuid.UUID{archive, uuid.New()} {

@@ -479,10 +479,9 @@ func assertFrozenGrantProjection(t *testing.T, source *transferDatabaseFixture, 
 
 // Seed two grants hidden by the old installation-wide provider. Only the
 // team still served here can have its rows changed after the handoff.
-func seedTransferOAuthHistory(t *testing.T, source *transferDatabaseFixture, moving *domain.Credential) func() {
+func seedTransferOAuthHistory(t *testing.T, source *transferDatabaseFixture, moving, staying *domain.Credential) func() {
 	t.Helper()
 	ctx := t.Context()
-	_, staying := source.team(t, "staying")
 	keys := []*domain.Credential{moving, staying}
 	require.NoError(t, source.RLS.WithSystemTx(ctx, source.App, func(tx *gorm.DB) error {
 		if err := tx.Exec(`INSERT INTO oauth_clients(client_id,registration_kind,redirect_uris)
@@ -572,12 +571,24 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 				a, b = peer(), peer()
 			}
 			ctx := t.Context()
-			team, key := a.team(t, "lost-"+target)
 			var grantID uuid.UUID
 			var verifyHistory func()
-			evidence := a.remember(t, key, domain.MemorySpacePrivate, "One durable copy after a lost "+target+" response.")
+			var team uuid.UUID
+			var key *domain.Credential
+			var evidence string
+			var restore func()
+			text := "One durable copy after a lost " + target + " response."
+			if upgrade {
+				team, key = a.legacyTeam(t, "lost-"+target)
+				evidence = storage.SeedLegacyPrivateEvidenceForTest(t, a.Admin, key, text).String()
+				restore = a.legacyRetirementView(t)
+			} else {
+				team, key = a.team(t, "lost-"+target)
+				evidence = a.remember(t, key, domain.MemorySpacePrivate, text)
+			}
 			if legacy {
-				verifyHistory = seedTransferOAuthHistory(t, a, key)
+				_, staying := a.legacyTeam(t, "staying")
+				verifyHistory = seedTransferOAuthHistory(t, a, key, staying)
 				require.NoError(t, a.RLS.WithSystemTx(ctx, a.Admin, func(tx *gorm.DB) error {
 					if target == "release" {
 						// These rows travel only in the pre-upgrade handoff.
@@ -636,6 +647,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 			require.NoError(t, err)
 			if upgrade {
 				// Admission must refuse before modifying either durable receipt.
+				restore()
 				for _, host := range []*transferDatabaseFixture{a, b} {
 					schema, err := host.Store.Schema(ctx)
 					require.NoError(t, err)
@@ -660,6 +672,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 					require.NoError(t, err)
 					require.Equal(t, schema, next)
 				}
+				restore = a.legacyRetirementView(t)
 			}
 			require.Equal(t, "incomplete_response", dest.LastReason)
 			require.True(t, source.PreparedReceipt == ready.PreparedReceipt && dest.PreparedReceipt == ready.PreparedReceipt)
@@ -672,9 +685,17 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 				require.Equal(t, transfer.AwaitingHandoff, dest.Phase)
 				require.False(t, dest.Activated)
 				require.True(t, dest.Decision == "")
-				unpublished, err := accesspg.NewCredentialRepository(b.App, b.RLS, nil).GetByIDForTeam(ctx, team, key.ID)
-				require.NoError(t, err)
-				require.True(t, unpublished == nil)
+				if upgrade {
+					var published bool
+					require.NoError(t, b.RLS.WithSystemReadOnlyRepeatableTx(ctx, b.App, func(tx *gorm.DB) error {
+						return tx.Raw("SELECT EXISTS(SELECT FROM credentials WHERE team_id=? AND id=?)", team, key.ID).Row().Scan(&published)
+					}))
+					require.False(t, published)
+				} else {
+					unpublished, err := accesspg.NewCredentialRepository(b.App, b.RLS, nil).GetByIDForTeam(ctx, team, key.ID)
+					require.NoError(t, err)
+					require.Nil(t, unpublished)
+				}
 				if target == "prepared" {
 					require.Equal(t, transfer.AwaitingHandoff, source.Phase)
 					require.True(t, source.Decision == "")
@@ -692,6 +713,7 @@ func TestTeamTransferLostHandoffReplies(t *testing.T) {
 			assertTransferPublishedOnce(t, b, job.ID, team, evidence)
 			if upgrade {
 				stopWorker()
+				restore()
 				if legacy {
 					assertTransferRollbackRefused(t, a, released)
 				}

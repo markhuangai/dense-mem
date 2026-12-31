@@ -207,7 +207,28 @@ func (f *transferDatabaseFixture) team(t *testing.T, name string) (uuid.UUID, *d
 	return team, key
 }
 
-func (f *transferDatabaseFixture) teamWithCredential(t *testing.T, name string) (uuid.UUID, *domain.Credential, string) {
+func (f *transferDatabaseFixture) legacyTeam(t *testing.T, name string) (uuid.UUID, *domain.Credential) {
+	t.Helper()
+	key, _ := f.teamKeyFixture(t, name)
+	require.NoError(t, testfixture.CreateLegacyCredential(t.Context(), f.App, f.RLS, key))
+	return key.TeamID, key
+}
+
+// Older sources queued retirements directly as erasure operations. Give the
+// transfer inventory reader that historical projection only while building
+// the handoff. The installer must always inspect the unmodified catalog.
+func (f *transferDatabaseFixture) legacyRetirementView(t *testing.T) func() {
+	t.Helper()
+	require.NoError(t, f.Admin.Exec(`CREATE VIEW public.private_retirement_intents WITH (security_invoker=true) AS
+ SELECT team_id FROM public.private_memory_erasure_operations
+ WHERE retire_space AND status IN ('queued','processing')`).Error)
+	return func() {
+		t.Helper()
+		require.NoError(t, f.Admin.Exec("DROP VIEW public.private_retirement_intents").Error)
+	}
+}
+
+func (f *transferDatabaseFixture) teamKeyFixture(t *testing.T, name string) (*domain.Credential, string) {
 	t.Helper()
 	ctx := t.Context()
 	id := uuid.New()
@@ -217,6 +238,14 @@ func (f *transferDatabaseFixture) teamWithCredential(t *testing.T, name string) 
 	hash, err := crypto.HashKey(raw)
 	require.NoError(t, err)
 	credential := &domain.Credential{ID: uuid.New(), TeamID: id, Name: "original credential", KeyHash: hash, KeyPrefix: crypto.GetKeyPrefix(raw), KeySuffix: crypto.GetKeySuffix(raw), Scopes: []string{"read", "write"}}
+	return credential, raw
+}
+
+func (f *transferDatabaseFixture) teamWithCredential(t *testing.T, name string) (uuid.UUID, *domain.Credential, string) {
+	t.Helper()
+	ctx := t.Context()
+	credential, raw := f.teamKeyFixture(t, name)
+	hash := credential.KeyHash
 	repo := accesspg.NewCredentialRepository(f.App, f.RLS, nil)
 	require.NoError(t, repo.CreateCredential(ctx, credential))
 	loaded, err := repo.GetActiveByPrefix(ctx, crypto.GetKeyPrefix(raw))
@@ -224,7 +253,7 @@ func (f *transferDatabaseFixture) teamWithCredential(t *testing.T, name string) 
 	require.NotNil(t, loaded)
 	require.Equal(t, credential.ID, loaded.ID)
 	require.True(t, loaded.KeyPrefix == credential.KeyPrefix && loaded.KeyHash == hash)
-	return id, loaded, raw
+	return credential.TeamID, loaded, raw
 }
 
 func (f *transferDatabaseFixture) remember(t *testing.T, key *domain.Credential, kind domain.MemorySpaceKind, text string) string {
@@ -1167,7 +1196,8 @@ func checkPausedSecurityChange(t *testing.T, permanent, sealed bool) {
 	spare := &domain.Credential{ID: uuid.New(), TeamID: team, Name: "unaffected team credential", KeyHash: transferFixtureVerifier(t), KeyPrefix: strings.ReplaceAll(uuid.NewString(), "-", "")[:24], Scopes: []string{"read"}}
 	require.NoError(t, accesspg.NewCredentialRepository(a.App, a.RLS, nil).CreateCredential(t.Context(), spare))
 	if permanent {
-		seedTransferOAuthHistory(t, a, key)
+		_, staying := a.team(t, "staying")
+		seedTransferOAuthHistory(t, a, key, staying)
 	}
 	if sealed {
 		store := privacypg.NewStore(a.App, a.RLS)
