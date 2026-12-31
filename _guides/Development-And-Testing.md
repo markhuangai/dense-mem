@@ -250,32 +250,54 @@ workflow**. Select `main` for the workflow and enter the branch or full commit
 SHA in `source_ref`. This route requires repository-admin permission and works
 before a pull request exists.
 
-Enter registered scenario names in `scenarios`, separated by commas, or `all`
-for the entire scenario registry. Leave it blank for PostgreSQL-only testing.
-Development is optional. For `postgres_shards`, enter `all`, a capability such
-as `topics`, or an exact precheck ID such as `transfer/TestTeamTransferImportedAccessDenials`.
-Choose names from the [case registry](https://github.com/markhuangai/dense-mem/tree/main/scripts/e2e-db-cases).
-Combine disjoint selections with commas. Numbered selections are retired.
-Leave PostgreSQL blank for E2E-only testing. Select at least one group. The scenario
-named `full` runs Evidence lifecycle, telemetry, and portal coverage; `all` runs
-every registered scenario. Available names live in
-[scenario registry](https://github.com/markhuangai/dense-mem/blob/main/scripts/e2e-scenarios.json).
+Development is optional. Use the form from `main` to check availability.
+The grouped selection described here applies once the trusted workflow shows
+`integration`. Selecting a feature branch in `source_ref` does not upgrade
+the workflow. The previous shard input has no alias after cutover. Update
+scripts to use `integration` and bring older test branches up to date with
+`main`. Integration requests require a fully classified case registry.
+
+Use `scenarios` for [production-image scenarios](https://github.com/markhuangai/dense-mem/blob/main/scripts/e2e-scenarios.json)
+and `integration` for Go integration tests with disposable services. Supply
+either input or both. Scenario-only requests do not require classification.
+Use `all` by itself in either input to run that entire group. The scenario
+`full` runs Evidence lifecycle, telemetry and portal coverage.
+
+For example, run only Topics concurrency and recovery checks on a pushed branch.
 
 ```bash
 gh workflow run development-e2e.yml --ref main \
   -f source_ref=issue/my-change \
-  -f scenarios=synchronous_write_primitives,mcp_oauth \
-  -f postgres_shards=all
+  -f integration=area:topics/recovery
 ```
 
-The workflow resolves one commit, builds one native production image in the
-dedicated `dense-mem-e2e` GHCR package, and gives every selected job the same
-image digest and source SHA. CI chooses the job count and targets 22 minutes including setup.
-Execution stops after 27 minutes to leave cleanup time within each 30-minute
-job. Inspect the failed Go event and `database_batch_progress` for the exact
-case ID. For example, use `-f postgres_shards=transfer/TestTeamTransferImportedAccessDenials`
-on a fresh dispatch to rerun just that case. The Actions
-summary records the exact SHA, digest, selections, and results. Inspect the
+| Integration selection | What runs |
+| --- | --- |
+| `area:topics` | Topics across packages, including server pacing |
+| `topics` | Only the original Topics capability fragment |
+| `purpose:load` | Measurements and load across areas |
+| `area:redis,area:memory/functional` | Redis coordination and functional memory writes and sessions |
+| `postgres/TestFixtureCloneIsolation` | One test including its required children |
+
+See the [area and purpose codes](https://github.com/markhuangai/dense-mem/blob/main/architecture/capability-contracts.md#database-case-registry)
+and [registered test IDs](https://github.com/markhuangai/dense-mem/tree/main/scripts/e2e-db-cases).
+Separate disjoint selections with commas. Repeated or overlapping cases,
+numbered parts and empty groups are rejected before the image build.
+
+The workflow resolves one commit and builds one native production image in
+the dedicated `dense-mem-e2e` GHCR package. Production scenarios use the
+candidate digest. Integration jobs run the selected source in a pinned Go
+image. Each job names its area and purpose. A suffix such as `1/2` identifies
+a part when the group needs multiple jobs. The scheduler targets 22 minutes
+including setup and runs up to seven integration jobs at once. Execution stops
+at 27 minutes to leave cleanup time within each 30-minute job.
+
+The summary records the SHA, digest, selections and verified group results.
+Follow the job link for a failing group. For a Go assertion, use the root
+ID in `postgres_failure` even when a child failed. For example, request
+`-f integration=transfer/TestTeamTransferImportedAccessDenials` on a fresh
+dispatch. If the deadline expired, check the last stage and
+`database_batch_progress` before attributing a failure to a test. Inspect the
 matching **Clean development E2E images** run as well: it removes eligible owned
 images after completion, including failures and cancellations. GitHub prevents
 deleting a package's final version, so cleanup retains that verified completed
