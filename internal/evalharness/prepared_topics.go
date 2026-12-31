@@ -194,7 +194,9 @@ func (n *Native) checkTopicFailures(ctx context.Context, s topic.MaintenanceStat
 }
 
 func (n *Native) drainTopics(ctx context.Context, m Manifest) error {
-	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	// Pausing blocks new attempts. Allow the builder's five-minute verifier
+	// timeout plus a minute to reconcile admitted calls and finalize batches.
+	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Minute)
 	defer cancel()
 	if err := n.Pause(drain); err != nil {
 		return err
@@ -328,6 +330,11 @@ func (t *TopicReport) VerifyPreparationCapture(dir string) error {
 	}
 	t.finish(&Report{})
 	delete(t.Phases, "scoring")
+	// The post-drain ledger replaces the last progress count. Keep the
+	// measured catch-up duration and exclude work from earlier checkpoints.
+	if p := t.Phases["catch_up"]; p != nil {
+		p.measure(p.WallMS, p.Items)
+	}
 	if err := writeJSON(filepath.Join(dir, "topic-usage.json"), t.Phases); err != nil {
 		return err
 	}

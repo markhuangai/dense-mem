@@ -898,13 +898,8 @@ func testSparseDecisionSize(t *testing.T, mode string, count int) {
 			for _, attempt := range observation.ProviderAttempts {
 				require.True(t, attempt.Terminal)
 			}
-			damaged := snapshotWithMissingEquivalence(t, f)
-			require.Len(t, damaged.ProviderAttempts, len(observation.ProviderAttempts))
-			missing := false
-			for _, attempt := range damaged.ProviderAttempts {
-				missing = missing || !attempt.Terminal
-			}
-			require.True(t, missing)
+			checkMissingEquivalence(t, f, observation, 1)
+			checkMissingEquivalence(t, f, observation, 2)
 		}
 		require.EqualValues(t, 38, screen.Load())
 		require.EqualValues(t, 1, verify.Load())

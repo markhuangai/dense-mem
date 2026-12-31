@@ -35,7 +35,7 @@ func runnerMaintenanceSnapshot(t *testing.T, f *ontologyFixture) (evalharness.Na
 
 // Hide exactly one receipt from the real snapshot query on this connection.
 // Rollback removes the projection without mutating the append-only outcomes.
-func snapshotWithMissingEquivalence(t *testing.T, f *ontologyFixture) evalharness.NativeObservation {
+func checkMissingEquivalence(t *testing.T, f *ontologyFixture, original evalharness.NativeObservation, position int) {
 	t.Helper()
 	ctx := t.Context()
 	pool, err := f.admin.DB()
@@ -43,12 +43,15 @@ func snapshotWithMissingEquivalence(t *testing.T, f *ontologyFixture) evalharnes
 	tx, err := pool.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer tx.Rollback()
+	var assessmentID, key string
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT a.assessment_id::text,e.operation_key
+ FROM public.evidence_equivalence_outcomes e JOIN topic_maintenance_attempts a
+ ON e.operation_key='equivalence:'||a.batch_id::text||':'||a.participants[$2::int]
+ WHERE e.team_id=$1::uuid AND a.call_kind='verify' AND a.attempt=1 AND cardinality(a.participants)>1
+ ORDER BY a.assessment_id LIMIT 1`, f.team, position).Scan(&assessmentID, &key))
 	_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE evidence_equivalence_outcomes ON COMMIT DROP AS
- SELECT * FROM public.evidence_equivalence_outcomes WHERE ctid IS DISTINCT FROM (
- SELECT e.ctid FROM public.evidence_equivalence_outcomes e JOIN topic_maintenance_attempts a
- ON e.operation_key='equivalence:'||a.batch_id::text||':'||a.participants[1]
- WHERE e.team_id=$1::uuid
- ORDER BY cardinality(a.participants) DESC,e.operation_key LIMIT 1)`, f.team)
+ SELECT * FROM public.evidence_equivalence_outcomes
+ WHERE team_id<>$1::uuid OR operation_key IS DISTINCT FROM $2`, f.team, key)
 	require.NoError(t, err)
 	var hidden int
 	require.NoError(t, tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM public.evidence_equivalence_outcomes)-
@@ -58,7 +61,20 @@ func snapshotWithMissingEquivalence(t *testing.T, f *ontologyFixture) evalharnes
 	require.NoError(t, tx.QueryRowContext(ctx, evalharness.MaintenanceSnapshotSQL, f.team, f.owners[0], f.space, f.generation, f.credentials[0].ID).Scan(&raw))
 	var observed evalharness.NativeObservation
 	require.NoError(t, json.Unmarshal(raw, &observed))
-	return observed
+	require.Len(t, observed.ProviderAttempts, len(original.ProviderAttempts))
+	// The same outcome can also serve a one-participant screen. Only the
+	// selected verification attempt proves the all-participant check.
+	terminal := func(snapshot evalharness.NativeObservation) bool {
+		for _, a := range snapshot.ProviderAttempts {
+			if a.AssessmentID == assessmentID && a.Number == 1 {
+				return a.Terminal
+			}
+		}
+		t.Fatal("missing multi-participant verification attempt")
+		return false
+	}
+	require.True(t, terminal(original))
+	require.False(t, terminal(observed))
 }
 
 func TestRunnerCampaignTerminalUnknownUsageAndReceiptIdentity(t *testing.T) {

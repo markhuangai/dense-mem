@@ -8,12 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
@@ -365,6 +367,57 @@ func TestTopicReaderSkippedBeforeDispatch(t *testing.T) {
 	require.Equal(t, &TopicUsage{Logical: 2, Skipped: 1, Requests: 1, Failures: 1, Unknown: 1}, report.phase("scoring").stage("reader"))
 }
 
+func TestTopicDrainAfterInterrupt(t *testing.T) {
+	for _, stuck := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			paused, disabled := false, false
+			transport := importStatusTransport(func(req *http.Request) (*http.Response, error) {
+				require.NoError(t, req.Context().Err())
+				var status topic.MaintenanceStatus
+				switch req.Method + " " + req.URL.Path {
+				case "POST /control/api/topic-maintenance/pause":
+					time.Sleep(100 * time.Millisecond) // Offset polling from the deadline in virtual time.
+					paused = true
+				case "GET /control/api/topic-maintenance/status":
+					require.True(t, paused)
+					require.Less(t, time.Since(start), 7*time.Minute)
+					status.Paused, status.Enabled = true, !disabled
+					if time.Since(start) < 5*time.Minute {
+						status.ActiveWork = 1
+					} else if stuck || time.Since(start) < 5*time.Minute+30*time.Second {
+						status.Usage.UnreconciledAttempts = 1
+					}
+				case "PATCH /control/api/config/topic-maintenance":
+					body, err := io.ReadAll(req.Body)
+					require.NoError(t, err)
+					require.Contains(t, string(body), `"key":"TOPIC_MAINTENANCE_ENABLED","value":"false"`)
+					disabled = true
+				default:
+					t.Fatalf("unexpected control request %s %s", req.Method, req.URL.Path)
+				}
+				data, err := json.Marshal(map[string]any{"data": status})
+				require.NoError(t, err)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
+			})
+			n := Native{ControlURL: "https://fixture", Client: &HTTPClient{Client: &http.Client{Transport: transport}}}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			err := n.drainTopics(ctx, Manifest{})
+			if stuck {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.False(t, disabled)
+				require.Equal(t, 6*time.Minute, time.Since(start))
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, disabled)
+			require.GreaterOrEqual(t, time.Since(start), 5*time.Minute+30*time.Second)
+			require.Less(t, time.Since(start), 6*time.Minute)
+		})
+	}
+}
+
 func TestTopicCaptureRequiredAcrossResume(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "public")
 	require.NoError(t, os.Mkdir(dir, 0700))
@@ -376,7 +429,14 @@ func TestTopicCaptureRequiredAcrossResume(t *testing.T) {
 	prior := makeReport("prior", false)
 	require.Error(t, makeReport("catch_up", false).VerifyPreparationCapture(dir))
 	require.Error(t, prior.verifyPriorCapture(dir))
-	require.NoError(t, makeReport("catch_up", true).VerifyPreparationCapture(dir))
+	completed := makeReport("catch_up", true)
+	phase := completed.phase("catch_up")
+	phase.measure(2000, 0)
+	phase.Items = 5 // Finalized batch count replaces the last progress sample.
+	require.NoError(t, completed.VerifyPreparationCapture(dir))
+	var usage map[string]TopicPhase
+	require.NoError(t, readJSON(filepath.Join(dir, "topic-usage.json"), &usage))
+	require.Equal(t, new(2.5), usage["catch_up"].PerSecond)
 	require.NoError(t, prior.verifyPriorCapture(dir))
 	require.NoError(t, prior.VerifyPreparationCapture(dir))
 	changed := makeReport("prior", false)

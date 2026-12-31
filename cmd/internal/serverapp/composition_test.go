@@ -200,9 +200,21 @@ func TestTopicSeedProviderLimitsDuringRetries(t *testing.T) {
 				AIAPIURL: srv.URL, AIAPIKey: "fixture", AIEmbeddingModel: "fixture", AIEmbeddingDimensions: 2, AIEmbeddingMaxConcurrency: 2}
 			embed := buildSearchProviders(cfg, nil, nil, nil, nil, nil, observability.NewCredentialProtector()).RetryEmbedding
 			gen := generation.Service[string]{Transport: structured.NewOpenAI(&cfg, srv.Client())}
+			// A wait notification precedes the blocking select. Hold each provider's
+			// retry until the original waiting request reaches the HTTP handler.
+			retryReady := make(chan struct{})
+			waitForReplacement := func() {
+				select {
+				case <-retryReady:
+				case <-ctx.Done():
+				}
+			}
 			work := requestctx.WithProgressObserver(ctx, func(_ context.Context, update requestctx.ProgressUpdate) {
-				if update.Stage == "provider_wait" {
+				switch update.Stage {
+				case "provider_wait":
 					queued <- struct{}{}
+				case "provider_retry":
+					waitForReplacement()
 				}
 			})
 			done := make(chan error, tc.limit+1)
@@ -214,6 +226,12 @@ func TestTopicSeedProviderLimitsDuringRetries(t *testing.T) {
 						return
 					}
 					_, err := gen.Run(work, generation.Task[string]{ID: "topic", Capability: "topic_assignment", Tokenizer: "o200k_base",
+						BeforeAttempt: func(ctx context.Context, turn, _ int) (context.Context, error) {
+							if turn > 1 {
+								waitForReplacement()
+							}
+							return ctx, ctx.Err()
+						},
 						Request: modelprovider.StructuredRequest{Model: "fixture", SchemaName: "fixture", Schema: map[string]any{"type": "object"},
 							Messages: []modelprovider.Message{{Role: "user", Content: "Return an empty object."}}, MaxInputTokens: 16000, MaxOutputTokens: 64},
 						Correction: "Return only the object.", Validate: func(_ context.Context, raw []byte) (string, error) {
@@ -239,8 +257,8 @@ func TestTopicSeedProviderLimitsDuringRetries(t *testing.T) {
 			wait(queued)
 			require.EqualValues(t, tc.limit, active.Load())
 			close(failFirst)
-			// The queued call takes the released slot. The retry must now wait.
 			wait(entered)
+			close(retryReady)
 			wait(queued)
 			require.EqualValues(t, tc.limit, active.Load())
 			close(finish)
