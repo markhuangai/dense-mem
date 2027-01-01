@@ -254,11 +254,20 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		defer stop()
 		// Keep the preparation error first even if drain or capture also fails.
 		err = errors.Join(err, stopRuntime(shutdown, manifest.RunID, false))
-		logsErr := runtimeLogs(shutdown, manifest.RunID, capture, native.ServerUsage, false, true)
-		if logsErr == nil && args[0] == "prepare-topics" && capture.Topics != nil {
-			logsErr = capture.Topics.VerifyPreparationCapture(manifest.OutputDir)
+		if args[0] == "prepare-topics" {
+			// Only offline verification of the stopped server gets additional
+			// time. The model deadline and admission rules are unchanged.
+			verify, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Hour)
+			defer cancel()
+			if logErr := preparationLogs(verify, manifest.RunID, capture, native.ServerUsage); logErr != nil {
+				return errors.Join(err, logErr)
+			}
+			if capture.Topics != nil {
+				err = errors.Join(err, capture.Topics.VerifyPreparationCapture(manifest.OutputDir))
+			}
+			return err
 		}
-		return errors.Join(err, logsErr)
+		return errors.Join(err, runtimeLogs(shutdown, manifest.RunID, capture, native.ServerUsage, false, true))
 	}
 	transport := evalharness.AnswerTransport{URL: os.Getenv("DENSE_MEM_EVAL_VERIFIER_URL"), Key: os.Getenv("DENSE_MEM_EVAL_API_KEY"), Client: &http.Client{Timeout: 5 * time.Minute}, Capture: capture}
 	report, err := evalharness.Run(ctx, manifest, corpus, questions, client, transport, native)

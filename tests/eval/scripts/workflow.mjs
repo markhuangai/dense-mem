@@ -167,6 +167,20 @@ export function topicGenerationSettings(paths, workers) {
   };
 }
 
+// The runner reconciles exchanges after the server exits. The daemon's
+// default local log rotation can discard the first calls in minutes.
+export function topicLogOptions(dataset, disk) {
+  const availableKiB = Number(disk.trim().split("\n").at(-1).trim().split(/\s+/)[3]);
+  const segmentMiB = 256;
+  const segments = 256;
+  if (!Number.isSafeInteger(availableKiB) || availableKiB < segments * segmentMiB * 1024) {
+    throw new Error("Topic preparation requires 64 GiB free on the Docker filesystem for private logs");
+  }
+  const files = dataset === "hotpotqa" ? segments : segments / 4;
+  return ["--log-driver=local", "--log-opt=mode=blocking", "--log-opt=compress=true",
+    `--log-opt=max-size=${segmentMiB}m`, `--log-opt=max-file=${files}`];
+}
+
 export function serverEnvironment(configured, environment) {
   return {
     ...configured.decisions,
@@ -484,7 +498,8 @@ export async function setup(env, options = {}) {
   save(paths.stateFile, state);
   signal?.throwIfAborted();
   progress("server_start");
-  docker(["run", "--detach", "--name", `${prefix}-server`, "--label", `${label}=${paths.runID}`, "--network", state.network, "--publish", "127.0.0.1::8080", "--publish", "127.0.0.1::8090", "--env-file", serverFile, ...admissionMount, env.EVAL_IMAGE]);
+  const logOptions = topicBuild ? topicLogOptions(paths.dataset, docker(["exec", "--user", "postgres", `${prefix}-postgres`, "df", "-Pk", "/"])) : [];
+  docker(["run", "--detach", "--name", `${prefix}-server`, "--label", `${label}=${paths.runID}`, "--network", state.network, "--publish", "127.0.0.1::8080", "--publish", "127.0.0.1::8090", ...logOptions, "--env-file", serverFile, ...admissionMount, env.EVAL_IMAGE]);
   Object.assign(state.environment, { EVAL_MCP_URL: `http://127.0.0.1:${port(`${prefix}-server`, 8080)}`, EVAL_CONTROL_URL: `http://127.0.0.1:${port(`${prefix}-server`, 8090)}`, EVAL_DATABASE_URL: `postgres://densemem:${encodeURIComponent(password)}@127.0.0.1:${port(`${prefix}-postgres`, 5432)}/densemem?sslmode=disable` });
   mask(state.environment.EVAL_DATABASE_URL, env); save(paths.stateFile, state);
   await waitForServer(state.environment.EVAL_MCP_URL, state.environment.EVAL_SERVER_CONTAINER, progress, signal);

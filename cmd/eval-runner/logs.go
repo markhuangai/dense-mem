@@ -74,13 +74,45 @@ func (w *boundedRuntimeLog) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func runtimeLogs(ctx context.Context, runID string, capture *evalharness.Capture, usage map[string]evalharness.UsageTotals, requireUsage, requireExited bool) error {
+func runtimeLogCommand(ctx context.Context, runID string, requireExited bool) (*exec.Cmd, error) {
 	id, running, err := ownedRuntimeContainer(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if requireExited && running {
+		return nil, errors.New("owned evaluation server is still running")
+	}
+	return exec.CommandContext(ctx, "docker", "container", "logs", id), nil
+}
+
+// The stopped Topic server can have several GiB of private logs. Stream
+// them once without duplicating the entire capture on the runner's disk.
+func preparationLogs(ctx context.Context, runID string, capture *evalharness.Capture, usage map[string]evalharness.UsageTotals) error {
+	command, err := runtimeLogCommand(ctx, runID, true)
 	if err != nil {
 		return err
 	}
-	if requireExited && running {
-		return errors.New("owned evaluation server is still running")
+	pipe, err := command.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	command.Stderr = command.Stdout
+	if err := command.Start(); err != nil {
+		return err
+	}
+	readErr := readRuntimeLogs(ctx, pipe, capture, usage, true)
+	// A rejected record may stop the reader before Docker finishes writing.
+	_ = pipe.Close()
+	if command.Wait() != nil {
+		return errors.Join(readErr, errors.New("server log collection failed"))
+	}
+	return readErr
+}
+
+func runtimeLogs(ctx context.Context, runID string, capture *evalharness.Capture, usage map[string]evalharness.UsageTotals, requireUsage, requireExited bool) error {
+	command, err := runtimeLogCommand(ctx, runID, requireExited)
+	if err != nil {
+		return err
 	}
 	file, err := os.CreateTemp("", "evaluation-server-*.log")
 	if err != nil {
@@ -88,7 +120,6 @@ func runtimeLogs(ctx context.Context, runID string, capture *evalharness.Capture
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
-	command := exec.CommandContext(ctx, "docker", "container", "logs", id)
 	command.Stdout, command.Stderr = file, file
 	err = command.Run()
 	if err != nil {
@@ -157,6 +188,10 @@ func isTopicFailurePayload(line string) bool {
 }
 
 func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Capture, usage map[string]evalharness.UsageTotals) error {
+	return readRuntimeLogs(ctx, reader, capture, usage, false)
+}
+
+func readRuntimeLogs(ctx context.Context, reader io.Reader, capture *evalharness.Capture, usage map[string]evalharness.UsageTotals, requireStartup bool) error {
 	var topics *evalharness.TopicReport
 	if capture != nil {
 		topics = capture.Topics
@@ -224,6 +259,7 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 		}
 	}
 	lineNumber := 0
+	sawStartup := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -266,6 +302,9 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 				return errors.Join(payloadErr, err)
 			}
 			continue
+		}
+		if record.Message == "running postgres migrations" {
+			sawStartup = true
 		}
 		packed := record.Message == "topic_failure_payload"
 		if packed && record.Chunk == nil {
@@ -767,6 +806,11 @@ func logReader(ctx context.Context, reader io.Reader, capture *evalharness.Captu
 	}
 	if payloadErr != nil {
 		return payloadErr
+	}
+	// Setup already observed this marker before any provider work. A
+	// rotated suffix can still contain perfectly paired exchanges.
+	if requireStartup && !sawStartup {
+		return errors.New("missing Topic server startup log, check Docker log retention and free space")
 	}
 	var incomplete evalharness.CaptureFailure
 	for _, group := range groups {

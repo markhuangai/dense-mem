@@ -44,14 +44,14 @@ func TestSeedGenerationRampAndBackoff(t *testing.T) {
 		success()
 		time.Sleep(6 * time.Minute)
 		success()
-		require.Equal(t, 200, p.rpm, "idle time cannot qualify a rate")
+		require.Equal(t, 400, p.rpm, "idle time cannot qualify a rate")
 		for range 4 {
 			time.Sleep(time.Minute)
 			success()
 		}
 		p.observe(dispatch(), &modelprovider.ProviderFailureMetadata{Class: modelprovider.ProviderFailureClassTimeout})
 		success()
-		for _, target := range []int{400, 600, 800, 800} {
+		for _, target := range []int{600, 800, 800} {
 			for minute := range 5 {
 				before := p.rpm
 				time.Sleep(time.Minute)
@@ -90,7 +90,7 @@ func TestSeedGenerationQueueHonorsPauseAndCancel(t *testing.T) {
 		seedDispatch(t, p)
 		start := time.Now()
 		id := seedDispatch(t, p)
-		require.Equal(t, 1200*time.Millisecond, time.Since(start))
+		require.Equal(t, 600*time.Millisecond, time.Since(start))
 		p.observe(id, &modelprovider.ProviderFailureMetadata{StatusCode: 429, RetryAfter: 5 * time.Minute})
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 2)
@@ -103,7 +103,7 @@ func TestSeedGenerationQueueHonorsPauseAndCancel(t *testing.T) {
 		require.ErrorIs(t, <-done, context.Canceled)
 		p.setPaused(true)
 		require.ErrorIs(t, <-done, contract.ErrMaintenancePaused)
-		require.Equal(t, 1200*time.Millisecond, time.Since(start))
+		require.Equal(t, 600*time.Millisecond, time.Since(start))
 	})
 }
 
@@ -223,13 +223,13 @@ func TestSeedGenerationPacesRealTransportAndRegeneration(t *testing.T) {
 			return err
 		}
 		require.NoError(t, run("first"))
-		require.Equal(t, 100, s.seed.rpm)
+		require.Equal(t, 200, s.seed.rpm)
 		require.Len(t, starts, 3)
 		require.NotEqual(t, bodies[0], bodies[1])
 		require.Equal(t, bodies[1], bodies[2])
 		require.Len(t, accounting.admitted, 3)
 		require.True(t, accounting.rateRetries[maintenanceAttemptKey{"first", 3}])
-		require.Equal(t, 300*time.Millisecond, starts[1].Sub(starts[0]))
+		require.Equal(t, 150*time.Millisecond, starts[1].Sub(starts[0]))
 		require.Equal(t, 7*time.Second, starts[2].Sub(starts[1]))
 		var count int
 		credit := false

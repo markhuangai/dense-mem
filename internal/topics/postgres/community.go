@@ -128,15 +128,7 @@ func (s *Store) ClaimCommunities(ctx context.Context, turn topic.MaintenanceTurn
 			if err != nil {
 				return err
 			}
-			ids := []string{input.Topic.ID}
-			for _, view := range views {
-				if view.ID != input.Topic.ID && view.Definition != nil {
-					input.Candidates = append(input.Candidates, communityCandidate(view.Record))
-					ids = append(ids, view.ID)
-				}
-			}
-			input.EndpointVersions, err = topicEndpointVersions(tx, fence, ids, false)
-			if err != nil {
+			if err := prepareCommunityCandidates(tx, fence, input, views); err != nil {
 				return err
 			}
 			claim.Revisions[input.Topic.ID] = input.Topic.Version
@@ -230,17 +222,7 @@ func (s *Store) ClaimCommunity(ctx context.Context, turn topic.MaintenanceTurn, 
 		if err != nil {
 			return err
 		}
-		for _, candidate := range candidates {
-			if candidate.ID != record.ID && candidate.Definition != nil {
-				input.Candidates = append(input.Candidates, communityCandidate(candidate.Record))
-			}
-		}
-		ids := []string{input.Topic.ID}
-		for _, candidate := range input.Candidates {
-			ids = append(ids, candidate.ID)
-		}
-		input.EndpointVersions, err = topicEndpointVersions(tx, fence, ids, false)
-		return err
+		return prepareCommunityCandidates(tx, fence, input, candidates)
 	})
 	if err != nil || input == nil {
 		return nil, nil, err
@@ -257,6 +239,27 @@ func (s *Store) ClaimCommunity(ctx context.Context, turn topic.MaintenanceTurn, 
 
 func communityCandidate(record topic.Record) topic.CommunityCandidate {
 	return topic.CommunityCandidate{ID: record.ID, Version: record.Version, Name: record.Definition.Label, Description: record.Definition.Description}
+}
+
+func prepareCommunityCandidates(tx *gorm.DB, fence scope, input *topic.CommunityInput, views []topic.RecordView) error {
+	ids := []string{input.Topic.ID}
+	for _, view := range views {
+		if view.ID != input.Topic.ID && view.Definition != nil {
+			ids = append(ids, view.ID)
+		}
+	}
+	versions, err := topicEndpointVersions(tx, fence, ids, false)
+	if err != nil {
+		return err
+	}
+	input.EndpointVersions = versions
+	// Keep the ranking and any eligible current parent from the shortlist.
+	for _, view := range views {
+		if view.ID != input.Topic.ID && view.Definition != nil && versions[view.ID] != 0 {
+			input.Candidates = append(input.Candidates, communityCandidate(view.Record))
+		}
+	}
+	return nil
 }
 
 func (s *Store) CompleteCommunity(ctx context.Context, claim topic.MaintenanceClaim, input topic.CommunityInput, outcome topic.CommunityOutcome, failure string, now time.Time) error {
@@ -406,14 +409,22 @@ func (s *Store) completeCommunity(ctx context.Context, claim topic.MaintenanceCl
 type communityEdge struct{ TopicID, ParentID string }
 
 func topicEndpointVersions(tx *gorm.DB, fence scope, ids []string, lock bool) (map[string]int64, error) {
-	query := `SELECT topic_id::text,version FROM topics
+	query := `SELECT topic_id::text,version FROM topics AS rejected
         WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=?
-            AND topic_id=ANY(?::uuid[]) AND NOT retired ORDER BY topic_id`
+            AND topic_id=ANY(?::uuid[]) AND NOT retired`
+	args := []any{fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(ids)}
+	if !lock {
+		// The first endpoint is the subject. Omit its descendants in the
+		// same snapshot as the versions. Publication still locks both
+		// endpoints and checks the current hierarchy for a new cycle.
+		query += ` AND NOT (?::uuid=ANY(` + conflictPath + `))`
+		args = append(args, ids[0])
+	}
+	query += ` ORDER BY topic_id`
 	if lock {
 		query += ` FOR NO KEY UPDATE`
 	}
-	rows, err := tx.Raw(query,
-		fence.TeamID, fence.SpaceID, fence.Generation, pq.Array(ids)).Rows()
+	rows, err := tx.Raw(query, args...).Rows()
 	if err != nil {
 		return nil, err
 	}

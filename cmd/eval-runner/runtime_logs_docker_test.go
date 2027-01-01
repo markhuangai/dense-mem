@@ -66,6 +66,7 @@ func TestRuntimeLogDockerOwnershipAndCompleteCollection(t *testing.T) {
 	t.Setenv("EVAL_SERVER_CONTAINER", create(owner, owner, runtimeProviderLogFixture(t), true))
 	usage := map[string]evalharness.UsageTotals{}
 	require.ErrorContains(t, runtimeLogs(ctx, owner, capture, usage, true, true), "still running")
+	require.ErrorContains(t, preparationLogs(ctx, owner, capture, usage), "still running")
 	require.NoError(t, stopRuntime(ctx, owner, false))
 	require.NoError(t, stopRuntime(ctx, owner, false))
 	require.NoError(t, runtimeLogs(ctx, owner, capture, usage, true, true))
@@ -75,6 +76,15 @@ func TestRuntimeLogDockerOwnershipAndCompleteCollection(t *testing.T) {
 	protected := runtimeCapturePayloads(t, output.Bytes())
 	require.NotContains(t, protected, runtimeLogKeyCanary)
 	require.NotContains(t, protected, runtimeLogURLCanary)
+	// The same paired exchanges are insufficient when log rotation has
+	// dropped startup from a private Topic preparation server.
+	require.ErrorContains(t, preparationLogs(ctx, owner, capture, usage), "missing Topic server startup log")
+	preparation := "logs-" + uuid.NewString()
+	full := `{"msg":"running postgres migrations"}` + "\n" + runtimeProviderLogFixture(t)
+	t.Setenv("EVAL_SERVER_CONTAINER", create(preparation, preparation, full, false))
+	prepared := map[string]evalharness.UsageTotals{}
+	require.NoError(t, preparationLogs(ctx, preparation, capture, prepared))
+	require.Equal(t, usage, prepared)
 	require.ErrorContains(t, runtimeLogs(ctx, "another-run", capture, usage, true, true), "identity mismatch")
 	foreign := "logs-" + uuid.NewString()
 	foreignContainer := create(foreign, owner, "foreign provider exchange\n", true)

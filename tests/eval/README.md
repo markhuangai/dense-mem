@@ -402,11 +402,11 @@ HotpotQA uses the entire budget. Each later dataset has one quarter, even
 when another dataset stops. Each server also allows two embedding requests.
 These limits include native retries. The checkpoint pins the worker count.
 
-HotpotQA starts at 200 generation requests per minute. After each five
-minutes of successful provider calls, its limit rises to 400, 600 and then
+HotpotQA starts at 400 generation requests per minute. After each five
+minutes of successful provider calls, its limit rises to 600 and then
 800. A transport failure or a gap of more than a minute between successes
 resets the healthy period. HTTP 429 reduces the limit one step, continuing
-from 200 to 100 and then 50 if needed. Requests already in flight count as
+from 400 to 200, 100 and then 50 if needed. Requests already in flight count as
 one reduction. The builder honors the provider's bounded `Retry-After`.
 For a temporary HTTP 429, it resends the same request only after recording
 the failed attempt. Rate retries and quote repairs share the three-attempt
@@ -416,6 +416,13 @@ one quarter of these rates. A resume starts at the initial rate. Actual
 throughput depends on latency and available work. Check the private
 `topic_seed_generation_rate` records for the target, elapsed time, request
 count and 429 responses. The 330-minute deadline per dataset still applies.
+
+Keep at least 64 GiB free on the Docker filesystem for private server logs,
+in addition to space for the databases and exports. HotpotQA can retain up
+to 64 GiB of logs before compression. Each of the four parallel servers
+can retain 16 GiB. After the server stops, the runner has up to an hour
+to stream and verify those logs offline. A missing startup record or an
+unmatched provider exchange blocks the capture receipt and export.
 
 The complete catch-up covers assignment, vectors, consolidation, placement
 and equivalence. Each dataset needs at least 98% direct membership among

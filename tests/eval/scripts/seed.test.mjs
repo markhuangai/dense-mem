@@ -13,7 +13,7 @@ import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { RegistryClient } from "../../../.github/scripts/oci-registry-client.cjs";
 import { seedGitHubPages } from "../../../.github/scripts/seed-validation.mjs";
 import { seedRepository, requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
-import { bootstrapMigration, location, runBinary, setup, topicGenerationSettings } from "./workflow.mjs";
+import { bootstrapMigration, location, runBinary, setup, topicGenerationSettings, topicLogOptions } from "./workflow.mjs";
 import { checkpointAdvice, saveTopicStage, verifyStagedDataset, hasPendingCheckpoint, prepareTopicBatch, findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
@@ -794,6 +794,18 @@ test("Topic argument errors show safe guidance before a build receipt exists", (
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
     assert.equal(result.stderr.trim(), message);
+  }
+});
+
+test("Topic preparation checks space before starting the server and bounds private Docker logs", () => {
+  const requiredKiB = 64 * 1024 * 1024;
+  const disk = available => `Filesystem 1024-blocks Used Available Capacity Mounted on\noverlay 99999999 2000 ${available} 12% /`;
+  for (const output of ["", disk("invalid"), disk(requiredKiB - 1)]) {
+    assert.throws(() => topicLogOptions("hotpotqa", output), /64 GiB free/);
+  }
+  for (const { id } of registry.datasets) {
+    assert.deepEqual(topicLogOptions(id, disk(requiredKiB)), ["--log-driver=local", "--log-opt=mode=blocking", "--log-opt=compress=true",
+      "--log-opt=max-size=256m", `--log-opt=max-file=${id === "hotpotqa" ? 256 : 64}`]);
   }
 });
 

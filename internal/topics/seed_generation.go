@@ -37,7 +37,7 @@ func (s *MaintenanceService) WithSeedGeneration(run string, workers int) {
 		shares = 1
 	}
 	s.seed = &seedGenerationPacer{
-		workers: workers, shares: shares, logger: s.deps.Logger, rpm: 200, generation: 1,
+		workers: workers, shares: shares, logger: s.deps.Logger, rpm: 400, generation: 1,
 		turn: make(chan struct{}, 1), stopped: make(chan struct{}),
 	}
 	s.seed.setPaused(true)

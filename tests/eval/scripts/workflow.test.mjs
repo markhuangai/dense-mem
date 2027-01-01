@@ -390,6 +390,8 @@ test("scoring setup launches the bound image without a startup hop override", ()
   assert.equal(server.length, 1);
   assert.equal(postgres.length, 1);
   assert.doesNotMatch(server[0], /"--entrypoint"/);
+  assert.match(source, /const logOptions = topicBuild \? topicLogOptions\(paths\.dataset, docker\(\["exec".*"df", "-Pk", "\/"\]\)\) : \[\];/);
+  assert.match(server[0], /\.\.\.logOptions,/);
   assert.match(server[0], /"--env-file",\s*serverFile,\s*\.\.\.admissionMount,\s*env\.EVAL_IMAGE\s*\]\s*\);$/);
   assert.doesNotMatch(postgres[0], /"--entrypoint"/);
   assert.match(postgres[0], /bootable \? seedImage : postgresImage,\s*"postgres",\s*"-c",\s*`max_connections=\$\{databaseCapacity\(configured\.importWorkers\)\.postgres\}`\s*\]\s*\);$/);

@@ -116,6 +116,11 @@ func TestCommunityPlacementChecksRevisionsAndAccountsForProviderWork(t *testing.
 	require.EqualValues(t, 1, status.Usage.UnavailableUsageAttempts)
 
 	t.Run("manager publication rolls back when a later edge closes a mixed cycle", testCommunityMixedHierarchyPublicationRollback)
+	for _, batch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exclude known descendants batch=%t", batch), func(t *testing.T) {
+			testCommunityParentChoices(t, batch)
+		})
+	}
 	t.Run("parent metadata revision preserves effective edges", testCommunityParentRevision)
 	t.Run("placement revalidates after a concurrent assignment refresh", testCommunityAssignmentRefresh)
 	for _, stop := range []string{"pause", "timeout"} {
@@ -165,6 +170,13 @@ func TestCommunityBatchEligibilityAndPerItemFences(t *testing.T) {
 		rejection := runCommunityHierarchyRejection(t, "", nil)
 		require.NoError(t, rejection.err)
 		f := rejection.f
+		// This retry must reach the provider even though the rejected child
+		// is now excluded. The other rejection fixtures need only two Topics.
+		catalog, err := f.store.ListRecords(f.actor(0, "manager"), f.team, "", "", 1)
+		require.NoError(t, err)
+		_, err = f.store.PublishAutomatic(ctx, f.team, testPublication("alternative-parent", catalog.Revision,
+			contract.Change{Record: testTopic("database-archive")}))
+		require.NoError(t, err)
 		require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_work SET historical=true,attempts=NULL WHERE team_id=?::uuid AND stage='community'", f.team).Error)
 		page, err := f.store.ListTopicWork(ctx, "community", "", "failed", 0, 10)
 		require.NoError(t, err)
@@ -644,6 +656,39 @@ func (transport communityPlacementTransport) Complete(ctx context.Context, reque
 	return transport(ctx, request)
 }
 
+func testCommunityParentChoices(t *testing.T, batch bool) {
+	ctx := t.Context()
+	f := newOntologyFixture(t)
+	window := maintenanceWindow(t, f, maintenanceSettings(t, f))
+	subject, parent := testTopic("database"), testTopic("database-storage")
+	child, leaf := testTopic("database-backup"), testTopic("database-snapshot")
+	subject.Definition.ParentID = parent.ID
+	child.Definition.ParentID = subject.ID
+	leaf.Definition.ParentID = child.ID
+	revalidationPublish(t, f, contract.Change{Record: subject}, contract.Change{Record: parent},
+		contract.Change{Record: child}, contract.Change{Record: leaf})
+	require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_community_work SET ready_at=NULL WHERE team_id=?::uuid AND topic_id<>?::uuid", f.team, subject.ID).Error)
+	turn, err := f.store.ClaimMaintenanceTurn(ctx, window.ID, time.Now(), time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, turn)
+	var input *contract.CommunityInput
+	if batch {
+		inputs, _, err := f.store.ClaimCommunities(ctx, *turn, window.ID, time.Now())
+		require.NoError(t, err)
+		require.Len(t, inputs, 1)
+		input = &inputs[0]
+	} else {
+		input, _, err = f.store.ClaimCommunity(ctx, *turn, window.ID, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, input)
+	}
+	require.Equal(t, subject.ID, input.Topic.ID)
+	require.Equal(t, parent.ID, input.Current)
+	require.Len(t, input.Candidates, 1)
+	require.Equal(t, parent.ID, input.Candidates[0].ID)
+	require.Equal(t, map[string]int64{subject.ID: 1, parent.ID: 1}, input.EndpointVersions)
+}
+
 type communityHierarchyRejection struct {
 	f                 *ontologyFixture
 	parentID, childID string
@@ -652,8 +697,26 @@ type communityHierarchyRejection struct {
 	err               error
 }
 
-// runCommunityHierarchyRejection proposes the declared parent under its own child in one
-// production batch, so that placement closes a cycle and is rejected by the hierarchy check.
+// Replay an older worker's unfiltered shortlist to exercise the independent
+// publication check and the durable failure and repair paths below.
+type priorCommunityClaim struct {
+	contract.CommunityRepository
+	contract.CommunityBatchRepository
+	subject string
+	child   contract.RecordView
+}
+
+func (s priorCommunityClaim) ClaimCommunities(ctx context.Context, turn contract.MaintenanceTurn, window string, now time.Time) ([]contract.CommunityInput, *contract.MaintenanceClaim, error) {
+	inputs, claim, err := s.CommunityBatchRepository.ClaimCommunities(ctx, turn, window, now)
+	for i := range inputs {
+		if inputs[i].Topic.ID == s.subject {
+			inputs[i].Candidates = append(inputs[i].Candidates, communityCandidate(s.child.Record))
+			inputs[i].EndpointVersions[s.child.ID] = s.child.EditVersion
+		}
+	}
+	return inputs, claim, err
+}
+
 type repairingCommunityStore struct {
 	*Store
 	repair func()
@@ -699,6 +762,8 @@ func runCommunityHierarchyRejection(t *testing.T, stop string, wrap func(*ontolo
 	}
 	_, err := f.store.PublishManager(manager, f.team, testPublication("hierarchy-rejection-seed", 0, changes...))
 	require.NoError(t, err)
+	prior, err := f.store.GetRecord(manager, f.team, child.ID, 0)
+	require.NoError(t, err)
 	if stop == "indirect" {
 		require.NoError(t, f.admin.Exec("UPDATE topic_maintenance_community_work SET ready_at=NULL WHERE team_id=?::uuid AND topic_id<>?::uuid", f.team, parent.ID).Error)
 	}
@@ -739,6 +804,7 @@ func runCommunityHierarchyRejection(t *testing.T, stop string, wrap func(*ontolo
 	if wrap != nil {
 		communities = wrap(f)
 	}
+	communities = priorCommunityClaim{communities, communities.(contract.CommunityBatchRepository), parent.ID, prior}
 	service := topics.NewMaintenanceService(topics.MaintenanceDependencies{
 		Repository: f.store, Config: maintenanceSettings(t, f), Communities: communities,
 		Placement: topics.CommunityAssessor{Transport: transport, Limits: limits},

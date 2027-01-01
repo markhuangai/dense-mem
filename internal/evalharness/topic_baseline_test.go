@@ -427,7 +427,13 @@ func TestTopicCaptureRequiredAcrossResume(t *testing.T) {
 		return r
 	}
 	prior := makeReport("prior", false)
-	require.Error(t, makeReport("catch_up", false).VerifyPreparationCapture(dir))
+	truncated := makeReport("catch_up", false)
+	// Rotation can remove an entire earlier exchange while the tail is intact.
+	batch := truncated.batches["batch"]
+	batch.receipts = append(batch.receipts, topicReceipt{matched: true})
+	require.ErrorContains(t, truncated.VerifyPreparationCapture(dir), "incomplete Topic exchange capture")
+	require.NoFileExists(t, topicCaptureFile(dir))
+	require.EqualValues(t, 1, batch.stage.Unmatched)
 	require.Error(t, prior.verifyPriorCapture(dir))
 	completed := makeReport("catch_up", true)
 	phase := completed.phase("catch_up")
