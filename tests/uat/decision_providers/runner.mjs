@@ -394,11 +394,13 @@ async function verifyTopicRouting(base, adminBase, vendor) {
       const decisionSettings = await control(adminBase);
       const communitySetting = decisionSettings.items.find((item) => item.key === "DECISION_COMMUNITY_PLACEMENT_ENABLED");
       assert(communitySetting);
-      const refresh = async (id, reason) => {
+      const refresh = async (id, reason, { clearParent = false } = {}) => {
         const current = await record(id);
+        const definition = { ...current.definition, description: `${current.definition.description} ${reason}` };
+        if (clearParent) delete definition.parent_id;
         await getJSON(`${base}/ui/api/topics/edits`, { method: "POST", headers: { Authorization: `Bearer ${actor.api_key}`, "Content-Type": "application/json" },
           body: JSON.stringify({ operation_key: randomUUID(), reason, edits: [{ action: "define", record_id: id, kind: "topic",
-            expected_version: current.edit_version ?? current.version, definition: { ...current.definition, description: `${current.definition.description} ${reason}` } }] }) });
+            expected_version: current.edit_version ?? current.version, definition }] }) });
       };
       await control(adminBase, [{ key: communitySetting.key, value: "true" }]);
       try {
@@ -424,7 +426,10 @@ async function verifyTopicRouting(base, adminBase, vendor) {
         assert.equal(await communityGenerations(), beforePlacement, "clear Community Decisions must not invoke generation");
         await admin("/topic-maintenance/pause", { operation_key: randomUUID() });
         await refresh(storage.topic_id, "Exercise independent generation");
-        await refresh(backups.topic_id, "Exercise independent generation");
+        // Undo the Decision placement so storage's only candidate is no
+        // longer its descendant. Both Topics must reach generation.
+        await refresh(backups.topic_id, "Exercise independent generation", { clearParent: true });
+        assert.equal((await record(backups.topic_id)).definition.parent_id, undefined);
         await control(adminBase, [{ key: communitySetting.key, value: "false" }]);
         await getJSON(`${fixtureURL}/ontology-fixture`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "community-partial-outage" }) });
         await admin("/topic-maintenance/resume", { operation_key: randomUUID() });
