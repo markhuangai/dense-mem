@@ -458,7 +458,7 @@ func TestDecisionBindingBeforeControl(t *testing.T) {
 }
 
 func TestHeadingUnitSeedRuntimeBinding(t *testing.T) {
-	for _, operation := range []string{"backfill-headings", "verify-seed", "prepare-topics"} {
+	for _, operation := range []string{"backfill-headings", "verify-seed"} {
 		t.Run(operation, func(t *testing.T) {
 			m := evalharness.Manifest{Mode: "live", Dataset: "hotpotqa", Operation: operation, HeadingPolicy: "remember.heading.v1",
 				SeedBuildID: "local-" + strings.Repeat("a", 32), Image: "pinned-image", SeedImage: "pinned-seed"}
@@ -469,15 +469,6 @@ func TestHeadingUnitSeedRuntimeBinding(t *testing.T) {
 			f.env["EVAL_RUNTIME_PASSWORD"] = strings.Repeat("B", 42) + "A"
 			f.app.Config.Env[0] = "POSTGRES_USER=eval_runtime"
 			f.app.Config.Env[2] = "POSTGRES_PASSWORD=" + f.env["EVAL_RUNTIME_PASSWORD"]
-			if operation == "prepare-topics" {
-				f.m.TopicWorkers = 64
-				_, err := f.verify()
-				require.Error(t, err)
-				f.app.Config.Env = append(f.app.Config.Env, "DENSE_MEM_EVAL_TOPIC_RUN="+f.m.RunID, "AI_API_EMBEDDING_MAX_CONCURRENCY=2", "AI_VERIFIER_MAX_CONCURRENCY=4")
-				_, err = f.verify()
-				require.Error(t, err)
-				f.app.Config.Env[len(f.app.Config.Env)-1] = "AI_VERIFIER_MAX_CONCURRENCY=64"
-			}
 			target, err := f.verify()
 			require.NoError(t, err)
 			require.NoError(t, prepareHopControl(t.Context(), operation, f.m, target))
@@ -490,21 +481,4 @@ func TestHeadingUnitSeedRuntimeBinding(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
-}
-
-func TestRetiredTopicProbeTargetIsRejected(t *testing.T) {
-	f := runtimeTarget(t, "http://127.0.0.1:18090", evalharness.Manifest{Mode: "live", Phase: "answers", Operation: "run", Dataset: "topic_probes", WorkflowRunID: "42", Condition: "probes", Image: "pinned-image", HeadingPolicy: "remember.heading.v1", DecisionProvider: "configured"})
-	f.pg.Config.Image = evalharness.PostgresImage
-	f.app.Config.Labels["io.dense-mem.heading-policy"] = f.m.HeadingPolicy
-	f.app.Config.Labels["org.opencontainers.image.revision"] = strings.Repeat("a", 40)
-	f.env["EVAL_IMAGE_REVISION"] = strings.Repeat("a", 40)
-	f.app.Config.Env = append(f.app.Config.Env, "AI_DECISION_PROVIDER=openai", "AI_DECISION_MODEL=gpt-6-luna", "AI_DECISION_API_URL=https://api.openai.com/v1")
-	_, err := f.verify()
-	require.Error(t, err)
-	f.pg.Path = "docker-entrypoint.sh"
-	_, err = f.verify()
-	require.Error(t, err)
-	f.volume.Labels["io.dense-mem.eval.run"] = "another-run"
-	_, err = f.verify()
-	require.Error(t, err)
 }

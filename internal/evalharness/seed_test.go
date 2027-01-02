@@ -132,11 +132,11 @@ func TestSeedFilesRejectCorruptedDumpMappingAndSize(t *testing.T) {
 	require.Equal(t, mapping, restored)
 	retired := struct {
 		SeedMetadata
-		OntologyPreparation json.RawMessage `json:"ontology_preparation"`
+		UnknownField json.RawMessage `json:"unknown_field"`
 	}{seed, json.RawMessage("null")}
 	require.NoError(t, writeJSON(filepath.Join(dir, "seed.json"), retired))
 	_, _, err = ReadSeed(dir)
-	require.ErrorContains(t, err, "ontology_preparation")
+	require.ErrorContains(t, err, "unknown_field")
 	seed.Version = 3
 	require.NoError(t, writeJSON(filepath.Join(dir, "seed.json"), seed))
 	_, _, err = ReadSeed(dir)

@@ -244,7 +244,7 @@ function assertSharedCI(shared, supportedVersions, regressions, local) {
   assert.ok(local.split("\n").includes("bash scripts/test-evaluation.sh --policy-only"));
   for (const suite of ["coverage_policy", "development_e2e", "e2e_scenario_registry", "github_cleanup_api", "pr_image_cleanup",
     "image_release_policy", "oci_registry_client", "prerelease_version", "go_vulnerability_scan_policy",
-    "pr_validation_policy", "npm_vulnerability_scan_policy", "decision_providers/deployment", "topic_semantic_diagnostics"]) {
+    "pr_validation_policy", "npm_vulnerability_scan_policy", "decision_providers/deployment"]) {
     assert.ok(regressions.includes("tests/uat/" + suite + ".test.mjs"), suite);
   }
   for (const command of ["scripts/go-packages.sh", "go test -timeout=", "scripts/static-analysis.sh", "scripts/go-vulnerability-scan.sh"]) {

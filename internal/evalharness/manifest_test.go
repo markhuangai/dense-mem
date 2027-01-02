@@ -96,6 +96,7 @@ func TestReadManifestValidatesExecutionPins(t *testing.T) {
 	actual, err = ReadManifest(file)
 	require.NoError(t, err)
 	require.Equal(t, frozen.SeedImage, actual.PostgresRuntimeImage())
+	require.Equal(t, "absent", actual.DecisionProvider)
 	t.Run("bind live scoring set and isolate fixtures", func(t *testing.T) {
 		read := func(m Manifest, set string) error {
 			t.Setenv("EVAL_SCORING_SET", set)
@@ -156,9 +157,9 @@ func TestReadManifestValidatesExecutionPins(t *testing.T) {
 		name, message string
 		change        func(*Manifest)
 	}{
-		{"scoring without a condition", "topic condition differs from requested dataset job", func(m *Manifest) { m.RunID, m.Condition = "42-hotpotqa", "" }},
-		{"unknown condition", "topic condition differs from requested dataset job", func(m *Manifest) { m.Condition = "both" }},
-		{"retired condition", "topic condition differs from requested dataset job", func(m *Manifest) { m.Condition = "on" }},
+		{"scoring without a condition", "scoring condition differs from requested dataset job", func(m *Manifest) { m.RunID, m.Condition = "42-hotpotqa", "" }},
+		{"unknown condition", "scoring condition differs from requested dataset job", func(m *Manifest) { m.Condition = "both" }},
+		{"retired condition", "scoring condition differs from requested dataset job", func(m *Manifest) { m.Condition = "enabled" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manifest := frozen
@@ -185,31 +186,6 @@ func TestReadManifestPermitsOnlyPublicSeedOperationsLocally(t *testing.T) {
 	t.Setenv("GITHUB_ACTIONS", "")
 	t.Setenv("EVAL_LOCAL_SEED_ID", buildID)
 	base := Manifest{Version: 1, RunID: buildID + "-hotpotqa", SeedBuildID: buildID, SourceRevision: strings.Repeat("a", 40), Image: "ghcr.io/markhuangai/dense-mem@sha256:" + strings.Repeat("b", 64), RegistryHash: strings.Repeat("c", 64), Dataset: "hotpotqa", Mode: "live", SeedDir: "seed", BaseRelease: "v2.8.1-rc.5", Model: "dense-mem-testing", EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536, ContextWindowTokens: 500000, ModelDeadline: time.Now().UTC().Add(time.Hour), DataDir: "data", OutputDir: "public"}
-	t.Run("Topic generation budget", func(t *testing.T) {
-		m := base
-		m.Operation, m.BaseRelease, m.HeadingPolicy = "prepare-topics", "v2.9.9", "remember.heading.v1"
-		m.SeedImage = "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + strings.Repeat("d", 64)
-		m.ExpectedHeadings = &HeadingMeasurement{Policy: m.HeadingPolicy, Titles: 1, Vectors: 1, Digest: m.RegistryHash, Contract: m.RegistryHash, Generation: m.RegistryHash}
-		t.Setenv("EVAL_DATASET", m.Dataset)
-		t.Setenv("EVAL_SOURCE_REVISION", m.SourceRevision)
-		t.Setenv("EVAL_IMAGE", m.Image)
-		t.Setenv("EVAL_SEED_IMAGE", m.SeedImage)
-		file := filepath.Join(t.TempDir(), "manifest.json")
-		for _, workers := range []int{4, 48, 64, 0, 13, 68} {
-			m.TopicWorkers = workers
-			require.NoError(t, writeJSON(file, m))
-			_, err := ReadManifest(file)
-			if workers == 4 || workers == 48 || workers == 64 {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, "Topic generation worker budget")
-			}
-		}
-		m.Operation, m.TopicWorkers = "verify-seed", 4
-		require.NoError(t, writeJSON(file, m))
-		_, err := ReadManifest(file)
-		require.ErrorContains(t, err, "topic workers require local Topic preparation")
-	})
 	for _, tc := range []struct {
 		operation string
 		workers   int
@@ -235,7 +211,6 @@ func TestReadManifestPermitsOnlyPublicSeedOperationsLocally(t *testing.T) {
 		change func(*Manifest)
 	}{
 		{"scoring", func(m *Manifest) { m.Operation = "run" }},
-		{"retired ontology preparation", func(m *Manifest) { m.Operation = "bake-ontology" }},
 		{"fixtures", func(m *Manifest) { m.Mode = "fixtures" }},
 		{"hosted identity", func(m *Manifest) { m.WorkflowRunID = "42" }},
 		{"different local build", func(m *Manifest) { m.SeedBuildID = "local-" + strings.Repeat("f", 32) }},

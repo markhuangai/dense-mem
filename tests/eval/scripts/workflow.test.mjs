@@ -1,4 +1,3 @@
-import { topicComparison, topicSummary } from "./topic-comparison.mjs";
 import { checkSmokeReport } from "./heading-backfill.mjs";
 import { headingPolicy } from "./heading-admission.mjs";
 import { readArchivedTrial } from "./archived-trial.mjs";
@@ -26,12 +25,12 @@ const pinnedImage = `ghcr.io/${repository}@sha256:${"a".repeat(64)}`;
 const revision = "b".repeat(40);
 const inspectedImage = { Os: "linux", Architecture: "amd64", RepoDigests: [pinnedImage], Config: { Labels: { "org.opencontainers.image.variant": "production", "org.opencontainers.image.source": `https://github.com/${repository}`, "org.opencontainers.image.revision": revision } } };
 
-test("the local runtime rejects the retired ontology preparation operation", async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "retired-ontology-"));
+test("the local runtime rejects the unsupported operation", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "unsupported-operation-"));
   t.after(() => fs.rmSync(root, { recursive: true }));
   const env = { ...valid, EVAL_MODE: "live", EVAL_DATASET: "hotpotqa",
     EVAL_LOCAL_SEED_ID: `local-${"a".repeat(32)}`, EVAL_LOCAL_SEED_ROOT: root };
-  await assert.rejects(setup(env, { operation: "bake-ontology" }), /only public seed preparation and restore verification/);
+  await assert.rejects(setup(env, { operation: "unknown" }), /only public seed preparation and restore verification/);
   assert.equal(fs.existsSync(location(env).stateFile), false);
 });
 
@@ -224,13 +223,13 @@ test("main accepts both modes without PR lookups and checks both dispatch actors
   await dispatchSet({ scoring_set: "quick-100" });
   await dispatchSet({ scoring_set: "quick-100", ...both, multi_hop: "false" });
   for (const scoring_set of ["smoke-10", "quick-100", "full"]) {
-    for (const enable_topics of [true, false]) for (const enable_decision_api of [true, false]) {
-      await dispatchSet({ scoring_set, enable_topics, enable_decision_api });
+    for (const enable_decision_api of [true, false]) {
+      await dispatchSet({ scoring_set, enable_decision_api });
     }
   }
   await dispatchSet({ scoring_set: "full" }, "fixtures");
   for (const fields of [{ smoke: "true" }, { smoke: false }, { scoring_set: "100" }, { scoring_set: "" },
-    { topic_baseline: false }, { decision_provider: "configured" }, { scoring_set: "smoke-10", multi_hop: "false" }]) {
+    { decision_provider: "configured" }, { scoring_set: "smoke-10", multi_hop: "false" }]) {
     await assert.rejects(dispatchSet(fields), /retired|scoring_set|Smoke requires/);
   }
   for (const scoring_set of ["quick-100", "smoke-10"]) {
@@ -390,8 +389,6 @@ test("scoring setup launches the bound image without a startup hop override", ()
   assert.equal(server.length, 1);
   assert.equal(postgres.length, 1);
   assert.doesNotMatch(server[0], /"--entrypoint"/);
-  assert.match(source, /const logOptions = topicBuild \? topicLogOptions\(paths\.dataset, docker\(\["exec".*"df", "-Pk", "\/"\]\)\) : \[\];/);
-  assert.match(server[0], /\.\.\.logOptions,/);
   assert.match(server[0], /"--env-file",\s*serverFile,\s*\.\.\.admissionMount,\s*env\.EVAL_IMAGE\s*\]\s*\);$/);
   assert.doesNotMatch(postgres[0], /"--entrypoint"/);
   assert.match(postgres[0], /bootable \? seedImage : postgresImage,\s*"postgres",\s*"-c",\s*`max_connections=\$\{databaseCapacity\(configured\.importWorkers\)\.postgres\}`\s*\]\s*\);$/);
@@ -492,14 +489,13 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(datasets.env.WORKFLOW_EMBEDDING_DIMENSIONS, "1536");
   assert.equal(datasets.env.DENSE_MEM_EVAL_IMPORT_WORKERS, undefined);
   assert.equal(Object.hasOwn(workflow.on.workflow_call.inputs, "import_workers"), false);
-  assert.equal(Object.hasOwn(workflow.on.workflow_call.inputs, "ontology_seed_version"), false);
   assert.equal(Object.hasOwn(datasets.env, "EVAL_CONDITION"), false);
   const workerInput = workflow.on.workflow_call.inputs.answer_workers;
   assert.deepEqual(workerInput, { type: "string", default: "" });
   assert.equal(workflow.env.EVAL_PHASE, "answers");
   const results = workflowJob(workflow, "aggregate");
   const download = results.steps.find(step => step.id === "download");
-  assert.equal(download.with.pattern, "${{ inputs.enable_topics && 'evaluation-*-enabled' || 'evaluation-*-off' }}");
+  assert.equal(download.with.pattern, "evaluation-*-off");
   assert.match(datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name, /matrix.dataset/);
   assert.equal(download.with["run-id"], undefined);
   const aggregateStep = runStep(results, "workflow.mjs aggregate");
@@ -518,14 +514,11 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
     assert.equal(call[key], "${{ inputs." + key + " }}");
     assert.equal(workflow.env["EVAL_" + key.toUpperCase()], call[key]);
   }
-  for (const key of ["enable_topics", "enable_decision_api"]) {
-    for (const form of [inputs, workflow.on.workflow_call.inputs]) {
-      assert.equal(form[key].default, false);
-      assert.equal(form[key].type, "boolean");
-    }
-    assert.equal(call[key], "${{ inputs." + key + " }}");
+  for (const form of [inputs, workflow.on.workflow_call.inputs]) {
+    assert.equal(form.enable_decision_api.default, false);
+    assert.equal(form.enable_decision_api.type, "boolean");
   }
-  assert.equal(inputs.topic_baseline, undefined);
+  assert.equal(call.enable_decision_api, "${{ inputs.enable_decision_api }}");
   assert.equal(inputs.decision_provider, undefined);
   assert.equal(Object.hasOwn(inputs, "recall_trial"), false);
   assert.equal(call.evaluation_policy, undefined);
@@ -538,8 +531,6 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   }
   assert.equal(Object.hasOwn(inputs, "import_workers"), false);
   assert.equal(Object.hasOwn(call, "import_workers"), false);
-  assert.equal(Object.hasOwn(inputs, "ontology_seed_version"), false);
-  assert.equal(Object.hasOwn(call, "ontology_seed_version"), false);
   assert.equal(inputs.answer_workers.type, workerInput.type);
   assert.equal(inputs.answer_workers.default, workerInput.default);
   assert.equal(call.answer_workers, "${{ needs.authorize.outputs.answer_workers }}");
@@ -576,7 +567,7 @@ test("runner workflow reserves shutdown time, retains numeric artifacts and aggr
   assert.equal(comparisonUpload.with["retention-days"], 90);
   assert.match(comparisonUpload.with.name, /smoke-10.*evaluation-smoke-comparison.*quick-100.*evaluation-quick-comparison.*evaluation-comparison/);
   assert.match(datasets.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name,
-    /evaluation-.*smoke-10.*smoke-.*quick-100.*quick-.*matrix.dataset.*enable_topics.*enabled.*off/);
+    /evaluation-.*-off.*smoke-10.*smoke-.*quick-100.*quick-.*matrix.dataset/);
   const scoring = datasets.steps.filter(step => step.run?.includes("workflow.mjs run"));
   assert.equal(scoring.length, 1);
   assert.equal(scoring[0].id, "score");
@@ -704,7 +695,7 @@ function frozenReport({ id, adapter, questions, corpus, question_ids = Array.fro
     }))),
     corpus_rows: corpus.rows, restored_rows: corpus.rows, expected_answers: questions.rows * 2, completed_answers: questions.rows * 2,
     complete: true, capture_complete: true, owned_cleanup: true, model_verified_before_cutoff: true,
-    timings_ms: { ontology_off_scoring: 7000, capture_sink_ms: 80, runtime_log_capture: 2700 },
+    timings_ms: { scoring: 7000, capture_sink_ms: 80, runtime_log_capture: 2700 },
     comparison_matrix: ["single", "multi_turn"].map((policy) => ({
       policy, condition: "off", expected: questions.rows, completed: questions.rows, failed: 0, missing: 0,
       provider_calls: questions.rows, usage_unavailable: 0, usage_unreconciled: 0,
@@ -1109,9 +1100,6 @@ test("refresh admission recovers original predecessors and rejects stale or spli
     versions.push({ name: previous.split("@")[1], metadata: { container: { tags: [dataset + "-" + prior] } } });
     return { dataset, previous, version: release.version, image: image(index + 10) };
   });
-  labels.set(candidates[0].previous, { "io.dense-mem.eval.topics": "{}" });
-  await assert.rejects(freezeBatch(github, client, release), /Incomplete Topic alias batch/);
-  labels.set(candidates[0].previous, {});
   const { batch } = await freezeBatch(github, client, release);
   const jobs = [{ name: "admit", status: "completed", conclusion: "success" },
     { name: "Migrate " + datasets[0] + " " + sha256(JSON.stringify(batch)), conclusion: "failure" }];
@@ -1406,7 +1394,7 @@ test("ten split jobs reconcile without reader parity; reject duplicates, score d
   historical.datasets[0].matrix[0].failed++;
   const comparisonEvents = [];
   const provenance = { run_id: "42", run_attempt: 1, source_revision: revision, created_at: "2026-12-16T20:08:10Z",
-    jobs: [{ dataset: "hotpotqa", reader_policy: "single", job_id: "123", job_name: "Evaluate hotpotqa ontology off single" }] };
+    jobs: [{ dataset: "hotpotqa", reader_policy: "single", job_id: "123", job_name: "Evaluate hotpotqa single" }] };
   const offline = renderTrialComparison({ current: { report: complete, sha256: sha256(fs.readFileSync(path.join(root, "aggregate/comparison.json"))), artifacts: root,
     provenance: { report: provenance, sha256: sha256(JSON.stringify(provenance)) } },
     reference: { report: historical, sha256: sha256(JSON.stringify(historical)) }, referenceType: "historical",
@@ -2121,38 +2109,8 @@ test("live smoke requires ten ordered questions per selected pack and can only p
   const build = { checkout_revision: revision, source_revision: revision, dispatcher: "owner", version: env.EVAL_SEED_VERSION, image, pr: 42,
     datasets: registry.datasets.map(d => d.id), staged: opts.pins };
   checkSmokeReport(aggregateReport, run, build);
-  const topicBuild = { ...structuredClone(build), topics: true, version: "20261230T031020000Z-v2.9.9" };
-  const topicReports = structuredClone(reports);
-  for (const row of topicReports) {
-    const id = row.identity.dataset;
-    Object.assign(row.identity, { condition: "enabled", decision_provider: "absent", run_id: `${run.id}-${id}-enabled` });
-    row.server_settings = { decision_route: "absent", decision_configured: false, recall_reranking: false, multi_hop: true };
-    row.prepared_topics = topicBuild.staged[id].topics = { version: 1, eligible: 100, assigned: 99, uncategorized: 1,
-      digest: "a".repeat(64), notice_sha256: "c".repeat(64), policy_sha256: "d".repeat(64) };
-    for (const score of row.scores) score.condition = "enabled";
-    for (const axis of row.comparison_matrix) axis.condition = "enabled";
-    bindInitial(row);
-  }
-  const prepared = aggregate(registry, topicReports, { ...opts, condition: "enabled", decision_provider: "absent", pins: topicBuild.staged });
-  Object.assign(prepared, { scoring_method: "shared", full_public_campaign: false, image_revision: revision,
-    requested_image: "test-42", seed_version: topicBuild.version });
-  assert.equal(prepared.complete, true);
-  checkSmokeReport(prepared, run, topicBuild);
-  assert.throws(() => checkSmokeReport(prepared, run, build));
-  assert.throws(() => checkSmokeReport(aggregateReport, run, topicBuild));
-  for (const mutate of [
-    row => { row.identity.decision_provider = "configured"; },
-    row => { row.identity.run_id = `${run.id}-${row.dataset}-off`; },
-    row => { row.identity.multi_hop = false; },
-    row => { row.identity.smoke = false; },
-    row => { row.identity.reader_mode = "single+multiple"; },
-    row => { delete row.server_settings.multi_hop; },
-    row => { row.prepared_topics.digest = "b".repeat(64); },
-  ]) {
-    const drift = structuredClone(prepared);
-    mutate(drift.datasets[0]);
-    assert.throws(() => checkSmokeReport(drift, run, topicBuild), /differs from staged/);
-  }
+  assert.throws(() => checkSmokeReport({ ...aggregateReport, decision_provider: "absent" }, run, build));
+  assert.throws(() => aggregate(registry, reports, { ...opts, condition: "other" }), /Invalid scoring condition/);
   const mixed = structuredClone(aggregateReport);
   mixed.datasets[0].identity.scoring_set = "quick-100";
   assert.throws(() => checkSmokeReport(mixed, run, build), /differs from staged/);
@@ -2172,92 +2130,13 @@ test("live smoke requires ten ordered questions per selected pack and can only p
   assert.equal(aggregate(registry, reports, opts).complete, false);
 });
 
-test("each Topic selection produces one job with the same roster", async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "topic-matrix-"));
+test("each Decision API setting produces one job with the same roster", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "decision-matrix-"));
   t.after(() => fs.rmSync(root, { recursive: true }));
   const env = { ...hostedTest, EVAL_MODE: "live", EVAL_HEADING_POLICY: "remember.heading.v1", EVAL_SCORING_SET: "quick-100",
     EVAL_DATASET_SELECTION: '{"hotpotqa":true}', GITHUB_OUTPUT: path.join(root, "out"), RUNNER_TEMP: root };
-  for (const flag of ["false", "true"]) await main("matrix", { ...env, EVAL_TOPICS_ENABLED: flag });
+  for (const route of ["absent", "configured"]) await main("matrix", { ...env, EVAL_DECISION_PROVIDER: route });
   const matrices = fs.readFileSync(env.GITHUB_OUTPUT, "utf8").split("\n").filter(s => s.startsWith("matrix=")).map(s => JSON.parse(s.slice(7)));
   assert.equal(matrices[0].include.length, 1);
   assert.deepEqual(matrices[0], matrices[1]);
-  assert.throws(() => location({ ...env, EVAL_TOPIC_ARM: "probes", EVAL_DATASET: "hotpotqa" }, true));
-  await assert.rejects(main("matrix", { ...env, EVAL_TOPICS_ENABLED: "true", EVAL_HEADING_POLICY: "" }));
-});
-
-test("Topic pairing requires matching complete inputs while allowing changed retrieval", () => {
-  const dataset = registry.datasets[0], hash = "c".repeat(64);
-  const headings = { policy: "remember.heading.v1", digest: hash, vectors: 2, titles: 2, generated: 0, skipped: 0,
-    embedding_contract_sha256: hash, search_generation_sha256: hash };
-  const plan = { ...campaign, headingPolicy: headings.policy, scoring_set: "quick-100", answerWorkers: 4, reader_mode: "single", decision_provider: "configured",
-    live: true, pins: { [dataset.id]: { image: seedPin, headings, mapping: hash, canonical: hash, search: hash } } };
-  const reports = ["off", "enabled", "probes"].map(condition => {
-    const report = quickReport(dataset, false);
-    const enabled = condition !== "off";
-    const id = condition === "probes" ? "topic_probes" : dataset.id;
-    Object.assign(report.identity, { model: "dense-mem-testing", condition, dataset: id, run_id: "42-" + id + "-" + condition,
-      answer_workers: 4, decision_provider: "configured" });
-    report.identity.heading_policy = headings.policy;
-    if (condition !== "probes") report.headings = headings;
-    report.server_settings.recall_reranking = true;
-    report.scores_sha256 = hash;
-    report.topic_baseline = { version: 1, decisions: { recall_reranking: true }, search_sha256: hash, mapping_sha256: hash, decision_revision_sha256: hash,
-      policy_sha256: hash, maintenance_concurrency: 4, derived_sha256: hash, phases: { catch_up: { settled: enabled } },
-      state: { enabled, paused: true, counts: { eligible: 2, organized: enabled ? 1 : 0, uncategorized: 1, failed: 0, pending: 0, ambiguous: 0 },
-        coverage_complete: enabled, discovery_complete: enabled, active: 0, work: {}, usage: { attempts: 0, unreconciled_attempts: 0 },
-        communities: { pending: 0, failed: 0 }, equivalence: { pending: 0, failed: 0 } } };
-    if (condition === "probes") {
-      delete report.identity.seed_image;
-      const { phases } = report.topic_baseline;
-      for (const key of ["idle", "repair", "unrelated"]) phases[key] = { settled: true };
-      for (const key of ["new", "replay", "same_text", "semantic", "private"]) {
-        phases[key] = { wall_ms: 20, stages: { remember: { requests: 1 }, foreground_assignment: { requests: 0 } } };
-      }
-      const searches = {};
-      for (const phase of ["off", "enabled", "immediate", "repaired"]) {
-        for (const kind of ["ordinary", "alias", "direct", "paraphrases"]) {
-          searches[phase + "_" + kind] = { available: true, hits: 2, alias_route: kind === "alias",
-            member_visible: phase !== "immediate", repeated_slots: kind === "paraphrases" ? 1 : null };
-        }
-      }
-      searches.off_direct = { available: false };
-      report.topic_baseline.probes = { idle_verified: true, repair_verified: true, unrelated_verified: true, semantic_reuse_verified: true,
-        searches, stale_upper_ms: 30, last_stale_ms: 17, paused_ms: 10, remember: { count: 7, p50_ms: 5, p95_ms: 12 },
-        recall: { count: 17, p50_ms: 2, p95_ms: 4 } };
-    }
-    report.comparison_matrix[0].condition = condition;
-    for (const s of report.scores) Object.assign(s, { condition, f1: 0.5,
-      membership: { version: 1, gold_count: 10, ordinal_sha256: hash, candidate_union: [1023], returned_top10: [enabled ? 1023 : 127] },
-      recall_at_10: enabled ? 1 : 0.7, all_support_retrieved: enabled });
-    for (const row of report.initial_recall.outcomes) row.sources = { recall_at_5: 0.6, recall_at_10: enabled ? 1 : 0.7, all_support_at_10: enabled };
-    return bindInitial(report);
-  });
-  const compare = list => topicComparison({ datasets: [dataset] }, list, plan);
-  assert.throws(() => topicComparison({ datasets: [dataset] }, reports, { ...plan, headingPolicy: "" }), /headings/);
-  const result = compare(reports);
-  assert.equal(result.complete, true);
-  assert.equal(result.datasets[0].paired.recall_at_10.wins, 100);
-  assert.equal(result.datasets[0].paired.f1.ties, 100);
-  assert.match(topicSummary(result), /100 \/ 0 \/ 0/);
-  for (const mutate of [
-    r => { delete r[2].topic_baseline.probes.searches.immediate_ordinary; },
-    r => { delete r[2].topic_baseline.probes.searches.enabled_paraphrases.repeated_slots; },
-    r => { delete r[2].topic_baseline.probes.stale_upper_ms; },
-    r => { delete r[2].topic_baseline.phases.semantic; },
-    r => { r[2].topic_baseline.phases.replay.stages.foreground_assignment.requests = 1; },
-    r => { r[2].topic_baseline.probes.remember.p95_ms = null; },
-    r => { r[2].identity.model = "different"; }, r => { delete r[2].identity.heading_policy; },
-    r => { r[2].server_settings.multi_hop = false; }, r => { r[2].capture_failure = {}; },
-    r => { r[2].topic_baseline.decision_revision_sha256 = "d".repeat(64); },
-    r => { delete r[0].headings; }, r => { delete r[1].identity.heading_policy; },
-    r => { r[1].server_usage = { heading_embedding: { attempts: 1 } }; }, r => r.pop(), r => r.push(r[0]), r => r[1].initial_recall.outcomes.reverse(),
-    r => { r[1].topic_baseline.state.counts.failed = 1; }, r => { r[0].owned_cleanup = false; },
-    r => { r[1].topic_baseline.mapping_sha256 = "a".repeat(64); }, r => { r[1].topic_baseline.raw = "private-canary"; },
-    r => { r[1].identity.seed_image = "wrong"; }, r => { r[1].topic_baseline.state.paused = false; }]) {
-    const list = structuredClone(reports);
-    mutate(list);
-    const invalid = compare(list);
-    assert.equal(invalid.complete, false);
-    assert.doesNotMatch(JSON.stringify(invalid), /private-canary/);
-  }
 });

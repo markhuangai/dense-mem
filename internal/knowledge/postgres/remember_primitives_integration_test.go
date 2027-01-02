@@ -5,13 +5,12 @@ package postgres
 import (
 	"context"
 	"encoding/json"
-	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
-	privacypostgres "github.com/markhuangai/dense-mem/internal/privacy/postgres"
-	assignment "github.com/markhuangai/dense-mem/internal/topics/assignment"
-	assignmentpg "github.com/markhuangai/dense-mem/internal/topics/postgres"
 	"strings"
 	"testing"
 	"time"
+
+	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
+	privacypostgres "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -104,8 +103,6 @@ func runRememberEvidenceOnlyAtomicScenario(t *testing.T) {
 	ownerID := createLedgerProfile(t, adminDB, rls, teamID, "remember-primitives-evidence-only-owner")
 	repo := NewStore(appDB, rls)
 
-	assignments := assignmentpg.NewStore(appDB, rls)
-	repo.WithTopicAssignments(assignments)
 	credential, err := accesspostgres.NewCredentialRepository(appDB, rls, nil).GetByIDForTeam(ctx, uuid.MustParse(teamID), uuid.MustParse(ownerID))
 	require.NoError(t, err)
 	require.NotNil(t, credential)
@@ -118,7 +115,6 @@ func runRememberEvidenceOnlyAtomicScenario(t *testing.T) {
 		return input
 	}
 	input := sharedInput("remember-primitives-evidence-only-success")
-	input.TopicAssignments = []assignment.Outcome{{Text: input.Evidence[0].Content, InputHash: input.RequestHash, Method: "generation", Proposals: []assignment.Proposal{{Label: "Storage", Description: "Data storage.", Quote: "stores"}, {Label: "Relationships", Description: "Semantic Relationships.", Quote: "Relationship"}}}}
 	plan, err := repo.PlanRememberEmbeddings(actorCtx, input)
 	require.NoError(t, err)
 	require.Len(t, plan.Documents, 1)
@@ -143,26 +139,6 @@ func runRememberEvidenceOnlyAtomicScenario(t *testing.T) {
 	require.EqualValues(t, 1, counts["semantic_assessments"])
 	require.EqualValues(t, 1, counts["search_documents"])
 	require.EqualValues(t, 1, counts["remember_attempts"])
-
-	var published int
-	require.NoError(t, rls.WithTeamProfileTx(actorCtx, appDB, teamID, ownerID, func(tx *gorm.DB) error {
-		return tx.Raw(`SELECT cardinality(topic_ids) FROM topic_assignment_outcomes WHERE team_id=?::uuid AND evidence_id=?::uuid AND operation_id=?::uuid`, teamID, input.Evidence[0].FragmentID, input.IngestID).Row().Scan(&published)
-	}))
-	require.Equal(t, 2, published)
-	stale := sharedInput("remember-stale-assignment")
-	catalog, err := assignments.ReadAssignmentCandidates(actorCtx, assignment.Scope{TeamID: teamID, SpaceID: space, Generation: generation}, assignment.Slice{Text: "Storage"})
-	candidates := catalog.Topics
-	require.NoError(t, err)
-	require.NotEmpty(t, candidates)
-	stale.TopicAssignments = []assignment.Outcome{{Text: stale.Evidence[0].Content, InputHash: stale.RequestHash, Method: "generation", Reviewed: candidates, Matches: []assignment.Match{{ID: candidates[0].ID, Version: candidates[0].Version + 1, Quote: "stores"}}}}
-	stalePlan, err := repo.PlanRememberEmbeddings(actorCtx, stale)
-	require.NoError(t, err)
-	_, err = repo.CommitRememberWithEmbeddings(actorCtx, stale, rememberTestEmbeddings(stalePlan, false))
-	require.ErrorIs(t, err, assignment.ErrStale)
-	require.Equal(t, "topic_assignment", RememberCommitFailureStage(err))
-	for name, count := range rememberPrimitiveCounts(t, ctx, adminDB, rls, teamID, stale.IngestID) {
-		require.Zero(t, count, name)
-	}
 
 	unsafe := sharedInput("remember-primitives-evidence-only-unsafe")
 	unsafeContent := "Dense-Mem must reject this unsafe evidence item."
@@ -198,68 +174,31 @@ func runRememberEvidenceOnlyAtomicScenario(t *testing.T) {
 	for _, count := range rollbackCounts {
 		require.Zero(t, count)
 	}
-	t.Run("independent shared writes overlap while Topic membership is being committed", func(t *testing.T) {
+	t.Run("independent shared writes overlap before commit", func(t *testing.T) {
 		first, second := sharedInput("independent-first"), sharedInput("independent-second")
-		first.TopicAssignments = []assignment.Outcome{{Text: first.Evidence[0].Content, InputHash: first.RequestHash, Method: "generation",
-			Proposals: []assignment.Proposal{{Label: "Independent Alpha", Description: "Alpha storage.", Quote: "stores"}}}}
-		second.TopicAssignments = []assignment.Outcome{{Text: second.Evidence[0].Content, InputHash: second.RequestHash, Method: "generation",
-			Proposals: []assignment.Proposal{{Label: "Independent Beta", Description: "Beta storage.", Quote: "stores"}}}}
 		firstPlan, err := repo.PlanRememberEmbeddings(actorCtx, first)
 		require.NoError(t, err)
 		secondPlan, err := repo.PlanRememberEmbeddings(actorCtx, second)
 		require.NoError(t, err)
-		gate := &heldTopicPublication{
-			topicAssignmentWriter: assignments, operationID: first.IngestID,
-			written: make(chan struct{}), release: make(chan struct{}),
-		}
-		repo.WithTopicAssignments(gate)
 		writeCtx, cancel := context.WithTimeout(actorCtx, 10*time.Second)
 		defer cancel()
-		firstDone := make(chan error, 1)
-		go func() {
-			_, err := repo.CommitRememberWithEmbeddings(writeCtx, first, rememberTestEmbeddings(firstPlan, false))
-			firstDone <- err
-		}()
-		select {
-		case <-gate.written:
-		case err := <-firstDone:
-			t.Fatalf("first Remember finished before the concurrent write: %v", err)
-		case <-writeCtx.Done():
-			t.Fatal("first Remember did not reach the Topic membership write")
-		}
-		secondResult, err := repo.CommitRememberWithEmbeddings(writeCtx, second, rememberTestEmbeddings(secondPlan, false))
-		require.NoError(t, err, "the second Remember must commit while the first still holds its Topic locks")
-		require.Equal(t, "completed", secondResult.Outcome)
-		close(gate.release)
-		require.NoError(t, <-firstDone)
+		require.NoError(t, repo.withTeamProfileTx(writeCtx, teamID, ownerID, func(tx *gorm.DB) error {
+			if _, err := repo.CommitEvidenceTx(writeCtx, tx, first, rememberTestEmbeddings(firstPlan, false)); err != nil {
+				return err
+			}
+			secondResult, err := repo.CommitRememberWithEmbeddings(writeCtx, second, rememberTestEmbeddings(secondPlan, false))
+			if err != nil {
+				return err
+			}
+			require.Equal(t, "completed", secondResult.Outcome)
+			return nil
+		}))
 		for _, input := range []SynchronousRememberCommitInput{first, second} {
 			for name, count := range rememberPrimitiveCounts(t, ctx, adminDB, rls, teamID, input.IngestID) {
 				require.EqualValues(t, 1, count, name)
 			}
 		}
 	})
-}
-
-type heldTopicPublication struct {
-	topicAssignmentWriter
-	operationID      string
-	written, release chan struct{}
-}
-
-func (g *heldTopicPublication) PublishAssignmentsTx(ctx context.Context, tx *gorm.DB, scope assignment.Scope, items []assignment.Publication) error {
-	if err := g.topicAssignmentWriter.PublishAssignmentsTx(ctx, tx, scope, items); err != nil {
-		return err
-	}
-	if scope.OperationID != g.operationID {
-		return nil
-	}
-	close(g.written)
-	select {
-	case <-g.release:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 func TestRememberPolicyDiagnosticLegalHoldReleaseAndErasure(t *testing.T) {

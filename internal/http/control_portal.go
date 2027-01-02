@@ -132,7 +132,7 @@ func NewControlPortalServerWithServices(
 		metrics: metricsSvc, postgresPool: telemetry.PostgresPool, operationLogs: telemetry.Logs,
 		convergence: telemetry.Convergence, rememberAttempts: telemetry.RememberAttempts,
 		rememberInvocations: telemetry.RememberInvocations, health: health, logger: logger}
-	settings := &controlConfigHandler{verifierModel: cfg.GetAIVerifierModel(), embeddingModel: cfg.GetAIEmbeddingModel(), appConfig: telemetry.Config, decisions: telemetry.Decisions, topicMaintenance: telemetry.TopicMaintenance, security: securitySvc}
+	settings := &controlConfigHandler{verifierModel: cfg.GetAIVerifierModel(), embeddingModel: cfg.GetAIEmbeddingModel(), appConfig: telemetry.Config, decisions: telemetry.Decisions, equivalenceMaintenance: telemetry.EquivalenceMaintenance, security: securitySvc}
 	access := &controlAccessHandler{teams: teamSvc, credentials: credentialSvc, privateMemory: telemetry.PrivateMemory, evidenceConflicts: telemetry.EvidenceConflicts}
 
 	if telemetry.ControlIdentity != nil {
@@ -202,7 +202,7 @@ func NewControlPortalServerWithServices(
 		api.GET("/config/private-memory", settings.getPrivateMemoryConfig)
 		api.PATCH("/config/private-memory", settings.updatePrivateMemoryConfig, httpmw.BindAndValidateStrict[controlPrivateMemoryConfigRequest](privateMemoryConfigBodyKey))
 	}
-	registerTopicMaintenanceRoutes(api, settings)
+	registerEquivalenceMaintenanceRoutes(api, settings)
 	if telemetry.PrivateMemory != nil {
 		api.GET("/private-memory/spaces", access.listPrivateMemorySpaces)
 		api.POST("/private-memory/spaces/:spaceId/erasures", access.requestControlPrivateMemoryErasure, httpmw.BindAndValidateStrict[dto.PrivateMemoryErasureRequest](privateMemoryErasureBodyKey))

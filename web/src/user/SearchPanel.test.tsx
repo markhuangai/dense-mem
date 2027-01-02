@@ -11,8 +11,7 @@ function payload(): RecallPayload {
       { evidence_id: "one", rank: 1, context: "Exact café Evidence.", source: "notes", equivalent_evidence_ids: ["equivalent"], equivalents_truncated: false, space_kind: "private", created_at: "2026-11-01T00:00:00Z" },
       { evidence_id: "two", rank: 2, context: "Another original observation.", source: "journal", equivalent_evidence_ids: [], equivalents_truncated: false, space_kind: "team_shared", created_at: "2026-11-02T00:00:00Z" },
     ],
-    related_topics: [{ topic_id: "11111111-1111-4111-8111-111111111111", name: "Storage", description: "Durable storage notes", eligible_evidence_count: 2, rank: 1 }],
-    topics_truncated: true, conflicts: [], search_states: { evidence: "current" }, degradations: [],
+    conflicts: [], search_states: { evidence: "current" }, degradations: [],
   };
 }
 
@@ -23,20 +22,18 @@ async function search() {
 }
 
 describe("Evidence-only SearchPanel", () => {
-  it("shows exact Evidence and follows a direct topic without a query", async () => {
+  it("requires a query and shows exact Evidence", async () => {
     const recall = vi.fn().mockResolvedValue(payload());
     render(<SearchPanel api={{ recall } as unknown as UserApi} />);
+    await userEvent.click(screen.getByRole("button", { name: "Search" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Query is required.");
+    expect(recall).not.toHaveBeenCalled();
     const list = await search();
     expect(within(list).getAllByRole("option")).toHaveLength(2);
     expect(list).toHaveTextContent("Exact café Evidence.");
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByText("More related topics are available.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Storage · 2 Evidence" }));
-    expect(recall).toHaveBeenLastCalledWith("", 10, { topicIDs: [payload().related_topics[0].topic_id] });
-    expect(await screen.findByText("Topic: Storage")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Back to search" }));
     expect(screen.getByText("Results for “postgres”")).toBeVisible();
-    expect(recall).toHaveBeenCalledTimes(2);
+    expect(recall).toHaveBeenCalledWith("postgres", 10);
   });
 
   it("filters by source, sorts by date, and opens Evidence details by keyboard", async () => {
@@ -106,7 +103,7 @@ describe("Evidence-only SearchPanel", () => {
     await screen.findByText(/Lookup failed/);
     await userEvent.type(screen.getByLabelText("Keyword"), " draft");
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(recall).toHaveBeenLastCalledWith("postgres", 10, {});
+    expect(recall).toHaveBeenLastCalledWith("postgres", 10);
     const row = within(await screen.findByRole("listbox")).getAllByRole("option")[0];
     expect(row).toHaveTextContent("Context truncated");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -118,17 +115,15 @@ describe("Evidence-only SearchPanel", () => {
     expect(row).toHaveFocus();
   });
 
-  it("reports explicit topic failure and ordinary optional degradation visibly", async () => {
+  it("reports conflicts and optional degradation visibly", async () => {
     const response = payload();
-    response.degradations = [{ code: "topic_unavailable", message: "Topic discovery is unavailable." }];
+    response.degradations = [{ code: "rerank_unavailable", message: "Reranking is unavailable." }];
     response.conflicts = [{ conflict_id: "conflict", status: "open" }];
-    const recall = vi.fn().mockResolvedValueOnce(response).mockRejectedValueOnce(new Error("Topic is unavailable; refresh the topic list."));
+    const recall = vi.fn().mockResolvedValue(response);
     render(<SearchPanel api={{ recall } as unknown as UserApi} />);
     const list = await search();
-    expect(screen.getByText("Topic discovery is unavailable.")).toBeInTheDocument();
+    expect(screen.getByText("Reranking is unavailable.")).toBeInTheDocument();
     expect(screen.getByText("1 Evidence conflicts are included in this recall.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Storage · 2 Evidence" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Topic is unavailable");
     expect(list).toHaveTextContent("Exact café Evidence.");
     expect(screen.queryByRole("dialog")).toBeNull();
   });

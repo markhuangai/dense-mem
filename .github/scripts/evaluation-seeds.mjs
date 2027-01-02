@@ -26,7 +26,7 @@ const seedVerificationError = (code, message) => Object.assign(new Error(message
 
 export function seedVerificationReason(error) {
   const code = error?.code;
-  if (code === "ontology_preparation_present" || (typeof code === "string" && code.startsWith("seed_"))) return code;
+  if (typeof code === "string" && code.startsWith("seed_")) return code;
   if (code === "ENOENT") return "seed_file_missing";
   return error instanceof SyntaxError ? "seed_metadata_invalid_json" : "seed_verification_failed";
 }
@@ -39,7 +39,7 @@ export function seedBuildRequest(registry, dataset, workers) {
 
 const repository = "markhuangai/dense-mem", base = `/repos/${repository}`;
 
-async function seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchActor, topicParent) {
+async function seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchActor) {
   if ((pullNumber !== undefined && (!Number.isSafeInteger(pullNumber) || pullNumber < 1)) || !/^[0-9a-f]{40}$/.test(checkoutRevision)) throw new Error("Seed source requires an exact checkout revision and a valid PR number when supplied");
   const get = async (endpoint) => (await github.request(`GET ${base}/${endpoint}`)).data;
   const actor = dispatchActor !== undefined ? { login: dispatchActor } : (await github.request("GET /user")).data;
@@ -58,17 +58,7 @@ async function seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchA
     if (pull.number !== pullNumber || pull.state !== "open" || pull.draft || pull.base.ref !== "main" || pull.head.sha !== checkoutRevision || pull.head.repo?.full_name !== repository || pull.user.login.toLowerCase() !== actor.login.toLowerCase()) throw new Error("Seed checkout must match the actor's own current open same-repository PR head");
     if (pull.base.sha !== main) throw new Error("Seed PR image must be based on current main");
   }
-  // Topic preparation inherits its parent's stable tag even when the same
-  // main commit gains another prerelease during a long build.
-  let candidates;
-  if (topicParent !== undefined) {
-    if (!pull || dispatchActor !== undefined || topicParent !== "v2.9.9") throw new Error("Invalid local Topic parent");
-    const stable = await get("releases/latest");
-    if (stable.tag_name !== topicParent || stable.prerelease || stable.draft || !stable.published_at) throw new Error("Topic parent release superseded");
-    candidates = [stable];
-  } else {
-    candidates = (await seedGitHubPages(github, `${base}/releases`)).filter(item => !item.draft && release.test(item.tag_name));
-  }
+  const candidates = (await seedGitHubPages(github, `${base}/releases`)).filter(item => !item.draft && release.test(item.tag_name));
   for (const candidate of candidates) {
     let object = (await get(`git/ref/tags/${candidate.tag_name}`)).object;
     while (object.type === "tag") object = (await get(`git/tags/${object.sha}`)).object;
@@ -85,8 +75,8 @@ async function seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchA
 
 // Resolve source and image identity only. The hosted publisher independently
 // checks validation for any request to move a dataset alias.
-export async function resolveLocalSeedSource(github, pullNumber, checkoutRevision, topicParent) {
-  const { pull, actor, baseRelease, releaseRevision } = await seedBuildIdentity(github, pullNumber, checkoutRevision, undefined, topicParent);
+export async function resolveLocalSeedSource(github, pullNumber, checkoutRevision) {
+  const { pull, actor, baseRelease, releaseRevision } = await seedBuildIdentity(github, pullNumber, checkoutRevision);
   const source = { dispatcher: actor.login, checkoutRevision, baseRelease, releaseRevision };
   const receipts = pull ? imagePolicy.localSeedPreviewReceipts({
     comments: await seedGitHubPages(github, `${base}/issues/${pull.number}/comments`), pull, repository,
@@ -111,9 +101,8 @@ export async function resolveLocalSeedSource(github, pullNumber, checkoutRevisio
   return { ...source, sourceRevision: pull.head.sha, image, preview: matches[0] };
 }
 
-export async function resolveSeedBuildSource(github, pullNumber, checkoutRevision, dispatchActor, topicParent, { freshPilot = false } = {}) {
-  if (freshPilot && (!pullNumber || dispatchActor !== undefined || topicParent !== "v2.9.9")) throw new Error("Early pilot requires a local Topic PR build");
-  const { main, pull: requested, actor, baseRelease, releaseRevision } = await seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchActor, topicParent);
+export async function resolveSeedBuildSource(github, pullNumber, checkoutRevision, dispatchActor) {
+  const { main, pull: requested, actor, baseRelease, releaseRevision } = await seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchActor);
   const get = async (endpoint) => (await github.request(`GET ${base}/${endpoint}`)).data;
   const released = pullNumber === undefined;
   let pull = requested;
@@ -123,13 +112,13 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
     if (!selected.pull) throw new Error("Seed release has no unique tested merged PR");
     pull = await get(`pulls/${selected.pull.number}`);
   }
-  const preview = await validatedSeedPreview(github, pull, main, released ? releaseRevision : undefined, freshPilot);
+  const preview = await validatedSeedPreview(github, pull, main, released ? releaseRevision : undefined);
   const { sourceRevision, validation, image: pinned } = preview;
   const image = released ? `${imagePolicy.productionImageName(repository)}:${baseRelease}` : pinned;
   return { image, dispatcher: actor.login, sourceRevision: released ? releaseRevision : sourceRevision, checkoutRevision, baseRelease, validation };
 }
 
-export async function validatedSeedPreview(github, pull, main, releaseRevision, freshPilot = false) {
+export async function validatedSeedPreview(github, pull, main, releaseRevision) {
   const released = Boolean(releaseRevision);
   const get = async endpoint => (await github.request(`GET ${base}/${endpoint}`)).data;
   const sourceRevision = pull.head.sha;
@@ -145,13 +134,7 @@ export async function validatedSeedPreview(github, pull, main, releaseRevision, 
   const preview = imagePolicy.selectPreviewReceipt({ comments, pull, status: receipt.status, repository });
   if (!released && preview.trusted_revision !== main) throw new Error("Seed PR image must be validated against current main");
   const validation = { source_revision: sourceRevision, pull_number: pull.number, actor: pull.user.login, run_id: run.id, publisher_attempt: published.run_attempt, validation_attempt: run.run_attempt, ...(released ? { main_revision: main, release_revision: releaseRevision } : {}) };
-  if (freshPilot && !released && run.status === "in_progress" && run.run_attempt === published.run_attempt) {
-    // The fresh HotpotQA pilot may overlap this preview's CI and E2E.
-    // Still check every job, trusted status, CodeQL result and head binding.
-    await seedValidationState(github, validation);
-  } else {
-    await requireSeedBuildValidation(github, validation);
-  }
+  await requireSeedBuildValidation(github, validation);
   const validatedPreview = imagePolicy.validatePinnedProductionImageReference(preview.image, repository);
   if (!validatedPreview.valid) throw new Error(validatedPreview.reason);
   return { image: `${validatedPreview.repository}@${preview.image.split("@")[1]}`, validation, sourceRevision };
@@ -177,10 +160,15 @@ export function requireLocalVersion(version, release) {
   }
 }
 
-export function seedMetadata(metadata, dataset, registryHash, corpusRows, { bootable = false } = {}) {
-  if (Object.hasOwn(metadata, "ontology_preparation")) {
-    throw seedVerificationError("ontology_preparation_present", "Public seed contains retired ontology preparation metadata");
+// Preparation receipts belong in verified image labels, never in the import metadata.
+function verifyImportMetadata(metadata) {
+  if (Object.keys(metadata).some(key => key.endsWith("_preparation"))) {
+    throw seedVerificationError("seed_admission_incompatible", "Unsupported preparation metadata in public seed");
   }
+}
+
+export function seedMetadata(metadata, dataset, registryHash, corpusRows, { bootable = false } = {}) {
+  verifyImportMetadata(metadata);
   if (metadata.version !== (bootable ? bootableSeedVersion : 1)) {
     throw seedVerificationError("seed_format_incompatible", bootable ? "Evaluation requires a bootable PostgreSQL seed image; rebuild this dataset seed" : "Incompatible logical seed export version");
   }
@@ -435,8 +423,8 @@ export async function publishSeed(docker, directory, dataset, selected, env, bef
   publisherDirectory = path.join(userInfo().homedir, ".local", "state", "dense-mem", "seed-publisher"),
 } = {}) {
   const metadata = read(path.join(directory, "seed.json"));
+  verifyImportMetadata(metadata);
   if (metadata.intake_proof) throw new Error("Intake proof exports cannot be published");
-  if (Object.hasOwn(metadata, "ontology_preparation")) throw new Error("Only public ontology-off exports can be published");
   if (typeof beforePublication !== "function") throw new Error("Seed publication requires a fresh validation gate");
   const tagged = seedReference(dataset, selected);
   const alias = seedReference(dataset);

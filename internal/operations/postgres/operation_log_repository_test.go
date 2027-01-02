@@ -231,9 +231,9 @@ func TestOperationLogRepositoryBindsOnlySelectedFilters(t *testing.T) {
 			where: " WHERE reference_id = $1", args: []driver.Value{"ref"},
 		},
 		{
-			name: "both reference keys", filter: domain.OperationLogFilter{ReferenceType: "topic_run", ReferenceID: "fixture?'reference"},
+			name: "both reference keys", filter: domain.OperationLogFilter{ReferenceType: "equivalence_run", ReferenceID: "fixture?'reference"},
 			where: " WHERE reference_type = $1 AND reference_id = $2",
-			args:  []driver.Value{"topic_run", "fixture?'reference"},
+			args:  []driver.Value{"equivalence_run", "fixture?'reference"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

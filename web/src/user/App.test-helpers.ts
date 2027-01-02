@@ -69,5 +69,5 @@ export function ssoSessions(baseSession: UserSession) {
 }
 
 export function recallPayloadForHits(hits: RecallEvidenceContext[]): RecallPayload {
-  return { recall_id: "recall-test", results: hits, conflicts: [], related_topics: [], topics_truncated: false, search_states: { evidence: "current" }, degradations: [] };
+  return { recall_id: "recall-test", results: hits, conflicts: [], search_states: { evidence: "current" }, degradations: [] };
 }

@@ -33,8 +33,7 @@ func preserveDecisionConfig(t *testing.T, db *gorm.DB, rls *storagepostgres.RLS)
 		domain.AppConfigDecisionSecurity,
 		domain.AppConfigDecisionConflict,
 		domain.AppConfigDecisionReranking,
-		domain.AppConfigDecisionTopicAssignment,
-		domain.AppConfigDecisionCommunityPlacement,
+		domain.AppConfigDecisionEvidenceEquivalence,
 		domain.AppConfigDecisionMaxInputTokens,
 		domain.AppConfigDecisionMaxQuestionInputTokens,
 		domain.AppConfigUpdateTimeKey,
@@ -175,20 +174,18 @@ func TestDecisionSettingsControlAuthorizationAndStrictPatch(t *testing.T) {
 		{"key":"DECISION_SECURITY_REVIEW_ENABLED","value":"true"},
 		{"key":"DECISION_CONFLICT_REVIEW_ENABLED","value":"false"},
 		{"key":"DECISION_RECALL_RERANKING_ENABLED","value":"false"},
-		{"key":"DECISION_TOPIC_ASSIGNMENT_ENABLED","value":"false"},
-		{"key":"DECISION_COMMUNITY_PLACEMENT_ENABLED","value":"false"}
+		{"key":"DECISION_EVIDENCE_EQUIVALENCE_ENABLED","value":"false"}
 	]}`)
 	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
 	persisted, err := decisionServiceForPostgres(db, rls, "openai").DecisionRuntimeConfig(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, domain.DecisionTasks{SecurityReview: true}, persisted.Preferences)
 	require.Equal(t, domain.DecisionTasks{
-		Deduplication:      true,
-		SecurityReview:     true,
-		ConflictReview:     true,
-		RecallReranking:    true,
-		TopicAssignment:    true,
-		CommunityPlacement: true,
+		Deduplication:       true,
+		SecurityReview:      true,
+		ConflictReview:      true,
+		RecallReranking:     true,
+		EvidenceEquivalence: true,
 	}, persisted.Overrides)
 }
 
@@ -213,9 +210,9 @@ func TestDecisionBudgetPostgresProviderSwitchAndControl(t *testing.T) {
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			overrides := map[string]string{domain.AppConfigDecisionMaxInputTokens: "922000"}
-			index, key := 6, domain.AppConfigDecisionMaxInputTokens
+			index, key := 5, domain.AppConfigDecisionMaxInputTokens
 			if tc.provider == "microsoft" {
-				index, key = 7, domain.AppConfigDecisionMaxQuestionInputTokens
+				index, key = 6, domain.AppConfigDecisionMaxQuestionInputTokens
 				overrides[domain.AppConfigDecisionMaxInputTokens] = "64000"
 				overrides[key] = tc.over
 			}
@@ -230,7 +227,7 @@ func TestDecisionBudgetPostgresProviderSwitchAndControl(t *testing.T) {
 				Data domain.DecisionConfigSettings `json:"data"`
 			}
 			require.NoError(t, json.Unmarshal(read.Body.Bytes(), &envelope))
-			require.Len(t, envelope.Data.Items, 8)
+			require.Len(t, envelope.Data.Items, 7)
 			require.Contains(t, envelope.Data.Effective.ConfigurationError, tc.label)
 			require.NotEmpty(t, envelope.Data.Items[index].ValidationError)
 			rejected := controlRequest(e, http.MethodPatch, "/control/api/config/decisions", "decision-settings-control", `{"items":[{"key":"`+key+`","value":"`+tc.over+`"}]}`)
@@ -239,7 +236,7 @@ func TestDecisionBudgetPostgresProviderSwitchAndControl(t *testing.T) {
 			require.Equal(t, http.StatusOK, cleared.Code, cleared.Body.String())
 			envelope.Data = domain.DecisionConfigSettings{}
 			require.NoError(t, json.Unmarshal(cleared.Body.Bytes(), &envelope))
-			require.Len(t, envelope.Data.Items, 8)
+			require.Len(t, envelope.Data.Items, 7)
 			require.Empty(t, envelope.Data.Effective.ConfigurationError)
 			require.Empty(t, envelope.Data.Items[index].ValidationError)
 			require.Equal(t, "default", envelope.Data.Items[index].Source)

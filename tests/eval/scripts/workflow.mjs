@@ -7,11 +7,10 @@ import { execFile, spawn, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { hashFile, buildBootableSeed, extractSeed, verifySeedFiles, restoreSeed, dumpSeed, sealSeed, verifySeedCredentialExclusions, seedReference, resolveSeedImage, seedVerificationReason, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
+import { buildBootableSeed, extractSeed, verifySeedFiles, restoreSeed, dumpSeed, sealSeed, verifySeedCredentialExclusions, seedReference, resolveSeedImage, seedVerificationReason, postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorkers, requireEvaluationImportSupport, registryMatrix, evaluationDatasets, scoringRoster, sha256, aggregate, retrievalPasses, ownedResource } from "../../../.github/scripts/evaluation-policy.mjs";
 import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
-import { topicLabel, topicPreparation, reserveTopicStartup } from "./seed-topics.mjs";
 import { evaluationSummary } from "./report.mjs";
 
 const label = "io.dense-mem.eval.run";
@@ -116,10 +115,7 @@ export function location(env, scoring = false) {
   if (!/^[a-z0-9_]+$/.test(dataset || "")) throw new Error("Invalid dataset job identity");
   const seedBuildID = env.EVAL_LOCAL_SEED_ID;
   if (seedBuildID && (env.GITHUB_ACTIONS === "true" || !/^local-[a-f0-9]{32}$/.test(seedBuildID) || !path.isAbsolute(env.EVAL_LOCAL_SEED_ROOT || ""))) throw new Error("Invalid local seed runtime identity");
-  if (env.EVAL_TOPIC_ARM !== undefined || env.EVAL_TOPIC_BASELINE !== undefined) throw new Error("Retired Topic workload");
-  const enabled = dispatch.checkbox(env.EVAL_TOPICS_ENABLED);
-  if (enabled && (env.EVAL_MODE !== "live" || seedBuildID)) throw new Error("Topic reads require live scoring");
-  const condition = scoring ? (enabled ? "enabled" : "off") : "";
+  const condition = scoring ? "off" : "";
   const pass = env.EVAL_RETRIEVAL_PASS || "";
   if (pass && (!scoring || seedBuildID || env.EVAL_PHASE !== "retrieval" || !retrievalPasses.includes(pass))) throw new Error("Invalid retrieval pass identity");
   const runID = `${seedBuildID || env.GITHUB_RUN_ID}-${dataset}${condition ? "-" + condition : ""}${pass ? "-" + pass : ""}`;
@@ -157,28 +153,6 @@ export function decisionEnvironment(env, operation) {
     AI_DECISION_MAX_INPUT_TOKENS: "32000", AI_DECISION_MAX_QUESTION_INPUT_TOKENS: "32000",
     AI_DECISION_TIMEOUT_SECONDS: "10", AI_DECISION_MAX_CONCURRENCY: "4",
   };
-}
-
-export function topicGenerationSettings(paths, workers) {
-  if (!paths.seedBuildID || !Number.isInteger(workers) || workers < 4 || workers > 64 || workers % 4) throw new Error("Invalid local Topic worker budget");
-  return {
-    DENSE_MEM_EVAL_TOPIC_RUN: paths.runID,
-    AI_VERIFIER_MAX_CONCURRENCY: String(paths.dataset === "hotpotqa" ? workers : workers / 4),
-  };
-}
-
-// The runner reconciles exchanges after the server exits. The daemon's
-// default local log rotation can discard the first calls in minutes.
-export function topicLogOptions(dataset, disk) {
-  const availableKiB = Number(disk.trim().split("\n").at(-1).trim().split(/\s+/)[3]);
-  const segmentMiB = 256;
-  const segments = 256;
-  if (!Number.isSafeInteger(availableKiB) || availableKiB < segments * segmentMiB * 1024) {
-    throw new Error("Topic preparation requires 64 GiB free on the Docker filesystem for private logs");
-  }
-  const files = dataset === "hotpotqa" ? segments : segments / 4;
-  return ["--log-driver=local", "--log-opt=mode=blocking", "--log-opt=compress=true",
-    `--log-opt=max-size=${segmentMiB}m`, `--log-opt=max-file=${files}`];
 }
 
 export function serverEnvironment(configured, environment) {
@@ -255,15 +229,32 @@ export function bootstrapMigration(seed, checkpoint, { runID, network }, pgEnv) 
     "/app/server", "private-memory-migrate"];
 }
 
+export function verifyMaintenancePaused(docker, container) {
+  docker(["exec", "-i", "--user", "postgres", container, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1",
+    "-U", "densemem", "-d", "densemem"], { input: `BEGIN;
+SET LOCAL app.tx_mode='system';
+DO $$ DECLARE state_table regclass; setting text; paused_now boolean;
+BEGIN
+ state_table := to_regclass('public.equivalence_maintenance_state');
+ setting := 'EQUIVALENCE_MAINTENANCE_ENABLED';
+ -- A dated seed may still have its pre-upgrade schema before server startup.
+ IF state_table IS NULL THEN
+   state_table := to_regclass('public.topic_maintenance_state');
+   setting := 'TOPIC_MAINTENANCE_ENABLED';
+ END IF;
+ IF state_table IS NULL THEN RAISE EXCEPTION 'Missing maintenance admission'; END IF;
+ EXECUTE format('SELECT paused FROM %s WHERE singleton', state_table) INTO STRICT paused_now;
+ IF paused_now IS DISTINCT FROM true OR (SELECT value FROM app_config WHERE key=setting) IS DISTINCT FROM 'false'
+ THEN RAISE EXCEPTION 'Seed must be disabled and paused before startup'; END IF;
+END $$;
+COMMIT;` });
+}
+
 export async function setup(env, options = {}) {
   rejectRetiredSelectors(env);
   if (env.EVAL_PHASE && !["answers", "retrieval"].includes(env.EVAL_PHASE)) throw new Error("Unsupported evaluation phase");
   const operation = options.operation || "run";
   const paths = location(env, operation === "run");
-  if (options.continuation && (operation !== "verify-seed" || !paths.seedBuildID ||
-      options.continuation.worker.image !== env.EVAL_IMAGE || options.continuation.worker.revision !== env.EVAL_SOURCE_REVISION)) {
-    throw new Error("Private Topic history requires local verification with its current worker");
-  }
   const setupStarted = Date.now();
   const progress = (phase, waiting) => {
     if (operation === "run") process.stdout.write(JSON.stringify({
@@ -277,8 +268,7 @@ export async function setup(env, options = {}) {
   const pass = env.EVAL_RETRIEVAL_PASS;
   const fixed = pass?.includes("-fixed-");
   const profile = pass?.split("-")[0];
-  const topicBuild = operation === "prepare-topics";
-  const backfill = operation === "backfill-headings" || topicBuild;
+  const backfill = operation === "backfill-headings";
   const preparing = operation === "prepare" || operation === "bootstrap";
   const { signal, intakeProof = false, skipAISecurityReview = false, resumable = false } = options;
   const seedImage = options.seedImage ?? env.EVAL_SEED_IMAGE ?? "";
@@ -380,15 +370,12 @@ export async function setup(env, options = {}) {
     const started = Date.now();
     try {
       seed = await verifySeedFiles(inputSeedDir, preparing ? "bootstrap" : paths.dataset, manifest.registry_sha256, expectedRows, { ...seedOptions, diagnostic });
-      if (manifest.heading_policy && bootable && (!backfill || topicBuild)) {
+      if (manifest.heading_policy && bootable && !backfill) {
         const labels = JSON.parse(docker(["image", "inspect", seedImage]))[0].Config.Labels;
         manifest.expected_headings = verifiedPreparation(labels, seed, manifest.heading_policy).proof;
-        manifest.prepared_topics = topicPreparation(labels, seed, manifest.expected_headings, manifest.condition === "enabled",
-          labels[topicLabel] === undefined ? undefined : await hashFile(path.join(inputSeedDir, "NOTICE.md")), options.continuation);
-        if (topicBuild && manifest.prepared_topics) throw new Error("Topic parent has already been prepared");
         if (operation === "run") {
           const pin = JSON.parse(env.EVAL_PINNED_SEEDS || "{}")[paths.dataset];
-          if (pin?.image !== seedImage || !isDeepStrictEqual(pin.topics, manifest.prepared_topics) || !isDeepStrictEqual(pin.headings, manifest.expected_headings)) {
+          if (pin?.image !== seedImage || !isDeepStrictEqual(pin.headings, manifest.expected_headings)) {
             throw Object.assign(new Error("Frozen seed selection changed"), { code: "seed_heading_pin_changed" });
           }
         }
@@ -400,13 +387,8 @@ export async function setup(env, options = {}) {
     }
   }
   if ((!preparing || intakeProof || skipAISecurityReview) && !seed) throw new Error("Runner evaluation requires a verified seed");
-  const checkpointIdentity = { ...(backfill ? { operation, version: topicBuild ? 3 : 2, policy: manifest.heading_policy, model: manifest.model, base_release: manifest.base_release } : { version: 1 }), run_id: paths.runID, volume: state.volume, source_revision: manifest.source_revision, image: manifest.image, registry_sha256: manifest.registry_sha256,
+  const checkpointIdentity = { ...(backfill ? { operation, version: 2, policy: manifest.heading_policy, model: manifest.model, base_release: manifest.base_release } : { version: 1 }), run_id: paths.runID, volume: state.volume, source_revision: manifest.source_revision, image: manifest.image, registry_sha256: manifest.registry_sha256,
     bootstrap_image: seedImage, scope: seed?.scope, skip_ai_security_review: skipAISecurityReview };
-  if (topicBuild) {
-    manifest.topic_workers = options.topicWorkers;
-    checkpointIdentity.topic_workers = options.topicWorkers;
-    configured.topicGeneration = topicGenerationSettings(paths, options.topicWorkers);
-  }
   if (checkpoint && !isDeepStrictEqual(checkpoint, checkpointIdentity)) throw new Error("Seed checkpoint identity differs from the pinned build and bootstrap");
   if (intakeProof) manifest.base_release = seed.base_release;
   if (skipAISecurityReview) save(path.join(paths.directory, "seed-admission-scope.json"), seed.scope);
@@ -451,7 +433,7 @@ export async function setup(env, options = {}) {
   const migration = bootstrapMigration(seed, checkpoint, state, pgEnv);
   if (migration) startupStep("bootstrap_migration", () => docker(migration));
   if (seed) Object.assign(state.environment, { EVAL_TEAM_ID: seed.scope.team_id, EVAL_CREDENTIAL_ID: seed.scope.credential_id });
-  if (bootable && seed) reserveTopicStartup(docker, prefix + "-postgres", topicBuild && Boolean(checkpoint));
+  if (bootable && seed) verifyMaintenancePaused(docker, prefix + "-postgres");
   if (operation === "verify-seed" && !manifest.heading_policy) guardSeedVerification(docker, prefix + "-postgres");
   if (manifest.heading_policy && bootable) {
     state.environment.EVAL_RUNTIME_PASSWORD = secret();
@@ -481,7 +463,6 @@ export async function setup(env, options = {}) {
     configured.verifier = configured.embedding = `http://127.0.0.1:${port(`${prefix}-provider`, 8787)}/v1`;
   }
   const serverEnv = serverEnvironment({ ...configured, verifier: serverVerifier, embedding: serverEmbedding }, state.environment);
-  if (topicBuild) Object.assign(serverEnv, configured.topicGeneration);
   const admissionMount = [];
   if (profile && profile !== "default") {
     const binding = path.join(paths.directory, "profile.json");
@@ -502,8 +483,7 @@ export async function setup(env, options = {}) {
   save(paths.stateFile, state);
   signal?.throwIfAborted();
   progress("server_start");
-  const logOptions = topicBuild ? topicLogOptions(paths.dataset, docker(["exec", "--user", "postgres", `${prefix}-postgres`, "df", "-Pk", "/"])) : [];
-  docker(["run", "--detach", "--name", `${prefix}-server`, "--label", `${label}=${paths.runID}`, "--network", state.network, "--publish", "127.0.0.1::8080", "--publish", "127.0.0.1::8090", ...logOptions, "--env-file", serverFile, ...admissionMount, env.EVAL_IMAGE]);
+  docker(["run", "--detach", "--name", `${prefix}-server`, "--label", `${label}=${paths.runID}`, "--network", state.network, "--publish", "127.0.0.1::8080", "--publish", "127.0.0.1::8090", "--env-file", serverFile, ...admissionMount, env.EVAL_IMAGE]);
   Object.assign(state.environment, { EVAL_MCP_URL: `http://127.0.0.1:${port(`${prefix}-server`, 8080)}`, EVAL_CONTROL_URL: `http://127.0.0.1:${port(`${prefix}-server`, 8090)}`, EVAL_DATABASE_URL: `postgres://densemem:${encodeURIComponent(password)}@127.0.0.1:${port(`${prefix}-postgres`, 5432)}/densemem?sslmode=disable` });
   mask(state.environment.EVAL_DATABASE_URL, env); save(paths.stateFile, state);
   await waitForServer(state.environment.EVAL_MCP_URL, state.environment.EVAL_SERVER_CONTAINER, progress, signal);
@@ -523,16 +503,11 @@ export async function setup(env, options = {}) {
     }
   }
   if (operation === "bootstrap" || (preparing && !seed)) {
-    const layout = docker(["exec", `${prefix}-postgres`, "psql", "-U", "densemem", "-d", "densemem", "-XAtc",
-      "SELECT to_regclass('public.topic_maintenance_batches') IS NOT NULL, to_regclass('public.ontology_maintenance_batches') IS NOT NULL"]).trim();
-    if (layout !== "t|f" && layout !== "f|t") throw new Error("Evaluation runtime maintenance layout is incompatible");
-    const legacy = layout === "f|t";
-    const settingPrefix = legacy ? "ONTOLOGY_MAINTENANCE" : "TOPIC_MAINTENANCE";
     const values = { ENABLED: "false", MODEL: configured.model, MAX_CONCURRENCY: "4", TEAM_MAX_CONCURRENCY: "4", CONTEXT_WINDOW_TOKENS: String(configured.context) };
-    await control(state, "PATCH", legacy ? "/config/ontology-maintenance" : "/config/topic-maintenance", {
-      items: Object.entries(values).map(([key, value]) => ({ key: `${settingPrefix}_${key}`, value })),
+    await control(state, "PATCH", "/config/equivalence-maintenance", {
+      items: Object.entries(values).map(([key, value]) => ({ key: `EQUIVALENCE_MAINTENANCE_${key}`, value })),
     });
-    await control(state, "POST", legacy ? "/ontology/pause" : "/topic-maintenance/pause", { operation_key: `pause-${paths.runID}` });
+    await control(state, "POST", "/equivalence-maintenance/pause", { operation_key: `pause-${paths.runID}` });
   }
   save(paths.stateFile, state); save(paths.manifestFile, manifest);
   if (resumable && !checkpoint) save(paths.checkpointFile, checkpointIdentity);
@@ -618,10 +593,7 @@ export async function main(mode, env = process.env, signal) {
   const controls = live ? select(env.EVAL_READER_MODE, env.EVAL_MULTI_HOP, env.EVAL_DECISION_PROVIDER) :
     { reader_mode: "single+multiple", multi_hop: false };
   const scoringSet = dispatch.scoringSet(env.EVAL_SCORING_SET, live, controls);
-  if (env.EVAL_TOPIC_BASELINE !== undefined || env.EVAL_TOPIC_ARM !== undefined) throw new Error("Retired Topic workload");
-  const topics = dispatch.checkbox(env.EVAL_TOPICS_ENABLED);
-  if (topics && (!live || env.EVAL_HEADING_POLICY !== "remember.heading.v1")) throw new Error("Topics require live prepared seeds");
-  const condition = topics ? "enabled" : "off";
+  const condition = "off";
   if (scoringSet === "smoke-10" && !env.EVAL_HEADING_POLICY) throw new Error("Smoke requires prepared headings");
   rejectRetiredSelectors(env);
   if ((env.EVAL_PHASE && env.EVAL_PHASE !== "answers") || env.EVAL_RETRIEVAL_PASS || env.EVAL_CAMPAIGN_STAGE || env.EVAL_CAMPAIGN_PINS) {
@@ -667,9 +639,7 @@ export async function main(mode, env = process.env, signal) {
         const seed = await verifySeedFiles(directory, id, registryHash, corpus.rows, { ...bootable, diagnostic: details });
         const labels = JSON.parse(docker(["image", "inspect", image]))[0].Config.Labels;
         const headings = env.EVAL_HEADING_POLICY ? verifiedPreparation(labels, seed, env.EVAL_HEADING_POLICY).proof : undefined;
-        const prepared = topicPreparation(labels, seed, headings, topics,
-          labels[topicLabel] === undefined ? undefined : await hashFile(path.join(directory, "NOTICE.md")));
-        images[id] = { image, headings, topics: prepared };
+        images[id] = { image, headings };
         process.stdout.write(`${JSON.stringify({ level: "INFO", event: "eval_seed_pinned", ...details, elapsed_ms: Date.now() - started })}\n`);
       } catch (error) {
         if (failure === "seed_verification_failed") failure = seedVerificationReason(error);
@@ -881,12 +851,6 @@ export async function runBinary(operation, { paths, state }, env = process.env, 
     if (shutdown) return;
     child.kill(childSignal);
     process.stdout.write(`${JSON.stringify({ level: "INFO", event: "eval_runner_stop_requested", run_id: paths.runID, dataset: paths.dataset, cause, signal: childSignal })}\n`);
-    // Topic builders own the pause and drain in a cancellation-independent
-    // context. Stopping their server here would race that control request.
-    if (operation === "prepare-topics") {
-      shutdown = Promise.resolve(true);
-      return;
-    }
     shutdown = (async () => {
       const name = `densemem-eval-${paths.runID}-server`;
       const deadline = Date.now() + 120_000;

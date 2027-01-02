@@ -65,12 +65,9 @@ func retractEvidenceInputSchema() map[string]any {
 }
 
 func recallMemoryInputSchema() map[string]any {
-	topics := array(uuidStringSchema("Current direct Evidence topic ID."), 1, 10)
-	topics["uniqueItems"] = true
-	return contractInput(nil, map[string]any{
-		"query":     schemaString("Natural-language query; optional with topic_ids.", 512),
-		"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 50},
-		"topic_ids": topics, "topic_limit": map[string]any{"type": "integer", "minimum": 0, "maximum": 10, "default": 3},
+	return contractInput([]string{"query"}, map[string]any{
+		"query":              schemaString("Natural-language query.", 512),
+		"limit":              map[string]any{"type": "integer", "minimum": 1, "maximum": 50},
 		"known_at":           nullableDateTime("Include only Evidence recorded by this timestamp. Current access rules apply."),
 		"known_evidence_ids": stringArraySchema("Evidence UUID already seen.", 200, 128),
 		"metadata_filter": map[string]any{"type": "object", "minProperties": 1, "maxProperties": 50,
@@ -146,14 +143,13 @@ func retractEvidenceOutputSchema() map[string]any {
 func recallMemoryOutputSchema() map[string]any {
 	return closedObject(
 		[]string{
-			"recall_id", "results", "conflicts", "related_topics", "topics_truncated", "search_states", "degradations",
+			"recall_id", "results", "conflicts", "search_states", "degradations",
 		},
 		map[string]any{
 			"recall_id": schemaString("Recall event ID.", 128),
 			"results":   array(recallResultSchema(), 0, 50),
 			"conflicts": array(recallConflictSchema(), 0, 20),
 
-			"related_topics": array(relatedTopicSchema(), 0, 10), "topics_truncated": map[string]any{"type": "boolean"},
 			"search_states": recallSearchStatesSchema(),
 			"degradations":  array(recallDegradationSchema(), 0, 10),
 		},
@@ -173,7 +169,7 @@ func recallDegradationSchema() map[string]any {
 	return closedObject(
 		[]string{"frontier", "code", "message"},
 		map[string]any{
-			"frontier":         schemaEnum([]string{"evidence", "topics"}),
+			"frontier":         schemaEnum([]string{"evidence"}),
 			"required_failure": map[string]any{"type": "boolean"},
 			"optional":         map[string]any{"type": "boolean"},
 			"code":             schemaString("Stable bounded degradation code.", 128),
@@ -216,11 +212,4 @@ func stringArraySchema(description string, maxItems int, maxLen int) map[string]
 		schema["maxItems"] = maxItems
 	}
 	return schema
-}
-
-func relatedTopicSchema() map[string]any {
-	return closedObject([]string{"topic_id", "name", "description", "eligible_evidence_count", "rank"}, map[string]any{
-		"topic_id": uuidStringSchema("Direct Evidence topic identity."), "name": schemaString("Current topic name.", 128), "description": schemaString("Current topic description.", 1000),
-		"eligible_evidence_count": map[string]any{"type": "integer", "minimum": 0}, "rank": map[string]any{"type": "integer", "minimum": 1, "maximum": 10},
-	})
 }

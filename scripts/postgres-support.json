@@ -37,10 +37,10 @@
   },
   "parallel": {
     "packages": [
-      "./internal/topics/postgres"
+      "./internal/equivalence/postgres"
     ],
-    "run": "^TestOntologyMaintenance(Parallel|Revalidation).*$",
-    "skip": "^TestOntologyMaintenanceRevalidationDiscoveryMeasurement$",
+    "run": "^TestEquivalenceMaintenanceParallel.*$",
+    "skip": "Measurement$",
     "timeout": "30m",
     "require": false
   }

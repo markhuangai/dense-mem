@@ -16,26 +16,23 @@ import (
 	"github.com/google/uuid"
 	access "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	equivalence "github.com/markhuangai/dense-mem/internal/equivalence/contract"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/recall"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 )
 
 func testScopedEvidenceExpansion(t *testing.T) {
-	f := newRecallOntologyFixture(t)
+	f := newRecallEquivalenceFixture(t)
 	seed := f.evidence(t, 0, "Launchcode cytomorphism hyperthermia characteristically intercontinental internationalization", nil)
 	objection := f.evidence(t, 1, "Cytomorphism disproves the original hypothesis through bridgingtest.", nil)
 	f.evidence(t, 1, "Bridgingtest appears only past the first hop.", nil)
 	for i := range peersPerBridge + 1 {
 		f.evidence(t, 2, fmt.Sprintf("Hyperthermia characteristically intercontinental internationalization also occurs in unrelated work %d.", i), nil)
 	}
-	topicPeer := f.evidence(t, 2, "Independent trial observation.", nil)
-	def := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "clinical trial", Label: "Clinical trial"}}
-	f.publication(t, def, f.assignment(t, def.ID, seed), f.assignment(t, def.ID, topicPeer))
 	private := &domain.Credential{
 		ID: uuid.New(), TeamID: uuid.MustParse(f.team), Name: "private bridge fixture",
 		KeyHash: "synthetic-" + uuid.NewString(), KeyPrefix: uuid.NewString()[:24],
@@ -76,20 +73,19 @@ func testScopedEvidenceExpansion(t *testing.T) {
 		if hit.Bridge != nil {
 			require.Equal(t, seed.ID, hit.Bridge.SeedID)
 			require.Equal(t, "Launchcode cytomorphism hyperthermia characteristically intercontinental internationalization", hit.Bridge.SeedExcerpt)
-			paths[hit.EvidenceID] = hit.Bridge.TopicID + hit.Bridge.Term
+			paths[hit.EvidenceID] = hit.Bridge.Term
 		}
 	}
-	require.Equal(t, map[string]string{objection.ID: "cytomorphism", topicPeer.ID: def.ID}, paths)
-	require.Len(t, expanded.Results, 3)
+	require.Equal(t, map[string]string{objection.ID: "cytomorphism"}, paths)
+	require.Len(t, expanded.Results, 2)
 
 	input.KnownEvidenceIDs = []string{objection.ID}
-	input.TopicIDs = []string{def.ID}
 	filtered, err := f.search.RecallEvidence(ctx, input)
 	require.NoError(t, err)
-	require.Len(t, filtered.Results, 2)
-	require.ElementsMatch(t, []string{seed.ID, topicPeer.ID}, []string{filtered.Results[0].EvidenceID, filtered.Results[1].EvidenceID})
+	require.Len(t, filtered.Results, 1)
+	require.Equal(t, seed.ID, filtered.Results[0].EvidenceID)
 
-	input.KnownEvidenceIDs, input.TopicIDs = nil, nil
+	input.KnownEvidenceIDs = nil
 	now := time.Now().UTC()
 	input.KnownAt = &now
 	historical, err := f.search.RecallEvidence(ctx, input)
@@ -102,7 +98,7 @@ func testScopedEvidenceExpansion(t *testing.T) {
 	testExpansionPressure(t, f, forbiddenPrivate, forbiddenForeign)
 }
 
-func addExpansionDocument(t *testing.T, ctx context.Context, f *recallOntologyFixture, team, owner, space string, generation int64, content string) string {
+func addExpansionDocument(t *testing.T, ctx context.Context, f *recallEquivalenceFixture, team, owner, space string, generation int64, content string) string {
 	t.Helper()
 	ingest, err := f.knowledge.CreateIngestForTest(ctx, knowledge.CreateIngestInput{TeamID: team, OwnerProfileID: owner, SpaceID: space, SpaceGeneration: generation,
 		IdempotencyKey: uuid.NewString(), RequestHash: sha256Hex(content),
@@ -115,7 +111,7 @@ func addExpansionDocument(t *testing.T, ctx context.Context, f *recallOntologyFi
 	return id
 }
 
-func testExpansionPressure(t *testing.T, f *recallOntologyFixture, private, foreign string) {
+func testExpansionPressure(t *testing.T, f *recallEquivalenceFixture, private, foreign string) {
 	ctx := f.actor(0, "member")
 	for i := range 198 {
 		f.evidence(t, i%3, fmt.Sprintf("Pressurecode %d", i), nil)
@@ -128,7 +124,7 @@ func testExpansionPressure(t *testing.T, f *recallOntologyFixture, private, fore
 		var buf bytes.Buffer
 		protector := observability.NewCredentialProtector()
 		logger := observability.NewConsoleWithProtector(slog.LevelDebug, protector, &buf)
-		api := recall.NewRecallService(recall.RecallDependencies{Search: f.search.recall, Logger: logger, DiagnosticProtector: protector, DisableQueryEmbedding: true, ExpansionEnabled: profile.Expansion(), EvaluationProfile: profile, TopicMaintenanceConfig: evidenceOnlyTopicConfig(true)})
+		api := recall.NewRecallService(recall.RecallDependencies{Search: f.search.recall, Logger: logger, DiagnosticProtector: protector, DisableQueryEmbedding: true, ExpansionEnabled: profile.Expansion(), EvaluationProfile: profile, EquivalenceMaintenanceConfig: evidenceEquivalenceConfig(true)})
 		result, err := api.Recall(ctx, recall.RecallRequest{Query: "Pressurecode", Limit: 50, KnownEvidenceIDs: known})
 		require.NoError(t, err)
 		var ids []string
@@ -218,7 +214,7 @@ func testExpansionPressure(t *testing.T, f *recallOntologyFixture, private, fore
 	require.Equal(t, ids, ranked.Selected)
 	require.Contains(t, ranked.Order, peer.ID)
 	organizer, _ := f.organizer(t, map[string]string{"Cytomorphism distinctprobe": "same", "Distinctprobe measured.": "same"})
-	publication, err := organizer.Organize(t.Context(), f.team, topic.OrganizationInput{OperationKey: uuid.NewString(), Sources: []topic.SourceHandle{peer, other}})
+	publication, err := organizer.Organize(t.Context(), f.team, equivalence.OrganizationInput{EquivalenceOnly: true, OperationKey: "equivalence:" + uuid.NewString(), Sources: []equivalence.SourceHandle{peer, other}})
 	require.NoError(t, err)
 	require.Empty(t, publication.FailureCode)
 	require.NotNil(t, publication.Publication)

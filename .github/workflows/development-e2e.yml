@@ -14,7 +14,7 @@ on:
         default: ""
         type: string
       integration:
-        description: "Integration groups (area:topics/recovery, purpose:load), capabilities, case IDs, all, or blank"
+        description: "Integration groups (area:memory/functional, purpose:load), capabilities, case IDs, all, or blank"
         required: false
         default: ""
         type: string

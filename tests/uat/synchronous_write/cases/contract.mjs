@@ -21,8 +21,7 @@ export async function run({ rpc, expect }) {
   const traceTool = tools.find((tool) => tool.name === "trace_memory");
   expect(traceTool.inputSchema.required.includes("evidence_id") && !Object.hasOwn(traceTool.inputSchema.properties, "relationship_id"), "Trace must use Evidence identity");
   const recallTool = tools.find((tool) => tool.name === "recall_memory");
-  expect(recallTool.inputSchema.properties.topic_ids.minItems === 1 && recallTool.inputSchema.properties.topic_ids.maxItems === 10 && recallTool.inputSchema.properties.topic_ids.uniqueItems, "topic filters must advertise bounded unique IDs");
-  expect(recallTool.inputSchema.properties.topic_limit.default === 3 && recallTool.inputSchema.properties.topic_limit.maximum === 10, "topic hints must advertise their bounds");
+  expect(recallTool.inputSchema.required.includes("query"), "Recall must require a query");
   for (const name of ["remember", "recall_memory", "trace_memory"]) {
     const schema = tools.find((tool) => tool.name === name).outputSchema;
     expect(schema.oneOf?.some((branch) => branch.properties?.reason_code), `${name} must advertise operational errors`);
@@ -36,7 +35,7 @@ export async function run({ rpc, expect }) {
   const call = (actor, name, args) => rawRPCWithKey(actor.apiKey, "tools/call", { name, arguments: args });
   const malformedTrace = await call(actorA, "trace_memory", { evidence_id: "not-a-uuid" });
   assertContractInvalidInput(malformedTrace, "trace.evidence_id", "malformed Evidence ID", expect);
-  for (const args of [{ query: "test", topic_ids: ["bad"] }, { topic_ids: [] }, { topic_ids: [randomUUID()], topic_limit: 11 }, { query: "test", known_relationship_ids: [] }]) {
+  for (const args of [{}, { query: "" }, { query: "   " }, { query: "test", known_relationship_ids: [] }]) {
     const raw = await call(actorA, "recall_memory", args);
     expect(raw.error?.code === -32602 && raw.error.data?.retryable === false, "invalid or retired Recall fields must reject before execution");
   }

@@ -103,9 +103,6 @@ func RecoverScores(manifest Manifest, corpusCount int, questions []Question) (Re
 				}
 			}
 		}
-		if !reflect.DeepEqual(manifest.PreparedTopics, report.PreparedTopics) {
-			return false
-		}
 		identity := report.Identity
 		identity.CanonicalHash, identity.SeedRelease, identity.SeedPreparationWorkers = "", "", 0
 		return reflect.DeepEqual(identity, expected.Identity) && report.CorpusRows == expected.CorpusRows && report.ExpectedAnswers == expected.ExpectedAnswers && report.ExpectedSearches == expected.ExpectedSearches

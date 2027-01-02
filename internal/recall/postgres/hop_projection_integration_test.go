@@ -135,15 +135,15 @@ func (p *heldHopProjectionProbe) Decide(ctx context.Context, req modelprovider.D
 func TestRecallHopProjectionAndTargetRerank(t *testing.T) {
 	for _, mode := range []string{"pending_target", "failed_target", "retained_projection_changed", "stale_target_rerank", "revoked_target_rerank"} {
 		t.Run(mode, func(t *testing.T) {
-			f := newRecallOntologyFixture(t)
+			f := newRecallEquivalenceFixture(t)
 			metadata := map[string]any{"cohort": "projection"}
 			parent := f.evidence(t, 0, "citrine project citrine project Arin Tan", metadata)
 			target := f.evidence(t, 0, "Arin Tan represents Blue Raven.", metadata)
 			runner := f.evidence(t, 1, "Arin Tan represents Red Meadow.", metadata)
 			ctx, cancel := context.WithTimeout(verifiedHopPostgresReader(t, f), 35*time.Second)
 			defer cancel()
-			zero := 0
-			query := recall.RecallRequest{Query: "citrine project", Limit: 10, TopicLimit: &zero, MetadataFilter: map[string]string{"cohort": "projection"}}
+
+			query := recall.RecallRequest{Query: "citrine project", Limit: 10, MetadataFilter: map[string]string{"cohort": "projection"}}
 			deps := recall.RecallDependencies{Search: f.search.recall, DisableQueryEmbedding: true}
 			contains := func(r *recall.RecallResult, id string) bool {
 				return r != nil && slices.ContainsFunc(r.Results, func(hit recall.RecallResultItem) bool { return hit.EvidenceID == id })

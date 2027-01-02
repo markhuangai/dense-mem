@@ -1,0 +1,117 @@
+package contract
+
+import (
+	"testing"
+	"time"
+
+	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMaintenanceWindowBoundaries(t *testing.T) {
+	policy := domain.EquivalenceMaintenanceConfig{CadenceHours: 12, StartTimeLocal: "03:00", Timezone: "UTC", MaxConcurrency: 1, ContextWindowTokens: 300000}
+	now := time.Date(2026, 10, 6, 16, 0, 0, 0, time.UTC)
+	start, end, err := MaintenanceWindowBounds(policy, now, nil)
+	require.NoError(t, err)
+	require.Equal(t, now.Add(-time.Hour), start)
+	require.Equal(t, start.Add(12*time.Hour), end)
+	previous := &MaintenanceWindow{StartsAt: start, EndsAt: end, Policy: policy}
+	policy.CadenceHours = 24
+	start, _, err = MaintenanceWindowBounds(policy, end, previous)
+	require.NoError(t, err)
+	require.Equal(t, end, start)
+	policy.StartTimeLocal = "04:00"
+	start, _, err = MaintenanceWindowBounds(policy, end, previous)
+	require.NoError(t, err)
+	require.True(t, start.IsZero(), "a changed schedule must not overlap the previous window")
+	start, end, err = MaintenanceWindowBounds(policy, now.Add(72*time.Hour), previous)
+	require.NoError(t, err)
+	require.Equal(t, 24*time.Hour, end.Sub(start))
+	require.True(t, start.After(previous.EndsAt), "missed windows must not be recreated")
+	policy.Timezone = "America/New_York"
+	policy.StartTimeLocal = "03:00"
+	start, end, err = MaintenanceWindowBounds(policy, time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC), nil)
+	require.NoError(t, err)
+	require.Equal(t, 3, start.In(mustLocation(t, policy.Timezone)).Hour())
+	require.Equal(t, 3, end.In(mustLocation(t, policy.Timezone)).Hour())
+	policy.Timezone = "invalid/timezone"
+	_, _, err = MaintenanceWindowBounds(policy, now, nil)
+	require.ErrorIs(t, err, ErrInvalid)
+}
+
+func mustLocation(t *testing.T, name string) *time.Location {
+	t.Helper()
+	location, err := time.LoadLocation(name)
+	require.NoError(t, err)
+	return location
+}
+
+func TestMaintenanceCommands(t *testing.T) {
+	command, err := PrepareMaintenanceCommand(domain.EquivalenceMaintenanceCommand{OperationKey: "bounded", Action: "run"})
+	require.NoError(t, err)
+	require.Equal(t, 1, command.MaxBatches)
+	for _, command := range []domain.EquivalenceMaintenanceCommand{{OperationKey: "invalid", Action: "run", MaxBatches: 101}, {OperationKey: "invalid", Action: "pause", MaxBatches: 1}, {OperationKey: "invalid", Action: "retry"}, {Action: "run"}} {
+		_, err := PrepareMaintenanceCommand(command)
+		require.ErrorIs(t, err, ErrInvalid)
+	}
+}
+
+func TestMaintenanceRetiredAllowanceAndHistoricalHash(t *testing.T) {
+	_, err := PrepareMaintenanceCommand(domain.EquivalenceMaintenanceCommand{OperationKey: "grant", Action: "allowance"})
+	require.ErrorIs(t, err, ErrInvalid)
+	hash, err := MaintenanceCommandHash(domain.EquivalenceMaintenanceCommand{OperationKey: "legacy-run", Action: "run", MaxBatches: 1})
+	require.NoError(t, err)
+	require.Equal(t, "sha256:1ea5e21f36698df9a0be8a879cfb26b2f5826703fa02b8dd7288b0051f10016d", hash)
+}
+
+func TestMaintenanceLegacyWindowTransitionsImmediately(t *testing.T) {
+	now := time.Date(2026, 10, 23, 16, 0, 0, 0, time.UTC)
+	policy := domain.EquivalenceMaintenanceConfig{CadenceHours: 12, StartTimeLocal: "03:00", Timezone: "UTC", MaxConcurrency: 1, ContextWindowTokens: 300000}
+	legacy := &MaintenanceWindow{StartsAt: now.Add(-time.Hour), EndsAt: now.Add(11 * time.Hour)}
+	start, end, err := MaintenanceWindowBounds(policy, now, legacy)
+	require.NoError(t, err)
+	require.Equal(t, now, start)
+	require.Equal(t, legacy.EndsAt, end)
+	legacy.Policy = policy
+	start, _, err = MaintenanceWindowBounds(policy, now, legacy)
+	require.NoError(t, err)
+	require.True(t, start.IsZero())
+}
+
+func TestMaintenanceExpiredLegacyWindowUsesSavedScheduleImmediately(t *testing.T) {
+	now := time.Date(2026, 10, 23, 16, 0, 0, 0, time.UTC)
+	legacy := &MaintenanceWindow{StartsAt: now.Add(-13 * time.Hour), EndsAt: now.Add(-time.Hour)}
+	for _, testCase := range []struct {
+		name, clock string
+		cadence     int
+		end         time.Time
+	}{
+		{"cadence_change", "03:00", 24, time.Date(2026, 10, 24, 3, 0, 0, 0, time.UTC)},
+		{"start_time_change", "05:00", 12, time.Date(2026, 10, 23, 17, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			policy := domain.EquivalenceMaintenanceConfig{CadenceHours: testCase.cadence, StartTimeLocal: testCase.clock, Timezone: "UTC", MaxConcurrency: 1, ContextWindowTokens: 300000}
+			start, end, err := MaintenanceWindowBounds(policy, now, legacy)
+			require.NoError(t, err)
+			require.Equal(t, now, start)
+			require.Equal(t, testCase.end, end)
+			current := &MaintenanceWindow{StartsAt: start, EndsAt: end, Policy: policy}
+			policy.StartTimeLocal = end.Add(time.Hour).Format("15:04")
+			start, _, err = MaintenanceWindowBounds(policy, end, current)
+			require.NoError(t, err)
+			require.True(t, start.IsZero(), "subsequent schedule changes retain next-window activation")
+		})
+	}
+}
+
+func TestMaintenanceCompletionRetainsOnlyUnresolvedFailureReasons(t *testing.T) {
+	status, reason := MaintenanceCompletion(false, "maintenance_paused")
+	require.Equal(t, "completed", status)
+	require.Empty(t, reason)
+	status, reason = MaintenanceCompletion(true, "provider_unavailable")
+	require.Equal(t, "incomplete", status)
+	require.Equal(t, "provider_unavailable", reason)
+	status, reason = MaintenanceCompletion(true, "")
+	require.Equal(t, "incomplete", status)
+	require.Empty(t, reason)
+}

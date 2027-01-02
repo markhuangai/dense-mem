@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 )
 
 func splitTerms(query string) []string {
@@ -27,7 +26,7 @@ func planText(query string) recallcontract.TextPlan {
 	}
 	var plan recallcontract.TextPlan
 	words := splitTerms(query)
-	stops := topic.VocabularyStopWords()
+	stops := recallcontract.VocabularyStopWords()
 	var names, others []string
 	previous := ""
 	for _, raw := range words {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { assertNoCredentials, assertPublicOnboarding, decodeOnboardingDiagnosticBody, diagnoseOnboardingWindow, maximumOnboardingBodyBytes } from "./onboarding-diagnostics.mjs";
-import { reconstructDiagnosticBody } from "./topic_assessment_diagnostics.mjs";
+import { reconstructDiagnosticBody } from "./assessment_diagnostics.mjs";
 
 function parts(raw) {
   const sha = createHash("sha256").update(raw).digest("hex");

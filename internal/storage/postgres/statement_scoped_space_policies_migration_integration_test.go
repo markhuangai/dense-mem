@@ -242,7 +242,7 @@ func TestStatementScopedSpacePoliciesConcurrentGenerationBump(t *testing.T) {
 	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
 	fixture := seedSpacePolicyFixture(t, ctx, db)
 	require.NoError(t, execMigrationFixtureTxMode(ctx, db, "system", func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO topic_maintenance_teams (team_id, shared_space_id, space_generation) VALUES ($1::uuid, $2::uuid, 2)`,
+		_, err := tx.ExecContext(ctx, `INSERT INTO equivalence_maintenance_teams (team_id, shared_space_id, space_generation) VALUES ($1::uuid, $2::uuid, 2)`,
 			fixture.teamA, fixture.sharedA)
 		return err
 	}))
@@ -250,7 +250,7 @@ func TestStatementScopedSpacePoliciesConcurrentGenerationBump(t *testing.T) {
 	session := spacePolicySession{name: "team A", mode: "team", team: fixture.teamA, allowed: fixture.sharedA}
 	visible := func(tx *sql.Tx) int {
 		var count int
-		require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM topic_maintenance_teams WHERE team_id = $1::uuid`, fixture.teamA).Scan(&count))
+		require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM equivalence_maintenance_teams WHERE team_id = $1::uuid`, fixture.teamA).Scan(&count))
 		return count
 	}
 	readCommitted, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})

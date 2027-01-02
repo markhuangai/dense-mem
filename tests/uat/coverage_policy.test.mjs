@@ -114,19 +114,20 @@ function assertProxyCoverage(packageJSON) {
   assert.match(packageJSON.scripts["test:coverage"], /c8/);
 }
 
-test("maintenance coverage moves to support without including measurement cohorts", async () => {
+test("parallel maintenance uses only support coverage and excludes measurements", async () => {
   const script = await read("scripts/coverage-report.sh");
-  const excluded = new RegExp(JSON.parse(await read("scripts/postgres-coverage.json")).skip);
-  for (const name of ["TestOntologyMaintenanceCoalescingMeasurement", "TestOntologyMaintenanceRevalidationDiscoveryMeasurement"]) {
-    assert.equal(excluded.test(name), true);
-  }
-  assert.equal(excluded.test("TestOntologyMaintenanceCoalescingMeasurementExtra"), false);
-  assert.equal(excluded.test("TestOntologyMaintenanceRevalidationDiscoveryConcurrency"), true);
-  assert.equal(excluded.test("TestOntologyMaintenanceParallelSchedulerFillsAvailableSlots"), true);
   assert.match(script, /postgres-support\.json/);
-  const support = JSON.parse(await read("scripts/postgres-support.json"));
-  assert.equal(support.parallel.run, "^TestOntologyMaintenance(Parallel|Revalidation).*$");
-  assert.equal(support.parallel.skip, "^TestOntologyMaintenanceRevalidationDiscoveryMeasurement$");
+  const ordinary = JSON.parse(await read("scripts/postgres-coverage.json"));
+  const {parallel} = JSON.parse(await read("scripts/postgres-support.json"));
+  assert.deepEqual(parallel.packages, ["./internal/equivalence/postgres"]);
+  const selects = (policy, name) => new RegExp(policy.run).test(name) && !new RegExp(policy.skip).test(name);
+  for (const name of ["TestEquivalenceMaintenanceParallelClaimsAndLimits", "TestEquivalenceMaintenanceParallelWindowPolicy"]) {
+    assert.ok(selects(parallel, name));
+    assert.ok(!selects(ordinary, name));
+    assert.ok(!selects(parallel, name + "Measurement"));
+  }
+  assert.ok(selects(ordinary, "TestEquivalenceMaintenanceGlobalAccounting"));
+  assert.ok(!selects(parallel, "TestEquivalenceMaintenanceGlobalAccounting"));
 });
 
 test("browser and proxy coverage keep only bootstrap wrappers outside the inventory", async () => {
@@ -518,16 +519,16 @@ test("real Go coverage parts retain cross-package and testless execution and rej
   writeFixture(fixture, "internal/decisiononly/value.go", "package decisiononly\nfunc Workflow() int { return 11 }\nfunc Settings() int { return 13 }\n");
   writeFixture(fixture, "internal/diagnosticonly/value.go", "package diagnosticonly\nfunc FailureCapture() int { return 17 }\nfunc AssessmentWitness() int { return 19 }\n");
   writeFixture(fixture, "internal/parallelonly/value.go", "package parallelonly\nfunc Value() int { return 23 }\n");
-  writeFixture(fixture, "internal/semanticonly/value.go", "package semanticonly\nfunc Hierarchy() int { return 27 }\nfunc Publication() int { return 29 }\n");
+  writeFixture(fixture, "internal/semanticonly/value.go", "package semanticonly\nfunc Receipt() int { return 27 }\nfunc Publication() int { return 29 }\n");
   const targets = {
-    "internal/topics/postgres": ["TestOntologyMaintenanceCohort", "TestOntologyCoverageFailureWitnesses", "TestOntologyMaintenanceParallelClaimsAndLimits", "TestOntologyMaintenanceParallelSchedulerExecution", "TestOntologyMaintenanceRevalidationRecovery", "TestOntologyManagementTopicPublication", "TestOntologyManagementTopicDependencies", "TestOntologyManagementTopicRollbackAndPins", "TestOntologyManagementTopicRacesAndIsolation"],
+    "internal/equivalence/postgres": ["TestEquivalenceMaintenanceGlobalAccounting", "TestEquivalenceAtomicReplayAndIsolation", "TestEquivalenceMaintenanceParallelClaimsAndLimits", "TestEquivalenceMaintenanceParallelWindowPolicy"],
     "internal/storage/postgres": ["TestEvidenceOnlyPostgresUpgrade"],
     "cmd/internal/migrationapp": ["TestEvidenceOnlyPostgresMigrationDiagnostics"],
-    "internal/recall/postgres": ["TestEvidenceOnlyPostgresTopics", "TestRecallAccuracyCohort"],
+    "internal/recall/postgres": ["TestRecallAccuracyIsolation", "TestRecallAccuracyCohort"],
     "internal/trace/postgres": ["TestEvidenceOnlyPostgresTrace"],
     "internal/privacy/postgres": ["TestEvidenceOnlyPostgresPrivacy"],
     "internal/operations/postgres": ["TestEvidenceOnlyPostgresTelemetry"],
-    "cmd/internal/serverapp": ["TestServerLifecycleCore", "TestOAuthASServerCompositionIntegration", "TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads", "TestOntologySemanticPublicationLogOnlyDiagnostics", "TestEvidenceOnlyPostgresIntake", "TestRunnerCampaignConditionsAndCapture", "TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity", "TestRememberEvaluationImporterAdmission"],
+    "cmd/internal/serverapp": ["TestServerLifecycleCore", "TestOAuthASServerCompositionIntegration", "TestServerLifecycleControlPortalRecovery", "TestRunnerCampaignNativeMappingsFreezeAndRecall", "TestEvidenceOnlyPostgresIntake", "TestRunnerCampaignConditionsAndCapture", "TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity", "TestRememberEvaluationImporterAdmission"],
     "cmd/eval-runner": ["TestRuntimeLogDockerFixture", "TestBootstrapSeedIdentityAndCredentialRejection"],
     "internal/service": ["TestAuditFixture"],
     "internal/http": ["TestOAuthASDiscoveryAndAuthorizationCodeFlowIntegration", "TestSSOOIDCCallbackSkipsArchivedTeamMappingIntegration", "TestMCPConnectionCutoverHistoricalOAuthStateIntegration"],
@@ -538,16 +539,16 @@ test("real Go coverage parts retain cross-package and testless execution and rej
     const buildTag = directory === "cmd/eval-runner" ? "" : "//go:build integration\n\n";
     writeFixture(fixture, `${directory}/value.go`, buildTag + 'package fixture\nimport ("example.com/fixture/internal/example"; "example.com/fixture/internal/testless")\nfunc Value() int { return example.Choose(true) + testless.Value() }\n');
     const decisionImport = names.some((name) => name.startsWith("TestDecision")) ? '; "example.com/fixture/internal/decisiononly"' : "";
-    const diagnosticImport = names.some((name) => name.startsWith("TestOntologyCoverage") || name.startsWith("TestOntologyFailureCapture")) ? '; "example.com/fixture/internal/diagnosticonly"' : "";
-    const parallelImport = names.some((name) => name.startsWith("TestOntologyMaintenanceParallel")) ? '; "example.com/fixture/internal/parallelonly"' : "";
-    const semanticImport = names.some((name) => (name.startsWith("TestOntologySemantic") || name.startsWith("TestOntologyManagementTopic"))) ? '; "example.com/fixture/internal/semanticonly"' : "";
+    const diagnosticImport = names.some((name) => name.startsWith("TestEquivalenceMaintenanceGlobalAccounting") || name.startsWith("TestServerLifecycleControlPortalRecovery")) ? '; "example.com/fixture/internal/diagnosticonly"' : "";
+    const parallelImport = names.some((name) => name.startsWith("TestEquivalenceMaintenanceParallel")) ? '; "example.com/fixture/internal/parallelonly"' : "";
+    const semanticImport = names.some((name) => (name.startsWith("TestRunnerCampaignNativeMappingsFreezeAndRecall") || name === "TestEquivalenceAtomicReplayAndIsolation")) ? '; "example.com/fixture/internal/semanticonly"' : "";
     const tests = names.map((name) => {
       let expression = name.includes("DecisionSettings") ? "decisiononly.Settings() != 13" : name.includes("DecisionWorkflow") ? "decisiononly.Workflow() != 11" : "Value() != 8";
-      if (name === "TestOntologyCoverageFailureWitnesses") expression = "diagnosticonly.AssessmentWitness() != 19";
-      if (name === "TestOntologyFailureCapturePersistsAtInfoAndScopesControlReads") expression = "diagnosticonly.FailureCapture() != 17";
-      if (name.startsWith("TestOntologyManagementTopic")) expression = "semanticonly.Hierarchy() != 27";
-      if (name === "TestOntologySemanticPublicationLogOnlyDiagnostics") expression = "semanticonly.Publication() != 29";
-      if (name.startsWith("TestOntologyMaintenanceParallel")) expression = "parallelonly.Value() != 23";
+      if (name === "TestEquivalenceMaintenanceGlobalAccounting") expression = "diagnosticonly.AssessmentWitness() != 19";
+      if (name === "TestServerLifecycleControlPortalRecovery") expression = "diagnosticonly.FailureCapture() != 17";
+      if (name === "TestEquivalenceAtomicReplayAndIsolation") expression = "semanticonly.Receipt() != 27";
+      if (name === "TestRunnerCampaignNativeMappingsFreezeAndRecall") expression = "semanticonly.Publication() != 29";
+      if (name.startsWith("TestEquivalenceMaintenanceParallel")) expression = "parallelonly.Value() != 23";
       return `func ${name}(t *testing.T) { record(t); if ${expression} { t.Fatal("cross-package execution") } }`;
     });
     const record = `func record(t *testing.T) {
@@ -591,7 +592,7 @@ test("real Go coverage parts retain cross-package and testless execution and rej
   requirePass(coverage("--merge-complete"));
   assert.match(readFixture(join(outputDir, "go-complete.txt")), /100\.0%/);
   for (const line of [2, 3]) assert.match(readFixture(join(outputDir, "postgres/go-postgres-complete.raw")), new RegExp(`fixture/internal/semanticonly/value.go:${line}\\.[^\\n]+ [1-9]`, "m"));
-  for (const [name, part] of [["TestOntologyMaintenanceCohort", "postgres"], ["TestOntologyMaintenanceParallelClaimsAndLimits", "postgres-support"], ["TestOntologyMaintenanceRevalidationRecovery", "postgres-support"], ["TestOntologySemanticPublicationLogOnlyDiagnostics", "postgres"]]) {
+  for (const [name, part] of [["TestEquivalenceMaintenanceGlobalAccounting", "postgres"], ["TestEquivalenceMaintenanceParallelClaimsAndLimits", "postgres-support"], ["TestEquivalenceMaintenanceParallelWindowPolicy", "postgres-support"], ["TestRunnerCampaignNativeMappingsFreezeAndRecall", "postgres"]]) {
     const failed = run("bash", [script, "--complete-part", part], { cwd: fixture, env: { ...env, COVERAGE_FAILURE_TEST: name } });
     assert.notEqual(failed.status, 0);
     assert.match(failed.stdout + failed.stderr, /requested fixture failure/);

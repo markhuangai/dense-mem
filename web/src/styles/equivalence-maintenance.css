@@ -1,0 +1,38 @@
+@layer components {
+  .equivalence-maintenance-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); grid-template-areas: "coverage policy" "window policy" "manual manual" "usage usage" "history history"; gap: 20px; align-items: start; }
+  .equivalence-policy { grid-area: policy; min-width: 0; }
+  .equivalence-operations { display: grid; gap: 20px; min-width: 0; }
+  .equivalence-maintenance-layout > .equivalence-operations { display: contents; }
+  .equivalence-coverage { grid-area: coverage; }
+  .equivalence-window { grid-area: window; }
+  .equivalence-manual { grid-area: manual; }
+  .equivalence-usage { grid-area: usage; }
+  .equivalence-history { grid-area: history; }
+  .equivalence-operations > .surface > .form-meta { margin: 16px 0 0; }
+  .equivalence-coverage .usage-meter-heading { align-items: end; }
+  .equivalence-coverage .usage-meter-heading strong { font-size: 32px; letter-spacing: -.05em; }
+  .equivalence-coverage .usage-meter-heading strong > span { font-size: 17px; }
+  .equivalence-coverage .summary-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .equivalence-window .section-heading { align-items: start; }
+  .equivalence-window .window-policy { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 20px; }
+  .equivalence-window .window-policy > span { padding: 5px 8px; border-radius: var(--radius-tag); background: var(--panel-strong); color: var(--muted); font-size: 12px; }
+  .equivalence-manual { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 18px; }
+  .equivalence-manual .section-heading { margin: 0; }
+  .equivalence-manual .button-row { gap: 12px; }
+  .equivalence-history .data-table td:first-child { font-family: var(--font-mono); font-size: 12px; }
+  .equivalence-history .selected-row td { background: var(--accent); }
+  .equivalence-diagnostics-sheet .surface { border: 0; padding: 0; box-shadow: none; background: transparent; }
+  .pending-policy { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); }
+  .pending-policy h3 { margin: 0 0 10px; font-size: 13px; }
+  .pending-policy dl { display: grid; gap: 10px; margin: 0; }
+  .pending-policy dl > div { display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 12px; font-size: 12px; }
+  .pending-policy dt { color: var(--muted); }
+  .pending-policy dd { margin: 0; overflow-wrap: anywhere; }
+  @media (max-width: 1150px) {
+    .equivalence-maintenance-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "coverage" "policy" "window" "manual" "usage" "history"; }
+  }
+  @media (max-width: 767px) {
+    .equivalence-manual { align-items: start; }
+    .equivalence-manual .button-row { width: 100%; }
+  }
+}

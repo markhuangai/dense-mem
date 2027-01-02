@@ -59,7 +59,7 @@ node tests/eval/scripts/local-seeds.mjs --pr 777 --backfill-headings --parent-re
 1. The builder pins the release, all five parent digests and the worker before
    generation. A newer eligible release, including an RC, blocks the requested
    suffix. Keep the original dated tags intact.
-2. Each restored database keeps its Evidence, partitions and mapping. Topic
+2. Each restored database keeps its Evidence, partitions and mapping. Equivalence
    maintenance stays off and paused. The local worker fills missing headings and
    vectors. An explicit skip is a decision. No Remember import, Decision API
    key, scoring or import options apply. Use `--resume <build-id>` to resume the
@@ -70,8 +70,8 @@ node tests/eval/scripts/local-seeds.mjs --pr 777 --backfill-headings --parent-re
    `popqa-20261225T120000000Z-v2.9.8`. The existing aliases remain in place.
    Save the build ID and suffix from `seed_batch_staged`.
 4. On explicit request, run the [live smoke](#run-an-evaluation) on that PR
-   branch with `image=test-777`, all five datasets, four workers and the new
-   dated suffix. After all 50 answers pass, use its Actions run ID.
+   branch with `image=test-777`, all five datasets, four workers, **Enable Decision API** checked
+   and the new dated suffix. After all 50 answers pass, use its Actions run ID.
 
 ```bash
 node tests/eval/scripts/local-seeds.mjs --resume "$build_id" --promote-after-smoke "$run_id"
@@ -114,7 +114,7 @@ removed need a fresh import. After resume, the preparation time in the seed
 receipt measures the successful invocation. Earlier import times remain in
 that build's logs.
 
-Each dataset restores the bootstrap, imports its complete corpus with Topic
+Each dataset restores the bootstrap, imports its complete corpus with equivalence
 maintenance disabled and paused, verifies the source/partition mapping and
 search state, and exports a private PostgreSQL archive. The image build restores it once into a
 clean cluster and bakes the stopped data directory, including indexes, into a
@@ -250,7 +250,7 @@ not archived dispatches. Distinct locked question IDs stay distinct
 even when their text matches.
 
 **Use workflow from** selects the workflow and runner source. `image`
-selects the runtime. Both live checkboxes default off. With multi-hop enabled, the
+selects the runtime. **Enable Decision API** defaults to off. With multi-hop enabled, the
 workflow rejects `single+multiple` before starting any dataset. Choose
 `reader_mode=single` or disable multi-hop to use both readers.
 
@@ -311,7 +311,7 @@ remaining 900 questions too. Seed startup and verification still take time.
 For a separately requested preflight, replace the retired `-f smoke=true`
 with `-f scoring_set=smoke-10`. Choose a heading-capable image, prepared seeds,
 `reader_mode=single` and `multi_hop=true`. Ordinary smoke accepts either Decision setting.
-Heading promotion still requires Topics off and Decisions on for all five seeds.
+Heading promotion still requires Decisions on for all five seeds.
 Both samples are excluded from full benchmark receipts. For `mode=fixtures`,
 leave the set at `full` to run the seven synthetic questions.
 
@@ -346,7 +346,7 @@ leaves its selected dataset incomplete. Other verified datasets can finish.
 Each scoring job starts its pinned PostgreSQL image in fresh writable storage.
 Dense-Mem applies pending migrations. Before and after scoring, the runner
 verifies the locked inputs, authenticated scope, row counts, source mappings,
-canonical and search fingerprints, and embedding contract. Every restored seed starts with Topic maintenance disabled, paused and drained.
+canonical and search fingerprints, and embedding contract. Every restored seed starts with equivalence maintenance disabled, paused and drained.
 
 The seed image build creates the schema, loads memory spaces before rows whose
 checks resolve shared-space identity, then restores remaining data and indexes
@@ -362,108 +362,6 @@ The separate `mode=fixtures` path prepares three synthetic documents through a d
 provider, including a document that succeeds after two HTTP 524 responses.
 The fixture builds and boots one seed and scores 14 answers across seven
 questions and two policies. The provider is local to the GitHub-hosted job.
-
-### Compare Topic automation
-
-**Enable Topic assignment** (`enable_topics`) and **Enable Decision API**
-(`enable_decision_api`) both default off. Each live dispatch scores one
-condition per dataset. To compare Topics, request two runs with the same
-dated seed digests, image, reader, hop setting, Decision setting, workers
-and question roster. Change only `enable_topics`. Check the reported
-`condition`, `prepared_topics` and `server_settings` on both runs.
-
-Topics on uses prepared Topic links and equivalence grouping. Topics off
-keeps ordinary retrieval and headings. Seeds without Topic preparation
-work only with Topics off. The evaluator checks prepared data in either
-mode and keeps maintenance paused. Missing or changed proofs stop scoring.
-There is no live catch-up or write probe.
-
-### Build a prepared Topic batch
-
-Use the dedicated local Docker seed environment with the exact reviewed PR
-head and its published preview. A fresh HotpotQA pilot may start while that
-preview's CI and production E2E are still running. CodeQL must pass first.
-Any failed validation blocks startup. Resuming, starting the other four
-datasets and uploading images all require successful full validation.
-
-```sh
-node tests/eval/scripts/local-seeds.mjs --prepare-topics --pr "$pr" --parent-release v2.9.9 --workers 64
-```
-
-The builder checks the five stable parents, migrates copies to schema v3
-and preserves heading labels and import provenance. The dated tag suffix
-identifies the parent release. Use a v3-compatible reader. HotpotQA goes
-first. With a passing cold restore and full validation, four parallel
-builds follow.
-
-For `--prepare-topics`, `--workers` limits generation requests in flight
-across the batch. Choose a multiple of four from 4 to 64 (default 64).
-HotpotQA uses the entire budget. Each later dataset has one quarter, even
-when another dataset stops. Each server also allows two embedding requests.
-These limits include native retries. The checkpoint pins the worker count.
-
-HotpotQA starts at 400 generation requests per minute. After each five
-minutes of successful provider calls, its limit rises to 600 and then
-800. A transport failure or a gap of more than a minute between successes
-resets the healthy period. HTTP 429 reduces the limit one step, continuing
-from 400 to 200, 100 and then 50 if needed. Requests already in flight count as
-one reduction. The builder honors the provider's bounded `Retry-After`.
-For a temporary HTTP 429, it resends the same request only after recording
-the failed attempt. Rate retries and quote repairs share the three-attempt
-limit. Exhausted credits and failed accounting stop the request immediately.
-Each of the four parallel servers follows the same steps independently at
-one quarter of these rates. A resume starts at the initial rate. Actual
-throughput depends on latency and available work. Check the private
-`topic_seed_generation_rate` records for the target, elapsed time, request
-count and 429 responses. The 330-minute deadline per dataset still applies.
-
-Keep at least 64 GiB free on the Docker filesystem for private server logs,
-in addition to space for the databases and exports. HotpotQA can retain up
-to 64 GiB of logs before compression. Each of the four parallel servers
-can retain 16 GiB. After the server stops, the runner has up to an hour
-to stream and verify those logs offline. A missing startup record or an
-unmatched provider exchange blocks the capture receipt and export.
-
-The complete catch-up covers assignment, vectors, consolidation, placement
-and equivalence. Each dataset needs at least 98% direct membership among
-distinct eligible Evidence, with 99% as the target. Every other item must
-be explicitly uncategorized.
-
-If HotpotQA fails, the other builds stay idle. After it passes, a failure
-pauses and drains only the affected dataset. The others finish independently.
-The command waits for all four, names every failed dataset and withholds
-uploads if any failed. An operator interrupt still stops the whole build.
-
-Keep the private checkpoints and verified exports on the same Docker daemon.
-If a checkpoint contains prior batches, the builder must verify them against
-its private `topic-capture.json` receipt. Without that proof, preserve the
-checkpoint for diagnosis and request a fresh build. A stored terminal failure
-requires a separate repair decision. Resume never retries or skips it.
-After reviewing the failure and authorizing recovery, use `--resume "$build_id"`
-with the original checkout and credentials. The builder rechecks completed
-exports without repeating their provider work.
-
-An independently verified private copy can retain work from a previous
-worker. The private controller keeps the original checkpoint and capture
-file intact and assigns the copy a separate build ID and volume. Its version
-2 Topic label records both worker identities, the prior batch count and
-the digests of the frozen capture and transition record. Only the private
-builder can verify that label during a local cold restore. Ordinary resume,
-scoring, staging and promotion reject it. Changing workers does not clear
-failed assignments or reset their retry history.
-
-After all five cold restores pass, the builder stages dated tags. Separately
-request Smoke 10 from the PR branch using its preview and that dated suffix.
-Select all five datasets, Topics on, Decisions off, single reader, multi-hop
-on and four workers. After 50/50 answers, verified capture and cleanup and
-human merge, request the queued promotion from a compatible checkout with
-
-```sh
-node tests/eval/scripts/local-seeds.mjs --resume "$build_id" --promote-after-smoke "$run_id"
-```
-
-Only the trusted main publisher moves aliases. If publication is interrupted,
-review the changed, held and pending tags before requesting recovery.
 
 ## Prove seed intake before a push
 
@@ -495,7 +393,7 @@ excluded. Downloaded sources, databases and runtime files stay in private
 temporary directories on the build host or runner.
 
 Each question starts with one accepted initial Recall. Single-call answers use that result. Multi-turn can make
-client follow-up Recall, returned-topic calls and authorized Trace, within
+client follow-up Recall and authorized Trace, within
 its eight-call budget including the first Recall. Gold references stay outside
 retrieval, settings and provider inputs.
 Answer regeneration is bounded to three complete attempts per turn. During seed
@@ -633,7 +531,7 @@ checkpoints private. A runner loss or failed upload can leave a dataset unavaila
 
 Read the Actions summary for counts, retrieval and answer scores, available
 usage and timing by dataset and policy. Both numeric uploads request 90 days. Check actual expiry in Actions. The Full `evaluation-<dataset>-off` artifact contains selected
-reader scores and its cleanup receipt. The suffix is `-enabled` for prepared Topic reads and `-off` otherwise. `evaluation-comparison` contains only the current aggregate.
+reader scores and its cleanup receipt. `evaluation-comparison` contains only the current aggregate.
 Quick uses `evaluation-quick-<dataset>-off` and `evaluation-quick-comparison`.
 Smoke uses `evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison`.
 Recovery checks the same ordered question IDs against the workflow matrix.
@@ -718,7 +616,7 @@ separately with `evalharness.CompareReaderInputs`.
 
 The `memory-calls-v1` projection omits call elapsed time, result correlation
 ID, Recall ID and suggested-action Recall event IDs on every turn. Arguments,
-order, errors, guidance, quotes, topics, conflicts, remaining call allowance
+order, errors, guidance, quotes, conflicts, remaining call allowance
 and nested metadata survive. A clock change leaves the reader hash stable.
 An opposing quote can change it even when retrieval matches. Raw calls stay
 in protected capture for scoring and recovery.

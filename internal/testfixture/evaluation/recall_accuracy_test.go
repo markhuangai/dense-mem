@@ -2,10 +2,11 @@ package evaluation
 
 import (
 	"encoding/json"
-	"github.com/stretchr/testify/require"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestRecallAccuracyRejectsIncompleteAndOverlappingJudgments(t *testing.T) {
@@ -26,7 +27,6 @@ func TestRecallAccuracyRejectsIncompleteAndOverlappingJudgments(t *testing.T) {
 		"duplicate provenance": func(c []RecallAccuracyCase) []RecallAccuracyCase { c[0].Judgments[1] = c[0].Judgments[0]; return c },
 		"unjudged missing":     func(c []RecallAccuracyCase) []RecallAccuracyCase { c[0].Sources = c[0].Sources[:2]; return c },
 		"duplicate case":       func(c []RecallAccuracyCase) []RecallAccuracyCase { c[1] = c[0]; return c },
-		"ontology mapping":     func(c []RecallAccuracyCase) []RecallAccuracyCase { c[0].Concept.SourceIDs[0] = "missing"; return c },
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Error(t, validateRecallAccuracy(mutate(RecallAccuracyCohort())))

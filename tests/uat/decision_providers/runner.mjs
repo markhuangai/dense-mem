@@ -1,6 +1,6 @@
 import { verifyRerankedPolicyPair } from "./rerank.mjs";
 import { verifyHopProductionRoute } from "./hop.mjs";
-import { structuredLogRecords, reconstructDiagnosticBody } from "../topic_assessment_diagnostics.mjs";
+import { structuredLogRecords, reconstructDiagnosticBody } from "../assessment_diagnostics.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -35,7 +35,7 @@ try {
   }
   const initial = await control(controlURL);
   assert.equal(initial.effective.provider.configured, true);
-  assert.deepEqual(initial.effective.effective, { deduplication: true, security_review: true, conflict_review: true, recall_reranking: true, topic_assignment: true, community_placement: true });
+  assert.deepEqual(initial.effective.effective, { deduplication: true, security_review: true, conflict_review: true, recall_reranking: true, evidence_equivalence: true });
   assert(initial.items.every((item) => item.source === "default"));
   assert(!JSON.stringify(initial).includes("dense-mem-e2e-decision-key"));
   const normalSince = new Date().toISOString();
@@ -117,7 +117,6 @@ try {
   assert(recalled.results.some((item) => item.evidence_id === stored.result.evidence[0].evidence_id));
   await verifyReranking(userURL, "openai", controlURL);
   await verifyDecisionSpaceTies();
-  await verifyTopicRouting(userURL, controlURL, "openai");
   await verifyChild("typesafe", "TypeSafe", "65000");
   await verifyChild("gemini", "Gemini", "262145");
   await verifyChild("microsoft", "Microsoft", "32769");
@@ -252,7 +251,6 @@ async function verifyChildOperations(childID, childName, vendor, label, overLimi
   }
   await rpc(childUser, "recall_memory", { query: `${prefix} ${label}`, limit: 2 });
   await verifyReranking(childUser, vendor, childControl);
-  await verifyTopicRouting(childUser, childControl, vendor);
 }
 
 function createDecisionInstance(childName, vendor, hop = false) {
@@ -304,152 +302,6 @@ async function remember(base, suffix, fault = "") {
   if (fault) request.evidence[0].content += ` [fixture-fault:${fault}]`;
   return { request, result: await rememberWithRetry(base, apiKey, request) };
 }
-async function verifyTopicRouting(base, adminBase, vendor) {
-  const admin = async (path, body, method = body ? "POST" : "GET") => {
-    const response = await getJSON(`${adminBase}/control/api${path}`, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
-    return response.data;
-  };
-  const initial = await admin("/topic-maintenance/status");
-  const saved = await admin("/config/topic-maintenance");
-  const team = await admin("/teams", { name: `topic-decision-${vendor}-${randomUUID()}` });
-  const actor = await admin(`/teams/${team.id}/credentials`, { name: "Topic decisions", role: "manager", scopes: ["read", "write"] });
-  const store = async (content) => {
-    const result = await rememberWithRetry(base, actor.api_key, { target_space: "team_shared", idempotency_key: randomUUID(), evidence: [{ content, source_type: "manual", force_insert: true }] });
-    assert.equal(result.processing_state, "completed");
-    assert.equal(result.evidence.length, 1);
-    return result.evidence[0].evidence_id;
-  };
-  const generations = async () => (await getJSON(`${fixtureURL}/health`)).chat_requests.filter((call) => call.schema_name === "topic_assignment_v1").length;
-  await admin("/topic-maintenance/pause", { operation_key: randomUUID() });
-  try {
-    await admin("/config/topic-maintenance", { items: [{ key: "TOPIC_MAINTENANCE_ENABLED", value: "true" }, { key: "TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS", value: "300000" }] }, "PATCH");
-    await store("Atlas uses PostgreSQL.");
-    const beforeGeneration = await generations();
-    await fixture("topic-boundary");
-    const start = (await fixture()).exchanges.length;
-    const familiar = await store("Orion stores records in PostgreSQL.");
-    assert.equal(await generations(), beforeGeneration, "a clear match with no uncovered subject must complete through Decisions");
-    const mixed = await store("Vega keeps backups of PostgreSQL.");
-    assert.equal(await generations(), beforeGeneration + 1, "a covered and an uncovered subject must request a complete structured assignment");
-    await fixture("topic-uncategorized");
-    const beforeUncategorized = (await fixture()).exchanges.length;
-    await store("Pluto maintains PostgreSQL status dashboards.");
-    const uncategorized = (await fixture()).exchanges.slice(beforeUncategorized).filter((item) => item.vendor === vendor && item.names.includes("uncovered"));
-    assert.equal(uncategorized.length, 1, "uncategorized test must reach a Decision with existing candidates");
-    assert.equal(await generations(), beforeGeneration + 1, "a clear uncategorized Decision must skip generation");
-    await fixture("normal");
-    const routed = (await fixture()).exchanges.slice(start).filter((item) => item.vendor === vendor && item.names.includes("uncovered"));
-    assert.equal(routed.length, 3);
-    assert(routed.every((item) => item.names.some((name) => name.startsWith("match_"))));
-    if (vendor === "openai") {
-      const logs = spawnSync("docker", ["compose", "-p", project, "-f", compose, "logs", "--no-color", "server"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
-      assert.equal(logs.status, 0);
-      const records = `${logs.stdout}\n${logs.stderr}`.split("\n").flatMap((line) => {
-        const start = line.indexOf("{");
-        if (start < 0) return [];
-        try { return [JSON.parse(line.slice(start))]; } catch { return []; }
-      }).filter((entry) => entry.msg === "topic_assignment.decision_routing");
-      assert(records.some((entry) => entry.selected_count > 0 && entry.uncovered_probability === 0.2 && entry.generation_triggered === false));
-      assert(records.some((entry) => entry.selected_count === 0 && entry.uncovered_probability === 0.2 && entry.generation_triggered === false));
-      assert(records.some((entry) => entry.uncovered_probability === 0.85 && entry.generation_triggered === true));
-    }
-    const recall = (args) => callTool(base, actor.api_key, "recall_memory", args).then((result) => result.receipt);
-    const topics = (await recall({ query: "PostgreSQL backups", limit: 20, topic_limit: 10 })).related_topics;
-    const storage = topics.find((topic) => topic.name === "memory-storage");
-    const backups = topics.find((topic) => topic.name === "storage-backups");
-    assert(storage && backups);
-    const direct = async (id) => (await recall({ topic_ids: [id], limit: 20 })).results.flatMap((hit) => [hit.evidence_id, ...hit.equivalent_evidence_ids]);
-    const storageIDs = await direct(storage.topic_id);
-    assert(storageIDs.includes(familiar) && storageIDs.includes(mixed));
-    const backupIDs = await direct(backups.topic_id);
-    assert(backupIDs.includes(mixed) && !backupIDs.includes(familiar));
-    if (vendor === "openai") {
-      const secondBackup = await store("Saturn keeps PostgreSQL backups.");
-      assert((await direct(backups.topic_id)).includes(secondBackup), "automatic placement requires two active members");
-      const record = async (id) => (await getJSON(`${base}/ui/api/topics/records/${id}`, {
-        headers: { Authorization: `Bearer ${actor.api_key}` },
-      })).data;
-      const communityGenerations = async () => (await getJSON(`${fixtureURL}/health`)).chat_requests.filter((call) => call.schema_name === "community_placement_v1").length;
-      const beforePlacement = await communityGenerations();
-      const placementSince = new Date().toISOString();
-      const waitForPlacement = async (label, predicate) => {
-        let last;
-        try {
-          await until(async () => {
-            const [parent, child] = await Promise.all([record(storage.topic_id), record(backups.topic_id)]);
-            last = { parent, child };
-            return predicate(parent, child);
-          }, 150_000, 2000);
-        } catch (error) {
-          const logs = spawnSync("docker", ["compose", "-p", project, "-f", compose, "logs", "--no-color", "--since", placementSince, "server"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
-          const events = `${logs.stdout || ""}\n${logs.stderr || ""}`.split("\n").flatMap((line) => {
-            const start = line.indexOf("{");
-            if (start < 0) return [];
-            try { return [JSON.parse(line.slice(start))]; } catch { return []; }
-          }).filter((entry) => entry.team_id === team.id && (entry.msg?.startsWith("community_placement.") || entry.msg?.startsWith("topic_maintenance.")))
-            .slice(-80).map(({ time, msg, run_id, batch_id, topic_id, topic_version, parent_topic_id, candidates, choice, winner_probability, threshold, status, reason, reason_code, failure_code, claimed_count, committed_count, error }) => ({ time, msg, run_id, batch_id, topic_id, topic_version, parent_topic_id, candidates, choice, winner_probability, threshold, status, reason, reason_code, failure_code, claimed_count, committed_count, error }));
-          throw new Error(`${label} did not settle: ${JSON.stringify({ last, log_status: logs.status, events })}`, { cause: error });
-        }
-      };
-      const decisionSettings = await control(adminBase);
-      const communitySetting = decisionSettings.items.find((item) => item.key === "DECISION_COMMUNITY_PLACEMENT_ENABLED");
-      assert(communitySetting);
-      const refresh = async (id, reason, { clearParent = false } = {}) => {
-        const current = await record(id);
-        const definition = { ...current.definition, description: `${current.definition.description} ${reason}` };
-        if (clearParent) delete definition.parent_id;
-        await getJSON(`${base}/ui/api/topics/edits`, { method: "POST", headers: { Authorization: `Bearer ${actor.api_key}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ operation_key: randomUUID(), reason, edits: [{ action: "define", record_id: id, kind: "topic",
-            expected_version: current.edit_version ?? current.version, definition }] }) });
-      };
-      await control(adminBase, [{ key: communitySetting.key, value: "true" }]);
-      try {
-        const beforeOutage = (await fixture()).exchanges.length;
-        await fixture("community-partial-outage");
-        await admin("/topic-maintenance/resume", { operation_key: randomUUID() });
-        await admin("/topic-maintenance/runs", { operation_key: randomUUID(), max_batches: 20 });
-        await waitForPlacement("Decision outage", (parent, child) => parent.community_placement === "failed" && child.community_placement === "failed");
-        const failedDecisions = (await fixture()).exchanges.slice(beforeOutage).filter((item) => item.vendor === vendor && item.mode === "community-partial-outage" && item.names.some((name) => /^parent_\d+$/.test(name)));
-        assert(failedDecisions.some((item) => item.names.filter((name) => /^parent_\d+$/.test(name)).length >= 2), "the failed Decision must contain both Community topics");
-        assert.equal(await communityGenerations(), beforePlacement, "a failed Community Decision must not fall back to generation");
-        await admin("/topic-maintenance/pause", { operation_key: randomUUID() });
-        await fixture("normal");
-        await refresh(storage.topic_id, "Refresh after Decision outage");
-        await refresh(backups.topic_id, "Refresh after Decision outage");
-        const beforeDecision = (await fixture()).exchanges.length;
-        await admin("/topic-maintenance/resume", { operation_key: randomUUID() });
-        await admin("/topic-maintenance/runs", { operation_key: randomUUID(), max_batches: 40 });
-        await waitForPlacement("Decision recovery", (parent, child) => parent.community_placement === "standalone" && child.community_placement === "placed"
-          && child.community_parent_id === storage.topic_id);
-        const placementDecisions = (await fixture()).exchanges.slice(beforeDecision).filter((item) => item.vendor === vendor && item.names.some((name) => /^parent_\d+$/.test(name)));
-        assert(placementDecisions.some((item) => item.names.filter((name) => /^parent_\d+$/.test(name)).length >= 2), "Community placement must use a batched Decision");
-        assert.equal(await communityGenerations(), beforePlacement, "clear Community Decisions must not invoke generation");
-        await admin("/topic-maintenance/pause", { operation_key: randomUUID() });
-        await refresh(storage.topic_id, "Exercise independent generation");
-        // Undo the Decision placement so storage's only candidate is no
-        // longer its descendant. Both Topics must reach generation.
-        await refresh(backups.topic_id, "Exercise independent generation", { clearParent: true });
-        assert.equal((await record(backups.topic_id)).definition.parent_id, undefined);
-        await control(adminBase, [{ key: communitySetting.key, value: "false" }]);
-        await getJSON(`${fixtureURL}/ontology-fixture`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "community-partial-outage" }) });
-        await admin("/topic-maintenance/resume", { operation_key: randomUUID() });
-        await admin("/topic-maintenance/runs", { operation_key: randomUUID(), max_batches: 40 });
-        await waitForPlacement("Independent generation", (parent, child) => parent.community_placement === "failed" && child.community_placement === "placed"
-          && child.community_parent_id === storage.topic_id);
-        assert((await communityGenerations()) >= beforePlacement + 2, "independent generation must let the sibling place while one provider call fails");
-      } finally {
-        await admin("/topic-maintenance/pause", { operation_key: randomUUID() });
-        await control(adminBase, [{ key: communitySetting.key, value: String(decisionSettings.effective.preferences.community_placement) }]);
-        await getJSON(`${fixtureURL}/ontology-fixture`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: "normal" }) });
-        await fixture("normal");
-      }
-    }
-  } finally {
-    await admin("/config/topic-maintenance", { items: saved.items.map(({ key, value }) => ({ key, value })) }, "PATCH");
-    if (!initial.paused) await admin("/topic-maintenance/resume", { operation_key: randomUUID() });
-  }
-}
-
 async function verifyReranking(base, vendor, adminBase) {
   for (const frontier of ["evidence"]) {
     await fixture("normal");

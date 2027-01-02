@@ -119,7 +119,7 @@ func TestMCP_PromptSurfaceIsRetired(t *testing.T) {
 	require.NoError(t, json.Unmarshal(listResp.Result, &listPayload))
 	require.Empty(t, listPayload.Prompts)
 
-	getOut := runRPC(t, s, `{"jsonrpc":"2.0","id":2,"method":"prompts/get","params":{"name":"export_memory_as_agent_skill","arguments":{"topic":"review workflows"}}}`)
+	getOut := runRPC(t, s, `{"jsonrpc":"2.0","id":2,"method":"prompts/get","params":{"name":"export_memory_as_agent_skill","arguments":{"query":"review workflows"}}}`)
 	var getResp rpcResp
 	require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(getOut)), &getResp))
 	require.NotNil(t, getResp.Error)

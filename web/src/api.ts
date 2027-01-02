@@ -3,8 +3,8 @@ import type { ControlOnboarding, ProviderTestResult } from "./onboarding-types";
 import type { MemoryAccess } from "./credentialPermissions";
 export type { MemoryAccess, MemoryPermission } from "./credentialPermissions";
 export type { ControlOAuthGrant, ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, DecisionTasks, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthAuthorityMode, OAuthGrantRevocation, OAuthStatus, PromptCacheConfig, RecallConfig, SSOConfigInput } from "./configuration-api-types";
-import type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
-export type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
+import type { EquivalenceMaintenanceConfig, EquivalenceMaintenanceRun, EquivalenceMaintenanceStatus, EquivalenceMaintenanceRunPage } from "./equivalence-maintenance-api-types";
+export type { EquivalenceMaintenanceConfig, EquivalenceMaintenanceRun, EquivalenceMaintenanceStatus, EquivalenceMaintenanceRunPage } from "./equivalence-maintenance-api-types";
 import type { SearchConvergence } from "./search-convergence-types";
 import type { EvidenceConflictDetail, EvidenceConflictListPage, EvidenceConflictListQuery, EvidenceConflict } from "./evidence-conflict-api-types";
 import { getEvidenceConflict as getEvidenceConflictRequest, listEvidenceConflicts as listEvidenceConflictsRequest, resolveEvidenceConflict as resolveEvidenceConflictRequest } from "./evidence-conflict-api";
@@ -609,34 +609,25 @@ export class ControlApi {
     return this.requestEnvelope<GeneralConfig>("/config/general");
   }
 
-  getTopicMaintenanceConfig(): Promise<TopicMaintenanceConfig> { return this.requestEnvelope<TopicMaintenanceConfig>("/config/topic-maintenance"); }
+  getEquivalenceMaintenanceConfig(): Promise<EquivalenceMaintenanceConfig> { return this.requestEnvelope<EquivalenceMaintenanceConfig>("/config/equivalence-maintenance"); }
 
-  updateTopicMaintenanceConfig(input: GeneralConfigInput): Promise<TopicMaintenanceConfig> { return this.requestEnvelope<TopicMaintenanceConfig>("/config/topic-maintenance", { method: "PATCH", body: input }); }
+  updateEquivalenceMaintenanceConfig(input: GeneralConfigInput): Promise<EquivalenceMaintenanceConfig> { return this.requestEnvelope<EquivalenceMaintenanceConfig>("/config/equivalence-maintenance", { method: "PATCH", body: input }); }
 
-  getTopicMaintenanceStatus(): Promise<TopicMaintenanceStatus> { return this.requestEnvelope<TopicMaintenanceStatus>("/topic-maintenance/status"); }
+  getEquivalenceMaintenanceStatus(): Promise<EquivalenceMaintenanceStatus> { return this.requestEnvelope<EquivalenceMaintenanceStatus>("/equivalence-maintenance/status"); }
 
-  listTopicWork(stage: string, offset: number, state: string, run = "") {
-    const query = new URLSearchParams({ limit: "25", offset: String(offset) });
-    if (stage) query.set("stage", stage);
-    if (state) query.set("state", state);
-    if (run) query.set("run", run);
-    return this.requestEnvelope<import("./topic-maintenance-api-types").TopicWorkPage>(`/topic-maintenance/work?${query}`);
+  listEquivalenceWork(offset: number, state: string) {
+    const query = new URLSearchParams({ limit: "25", offset: String(offset), stage: "equivalence", state });
+    return this.requestEnvelope<import("./equivalence-maintenance-api-types").EquivalenceWorkPage>(`/equivalence-maintenance/work?${query}`);
   }
 
-  listTopicMaintenanceRuns(cursor = ""): Promise<TopicMaintenanceRunPage> { return this.requestEnvelope<TopicMaintenanceRunPage>(`/topic-maintenance/runs?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`); }
+  listEquivalenceMaintenanceRuns(cursor = ""): Promise<EquivalenceMaintenanceRunPage> { return this.requestEnvelope<EquivalenceMaintenanceRunPage>(`/equivalence-maintenance/runs?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`); }
 
-  runTopicMaintenance(operationKey: string, maxBatches: number, retryRunId?: string): Promise<TopicMaintenanceRun> {
-    const path = retryRunId ? `/topic-maintenance/runs/${encodeURIComponent(retryRunId)}/retry` : "/topic-maintenance/runs";
-    return this.requestEnvelope<TopicMaintenanceRun>(path, { method: "POST", body: { operation_key: operationKey, max_batches: maxBatches } });
+  runEquivalenceMaintenance(operationKey: string, maxBatches: number, retryRunId?: string): Promise<EquivalenceMaintenanceRun> {
+    const path = retryRunId ? `/equivalence-maintenance/runs/${encodeURIComponent(retryRunId)}/retry` : "/equivalence-maintenance/runs";
+    return this.requestEnvelope<EquivalenceMaintenanceRun>(path, { method: "POST", body: { operation_key: operationKey, max_batches: maxBatches } });
   }
 
-  reassessUncategorizedEvidence(teamId: string, operationKey: string, evidenceIds: string[]): Promise<TopicMaintenanceRun> {
-    return this.requestEnvelope<TopicMaintenanceRun>(`/teams/${encodeURIComponent(teamId)}/topic-maintenance/reassess`, {
-      method: "POST", body: { operation_key: operationKey, evidence_ids: evidenceIds },
-    });
-  }
-
-  pauseTopicMaintenance(operationKey: string, paused: boolean): Promise<TopicMaintenanceRun> { return this.requestEnvelope<TopicMaintenanceRun>(`/topic-maintenance/${paused ? "pause" : "resume"}`, { method: "POST", body: { operation_key: operationKey } }); }
+  pauseEquivalenceMaintenance(operationKey: string, paused: boolean): Promise<EquivalenceMaintenanceRun> { return this.requestEnvelope<EquivalenceMaintenanceRun>(`/equivalence-maintenance/${paused ? "pause" : "resume"}`, { method: "POST", body: { operation_key: operationKey } }); }
 
 
 

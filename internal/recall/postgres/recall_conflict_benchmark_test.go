@@ -21,7 +21,7 @@ import (
 func BenchmarkRecallConflictHydration(b *testing.B) {
 	for _, conflicts := range []int{0, 21} {
 		b.Run(fmt.Sprintf("conflicts=%d", conflicts), func(b *testing.B) {
-			f := newRecallOntologyFixture(b)
+			f := newRecallEquivalenceFixture(b)
 			const content = "The bounded recall citation is shared across cases."
 			for i := range 21 {
 				input := citedEvidenceRememberInput(f.team, f.owners[0], fmt.Sprintf("bounded-%d", i),
@@ -40,8 +40,8 @@ func BenchmarkRecallConflictHydration(b *testing.B) {
 			for _, history := range []bool{false, true} {
 				for _, fresh := range []bool{false, true} {
 					b.Run(fmt.Sprintf("historical=%t/fresh=%t", history, fresh), func(b *testing.B) {
-						zero := 0
-						req := recall.RecallRequest{Query: "bounded", Limit: 10, TopicLimit: &zero}
+
+						req := recall.RecallRequest{Query: "bounded", Limit: 10}
 						if history {
 							req.KnownAt = &known
 						}
@@ -53,7 +53,7 @@ func BenchmarkRecallConflictHydration(b *testing.B) {
 	}
 }
 
-func measureConflictHydration(b *testing.B, f *recallOntologyFixture, req recall.RecallRequest, fresh bool, want int) {
+func measureConflictHydration(b *testing.B, f *recallEquivalenceFixture, req recall.RecallRequest, fresh bool, want int) {
 	pool, err := f.app.DB()
 	require.NoError(b, err)
 	var counters readPerformanceBenchmarkCounters

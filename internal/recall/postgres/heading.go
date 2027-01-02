@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+
 	"github.com/lib/pq"
 	"gorm.io/gorm"
 
@@ -92,9 +93,6 @@ func (r *Store) HeadingsCurrent(ctx context.Context, input RecallEvidenceInput, 
 		var err error
 		input.KnownEvidenceIDs, err = storage.ResolveMemoryHandlesTx(ctx, tx, input.TeamID, "evidence_fragments", input.KnownEvidenceIDs, input.SpaceID)
 		if err != nil {
-			return err
-		}
-		if err = r.resolveTopicFilter(ctx, tx, &input); err != nil {
 			return err
 		}
 		relation, args, err := headingRelation(input, &contract)

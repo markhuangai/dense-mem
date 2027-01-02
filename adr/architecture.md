@@ -86,11 +86,10 @@ offsets and accept excerpts only from current events. Earlier context is
 read-only. A different key cannot claim unfinished events. Reuse validated
 checkpoints only for an unchanged request and still-valid private context.
 
-Before committing, complete all required assessments, embeddings and
-applicable [Topic assignment](#topic-publication). A single semantic
-transaction writes accepted Evidence, occurrences, provenance, decisions,
-lifecycle, search state, memberships and the receipt. A required failure
-publishes none of these. Staged session input survives for authorized retry.
+Before committing, complete all required assessments and embeddings.
+A single semantic transaction writes accepted Evidence, occurrences,
+provenance, decisions, lifecycle, search state and the receipt. A required
+failure publishes none of these. Staged session input survives for authorized retry.
 
 Scope operation keys to the authenticated caller. Bind the full request
 including the destination. A matching retry replays a completed outcome or
@@ -150,8 +149,9 @@ grants. Reject issuer changes that would reactivate retired authorizations.
 ## Storage and retrieval
 
 Use PostgreSQL with pgvector for Evidence, provenance, workflows, security,
-audit, search and Topics. Redis or process memory coordinates work. Process
-memory suffices on one node. Multiple instances need distributed coordination.
+audit, search and Evidence equivalence. Redis or process memory coordinates
+work. Process memory suffices on one node. Multiple instances need distributed
+coordination.
 A namespaced key grants no access.
 
 Use bound parameters and explicit transactions with transaction-local team
@@ -167,7 +167,7 @@ without relaxing RLS or PostgreSQL operator protections.
 
 | Need | Contract |
 | --- | --- |
-| Find relevant memory | `recall_memory` ranks authorized Evidence, applies temporal and [direct Topic filters](domain-model.md#topics-and-equivalence), and can return related Topics. Candidate expansion is opt-in. Keep conflict context and provenance tied to the final selection. Return `recall_id` for correlation. |
+| Find relevant memory | `recall_memory` requires a nonblank `query`. Rank authorized Evidence with temporal and metadata filters and known-ID exclusions. Keep lexical term matching, vector retrieval and optional peer and multi-hop expansion. Return eligible alternate IDs in `equivalent_evidence_ids` and signal truncation with `equivalents_truncated`. Keep conflict context and provenance tied to the final selection. Return `recall_id` for correlation. |
 | Browse a space | `list_evidence` reads current canonical Evidence in one authenticated space. Recheck visibility before each limit. Return up to 50 IDs with creation times and exact previews of up to 256 code points. An exclusive UUID cursor confers no rights and creates no snapshot. Search projection health cannot hide eligible rows. |
 | Explain one result | `trace_memory` takes one authorized Evidence ID. Return exact content, canonical hashes, occurrences, source revisions, decisions, bounded lifecycle history and explicit omissions. |
 
@@ -196,7 +196,7 @@ existing ownership, erasure, audit and omission records.
 For [local team deletion](domain-model.md#local-team-deletion), Access locks
 provisioning, privacy, team, spaces and claims in that order. Privacy follows
 the verified erasure inventory in the same forced-RLS transaction. Fence
-queued work, remove shared organization and recoverable local copies, scrub
+queued work, remove shared equivalence groups and recoverable local copies, scrub
 audit payloads and logs, and record the deletion audit before commit.
 Retain usage totals and non-content ownership receipts.
 Verify detached links against exact row and target IDs. Keep confirmed mixed
@@ -233,8 +233,7 @@ following rules apply when the corresponding task is enabled.
 | --- | --- |
 | [Intake security and duplicate reuse](../internal/remember/service/submission_decisions.go) | Keep deterministic screening. All hazard probabilities must be ≤ 0.01 to pass directly. Reuse one authorized match at ≥ 0.99 only if all alternatives are ≤ 0.01. All ≤ 0.01 means new Evidence. Route valid uncertainty to generation for the whole task. |
 | Conflict selection | Require both position and support probabilities ≥ 0.99 for a typed selection. Preserve the policy reason. Never infer ownership from a score. |
-| [Topic assignment and placement](../internal/topics/decision_policy.go) | Select each candidate at ≥ 0.80. An uncovered subject at ≥ 0.80 triggers generation for missing subjects. An empty selection can remain uncategorized. Place under the proposed parent at ≥ 0.80, otherwise leave the Topic standalone. |
-| Consolidation and Evidence equivalence | Require ≥ 0.95 for either. Use the assignment setting for both, with independent eligibility and freshness checks. |
+| Evidence equivalence | Route with the independent `EvidenceEquivalence` Decision setting. Require ≥ 0.95 and verify eligibility and source freshness before publication. |
 | [Recall reranking](../internal/recall/decisions.go) | Score only hydrated, authorized shortlists of up to 50 Evidence items per space. Preserve original order for ties. Optional failure preserves the original ranking with an explicit degradation. Cancellation still fails. |
 
 Disabling Decisions preserves the generative path for assessment tasks.
@@ -270,32 +269,20 @@ plus each question, independently of the aggregate request budget. A model's
 advertised window alone cannot establish an endpoint's limit. Reject an
 oversized group explicitly without truncating Evidence.
 
-## Topic publication
+## Evidence equivalence
 
-For eligible shared Evidence, prepare a bounded hybrid candidate set using
-current Topic vectors, indexed full-text matches and memberships needing
-repair. Reuse Evidence embeddings. Lexical retrieval remains available during
-Topic vector backfill. Publish foreground assignments with Remember.
-
-Keep current Topics, direct memberships and equivalences in relational
-tables scoped by team, shared space and generation. [Manager Save](../internal/topics/management.go)
-needs no provider. Require a reason, operation key and per-record versions
-for the bounded edit list. Commit edits, history, audit and replay together.
-Stale versions or changed requests under the same key conflict. Legacy drafts
-remain readable by their owners. Authorize matching historical replays and
-reject new legacy commands. Manager edits do not impose permanent overrides.
-
-Check relevant versions and fingerprints at publication. Lock Topic names
-and rows before affected Evidence. An unrelated catalog change alone cannot
-invalidate an assignment. Serialize hierarchy changes within scope, reject
-cycles and check both endpoint versions. Use a current settled placement,
-including an explicit standalone decision, or the declared parent when no
-such placement applies. Keep historical declarations and outcomes.
+Grouping is off by default. When enabled, background maintenance compares
+eligible shared Evidence and publishes [equivalence groups](domain-model.md#evidence-equivalence)
+scoped to the team, shared space and generation. Validate the complete
+assessment and recheck source versions and fingerprints before publishing.
+A stale source cannot justify grouping later results. Preserve the original
+Evidence and authorship even when Recall shows only one representative.
 
 ### Maintenance
 
-Pausing stops background admission while foreground assignment and reads
-continue. Disabling defers assignment and keeps ordinary Evidence searchable.
+Pausing stops new work and keeps valid groups available to Recall.
+Disabling stops new work and removes grouping from Recall. Ordinary search
+and intake duplicate checks continue in either state.
 Drain dispatched work in either case. Freeze operator limits at the next
 window. The per-team default is one, with limits of 1–8 bounded by global
 capacity. Rotate fairly and exclude overlapping live work.
@@ -312,20 +299,6 @@ context limits protect correctness. Cumulative token spending and historical
 allowances never gate future work. Preserve accounting, maintenance runs and
 replay receipts. Events in the local [audit log](#audit-retention) expire
 under the same policy as other administrative actions.
-
-Interleave assignment, vector backfill, consolidation, placement and
-equivalence. Validate a complete batch before independent per-Evidence
-maintenance commits. A new Topic does not requeue earlier assignments.
-Material edits and retirement requeue direct members. Preserve transitive
-source invalidation. Alias-only enrichment keeps current assignment
-fingerprints and placement.
-
-For consolidation prefer a manager-authored Topic, then earliest publication,
-then lowest ID. Move eligible memberships atomically and check hierarchy
-limits. Advance rejected pairs for their current revisions. Placement requires
-manager authorship or at least two active Evidence members. Track equivalence
-separately. Distinguish retry of failures from explicit bounded reassessment
-of eligible uncategorized Evidence. See [Topic verification](../internal/topics/postgres/README.md).
 
 ## Audit retention
 
@@ -373,8 +346,9 @@ copies for regression tests. Preserve all later migrations in place and
 continue checking both individual and cumulative changes.
 
 For v3, v2.9.9 is the last stable v2 checkpoint. Verify the live catalog,
-complete Goose history and completion receipts. A pre-change release candidate with the same database state also
-qualifies. Keep the historical installer available by source revision and
+complete Goose history and completion receipts. A compatible release candidate,
+including v2.9.10-rc.18, qualifies after verification of its installed
+migration prefix. Keep the historical installer available by source revision and
 image digest for earlier databases. Convert legacy Neo4j through v2.1.2.
 Databases below v2.8.0 must pass through released v2.8.0 before v2.9.9.
 This staged route keeps historical executors and recovery procedures available
@@ -389,6 +363,12 @@ work actually performed. Preserve every prior Goose row and require upgraded
 installations to retain their v2 lineage. Reject unknown or incomplete states.
 Resume only a verified committed prefix. Keep separately approved control
 retirement outside the ordinary sequence.
+
+Apply the forward migration offline so fresh installations and both upgrade
+paths reach the same application schema. Preserve existing equivalence
+groups, source validation data and configured enablement and pause state.
+Migrate the Decision routing preference separately. Remove obsolete derived
+data and configuration without rewriting historical migrations.
 
 Verify historical conversion receipts through the v3 integrity migration.
 Preserve the complete Goose journal and prior lineage. After the migration,

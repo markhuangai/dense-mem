@@ -9,8 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/markhuangai/dense-mem/internal/recall"
-	pgdriver "gorm.io/driver/postgres"
 	"log/slog"
 	"net/url"
 	"os"
@@ -19,6 +17,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/markhuangai/dense-mem/internal/recall"
+	pgdriver "gorm.io/driver/postgres"
 
 	"github.com/google/uuid"
 	access "github.com/markhuangai/dense-mem/internal/access/postgres"
@@ -239,7 +240,7 @@ func TestHeadingAtomicRemember(t *testing.T) {
 		require.Zero(t, f.provider.calls)
 	})
 	t.Run("populated_upgrade", func(t *testing.T) {
-		// Start at the reversible heading migration, before the forward-only Topic upgrade.
+		// Start at the reversible heading migration, before the forward-only schema upgrade.
 		f := newHeadingFixtureAtMigration(t, "headings")
 		req := headingRequest("Atlas", domain.MemorySpacePrivate)
 		_, err := f.service.Remember(f.ctx, req)
@@ -674,7 +675,7 @@ func TestHeadingRestoredSeedReadiness(t *testing.T) {
 	_, err := f.service.Remember(f.ctx, headingRequest("Atlas", domain.MemorySpaceTeamShared))
 	require.NoError(t, err)
 	f.historical(t)
-	for _, title := range []string{"Mixed topics", "Orion moved.", "Saved"} {
+	for _, title := range []string{"Mixed subjects", "Orion moved.", "Saved"} {
 		req := headingRequest(title, domain.MemorySpaceTeamShared)
 		req.Evidence[0].Content = title + "\nLater " + title + " update.\nRelease " + title + " completed."
 		_, err = f.service.Remember(f.ctx, req)
@@ -1241,7 +1242,7 @@ func headingSparseShortlist(t *testing.T) {
 	}
 	_, c, in := f.sharedSearch(t)
 	require.EqualValues(t, 64, f.count(t, "recall_heading_vectors"))
-	// A single Topic expansion must not materialize all 64 headings.
+	// A single query expansion must not materialize all 64 headings.
 	rec := pgplan.NewRecorder()
 	require.NoError(t, f.rls.WithTeamTx(f.ctx, f.app.Session(&gorm.Session{Logger: rec}), in.TeamID, func(tx *gorm.DB) error {
 		pgplan.Configure(t, tx, false, "force_custom_plan")
@@ -1405,8 +1406,8 @@ func headingDecisionRead(t *testing.T, mode string) {
 	if mode != "rerank_stale" {
 		deps.Hop = recall.HopConfig{ReadEnabled: func(context.Context) (bool, error) { return true, nil }, Timeout: 30 * time.Second}
 	}
-	zero := 0
-	query := recall.RecallRequest{Query: "citrine project", Limit: 3, TopicLimit: &zero}
+
+	query := recall.RecallRequest{Query: "citrine project", Limit: 3}
 	result, err := recall.NewRecallService(deps).Recall(ctx, query)
 	require.Positive(t, p.ranks)
 	if mode == "grant_revoked" {

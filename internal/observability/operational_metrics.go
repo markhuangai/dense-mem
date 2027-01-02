@@ -23,9 +23,6 @@ var aiOperationLabels = []string{
 	AIOperationRecallAssessment,
 	AIOperationSearchDocumentEmbedding,
 
-	AIOperationLegacyOrganization,
-	AIOperationTopicAssignment,
-	AIOperationCommunityPlacement,
 	AIOperationEvidenceEquivalence,
 }
 

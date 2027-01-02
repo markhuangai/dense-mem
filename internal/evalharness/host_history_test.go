@@ -23,7 +23,7 @@ func TestReaderHistoryWire(t *testing.T) {
 			t.Parallel()
 			q, o, _, _, _ := scoringFixture()
 			id := fmt.Sprintf("early-%d", turns)
-			o.Initial.Result["results"] = []any{map[string]any{"evidence_id": id, "context": "Early quote", "equivalent_evidence_ids": []any{"hidden"}}}
+			o.Initial.Result["results"] = []any{map[string]any{"evidence_id": id, "context": "Early quote", "equivalent_evidence_ids": []any{"hidden"}, "equivalents_truncated": true}}
 			policy := "multi_turn"
 			if turns == 1 {
 				policy = "single"
@@ -49,7 +49,7 @@ func TestReaderHistoryWire(t *testing.T) {
 					}
 					result = map[string]any{"evidence": map[string]any{"evidence_id": id, "content": "Early quote"}, "occurrences": []any{map[string]any{"evidence_id": "trace", "content": "extra"}}}
 				} else {
-					if fmt.Sprint(args["known_evidence_ids"]) != "["+id+" trace]" || args["limit"] != float64(10) || args["topic_limit"] != float64(3) {
+					if fmt.Sprint(args["known_evidence_ids"]) != "["+id+" trace]" || args["limit"] != float64(10) {
 						t.Error("wrong follow-up scope")
 					}
 				}
@@ -95,7 +95,7 @@ func TestReaderHistoryWire(t *testing.T) {
 				require.NoError(t, json.Unmarshal(body, &raw))
 				messages := raw["messages"].([]any)
 				require.Len(t, messages, 2*(i+1))
-				actions := []string{"answer", "recall", "topic", "trace"}
+				actions := []string{"answer", "recall", "trace"}
 				if policy == "single" || i == 7 {
 					actions = []string{"answer"}
 				}

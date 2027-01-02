@@ -8,15 +8,14 @@ What counts as memory, who controls it and what can change over time?
 
 Exact Evidence is canonical memory. Keep the submitted words, every occurrence,
 source revision, authorship, provenance, conflicts and lifecycle. Apply access
-and ownership rules to each operation. Treat Topics, membership, hierarchy and
-equivalence as derived organization.
+and ownership rules to each operation. Equivalence is derived from Evidence.
 
 ## Rationale
 
 Two people can submit the same words for different reasons. Sharing a canonical
 passage can reduce repetition in Recall, but merging their authorship would
 make it impossible to explain where the words came from or who can correct
-them. Likewise, reorganizing a Topic must never change what a person said.
+them.
 
 ## Evidence and occurrences
 
@@ -28,7 +27,7 @@ migration does not count as independent corroboration.
 
 A client may interpret a passage as a decision, rationale or lesson. Those
 interpretations impose no required record types. Dense-Mem does not turn
-retrieved context, provider output or Topic definitions into submitted
+retrieved context or provider output into submitted
 Evidence. Factual Relationships, Entities, typed Values, predicates, graph
 support and Dream are retired. [Intake](architecture.md#intake-and-publication)
 preserves exact sources without reconstructing a factual graph.
@@ -77,7 +76,7 @@ A retained copy elsewhere requires its own local request.
 ### Local team deletion
 
 Only Control administrators may permanently delete a team. Remove local
-shared memory, Topic history and assignments, every credential and each
+shared memory, equivalence groups, every credential and each
 credential's private space before reporting success. The credential owns
 its notes even when an SSO user created it. Follow original writers through
 supporting copies. Preserve independent human notes and detach references
@@ -90,20 +89,13 @@ only when verified sources prove human authorship. If it also contains
 inseparable key text, count the exception once and keep only indispensable
 support. Record removed links separately so surviving notes remain valid.
 
-## Topics and equivalence
+## Evidence equivalence
 
-Each Topic has a stable ID and immutable revisions. Editing a definition or
-restoring an earlier one appends a revision under the same ID. This keeps
-past references meaningful as the team's vocabulary changes.
+[Grouping](architecture.md#evidence-equivalence) is optional and applies only
+to eligible, current team-shared Evidence. Two colleagues can independently
+report the same decision. Recall can show one report and list the other in
+`equivalent_evidence_ids`. Each author retains control of their own report.
+Grouping creates no new Evidence, factual support or access rights.
 
-Only eligible, current team-shared Evidence enters shared organization.
-A Topic can have many members and one item can belong to several Topics or
-remain uncategorized. A filter selects the union of **current direct**
-memberships. Selecting a parent alone does not include its children's members.
-
-Community placement arranges Topics for browsing. Equivalence groups
-interchangeable Evidence in context, independently of assignment. Sharing a
-Topic establishes neither equivalence nor factual support. A change to the
-hierarchy cannot expand authorization, create Evidence or transfer ownership.
-[Publication rules](architecture.md#topic-publication) keep those derived
-views current.
+Intake checks for duplicates independently. Disabling grouping leaves both
+reports searchable and does not change intake or ownership rules.

@@ -171,7 +171,7 @@ func TestCredentialProtectorKeepsStructuredAssessmentBodies(t *testing.T) {
 	for range maxCredentialDecodeLayers - 1 {
 		encoded = encodeCredentialTestUnicodeLayer(encoded)
 	}
-	protector := NewCredentialProtector("dense-mem-ontology-e2e-key", "synthetic-control-credential", "disabled", secret)
+	protector := NewCredentialProtector("dense-mem-equivalence-e2e-key", "synthetic-control-credential", "disabled", secret)
 	for _, value := range []string{"ordinary admitted text", url.QueryEscape(encoded)} {
 		body := credentialTestAssessmentBody(value)
 		got, reason := ProtectDiagnosticText(context.Background(), protector, body, 1<<20)
@@ -181,7 +181,7 @@ func TestCredentialProtectorKeepsStructuredAssessmentBodies(t *testing.T) {
 }
 
 func BenchmarkCredentialProtectorStructuredAssessment(b *testing.B) {
-	protector := NewCredentialProtector("postgres://operator:synthetic-database-credential@postgres/memory", "dense-mem-ontology-e2e-key", "synthetic-control-credential", "disabled")
+	protector := NewCredentialProtector("postgres://operator:synthetic-database-credential@postgres/memory", "dense-mem-equivalence-e2e-key", "synthetic-control-credential", "disabled")
 	body := credentialTestAssessmentBody("ordinary admitted text")
 	b.SetBytes(int64(len(body)))
 	b.ReportAllocs()

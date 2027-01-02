@@ -12,10 +12,6 @@ on:
         type: choice
         default: live
         options: [live, fixtures]
-      enable_topics:
-        description: Enable Topic assignment (use prepared Topics for Recall)
-        type: boolean
-        default: false
       scoring_set:
         description: Live questions per dataset (full = 1,000, quick = fixed sample, smoke requires single and multi-hop)
         type: choice
@@ -160,7 +156,6 @@ jobs:
       source_repository: ${{ github.repository }}
       source_revision: ${{ needs.authorize.outputs.source_revision }}
       mode: ${{ inputs.mode }}
-      enable_topics: ${{ inputs.enable_topics }}
       scoring_set: ${{ inputs.scoring_set }}
       heading_policy: ${{ needs.authorize.outputs.heading_policy }}
       reader_mode: ${{ inputs.reader_mode }}

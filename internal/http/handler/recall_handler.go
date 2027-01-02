@@ -46,7 +46,7 @@ func (h *RecallHandler) Handle(c *echo.Context) error {
 	}
 	for key := range params {
 		switch key {
-		case "query", "limit", "topic_ids", "topic_limit", "known_at", "known_evidence_ids":
+		case "query", "limit", "known_at", "known_evidence_ids":
 		default:
 			return httperr.New(httperr.VALIDATION_ERROR, "unknown recall query parameter")
 		}
@@ -58,19 +58,16 @@ func (h *RecallHandler) Handle(c *echo.Context) error {
 	if err := validation.ValidateStruct(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
-	if strings.TrimSpace(req.Query) == "" && len(req.TopicIDs) == 0 {
-		return httperr.New(httperr.VALIDATION_ERROR, "query or topic_ids is required")
+	if strings.TrimSpace(req.Query) == "" {
+		return httperr.New(httperr.VALIDATION_ERROR, "query is required")
 	}
 	result, err := h.svc.Recall(ctx, recall.RecallRequest{
-		Query: req.Query, Limit: req.Limit, TopicIDs: append([]string(nil), req.TopicIDs...), TopicLimit: req.TopicLimit,
+		Query: req.Query, Limit: req.Limit,
 		KnownAt: req.KnownAt, KnownEvidenceIDs: append([]string{}, req.KnownEvidenceIDs...),
 	})
 	if err != nil {
 		if errors.Is(err, recall.ErrInvalidInput) {
 			return httperr.New(httperr.VALIDATION_ERROR, "invalid recall query parameters")
-		}
-		if errors.Is(err, recall.ErrTopicUnavailable) {
-			return httperr.WithGuidance(httperr.New(httperr.VALIDATION_ERROR, "A requested topic is unavailable."), "topic_unavailable", "refresh_state", "Recall again to obtain current authorized topic IDs.", false, nil, "")
 		}
 		if errors.Is(err, recall.ErrRecallAuthContext) {
 			return httperr.New(httperr.FORBIDDEN, "authentication required")
@@ -98,9 +95,6 @@ func recallHTTPResult(result *recall.RecallResult) recall.RecallResult {
 	}
 	if out.Conflicts == nil {
 		out.Conflicts = []recall.RecallConflictSummary{}
-	}
-	if out.RelatedTopics == nil {
-		out.RelatedTopics = []recall.RelatedTopic{}
 	}
 	if out.Degradations == nil {
 		out.Degradations = []recall.RecallDegradationResult{}

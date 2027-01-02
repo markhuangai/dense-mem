@@ -165,8 +165,10 @@ func preservedData(t *testing.T, db *gorm.DB, spans bool) map[string]string {
 func assertDefaults(t *testing.T, db *gorm.DB, baseURL string, retired bool) string {
 	t.Helper()
 	feedbackKeys := 2
+	maintenanceKey, state := "TOPIC_MAINTENANCE_ENABLED", "topic_maintenance_state"
 	if retired {
 		feedbackKeys = 0
+		maintenanceKey, state = "EQUIVALENCE_MAINTENANCE_ENABLED", "equivalence_maintenance_state"
 	}
 	var settings string
 	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {
@@ -179,14 +181,14 @@ func assertDefaults(t *testing.T, db *gorm.DB, baseURL string, retired bool) str
    AND (SELECT value FROM app_config WHERE key='PUBLIC_BASE_URL')=?
    AND (SELECT value FROM app_config WHERE key='APP_TIMEZONE')='Local'
    AND (SELECT value FROM app_config WHERE key='OPERATION_LOG_MAX_MIB')='1024'
-   AND (SELECT value FROM app_config WHERE key='TOPIC_MAINTENANCE_ENABLED')='false'
+   AND (SELECT value FROM app_config WHERE key=?)='false'
    AND EXISTS(SELECT 1 FROM security_settings WHERE id AND NOT enabled AND failure_threshold=10 AND failure_window_seconds=600)
-   AND EXISTS(SELECT 1 FROM topic_maintenance_state WHERE singleton AND NOT paused)
+   AND EXISTS(SELECT 1 FROM `+state+` WHERE singleton AND NOT paused)
    AND EXISTS(SELECT 1 FROM heading_maintenance WHERE singleton AND NOT discovered AND scans=0)
    AND NOT EXISTS(SELECT 1 FROM remember_headings)
    AND NOT EXISTS(SELECT 1 FROM recall_heading_vectors)
    AND NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname IN ('offline_upgrade_fence','feature_storage_write_gate','operation_logs_partition_fence'))
-   AND EXISTS(SELECT 1 FROM private_memory_migration_state WHERE phase='complete')`, 18+feedbackKeys, feedbackKeys, baseURL).Row().Scan(&revision, &settings, &valid); err != nil {
+   AND EXISTS(SELECT 1 FROM private_memory_migration_state WHERE phase='complete')`, 18+feedbackKeys, feedbackKeys, baseURL, maintenanceKey).Row().Scan(&revision, &settings, &valid); err != nil {
 			return err
 		}
 		require.True(t, valid)
@@ -216,8 +218,11 @@ func (f schemaData) verify(t *testing.T, db *gorm.DB, holdsRetired bool) {
 	ctx, rls := t.Context(), storage.NewRLS()
 	require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
 		var valid bool
-		if err := tx.Raw(`SELECT (SELECT count(*)=2 FROM topics WHERE topic_key IN ('topic_0','topic_1') AND search_tsv IS NOT NULL)
-   AND (SELECT count(*)=2 FROM historical_topic_marker_dispositions)
+		markers := "historical_topic_marker_dispositions"
+		if holdsRetired {
+			markers = "historical_migration_markers"
+		}
+		if err := tx.Raw(`SELECT (SELECT count(*)=2 FROM `+markers+`)
    AND EXISTS(SELECT 1 FROM memory_spaces WHERE id=? AND sealed_at IS NOT NULL)`, f.b.MemorySpaceID).Row().Scan(&valid); err != nil {
 			return err
 		}

@@ -22,12 +22,11 @@ func TestDecisionPreferencesDefaultAndPartialUpdates(t *testing.T) {
 	initial, err := svc.GetDecisionSettings(ctx)
 	require.NoError(t, err)
 	require.Equal(t, domain.DecisionTasks{
-		Deduplication:      true,
-		SecurityReview:     true,
-		ConflictReview:     true,
-		RecallReranking:    true,
-		TopicAssignment:    true,
-		CommunityPlacement: true,
+		Deduplication:       true,
+		SecurityReview:      true,
+		ConflictReview:      true,
+		RecallReranking:     true,
+		EvidenceEquivalence: true,
 	}, initial.Effective.Effective)
 	for _, item := range initial.Items {
 		require.Equal(t, "default", item.Source)
@@ -46,6 +45,13 @@ func TestDecisionPreferencesDefaultAndPartialUpdates(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, snapshot.Effective.SecurityReview)
 	require.True(t, snapshot.Overrides.SecurityReview)
+	require.True(t, snapshot.Effective.EvidenceEquivalence)
+	updated, err = restarted.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionEvidenceEquivalence: "false"}, "control", "", "")
+	require.NoError(t, err)
+	require.False(t, updated.Effective.Effective.EvidenceEquivalence)
+	require.True(t, updated.Effective.Overrides.EvidenceEquivalence)
+	require.True(t, updated.Effective.Effective.RecallReranking)
+	require.False(t, updated.Effective.Effective.SecurityReview)
 	disabled, err := NewAppConfigService(repo, nil).DecisionRuntimeConfig(ctx)
 	require.NoError(t, err)
 	require.Equal(t, domain.DecisionTasks{}, disabled.Effective)
@@ -104,20 +110,20 @@ func TestDecisionBudgetOverridesAndProviderSwitch(t *testing.T) {
 	svc := NewAppConfigServiceWithDecisions(repo, nil, DecisionSettingsOptions{Provider: openAI, QuestionInputInheritsRequest: true, Logger: logger})
 	initial, err := svc.GetDecisionSettings(ctx)
 	require.NoError(t, err)
-	require.Len(t, initial.Items, 8)
-	require.Equal(t, "default", initial.Items[6].Source)
-	require.Equal(t, "32000", initial.Items[6].EffectiveValue)
+	require.Len(t, initial.Items, 7)
+	require.Equal(t, "default", initial.Items[5].Source)
+	require.Equal(t, "32000", initial.Items[5].EffectiveValue)
 	updated, err := svc.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionMaxInputTokens: "922000"}, "control", "", "budget-change")
 	require.NoError(t, err)
 	require.Equal(t, 922000, updated.Effective.Provider.MaxInputTokens)
 	require.Equal(t, 922000, updated.Effective.Provider.MaxQuestionInputTokens)
-	require.Equal(t, "override", updated.Items[6].Source)
+	require.Equal(t, "override", updated.Items[5].Source)
 	typeSafe := domain.DecisionProviderStatus{Configured: true, Provider: "typesafe", Model: "jev", MaxInputTokens: 64000, MaxQuestionInputTokens: 32000}
 	switched := NewAppConfigServiceWithDecisions(repo, nil, DecisionSettingsOptions{Provider: typeSafe, Logger: logger})
 	invalid, err := switched.GetDecisionSettings(ctx)
 	require.NoError(t, err)
 	require.Contains(t, invalid.Effective.ConfigurationError, "TypeSafe")
-	require.NotEmpty(t, invalid.Items[6].ValidationError)
+	require.NotEmpty(t, invalid.Items[5].ValidationError)
 	require.Contains(t, logs.String(), "decision.configuration.invalid")
 	require.Contains(t, logs.String(), "exceeds_provider_ceiling")
 	_, err = switched.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionMaxInputTokens: "65000"}, "control", "", "")
@@ -125,7 +131,7 @@ func TestDecisionBudgetOverridesAndProviderSwitch(t *testing.T) {
 	cleared, err := switched.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionMaxInputTokens: ""}, "control", "", "")
 	require.NoError(t, err)
 	require.Empty(t, cleared.Effective.ConfigurationError)
-	require.Equal(t, "default", cleared.Items[6].Source)
+	require.Equal(t, "default", cleared.Items[5].Source)
 	require.Equal(t, 64000, cleared.Effective.Provider.MaxInputTokens)
 	_, err = switched.UpdateDecisionSettings(ctx, map[string]string{domain.AppConfigDecisionMaxInputTokens: "64000", domain.AppConfigDecisionMaxQuestionInputTokens: "64001"}, "control", "", "")
 	require.ErrorIs(t, err, ErrInvalidAppConfig)
@@ -185,8 +191,8 @@ func TestDecisionMicrosoftOverrides(t *testing.T) {
 	for _, limit := range []string{"32769", "32768", ""} {
 		s, err := decisionSettingsFromEntries(map[string]domain.AppConfigEntry{domain.AppConfigDecisionMaxQuestionInputTokens: {Value: limit}}, opts)
 		require.NoError(t, err)
-		require.Equal(t, limit == "32769", s.Items[7].ValidationError != "")
-		require.Empty(t, s.Items[6].ValidationError)
+		require.Equal(t, limit == "32769", s.Items[6].ValidationError != "")
+		require.Empty(t, s.Items[5].ValidationError)
 		require.Equal(t, limit == "32769", s.Effective.ConfigurationError != "")
 	}
 }

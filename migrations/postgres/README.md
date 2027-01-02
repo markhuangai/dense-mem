@@ -35,8 +35,8 @@ Keep those rows in order. The complete v2.9.9 history and receipts are
 required through integrity publication.
 
 - `20261226010001` is the transactional entry. On an empty database it creates
-  the verified schema and initializes settings, security, private state, Topic
-  and heading maintenance and the UTC operation-log partitions. It records
+  the verified schema and initializes settings, security, private state,
+  maintenance and the UTC operation-log partitions. It records
   `v3_fresh`. A completed checkpoint retains all history and receives
   `v3_upgrade`. Both paths publish the compatible marker under forced RLS in the
   Goose transaction. Neither repeats the Evidence reset.
@@ -78,7 +78,7 @@ required through integrity publication.
 - `20261230121500` is the irreversible local deletion boundary. Stop writers
   and verify a restored backup. The installer rechecks under lock.
   Allow for exclusive locks on altered tables, associated
-  indexes and log partitions, catalog scans and validation of Topic batches.
+  indexes and log partitions, catalog scans and validation of maintenance batches.
   Retiring holds drops live fields and adds a transaction-wide timestamp.
   No content backfill or sweep of previously deleted teams runs. Receipts
   remain under forced RLS. Audit expiry preserves the deletion proof on the
@@ -93,6 +93,8 @@ required through integrity publication.
   `detached_memory_links` and `migration_record_omissions`. Keep forced RLS in place.
 - `20261231135819` converts [published teams to local ownership](#independent-teams)
   and discards unfinished work from the retired protocol. It is irreversible.
+- `20270102155427` separates [Evidence grouping](#evidence-grouping) from
+  the retired catalog. This is the last required step before serving.
 - `20260917010001` and `20261226010000` are separate control-retirement
   versions. Ordinary startup leaves all eight detached tables in place unless
   the matching retirement is already recorded. The explicit
@@ -105,6 +107,31 @@ required through integrity publication.
   prefix, including supported restore and index shapes. Exercise both origins,
   interrupted startup, status and restart. Down cannot cross the local history step.
 
+### Evidence grouping
+
+Use the V3 installer on an empty database, a verified v2.9.9 checkpoint or
+a supported prerelease such as v2.9.10-rc.18. The installer applies only
+missing steps. A new database passes through the original entry schema
+before reaching the same final application schema. Keep the original
+journal for each installation.
+
+Close ingress and stop writers and DDL. Verify an offline backup by restoring
+it first. Run the upgrade with the migration owner. The transaction takes
+exclusive locks in catalog order, with a five-second lock wait. Budget time
+and WAL for scanning and deleting obsolete revisions and work, validating
+foreign keys and rebuilding the space lookup index. Forced row security
+stays enabled. Group revisions keep their IDs, source dependencies and
+provider decisions. Existing enablement, model, scheduling, pause and
+Decision preferences carry over. A fresh installation starts with grouping
+disabled.
+
+The migration permanently removes catalog definitions, membership data,
+drafts, hierarchy, their vectors and obsolete work. It never rewrites
+submitted Evidence. Verify the current schema, settings, group membership,
+caller access and a cold restart before opening ingress. Restore the
+tested backup only while writers remain stopped. Once writes resume,
+repair forward. A previous binary cannot serve the new journal.
+
 ### Independent teams
 
 Stop ingress, workers, other writers and DDL. Verify a full offline restore
@@ -114,7 +141,7 @@ or hold release. It never deletes a team as part of this conversion.
 
 | Local state | Result after upgrade |
 | --- | --- |
-| Published destination | Keep the team and its current local state, even without a final acknowledgement. Preserve IDs, credentials, exact Evidence, provenance, Topics, search and settings. A denied membership stays revoked. Original text excluded from provider processing stays excluded. |
+| Published destination | Keep the team and its current local state, even without a final acknowledgement. Preserve IDs, credentials, exact Evidence, provenance, Evidence groups, search and settings. A denied membership stays revoked. Original text excluded from provider processing stays excluded. |
 | Temporarily paused source | Remove the pause and reopen the original team in the same transaction. |
 | Released source | Keep it archived, detach automatic directory provisioning and revoke its active SSO memberships. The same people retain their identities and grants on other teams. Existing deletions stay deleted. |
 | Unfinished upload or handoff | Discard unpublished rows, jobs, reservations, keys, approvals and signed protocol receipts. Copy holds expire automatically. |
@@ -184,7 +211,7 @@ private migration, rehearsal, control retirement and recovery. Keep the
 date-dependent partition checks and all existing migration files intact.
 
 The integrity record binds stable local mapping and writer identities and
-the original privacy and Topic counts and terminal keys. Generation changes
+the original privacy and conversion counts and terminal keys. Generation changes
 and purges still require valid current placement and ownership.
 An upgraded host stores up to 1,000 local hold identities per protected
 `v3_hold_page` record. This detects an omitted hold after growth without
@@ -223,12 +250,12 @@ guarded private moves and rollback refusals. The release owns the conversion
 and captures notices on the connection that performs it. Main owns private
 preflight, checkpoint admission, recovery and post-upgrade assertions.
 
-For example, the Topic image scenario interrupts a 210-row copy after 100
-committed rows. It checks the failed batch and retained source, resumes on
-v2.9.9, then starts the candidate on that same database and verifies the V3
-receipt and all 210 rows before resetting the fixture. A release-only pass
-cannot establish V3 recovery. See the [test guide](../../scripts/README.md#historical-postgresql-tests)
-for worker and offline requirements.
+The installer rehearsal upgrades both supported origins of the pinned
+v2.9.10-rc.18 image. A synthetic interrupted migration must leave the
+database unchanged. The retry and a separately restored copy must preserve
+the original Evidence, group membership and provider settings. See the
+[test guide](../../scripts/README.md#historical-postgresql-tests) for
+worker and offline requirements.
 
 Run the conversion checks in [#1154](https://github.com/markhuangai/dense-mem/issues/1154)
 and [#1188](https://github.com/markhuangai/dense-mem/issues/1188) from a complete

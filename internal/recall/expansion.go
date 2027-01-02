@@ -7,11 +7,12 @@ import (
 	"log/slog"
 	"slices"
 
-	"github.com/google/uuid"
-	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 
 	"github.com/markhuangai/dense-mem/internal/observability"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
@@ -19,10 +20,7 @@ import (
 	searchcontract "github.com/markhuangai/dense-mem/internal/search/contract"
 )
 
-func recallRankingMethod(query string, vector, expanded bool) string {
-	if query == "" {
-		return "direct_topics"
-	}
+func recallRankingMethod(vector, expanded bool) string {
 	method := "full_text"
 	if vector {
 		method = "hybrid_rrf"
@@ -131,7 +129,7 @@ func rankEvidenceBridges(seeds []string, paths []recallcontract.EvidenceBridge) 
 			byPeer[path.EvidenceID] = votes
 		}
 		old, found := votes[path.SeedID]
-		if !found || path.Fanout < old.Fanout || (path.Fanout == old.Fanout && (path.Term < old.Term || (path.Term == old.Term && path.TopicID < old.TopicID))) {
+		if !found || path.Fanout < old.Fanout || (path.Fanout == old.Fanout && path.Term < old.Term) {
 			votes[path.SeedID] = path
 		}
 	}

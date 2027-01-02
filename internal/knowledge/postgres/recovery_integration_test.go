@@ -15,8 +15,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	search "github.com/markhuangai/dense-mem/internal/search/contract"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
-	"github.com/markhuangai/dense-mem/internal/topics/assignment"
-	topics "github.com/markhuangai/dense-mem/internal/topics/postgres"
 	trace "github.com/markhuangai/dense-mem/internal/trace/postgres"
 )
 
@@ -30,11 +28,10 @@ func TestRememberPublicationRecovery(t *testing.T) {
 	credential, err := access.NewCredentialRepository(db, rls, nil).GetByIDForTeam(ctx, uuid.MustParse(team), uuid.MustParse(owner))
 	require.NoError(t, err)
 	actor := privateCredentialContext(credential)
-	store := func(d *gorm.DB) *Store { return NewStore(d, rls).WithTopicAssignments(topics.NewStore(d, rls)) }
+	store := func(d *gorm.DB) *Store { return NewStore(d, rls) }
 	input := evidenceOnlyRememberInput(team, owner, "atomic-retry")
 	input.SpaceID, input.SpaceGeneration = credential.TeamSharedSpaceID.String(), credential.TeamSharedSpaceGeneration
 	input.Metadata = map[string]any{"target_space": string(domain.MemorySpaceTeamShared)}
-	input.TopicAssignments = []assignment.Outcome{{Text: input.Evidence[0].Content, InputHash: input.RequestHash, Method: "generation", Proposals: []assignment.Proposal{{Label: "Storage", Description: "Data storage.", Quote: "stores"}}}}
 	plan := testfixture.RetriedResult(t, db, func(d *gorm.DB) (*InlineEmbeddingPlan, error) { return store(d).PlanRememberEmbeddings(actor, input) })
 	require.Len(t, plan.Documents, 1)
 	committed := testfixture.RetriedResult(t, db, func(d *gorm.DB) (*SynchronousRememberCommitResult, error) {

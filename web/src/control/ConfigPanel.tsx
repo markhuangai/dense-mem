@@ -11,11 +11,11 @@ import { Check, ChevronRight, Search, Clock, History, ListFilter, Network, Refre
 import { ControlApi, DecisionConfig, GeneralConfigItem, OAuthAuthorityMode, OAuthStatus, OperationLogConfigItem, SSOConfigItem, TelemetryPricingConfig, TelemetryPricingConfigItem } from "../api";
 import { LoadingState, SectionHeading } from "../ui/components";
 import { formatCount, formatDate, readError } from "./utils";
-import { TopicMaintenancePanel } from "./TopicMaintenancePanel";
+import { EquivalenceMaintenancePanel } from "./EquivalenceMaintenancePanel";
 import { HeadingStatusPanel } from "./HeadingStatusPanel";
 import { PromptCachePanel, promptCacheCopy, RecallConfigPanel, recallSettingsCopy } from "./RecallConfigPanel";
-import { TopicTeamConcurrencyField } from "./TopicTeamConcurrencyField";
-import type { TopicMaintenanceStatus } from "../api";
+import { EquivalenceTeamConcurrencyField } from "./EquivalenceTeamConcurrencyField";
+import type { EquivalenceMaintenanceStatus } from "../api";
 
 import { useUnsavedChanges, useViewTransition } from "../ui/navigation";
 
@@ -23,13 +23,13 @@ export type ConfigTab = "general" | "sso" | "operation-logs" | "audit-logs" | "r
 
 const CONFIG_LABELS: Record<string, string> = {
   APP_TIMEZONE: "Timezone",
-  TOPIC_MAINTENANCE_ENABLED: "Enable topic maintenance",
-  TOPIC_MAINTENANCE_CADENCE_HOURS: "Topic cadence (hours)",
-  TOPIC_MAINTENANCE_START_TIME_LOCAL: "Window start time",
-  TOPIC_MAINTENANCE_MODEL: "Maintenance model",
-  TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS: "Model context window (tokens)",
-  TOPIC_MAINTENANCE_MAX_CONCURRENCY: "Concurrent assessments",
-  TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY: "Default concurrency per team",
+  EQUIVALENCE_MAINTENANCE_ENABLED: "Enable equivalence maintenance",
+  EQUIVALENCE_MAINTENANCE_CADENCE_HOURS: "Equivalence cadence (hours)",
+  EQUIVALENCE_MAINTENANCE_START_TIME_LOCAL: "Window start time",
+  EQUIVALENCE_MAINTENANCE_MODEL: "Maintenance model",
+  EQUIVALENCE_MAINTENANCE_CONTEXT_WINDOW_TOKENS: "Model context window (tokens)",
+  EQUIVALENCE_MAINTENANCE_MAX_CONCURRENCY: "Concurrent assessments",
+  EQUIVALENCE_MAINTENANCE_TEAM_MAX_CONCURRENCY: "Default concurrency per team",
   PUBLIC_BASE_URL: "Public base URL",
   SCIM_PUBLIC_BASE_URL: "SCIM ingress URL",
   CONTROL_PUBLIC_BASE_URL: "Control portal ingress URL",
@@ -47,8 +47,7 @@ const CONFIG_LABELS: Record<string, string> = {
   DECISION_SECURITY_REVIEW_ENABLED: "Security review",
   DECISION_CONFLICT_REVIEW_ENABLED: "Conflict review",
   DECISION_RECALL_RERANKING_ENABLED: "Recall reranking",
-  DECISION_TOPIC_ASSIGNMENT_ENABLED: "Topic assignment",
-  DECISION_COMMUNITY_PLACEMENT_ENABLED: "Community placement",
+  DECISION_EVIDENCE_EQUIVALENCE_ENABLED: "Evidence equivalence",
   TELEMETRY_COST_VERIFIER_INPUT_USD_PER_MILLION_TOKENS: "Verifier input USD / million tokens",
   TELEMETRY_COST_VERIFIER_OUTPUT_USD_PER_MILLION_TOKENS: "Verifier output USD / million tokens",
   TELEMETRY_COST_EMBEDDING_INPUT_USD_PER_MILLION_TOKENS: "Embedding input USD / million tokens",
@@ -56,13 +55,13 @@ const CONFIG_LABELS: Record<string, string> = {
 };
 
 const CONFIG_DESCRIPTIONS: Record<string, string> = {
-  TOPIC_MAINTENANCE_ENABLED: "Admit new work on the maintenance schedule.",
-  TOPIC_MAINTENANCE_CADENCE_HOURS: "Hours between maintenance windows.",
-  TOPIC_MAINTENANCE_START_TIME_LOCAL: "Start time in the service timezone.",
-  TOPIC_MAINTENANCE_MODEL: "Leave blank to use the semantic assessor model.",
-  TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS: "Capacity for one complete request and response. Set the selected model’s supported context size before processing.",
-  TOPIC_MAINTENANCE_MAX_CONCURRENCY: "Assessments that can run at the same time.",
-  TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY: "Work slots per team (1–8), bounded by global capacity. Applies at the next window.",
+  EQUIVALENCE_MAINTENANCE_ENABLED: "Admit new work on the maintenance schedule.",
+  EQUIVALENCE_MAINTENANCE_CADENCE_HOURS: "Hours between maintenance windows.",
+  EQUIVALENCE_MAINTENANCE_START_TIME_LOCAL: "Start time in the service timezone.",
+  EQUIVALENCE_MAINTENANCE_MODEL: "Leave blank to use the semantic assessor model.",
+  EQUIVALENCE_MAINTENANCE_CONTEXT_WINDOW_TOKENS: "Capacity for one complete request and response. Set the selected model’s supported context size before processing.",
+  EQUIVALENCE_MAINTENANCE_MAX_CONCURRENCY: "Assessments that can run at the same time.",
+  EQUIVALENCE_MAINTENANCE_TEAM_MAX_CONCURRENCY: "Work slots per team (1–8), bounded by global capacity. Applies at the next window.",
   APP_TIMEZONE: "Timezone used to display service activity.",
   PUBLIC_BASE_URL: "Public address used for MCP discovery and the employee sign-in callback.",
   AUDIT_LOG_RETENTION_DAYS: "Keep team and system audit events for 1–365 days. Clear to reset to 30 days.",
@@ -72,12 +71,12 @@ const CONFIG_DESCRIPTIONS: Record<string, string> = {
 
 const CONFIG_PLACEHOLDERS: Record<string, string> = {
   APP_TIMEZONE: "Local",
-  TOPIC_MAINTENANCE_CADENCE_HOURS: "12",
-  TOPIC_MAINTENANCE_START_TIME_LOCAL: "03:00",
-  TOPIC_MAINTENANCE_MODEL: "Use the semantic assessor model",
-  TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS: "Required before model processing",
-  TOPIC_MAINTENANCE_MAX_CONCURRENCY: "1",
-  TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY: "1",
+  EQUIVALENCE_MAINTENANCE_CADENCE_HOURS: "12",
+  EQUIVALENCE_MAINTENANCE_START_TIME_LOCAL: "03:00",
+  EQUIVALENCE_MAINTENANCE_MODEL: "Use the semantic assessor model",
+  EQUIVALENCE_MAINTENANCE_CONTEXT_WINDOW_TOKENS: "Required before model processing",
+  EQUIVALENCE_MAINTENANCE_MAX_CONCURRENCY: "1",
+  EQUIVALENCE_MAINTENANCE_TEAM_MAX_CONCURRENCY: "1",
   PUBLIC_BASE_URL: "https://memory.example.org",
   SCIM_PUBLIC_BASE_URL: "https://memory.example.org",
   CONTROL_PUBLIC_BASE_URL: "https://control.example.org",
@@ -165,13 +164,13 @@ type RuntimeConfigInput = {
   }>;
 };
 
-export function TopicMaintenanceConfigPanel({ api }: { api: ControlApi }) {
-  const load = useCallback(() => api.getTopicMaintenanceConfig(), [api]);
-  const [status, setStatus] = useState<TopicMaintenanceStatus | null>(null);
-  return <><div className="page-intro"><h1>Memory housekeeping</h1><p>Search headings run automatically for private and shared memories. Topic settings apply only to shared Evidence.</p></div><HeadingStatusPanel api={api} /><div className="topic-maintenance-layout"><div className="topic-policy">
-    <RuntimeConfigPanel title="Topic maintenance policy" refreshLabel="Refresh topic config" load={load} save={(input) => api.updateTopicMaintenanceConfig(input)} detail={() => <p>Policy changes apply at the next window. Disabling stops new Topic work immediately.</p>}
-      renderItem={(item, value, onChange) => item.key === "TOPIC_MAINTENANCE_TEAM_OVERRIDES_JSON" ? <TopicTeamConcurrencyField api={api} value={value} onChange={onChange} status={status} /> : undefined} />
-    </div><TopicMaintenancePanel api={api} onStatus={setStatus} /></div>
+export function EquivalenceMaintenanceConfigPanel({ api }: { api: ControlApi }) {
+  const load = useCallback(() => api.getEquivalenceMaintenanceConfig(), [api]);
+  const [status, setStatus] = useState<EquivalenceMaintenanceStatus | null>(null);
+  return <><div className="page-intro"><h1>Memory housekeeping</h1><p>Search headings run automatically for private and shared memories. Equivalence settings apply only to shared Evidence.</p></div><HeadingStatusPanel api={api} /><div className="equivalence-maintenance-layout"><div className="equivalence-policy">
+    <RuntimeConfigPanel title="Equivalence maintenance policy" refreshLabel="Refresh equivalence config" load={load} save={(input) => api.updateEquivalenceMaintenanceConfig(input)} detail={() => <p>Policy changes apply at the next window. Disabling stops new equivalence work immediately.</p>}
+      renderItem={(item, value, onChange) => item.key === "EQUIVALENCE_MAINTENANCE_TEAM_OVERRIDES_JSON" ? <EquivalenceTeamConcurrencyField api={api} value={value} onChange={onChange} status={status} /> : undefined} />
+    </div><EquivalenceMaintenancePanel api={api} onStatus={setStatus} /></div>
   </>;
 }
 
@@ -506,10 +505,10 @@ function RuntimeConfigPanel<T extends RuntimeConfig>({
 
 function configGroup(key: string): string {
   if (key === "DECISION_MAX_INPUT_TOKENS" || key === "DECISION_MAX_QUESTION_INPUT_TOKENS") return "Model capacity";
-  if (key.startsWith("TOPIC_MAINTENANCE_")) {
-    if (key === "TOPIC_MAINTENANCE_TEAM_OVERRIDES_JSON") return "Team overrides";
+  if (key.startsWith("EQUIVALENCE_MAINTENANCE_")) {
+    if (key === "EQUIVALENCE_MAINTENANCE_TEAM_OVERRIDES_JSON") return "Team overrides";
     if (key.endsWith("_TOKENS")) return "Model capacity";
-    return key.endsWith("_MODEL") || key.endsWith("_CONCURRENCY") ? "Processing" : "Topic schedule";
+    return key.endsWith("_MODEL") || key.endsWith("_CONCURRENCY") ? "Processing" : "Equivalence schedule";
   }
   if (key.endsWith("BASE_URL")) return "Public endpoints";
   if (key.startsWith("SSO_")) return "Sessions and security";
@@ -547,7 +546,7 @@ function ConfigField({
     );
   }
 
-  if ((item.key.startsWith("TOPIC_MAINTENANCE_") || item.key.startsWith("EVALUATION_")) && item.key.endsWith("_ENABLED")) {
+  if ((item.key.startsWith("EQUIVALENCE_MAINTENANCE_") || item.key.startsWith("EVALUATION_")) && item.key.endsWith("_ENABLED")) {
     const checked = (value || item.effective_value) === "true";
     return (
       <>
@@ -592,17 +591,17 @@ function ConfigField({
   }
 
   if (item.key === "TELEMETRY_COST_MODEL_PRICES_JSON") return <ModelPrices value={value} onChange={onChange} />;
-  if (item.key === "TOPIC_MAINTENANCE_CADENCE_HOURS") return <div className="setting-row">{fieldLabel}
+  if (item.key === "EQUIVALENCE_MAINTENANCE_CADENCE_HOURS") return <div className="setting-row">{fieldLabel}
     <NativeSelect id={item.key} value={value || item.effective_value} onChange={(e) => onChange(e.target.value)}>
       <NativeSelectOption value="12">12 hours</NativeSelectOption><NativeSelectOption value="24">24 hours</NativeSelectOption>
     </NativeSelect></div>;
 
   const pricing = item.key.startsWith("TELEMETRY_COST_");
-  const topicNumber = ["TOPIC_MAINTENANCE_CADENCE_HOURS", "TOPIC_MAINTENANCE_MAX_CONCURRENCY", "TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY", "TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS"].includes(item.key);
+  const equivalenceNumber = ["EQUIVALENCE_MAINTENANCE_CADENCE_HOURS", "EQUIVALENCE_MAINTENANCE_MAX_CONCURRENCY", "EQUIVALENCE_MAINTENANCE_TEAM_MAX_CONCURRENCY", "EQUIVALENCE_MAINTENANCE_CONTEXT_WINDOW_TOKENS"].includes(item.key);
   const storageThreshold = item.key === "OPERATION_LOG_MAX_MIB";
   const retentionDays = item.key === "OPERATION_LOG_RETENTION_DAYS";
   const numeric = pricing || item.key.endsWith("_SECONDS") || storageThreshold || retentionDays;
-  const time = item.key === "TOPIC_MAINTENANCE_START_TIME_LOCAL";
+  const time = item.key === "EQUIVALENCE_MAINTENANCE_START_TIME_LOCAL";
   const min = storageThreshold ? 16 : numeric && !pricing ? 1 : undefined;
   const max = storageThreshold ? 1048576 : retentionDays ? 365 : undefined;
   return (
@@ -612,8 +611,8 @@ function ConfigField({
       <Input
         id={item.key} aria-describedby={description ? `${item.key}-help` : undefined}
         type={numeric && !pricing ? "number" : "text"}
-        className={topicNumber ? "motion-reduce:transition-none" : undefined}
-        inputMode={pricing ? "decimal" : topicNumber || item.key === "AUDIT_LOG_RETENTION_DAYS" ? "numeric" : undefined}
+        className={equivalenceNumber ? "motion-reduce:transition-none" : undefined}
+        inputMode={pricing ? "decimal" : equivalenceNumber || item.key === "AUDIT_LOG_RETENTION_DAYS" ? "numeric" : undefined}
         {...(time ? { "data-field-size": "time" } : {})}
         min={min}
         max={max}

@@ -10,17 +10,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	equivalence "github.com/markhuangai/dense-mem/internal/equivalence/contract"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	search "github.com/markhuangai/dense-mem/internal/search/contract"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 )
 
 type hopProofStore struct {
 	*hopPolicyStore
-	groups              []topic.RecallEvidenceGroup
+	groups              []equivalence.RecallEvidenceGroup
 	bridges             []rc.EvidenceBridge
 	resolved            []string
 	missingCurrent      string
@@ -126,7 +126,7 @@ func TestRecallHopRerankReprovesEquivalenceAndKnownAliases(t *testing.T) {
 	hit.EquivalentEvidenceIDs = []string{alternate.EvidenceID}
 	f := &hopProofStore{
 		hopPolicyStore: &hopPolicyStore{base: map[string][]rc.RecallEvidenceHit{space.ID.String(): {hit, alternate}}},
-		groups:         []topic.RecallEvidenceGroup{{ID: "laurel", Members: []string{hit.EvidenceID, alternate.EvidenceID}}},
+		groups:         []equivalence.RecallEvidenceGroup{{ID: "laurel", Members: []string{hit.EvidenceID, alternate.EvidenceID}}},
 	}
 	in := rc.RecallEvidenceInput{TeamID: a.TeamID.String(), SpaceID: space.ID.String(), SpaceKind: string(space.Kind), OrganizationEnabled: true}
 	require.NoError(t, admitHopRerank(t, ctx, f, in, hit))
@@ -136,7 +136,7 @@ func TestRecallHopRerankReprovesEquivalenceAndKnownAliases(t *testing.T) {
 	f.resolved = nil
 	f.groups[0].Members = []string{hit.EvidenceID}
 	require.ErrorIs(t, admitHopRerank(t, ctx, f, in, hit), errStaleHopEvidence, "an alternate no longer belongs to the group")
-	f.organizationState = "ontology_stale"
+	f.organizationState = "equivalence_stale"
 	require.ErrorIs(t, admitHopRerank(t, ctx, f, in, hit), errStaleHopEvidence)
 	f.hydrateErr = driver.ErrBadConn
 	require.ErrorIs(t, admitHopRerank(t, ctx, f, in, hit), errHopSearch)
@@ -157,7 +157,7 @@ func TestRecallHopPrivateRerankFallbackRequiresHealthySharedAndLocalProofFailure
 		{"snapshot close failure", false, false, func(f *hopProofStore) { f.endErr = local }, errHopSearch},
 		{"private alias lookup unavailable", false, false, func(f *hopProofStore) { f.knownErr = local }, errHopPrivateShortlist},
 		{"database permission denied", false, false, func(f *hopProofStore) { f.hydrateErr = &pgconn.PgError{Code: "42501"} }, errHopSearch},
-		{"scope denial in proof", false, false, func(f *hopProofStore) { f.hydrateErr = topic.ErrUnauthorized }, errMissingHopScope},
+		{"scope denial in proof", false, false, func(f *hopProofStore) { f.hydrateErr = equivalence.ErrUnauthorized }, errMissingHopScope},
 		{"connection lost during proof", false, false, func(f *hopProofStore) { f.hydrateErr = driver.ErrBadConn }, errHopSearch},
 		{"canceled proof is not optional", false, false, func(f *hopProofStore) { f.hydrateErr = context.Canceled }, errHopSearch},
 		{"revocation after isolated proof failure", false, true, func(f *hopProofStore) { f.hydrateErr = local }, requestctx.ErrRecallReadDenied},

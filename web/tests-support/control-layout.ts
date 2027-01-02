@@ -73,36 +73,36 @@ export async function checkControlLayout(page: Page, testInfo: TestInfo, width: 
   await page.screenshot({ path: testInfo.outputPath("control-settings.png"), fullPage: true });
   await navigate(page, "Memory housekeeping");
   await expect(page.getByRole("region", { name: "Search headings" })).toContainText("87 passage vectors saved");
-  await expect(page.getByRole("group", { name: "Topic schedule", exact: true })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Equivalence schedule", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Processing", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Model capacity", exact: true })).toBeVisible();
-  await expect(page.getByRole("combobox",{name:"Topic cadence (hours)"})).toBeVisible();
+  await expect(page.getByRole("combobox",{name:"Equivalence cadence (hours)"})).toBeVisible();
   await expectCompactNumberField(page, "Concurrent assessments");
   await expectCompactNumberField(page, "Model context window (tokens)");
   const timeWidth = (await page.getByLabel("Window start time", { exact: true }).boundingBox())!.width;
   expect(timeWidth).toBeGreaterThanOrEqual(80);
   expect(timeWidth).toBeLessThanOrEqual(136);
   const modelWidth = (await page.getByLabel("Maintenance model", { exact: true }).boundingBox())!.width;
-  const cadenceWidth = (await page.getByLabel("Topic cadence (hours)", { exact: true }).boundingBox())!.width;
+  const cadenceWidth = (await page.getByLabel("Equivalence cadence (hours)", { exact: true }).boundingBox())!.width;
   expect(modelWidth).toBeGreaterThanOrEqual(Math.min(cadenceWidth, 160));
-  const coverage = page.getByRole("region", { name: "Topic assignment coverage", exact: true });
+  const coverage = page.getByRole("region", { name: "Evidence equivalence coverage", exact: true });
   await expect(coverage.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "842 of 1,024");
   await expect(coverage).toContainText("Discovery in progress");
-  await expect(coverage).toContainText("Eligible counts cover discovered records");
+  await expect(coverage).toContainText("Counts cover discovered records");
   await expect(page.getByRole("progressbar", { name: "Input tokens", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "Current topic window", exact: true })).toContainText("144,000");
-  await page.getByLabel("Topic cadence (hours)", { exact: true }).selectOption("24");
+  await expect(page.getByRole("region", { name: "Current equivalence window", exact: true })).toContainText("144,000");
+  await page.getByLabel("Equivalence cadence (hours)", { exact: true }).selectOption("24");
   await page.getByRole("button", { name: "Review changes", exact: true }).click();
   await page.getByRole("button", { name: "Save config", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("Changes saved");
-  await expect(page.getByLabel("Topic cadence (hours)", { exact: true })).toHaveValue("24");
-  for (const key of ["TOPIC_MAINTENANCE_MAX_CONCURRENCY", "TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS"]) {
+  await expect(page.getByLabel("Equivalence cadence (hours)", { exact: true })).toHaveValue("24");
+  for (const key of ["EQUIVALENCE_MAINTENANCE_MAX_CONCURRENCY", "EQUIVALENCE_MAINTENANCE_CONTEXT_WINDOW_TOKENS"]) {
     const field = page.locator(`#${key}`);
     await expect(field).toBeEnabled();
     await expect(field).toHaveCSS("transition-property", "none");
     await expect(field).toHaveCSS("opacity", "1");
   }
-  const historyTable = page.getByRole("region", { name: "Topic maintenance runs", exact: true }).locator('[data-slot="table-container"]');
+  const historyTable = page.getByRole("region", { name: "Equivalence maintenance runs", exact: true }).locator('[data-slot="table-container"]');
   await historyTable.focus();
   await expect(historyTable).toBeFocused();
   if (width === 390) {
@@ -111,7 +111,7 @@ export async function checkControlLayout(page: Page, testInfo: TestInfo, width: 
   }
   await expectPageContained(page);
   expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);
-  await page.screenshot({ path: testInfo.outputPath("control-topic.png"), fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath("control-equivalence.png"), fullPage: true });
   await navigate(page, "Evidence conflicts");
   await expect(page.locator(".evidence-conflict-card")).toHaveCount(3);
   await expectConflictCardsContained(page);

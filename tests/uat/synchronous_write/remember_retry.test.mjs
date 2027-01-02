@@ -42,7 +42,7 @@ async function fixture(t, respond) {
 
 test("caller retries one complete embedding timeout with identical arguments, key, auth and target after 500 ms", async (t) => {
   const timeout = failedReceipt();
-  // The Topic management fixture can receive a generic embedding reason at the phase deadline.
+  // A Remember request can receive a generic embedding reason at the phase deadline.
   timeout.errors[0].reason_code = "remember_embedding_failed";
   const success = { ...timeout, submission_id: "recovered", processing_state: "completed", errors: [] };
   const { requests, call } = await fixture(t, (attempt) => envelope(attempt === 1 ? timeout : success));

@@ -22,6 +22,7 @@ const (
 	V3AuditRetentionVersion   int64 = 20261229180059
 	V3DeletionVersion         int64 = 20261230121500
 	V3LocalHistoryVersion     int64 = 20261231135819
+	V3GroupingVersion         int64 = 20270102155427
 	V3RecallRetirementVersion int64 = 20261229032116
 	V3OAuthRetirementVersion  int64 = 20261229031632
 	V3IntegrityVersion        int64 = 20261228010000
@@ -30,7 +31,7 @@ const (
 	v3Manifest                      = "v3.sha256"
 )
 
-//go:embed v2_checkpoint.txt v2_receipts.sql v3_retained.sql v2_private_mappings.sql v3_catalog.sql v3_catalog.sha256 v3_integrity.sha256 v3_oauth_retirement.sha256 v3_audit_retention.sha256 v3_deletion.sha256 v3_local_history.sha256 v3schema/*.sql
+//go:embed v2_checkpoint.txt v2_receipts.sql v3_retained.sql v2_private_mappings.sql v3_catalog.sql v3_catalog.sha256 v3_integrity.sha256 v3_oauth_retirement.sha256 v3_audit_retention.sha256 v3_deletion.sha256 v3_local_history.sha256 v3_grouping.sha256 v3schema/*.sql
 var reference embed.FS
 
 // Use numeric manifest versions and fixed descriptions in protected logs.
@@ -52,6 +53,8 @@ func (e *sourceFailure) object() string {
 		return "v3_oauth_retirement"
 	case V3DeletionVersion:
 		return "v3_deletion"
+	case V3GroupingVersion:
+		return "v3_grouping"
 	case V3LocalHistoryVersion:
 		return "v3_local_history"
 	case V3IntegrityVersion:
@@ -67,12 +70,12 @@ func (e *sourceFailure) object() string {
 // A bundle belongs to one startup. Do not cache live admission decisions
 // alongside it, or reuse it for another attempt.
 type v3Bundle struct {
-	event                                                                                   *installation
-	entry, retirement, integrity, oauthRetirement, recallRetirement, deletion, localHistory string
-	historical                                                                              bool
-	privateFingerprint                                                                      string
-	versions                                                                                []int64
-	files                                                                                   fstest.MapFS
+	event                                                                                             *installation
+	entry, retirement, integrity, oauthRetirement, recallRetirement, deletion, localHistory, grouping string
+	historical                                                                                        bool
+	privateFingerprint                                                                                string
+	versions                                                                                          []int64
+	files                                                                                             fstest.MapFS
 }
 
 func loadV3(dir string) (*v3Bundle, error) {
@@ -144,7 +147,7 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 			return nil, &sourceFailure{version, "invalid Goose directives"}
 		}
 		switch version {
-		case V3RetirementVersion, V3EntryVersion, V3IntegrityVersion, V3OAuthRetirementVersion, V3RecallRetirementVersion, V3DeletionVersion, V3LocalHistoryVersion:
+		case V3RetirementVersion, V3EntryVersion, V3IntegrityVersion, V3OAuthRetirementVersion, V3RecallRetirementVersion, V3DeletionVersion, V3LocalHistoryVersion, V3GroupingVersion:
 			up, _, ok := strings.Cut(string(body), "-- +goose Down")
 			if !ok || !strings.Contains(up, "-- +goose Up") {
 				return nil, &sourceFailure{version, "invalid Goose directives"}
@@ -155,6 +158,10 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 			}
 			if version == V3OAuthRetirementVersion {
 				b.oauthRetirement = up
+				break
+			}
+			if version == V3GroupingVersion {
+				b.grouping = up
 				break
 			}
 			if version == V3LocalHistoryVersion {
@@ -178,7 +185,7 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 				return nil, &sourceFailure{version, "v3 baseline checksum mismatch"}
 			}
 		default:
-			if version != V3AuditRetentionVersion && version < V3LocalHistoryVersion {
+			if version != V3AuditRetentionVersion && version < V3GroupingVersion {
 				return nil, errors.New("v3 manifest: reserved checkpoint range")
 			}
 			b.files[parts[1]] = &fstest.MapFile{Data: body, Mode: 0444}
@@ -200,7 +207,8 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 			"eee14519b36ee4c625f2adc60598278c5833dc50df855354f2103a248a15856f", // OAuth retirement
 			"dc64302e2fc9d81fd0ef08187f838ea6b025ffb3bb12a53d60babee51f169751", // Recall retirement
 			"842be8ac0a05b4cefbe7c6210d86b13f8b295bde7f518def4849d4f51bd7789c", // Audit retention
-			"9db1036dd8450cd8b78147a575b907827ab52659dc5a72cabb711a944a226a00": // Local deletion
+			"9db1036dd8450cd8b78147a575b907827ab52659dc5a72cabb711a944a226a00", // Local deletion
+			"578432ab23b796e06ca83612451c40508972f14a54d0b828f3ddee58470bd745": // RC.18
 			return b, nil
 		default:
 			return nil, errors.New("selected image manifest differs from the trusted installer")
@@ -224,6 +232,9 @@ func parseBundle(root fs.FS, trustedManifest []byte) (*v3Bundle, error) {
 	if b.localHistory == "" {
 		return nil, &sourceFailure{V3LocalHistoryVersion, "missing manifest entry"}
 	}
+	if b.grouping == "" {
+		return nil, &sourceFailure{V3GroupingVersion, "missing manifest entry"}
+	}
 	return b, nil
 }
 
@@ -240,6 +251,7 @@ func (b *v3Bundle) provider(db *sql.DB, locker *admissionLock, maintenance bool)
 		migration(V3RecallRetirementVersion, b.recallRetirement),
 		migration(V3DeletionVersion, b.deletion),
 		migration(V3LocalHistoryVersion, b.localHistory),
+		migration(V3GroupingVersion, b.grouping),
 	}
 	if maintenance {
 		items = append(items, migration(V3RetirementVersion, b.retirement))

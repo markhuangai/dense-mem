@@ -30,9 +30,6 @@ func TestRecallResultJSONOmitsExecutionState(t *testing.T) {
 			t.Fatalf("retired/internal field %s exposed", retired)
 		}
 	}
-	if _, found := wire["related_topics"]; !found {
-		t.Fatal("topic hints missing")
-	}
 }
 
 func TestRecallConflictSummaryJSONShapes(t *testing.T) {

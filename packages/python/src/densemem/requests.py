@@ -38,10 +38,8 @@ class SessionRequest(TypedDict):
 
 
 class RecallRequest(TypedDict):
-    query: NotRequired[str]
+    query: str
     limit: NotRequired[int]
-    topic_ids: NotRequired[list[str]]
-    topic_limit: NotRequired[int]
     known_at: NotRequired[str | None]
     known_evidence_ids: NotRequired[list[str]]
     metadata_filter: NotRequired[dict[str, str]]

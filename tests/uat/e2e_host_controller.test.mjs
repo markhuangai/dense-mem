@@ -243,8 +243,8 @@ test("Client overlays isolate Grafana usage, retain ordinary settings and reserv
     assert.ok(commandStart >= 0 && start > commandStart && end > start);
     const generator = join(fixture, "overlay.cjs");
     await writeFile(generator, stack.slice(start, end));
-    const traceWithoutTelemetry = ["synchronous_write_telemetry_disabled", "oauth_provider_compatibility", "ontology_management", "ontology_upgrade"];
-    for (const hosted of ["0", "1"]) for (const name of ["full", "onboarding", "google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "ontology_organization", "memory_space_isolation", "mcp_transport_cancellation", ...traceWithoutTelemetry]) {
+    const traceWithoutTelemetry = ["synchronous_write_telemetry_disabled", "oauth_provider_compatibility"];
+    for (const hosted of ["0", "1"]) for (const name of ["full", "onboarding", "google_adk_memory", "langchain_retriever", "python_client", "session_ingest", "synchronous_write", "enterprise_exports", "memory_space_isolation", "mcp_transport_cancellation", ...traceWithoutTelemetry]) {
       const destination = join(fixture, `${name}.yml`);
       await run(process.execPath, [
         generator, destination, name === "full" ? "verifier,playwright" : "synchronous_write", "", "fixture-model", "1536",
@@ -266,8 +266,6 @@ test("Client overlays isolate Grafana usage, retain ordinary settings and reserv
       if (traceWithoutTelemetry.includes(name)) {
         assert.match(overlay, /LOG_LEVEL: ""/);
         assert.match(overlay, /TELEMETRY_ENABLED: "false"/);
-      } else if (name === "ontology_organization") {
-        assert.match(overlay, /LOG_LEVEL: ""/);
       } else if (["onboarding", "python_client", "session_ingest", "synchronous_write", "memory_space_isolation", "mcp_transport_cancellation"].includes(name)) {
         assert.match(overlay, /LOG_LEVEL: "debug"/);
       } else {
@@ -290,8 +288,7 @@ test("Client overlays isolate Grafana usage, retain ordinary settings and reserv
       const omitDimensions = String(name === "synchronous_write_telemetry_disabled");
       assert(overlay.includes(`      AI_API_EMBEDDING_OMIT_DIMENSIONS: "${omitDimensions}"`));
       assert(overlay.includes(`      DENSE_MEM_E2E_EMBEDDING_OMIT_DIMENSIONS: "${omitDimensions}"`));
-      if (name === "ontology_organization") assert.match(overlay, /AI_VERIFIER_MAX_CONCURRENCY: "12"/);
-      else assert.doesNotMatch(overlay, /AI_VERIFIER_MAX_CONCURRENCY/);
+      assert.doesNotMatch(overlay, /AI_VERIFIER_MAX_CONCURRENCY/);
       if (name === "enterprise_exports") {
         assert.match(overlay, /OTLP_ENABLED: "true"/);
         assert.match(overlay, /OTLP_TRACE_ENDPOINT: "http:\/\/enterprise-collector:4318\/v1\/traces"/);
@@ -733,7 +730,7 @@ test("database case fragments drive complete three-way capability selection", as
         cases: [{ id: `${capability}/${run}`, package: "./fixture", run, phase: "precheck" }],
       }));
     }
-    const start = controller.indexOf("\ndatabase_case_capabilities()") + 1;
+    const start = controller.indexOf("\npartition_precheck_capabilities()") + 1;
     const end = controller.indexOf("\nprecheck() {", start);
     const helper = controller.slice(start, end);
     const script = `#!/usr/bin/env bash
@@ -755,8 +752,8 @@ partition_precheck_capabilities "${sourceRoot}"
   }
 });
 
-test("the repository precheck isolates Topic cases and selects every case once", async () => {
-  const fixture = await mkdtemp(join(tmpdir(), "dense-mem-precheck-topics-"));
+test("the repository precheck selects every case once", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "dense-mem-precheck-registry-"));
   try {
     const casesDir = join(scripts, "e2e-db-cases");
     const fragments = await Promise.all((await readdir(casesDir))
@@ -765,9 +762,9 @@ test("the repository precheck isolates Topic cases and selects every case once",
     const casesByCapability = new Map(fragments
       .map((fragment) => [fragment.capability, fragment.cases.filter((item) => item.phase === "precheck")])
       .filter(([, cases]) => cases.length > 0));
-    const start = controller.indexOf("\ndatabase_case_capabilities()") + 1;
+    const start = controller.indexOf("\npartition_precheck_capabilities()") + 1;
     const end = controller.indexOf("\nprecheck() {", start);
-    const scriptPath = join(fixture, "topics-registry-test.sh");
+    const scriptPath = join(fixture, "registry-test.sh");
     await executable(scriptPath, `#!/usr/bin/env bash
 set -euo pipefail
 ${controller.slice(start, end)}
@@ -776,7 +773,6 @@ partition_precheck_capabilities "$1"
     const { stdout } = await run("bash", [scriptPath, root]);
     const groups = stdout.trim().split(/\r?\n/).map((group) => group.split(","));
     assert.equal(groups.length, 3);
-    assert.deepEqual(groups[0], ["topics"]);
     assert.deepEqual(groups.flat().sort(), [...casesByCapability.keys()].sort());
     const selected = groups.flatMap((group) => group
       .flatMap((capability) => casesByCapability.get(capability).map((item) => item.id)));
@@ -788,68 +784,64 @@ partition_precheck_capabilities "$1"
   }
 });
 
-for (const includeTopics of [false, true]) {
-  test(`weighted precheck partition ${includeTopics ? "isolates Topic cases and spreads other large fragments" : "spreads large capability fragments"}`, async () => {
-    const fixture = await mkdtemp(join(tmpdir(), "dense-mem-precheck-weighted-"));
-    try {
-      const sourceRoot = join(fixture, "repo");
-      const casesDir = join(sourceRoot, "scripts/e2e-db-cases");
-      await mkdir(casesDir, { recursive: true });
-      const fragments = [
-        ["access", 80],
-        ["audit", 1],
-        ["community", 1],
-        ["dream", 80],
-        ["graph", 1],
-        ["http", 1],
-        ["knowledge", 80],
-        ["migration", 1],
-        ...(includeTopics ? [["topics", 1]] : []),
-        ["operations", 1],
-        ["postgres", 80],
-        ["privacy", 1],
-        ["remember", 1],
-        ["repository", 80],
-        ["search", 1],
-        ["settings", 1],
-        ["trace", 80],
-      ];
-      for (const [capability, count] of fragments) {
-        const cases = Array.from({ length: count }, (_, index) => ({
-          id: `${capability}/Test${capability}${index}`,
-          package: "./fixture",
-          run: `^Test${capability}${index}$`,
-          phase: "precheck",
-        }));
-        await writeFile(join(casesDir, `${capability}.json`), JSON.stringify({
-          version: 1,
-          capability,
-          cases,
-        }));
-      }
-      const start = controller.indexOf("\ndatabase_case_capabilities()") + 1;
-      const end = controller.indexOf("\nprecheck() {", start);
-      const helper = controller.slice(start, end);
-      const script = `#!/usr/bin/env bash
-  set -euo pipefail
-  ${helper}
-  fail() { printf '%s\\n' "$*" >&2; return 1; }
-  partition_precheck_capabilities "${sourceRoot}"
-  `;
-      const scriptPath = join(fixture, "weighted-registry-test.sh");
-      await executable(scriptPath, script);
-      const { stdout } = await run("bash", [scriptPath]);
-      const groups = stdout.trim().split(/\r?\n/).map((group) => group.split(","));
-      assert.equal(groups.length, 3);
-      if (includeTopics) assert.deepEqual(groups[0], ["topics"]);
-      assert.deepEqual(groups.flat().sort(), fragments.map(([capability]) => capability).sort());
-      const heavy = new Set(["access", "dream", "knowledge", "postgres", "repository", "trace"]);
-      assert.deepEqual(groups.map((group) => group.filter((capability) => heavy.has(capability)).length), includeTopics ? [0, 3, 3] : [2, 2, 2]);
-    } finally {
-      await rm(fixture, { recursive: true, force: true });
+test("weighted precheck partition spreads large capability fragments", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "dense-mem-precheck-weighted-"));
+  try {
+    const sourceRoot = join(fixture, "repo");
+    const casesDir = join(sourceRoot, "scripts/e2e-db-cases");
+    await mkdir(casesDir, { recursive: true });
+    const fragments = [
+      ["access", 80],
+      ["audit", 1],
+      ["community", 1],
+      ["dream", 80],
+      ["graph", 1],
+      ["http", 1],
+      ["knowledge", 80],
+      ["migration", 1],
+      ["operations", 1],
+      ["postgres", 80],
+      ["privacy", 1],
+      ["remember", 1],
+      ["repository", 80],
+      ["search", 1],
+      ["settings", 1],
+      ["trace", 80],
+    ];
+    for (const [capability, count] of fragments) {
+      const cases = Array.from({ length: count }, (_, index) => ({
+        id: `${capability}/Test${capability}${index}`,
+        package: "./fixture",
+        run: `^Test${capability}${index}$`,
+        phase: "precheck",
+      }));
+      await writeFile(join(casesDir, `${capability}.json`), JSON.stringify({
+        version: 1,
+        capability,
+        cases,
+      }));
     }
-  });
-}
+    const start = controller.indexOf("\npartition_precheck_capabilities()") + 1;
+    const end = controller.indexOf("\nprecheck() {", start);
+    const helper = controller.slice(start, end);
+    const script = `#!/usr/bin/env bash
+set -euo pipefail
+${helper}
+fail() { printf '%s\\n' "$*" >&2; return 1; }
+partition_precheck_capabilities "${sourceRoot}"
+`;
+    const scriptPath = join(fixture, "weighted-registry-test.sh");
+    await executable(scriptPath, script);
+    const { stdout } = await run("bash", [scriptPath]);
+    const groups = stdout.trim().split(/\r?\n/).map((group) => group.split(","));
+    assert.equal(groups.length, 3);
+    assert.deepEqual(groups.flat().sort(), fragments.map(([capability]) => capability).sort());
+    const heavy = new Set(["access", "dream", "knowledge", "postgres", "repository", "trace"]);
+    assert.deepEqual(groups.map((group) => group.filter((capability) => heavy.has(capability)).length), [2, 2, 2]);
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
 
 test("precheck partition balances cases when package weights overlap", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "dense-mem-precheck-case-balance-"));
@@ -883,7 +875,7 @@ test("precheck partition balances cases when package weights overlap", async () 
         cases,
       }));
     }
-    const start = controller.indexOf("\ndatabase_case_capabilities()") + 1;
+    const start = controller.indexOf("\npartition_precheck_capabilities()") + 1;
     const end = controller.indexOf("\nprecheck() {", start);
     const helper = controller.slice(start, end);
     const script = `#!/usr/bin/env bash
@@ -1377,8 +1369,7 @@ test("Grafana range panels use a scrape-safe lookback", async () => {
   }
 });
 
-test("Topic fixtures forward healthy embeddings upstream", () => {
-  assert.match(stack, /const fixtureEmbeddingProvider = [^;]*\["ontology_organization", "ontology_management", "ontology_upgrade"\]\.includes\(scenario\)/);
+test("Provider fixtures forward healthy embeddings upstream", () => {
   assert.match(stack, /AI_API_URL: "http:\/\/synchronous-write-provider:8787\/v1"/);
   assert.match(stack, /DENSE_MEM_E2E_EMBEDDING_BASE_URL/);
   assert.match(stack, /DENSE_MEM_E2E_EMBEDDING_API_KEY/);
@@ -1908,7 +1899,7 @@ test("diagnostics retain credential collisions, unknown settings and malformed p
       "AI_VERIFIER_DISABLE_TEMPERATURE=invalid-boolean-secret", "AI_API_EMBEDDING_DIMENSIONS=invalid-integer-secret",
       "AI_API_EMBEDDING_MAX_CONCURRENCY=999999999999999999999999",
       "AI_VERIFIER_MODEL=fixture-model", "AI_VERIFIER_API_KEY=fixture-model",
-      "TOPIC_MAINTENANCE_MODEL=private?token=credential",
+      "EQUIVALENCE_MAINTENANCE_MODEL=private?token=credential",
     ].join("\n") + "\n");
     const input = "true 100 unknown-protected-value invalid-boolean-secret invalid-integer-secret 999999999999999999999999 extra-protected-pattern fixture-model private?token=credential";
     const { stdout } = await run("bash", ["-c", 'printf \'%s\\n\' "$1" | node "$2"', "credential-collisions", input, join(scripts, "e2e-redact-diagnostics.mjs")], {
@@ -1925,11 +1916,11 @@ test("diagnostics preserve protected assessment hashes and effective model ident
   const fixture = await mkdtemp(join(tmpdir(), "dense-mem-assessment-diagnostics-"));
   try {
     const envFile = join(fixture, ".env");
-    const models = { AI_VERIFIER_MODEL: "dense-mem-ontology-e2e", AI_REMEMBER_MODEL: "dense-mem-ontology-e2e",
-      AI_CONFLICT_REVIEW_MODEL: "dense-mem-ontology-e2e", TOPIC_MAINTENANCE_MODEL: "dense-mem-ontology-e2e",
+    const models = { AI_VERIFIER_MODEL: "dense-mem-assessment-e2e", AI_REMEMBER_MODEL: "dense-mem-assessment-e2e",
+      AI_CONFLICT_REVIEW_MODEL: "dense-mem-assessment-e2e", EQUIVALENCE_MAINTENANCE_MODEL: "dense-mem-assessment-e2e",
       AI_API_EMBEDDING_MODEL: "@cf/baai/bge-m3" };
     await writeFile(envFile, [...Object.entries(models).map(([key, value]) => `${key}=${value}`),
-      "AI_API_KEY=dense-mem-ontology-e2e-key", "POSTGRES_PASSWORD=fixture-database-secret"].join("\n") + "\n");
+      "AI_API_KEY=dense-mem-assessment-e2e-key", "POSTGRES_PASSWORD=fixture-database-secret"].join("\n") + "\n");
     const body = JSON.stringify({ models, password: "ordinary admitted text", credentials: "[REDACTED]" });
     const record = { payload_chunk: { body, sha256: createHash("sha256").update(body).digest("hex") } };
     const { stdout } = await run("bash", ["-c", 'printf \'%s\\n\' "$1" | node "$2"', "assessment-hash", JSON.stringify(record), join(scripts, "e2e-redact-diagnostics.mjs")], {
@@ -2024,7 +2015,7 @@ function assertHostedScenarioWorkflows(production, reusable) {
   assert.equal(scenario["runs-on"], "ubuntu-latest");
   assert.equal(scenario["timeout-minutes"], "${{ inputs.timeout_minutes > 30 && 30 || inputs.timeout_minutes }}");
   const start = runStep(scenario, "scripts/e2e-host-controller.sh start");
-  assert.equal(start["timeout-minutes"], "${{ (inputs.scenario == 'identity_cleanup' || inputs.scenario == 'ontology_upgrade') && 10 || 7 }}");
+  assert.equal(start["timeout-minutes"], "${{ inputs.scenario == 'identity_cleanup' && 10 || 7 }}");
   assert.match(runStep(scenario, "27 * 60").run, /SCENARIO_DEADLINE=/);
   runStep(scenario, "scripts/e2e-host-controller.sh run");
   assert.equal(runStep(scenario, "scripts/e2e-host-controller.sh stop").if, "always() && steps.stack.outputs.project != ''");
@@ -2041,7 +2032,7 @@ test("a failed or stalled upgrade cannot hand a project to the scenario", async 
   t.after(() => rm(cwd, { recursive: true, force: true }));
   await mkdir(join(cwd, "scripts"));
   const env = { IMAGE: "fixture@sha256:" + "a".repeat(64), GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "1",
-    PHASE: "exclusive", SCENARIO: "ontology_upgrade", GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: join(cwd, "output"), PROJECT: "" };
+    PHASE: "exclusive", SCENARIO: "identity_cleanup", GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: join(cwd, "output"), PROJECT: "" };
   for (const [command, code] of [["exit 19", 19], ["exec sleep 20", 124]]) {
     await writeFile(join(cwd, "scripts/e2e-host-controller.sh"), "#!/bin/bash\necho partial\n" + command, {mode: 0o755});
     await writeFile(env.GITHUB_OUTPUT, "");
@@ -2132,44 +2123,14 @@ test("obsolete local Compose entrypoints are removed", async () => {
   }
 });
 
-test("Topic cases retain a complete dedicated precheck shard", async () => {
-  const start = controller.indexOf("\ndatabase_case_capabilities()") + 1;
-  const end = controller.indexOf("\nprecheck() {", start);
-  const helper = controller.slice(start, end);
-  const { stdout } = await run("bash", ["-c", `${helper}\npartition_precheck_capabilities "$1"`, "precheck-test", root]);
-  const groups = stdout.trim().split(/\r?\n/).map((group) => group.split(","));
-  assert.equal(groups.length, 3);
-  assert.deepEqual(groups[0], ["topics"]);
-  const { stdout: expected } = await run("bash", ["-c", `${helper}\ndatabase_case_capabilities "$1" precheck`, "precheck-test", root]);
-  assert.deepEqual(groups.flat().sort(), expected.trim().split(/\r?\n/).sort());
-});
-
 test("six precheck shards account for package batches while the legacy route retains its allocation", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "dense-mem-precheck-package-cost-"));
   try {
     const directory = join(fixture, "scripts/e2e-db-cases");
     await mkdir(directory, { recursive: true });
-    const topicIDs = [
-      "repository/TestOntologyMaintenanceCurrentReceiptCompletion",
-      "repository/TestOntologyMaintenanceFinalizationAdmissionAndIsolation",
-      "repository/TestOntologyMaintenanceLargeBacklogAndFairTurns",
-      "repository/TestOntologyMaintenanceReadMeasurement",
-      "repository/TestOntologyOrganizationVocabularyAndSourceFences",
-      "repository/TestOntologyOrganizationBatchedDependencyBounds",
-      "repository/TestOntologyOrganizationRejectsStaleAndMalformedPublication",
-      "repository/TestOntologyVocabularyUsesCurrentCandidateWindow",
-      "repository/TestOntologyMaintenanceRevalidationDiscoveryMeasurement",
-      "repository/TestOntologyMaintenanceCoalescingMeasurement",
-      "repository/TestOntologyOrganizationCompletedReceiptInvalidation",
-      "repository/TestOntologyMaintenanceFinalizationReceiptsAndAccounting",
-      "repository/TestOntologyMaintenanceCohort",
-      "repository/TestOntologyMaintenanceCoalescingPages",
-      "repository/TestOntologyMaintenanceMatchingCohort",
-      "repository/TestOntologyRemaining",
-    ];
-    for (const [capability, count] of [["topics", topicIDs.length], ["alpha", 41], ["beta", 40], ["gamma", 39], ["delta", 1]]) {
+    for (const [capability, count] of [["epsilon", 41], ["zeta", 41], ["eta", 41], ["alpha", 41], ["beta", 40], ["gamma", 39], ["delta", 1]]) {
       const cases = Array.from({ length: count }, (_, index) => ({
-        id: capability === "topics" ? topicIDs[index] : `${capability}/TestCase${index}`,
+        id: `${capability}/TestCase${index}`,
         phase: "precheck",
         package: `./${capability}${capability === "beta" || capability === "gamma" ? index : ""}`,
       }));
@@ -2182,59 +2143,35 @@ test("six precheck shards account for package batches while the legacy route ret
     ])).stdout.trim().split(/\r?\n/);
     const six = await partition(6);
     assert.equal(six.length, 6);
-    const ordinary = six.slice(3).map((selection) => selection.split(","));
-    assert.deepEqual(ordinary.flat().sort(), ["alpha", "beta", "delta", "gamma"]);
+    const ordinary = six.map((selection) => selection.split(","));
+    assert.deepEqual(ordinary.flat().sort(), ["alpha", "beta", "delta", "epsilon", "eta", "gamma", "zeta"]);
     assert.ok(ordinary.find((group) => group.includes("delta")).includes("alpha"));
-    assert.deepEqual(await partition(3), ["topics", "beta,delta", "gamma,alpha"]);
-    const topicsPath = join(directory, "topics.json");
-    const incomplete = JSON.parse(await readFile(topicsPath, "utf8"));
-    incomplete.cases = incomplete.cases.filter(({ id }) => id !== "repository/TestOntologyMaintenanceCurrentReceiptCompletion");
-    await writeFile(topicsPath, JSON.stringify(incomplete));
-    await assert.rejects(partition(6), /six precheck shards require dedicated Topic cases/);
-    assert.deepEqual(await partition(3), ["topics", "beta,delta", "gamma,alpha"]);
+    assert.equal((await partition(3)).length, 3);
+    await rm(join(directory, "epsilon.json"));
+    await rm(join(directory, "eta.json"));
+    await assert.rejects(partition(6), /6 precheck shards require 6 populated selections/);
   } finally {
     await rm(fixture, { recursive: true, force: true });
   }
 });
 
+test("OAuth upgrade runs only the public URL seed", async () => {
+  const registry = JSON.parse(await readFile(join(scripts, "e2e-db-cases/migration.json"), "utf8"));
+  const seeds = registry.cases.filter(item => item.phase === "scenario" && item.scenario === "mcp_oauth");
+  assert.deepEqual(seeds.map(item => item.id), ["migration/TestPublicURLUpgradeComposeSeed"]);
+  const postgres = await readFile(join(scripts, "e2e-host-controller-postgres.sh"), "utf8");
+  assert.match(postgres, /DENSE_MEM_E2E_PUBLIC_URL_UPGRADE=1/);
+  assert.match(postgres, /--phase scenario --scenario mcp_oauth/);
+});
+
 for (const shardCount of [6, 7]) {
 test(`${shardCount} precheck shards preserve every real runner selection exactly once`, async () => {
-  const discoveryStart = controller.indexOf("\ndatabase_case_capabilities()") + 1;
-  const discovery = controller.slice(discoveryStart, controller.indexOf("\npartition_precheck_capabilities()", discoveryStart));
-  for (const scenario of ["ontology_organization", "ontology_management"]) {
-    const result = await run("bash", ["-c", `${discovery}\ndatabase_case_capabilities "$1" scenario "$2"`, "case-discovery", root, scenario]);
-    assert.equal(result.stdout, "");
-  }
-  const upgrade = await run("bash", ["-c", `${discovery}\ndatabase_case_capabilities "$1" scenario ontology_upgrade`, "case-discovery", root]);
-  assert.notEqual(upgrade.stdout.trim(), "");
   const start = controller.indexOf("\npartition_precheck_capabilities()") + 1;
   const helper = controller.slice(start, controller.indexOf("\nprecheck() {", start));
   const command = `${helper}\npartition_precheck_capabilities "$1" ${shardCount}`;
   const { stdout } = await run("bash", ["-c", command, "six-shards", root]);
   const selections = stdout.trim().split(/\r?\n/);
   assert.equal(selections.length, shardCount);
-  const dedicated = [
-    "repository/TestOntologyMaintenanceCurrentReceiptCompletion",
-    "repository/TestOntologyMaintenanceFinalizationAdmissionAndIsolation",
-    "repository/TestOntologyMaintenanceLargeBacklogAndFairTurns",
-    "repository/TestOntologyMaintenanceReadMeasurement",
-    "repository/TestOntologyOrganizationVocabularyAndSourceFences",
-    "repository/TestOntologyOrganizationBatchedDependencyBounds",
-    "repository/TestOntologyOrganizationRejectsStaleAndMalformedPublication",
-    "repository/TestOntologyVocabularyUsesCurrentCandidateWindow",
-    "repository/TestOntologyOrganizationPreservesPerRecordDependencyBounds",
-    "repository/TestOntologyOrganizationPreservesValidLargeSourceContext",
-    "repository/TestOntologyUnavailableSnapshotRetainsScopedHandleForMaintenance",
-  ].sort();
-  const measurement = "repository/TestOntologyMaintenanceRevalidationDiscoveryMeasurement";
-  const coalescing = "repository/TestOntologyMaintenanceCoalescingMeasurement";
-  dedicated.sort();
-  assert.equal(selections[1].split("|")[0], `cases:${shardCount === 6 ? coalescing + "," : ""}${measurement}`);
-  const dedicatedStage = selections[shardCount === 6 ? 0 : 2].split("|")[0];
-  if (shardCount === 7) {
-    assert.equal(selections[0].split("|")[0], `cases:${coalescing}`);
-    assert.deepEqual(selections.map((selection) => selection.split("|").length), [2, 2, 1, 1, 1, 1, 1]);
-  }
   const inventory = new Map();
   const directory = join(root, "scripts/e2e-db-cases");
   for (const file of await readdir(directory)) {
@@ -2252,28 +2189,14 @@ test(`${shardCount} precheck shards preserve every real runner selection exactly
       shard.push(...ids);
       assert.ok(ids.length > 0);
       if (stage.startsWith("cases:")) assert.deepEqual(ids.toSorted(), stage.slice(6).split(",").sort());
-      if (shardCount===6 && stage === dedicatedStage) assert.deepEqual(ids.filter((id) => inventory.get(id) === "topics"), dedicated);
-      if (shardCount === 7 && stage === `cases:${coalescing}`) assert.deepEqual(ids, [coalescing]);
-      if (stage === `cases:${shardCount === 6 ? coalescing + "," : ""}${measurement}`) assert.deepEqual(ids, shardCount === 6 ? [coalescing, measurement] : [measurement]);
-      if (shardCount===6 && stage === selections[2]) {
-        assert.ok([...dedicated, coalescing, measurement].every((id) => !ids.includes(id)));
-        for (const name of ["TestOntologyAtomicPublicationReplayAndRaces", "TestOntologyDefinitionChangesValidateActiveChildren", "TestOntologySemanticPublicationLogOnlyDiagnostics"]) {
-          assert.ok(ids.includes(`repository/${name}`), `organizational case ${name} must execute in the remaining Topic shard`);
-        }
-      }
     }
     shards.push(shard);
   }
   const actual = shards.flat();
   assert.equal(new Set(actual).size, actual.length);
   assert.deepEqual(actual.sort(), [...inventory.keys()].sort());
-  const work = shards.map((ids) => new Set(ids.map((id) => inventory.get(id))));
-  if (shardCount === 6) {
-    assert.ok(work.slice(3).every(group => !group.has("community")));
-    assert.equal(shards[0].length, 11);
-    assert.equal(shards[1].length, 2);
-  } else {
-    assert.ok(shards.every(ids => ids.length > 0));
+  assert.ok(shards.every(ids => ids.length > 0));
+  if (shardCount === 7) {
     assert.ok(selections.every(value => value.split("|").every(stage => stage.startsWith("cases:"))));
   }
   assert.equal((await run("bash", ["-c", command, "six-shards", root])).stdout, stdout);
@@ -2287,6 +2210,10 @@ test("planned precheck runs both bounded stages and requires verified network te
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const source=(await execFileAsync("git",["rev-parse","HEAD"],{cwd:root})).stdout.trim();
   const plan={...scheduler.schedule("e2e",scheduler.readRegistry(root)),source,run:"123",image:"image"};
+  // A previously issued plan can contain more stages than the current scheduler emits.
+  const [ids]=plan.workers[0].stages;
+  assert.ok(ids.length>=2);
+  plan.workers[0].stages=[ids.slice(0,1),ids.slice(1)];
   const file=join(dir,"plan.json");
   await writeFile(file,JSON.stringify(plan));
   const script=`set -euo pipefail

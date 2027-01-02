@@ -79,9 +79,7 @@
       "search_states": {
         "evidence": "current"
       },
-      "degradations": [],
-      "related_topics": [],
-      "topics_truncated": false
+      "degradations": []
     }
   },
   {

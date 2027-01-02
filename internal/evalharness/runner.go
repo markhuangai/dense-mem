@@ -40,8 +40,8 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	if client == nil || client.Capture == nil || native == nil {
 		return report, errors.New("runner dependencies are required")
 	}
-	if manifest.Condition != scoringCondition && !(manifest.PreparedTopics != nil && manifest.Condition == topicEnabled) {
-		return report, errors.New("scoring requires a valid prepared Topic selection")
+	if manifest.Condition != scoringCondition {
+		return report, errors.New("invalid scoring condition")
 	}
 	manifest.AnswerWorkers = manifest.effectiveAnswerWorkers()
 	if manifest.AnswerWorkers < defaultAnswerWorkers || manifest.AnswerWorkers > maxAnswerWorkers {
@@ -75,18 +75,12 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			releaseHeadingLock(frozen)
 		}
 	}()
-	var pausedAndDrained bool
 	defer func() {
 		report.Timings[timing] = elapsedMS(phaseStarted)
 		logsComplete := true
 		shutdownStarted := time.Now()
 		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		interrupted := native.StopRuntime != nil && ctx.Err() != nil && time.Now().Before(manifest.ModelDeadline)
-		if !interrupted && !pausedAndDrained && time.Now().Before(manifest.ModelDeadline) {
-			if err := native.Pause(shutdown); err != nil {
-				runErr = errors.Join(runErr, err)
-			}
-		}
 		if native.StopRuntime != nil {
 			cutoff := !time.Now().Before(manifest.ModelDeadline)
 			if err := native.StopRuntime(shutdown, cutoff); err != nil {
@@ -154,9 +148,6 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			}
 		}
 		report.ServerUsage = native.ServerUsage
-		if manifest.PreparedTopics != nil {
-			report.NativeMeasurements = nil
-		}
 		if manifest.DecisionProvider == "absent" && (report.ServerUsage["recall_reranking"].Attempts != 0 || report.ServerUsage["recall_evidence_assessment"].Attempts != 0) {
 			runErr = errors.Join(runErr, errors.New("unexpected Decision API traffic"))
 		}
@@ -244,9 +235,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		return report, err
 	}
 	report.Identity.CanonicalHash = initial.CanonicalHash
-	initial.ProviderAttempts = nil
 	report.NativeMeasurements = append(report.NativeMeasurements, initial)
-	pausedAndDrained = true
 	if manifest.Phase == "answers" {
 		if manifest.Mode == "live" && manifest.DecisionProvider == "configured" {
 			if err = native.Control(work, "PATCH", "/config/decisions", map[string]any{"items": []map[string]string{{"key": domain.AppConfigDecisionReranking, "value": "true"}}}, nil); err != nil {
@@ -278,23 +267,11 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		}
 		report.Limitations = append(report.Limitations, "Frozen seed headings are shared across readers. Historical preparation costs are excluded.")
 	}
-	if manifest.PreparedTopics != nil {
-		advance("prepared Topic verification", "topic_verification")
-		if err = native.configureTopics(work, manifest, manifest.Condition == topicEnabled); err != nil {
-			return report, err
-		}
-		if _, err = native.verifyScoringSeed(work, manifest, corpus); err != nil {
-			return report, err
-		}
-	}
 	if manifest.Phase == "answers" && manifest.Mode == "live" {
 		current := native.serverSettings(work)
 		if current.verifySelection(manifest) != nil || *current.RecallReranking != *report.ServerSettings.RecallReranking {
 			return report, errors.New("scoring server settings changed during preparation")
 		}
-	}
-	if manifest.PreparedTopics != nil {
-		report.NativeMeasurements = nil
 	}
 	checkpoint, err = newScoreCheckpoint(manifest.OutputDir, report)
 	if err != nil {
@@ -303,11 +280,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	}
 	client.Capture.checkpoint.Store(checkpoint)
 	client.Capture.saveCheckpointFailure(client.Capture.FirstFailure())
-	if manifest.Condition == topicEnabled {
-		advance("Topics enabled", "topics_enabled_scoring")
-	} else {
-		advance("ontology off", "ontology_off_scoring")
-	}
+	advance("scoring", "scoring")
 	scoringStarted = phaseStarted
 	if manifest.Phase == "answers" {
 		client.Capture.InitialRecalls = make(map[string]*InitialHops)
@@ -324,7 +297,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			return report, err
 		}
 	}
-	final, err := native.verifyScoringSeed(work, manifest, corpus)
+	_, _, _, final, err := VerifySeed(work, manifest, corpus, client, native)
 	if err == nil && manifest.Mode == "live" && manifest.Phase == "answers" {
 		if current := native.serverSettings(work); current.verifySelection(manifest) != nil || *current.RecallReranking != *report.ServerSettings.RecallReranking {
 			return report, errors.New("recall settings changed during scoring")
@@ -339,7 +312,6 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	if !time.Now().Before(manifest.ModelDeadline) {
 		return report, context.DeadlineExceeded
 	}
-	final.ProviderAttempts = nil
 	report.NativeMeasurements = append(report.NativeMeasurements, final)
 	report.ModelVerified = true
 	return report, nil
@@ -407,7 +379,7 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 			}
 			defer slot.release()
 			question := questions[ordinal]
-			args := map[string]any{"query": question.Query, "limit": 10, "topic_limit": 3}
+			args := map[string]any{"query": question.Query, "limit": 10}
 			// The active answer worker is scheduling, not admission to a Recall call.
 			offered := time.Now()
 			var initial MemoryCall

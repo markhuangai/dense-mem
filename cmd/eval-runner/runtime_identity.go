@@ -115,7 +115,7 @@ func verifyRuntimeTargets(m evalharness.Manifest, setting func(string) string, s
 	if err := validateRuntime(m, setting, server, postgres); err != nil {
 		return nil, err
 	}
-	if !needsHopControl(m) && !(m.HeadingPolicy != "" && (m.Operation == "backfill-headings" || m.Operation == "prepare-topics" || m.Operation == "verify-seed")) {
+	if !needsHopControl(m) && !(m.HeadingPolicy != "" && (m.Operation == "backfill-headings" || m.Operation == "verify-seed")) {
 		return nil, nil
 	}
 	volume, err := inspectVolume("densemem-eval-" + m.RunID + "-postgres")
@@ -126,11 +126,6 @@ func verifyRuntimeTargets(m evalharness.Manifest, setting func(string) string, s
 }
 
 func validateRuntime(manifest evalharness.Manifest, setting func(string) string, server, postgres runtimeContainer) error {
-	for _, entry := range server.Config.Env {
-		if strings.HasPrefix(entry, "DENSE_MEM_EVAL_TOPIC_RUN=") && manifest.Operation != "prepare-topics" {
-			return errors.New("unexpected Topic generation pacing outside preparation")
-		}
-	}
 	if manifest.RunID != manifest.DatasetRunID() || setting("EVAL_SERVER_CONTAINER") != "densemem-eval-"+manifest.RunID+"-server" {
 		return errors.New("runtime does not belong to this dataset job")
 	}

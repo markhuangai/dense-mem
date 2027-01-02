@@ -10,30 +10,29 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
+	equivalence "github.com/markhuangai/dense-mem/internal/equivalence/contract"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	evalharness "github.com/markhuangai/dense-mem/internal/testfixture/evaluation"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 type recallAccuracyFixture struct {
-	*recallOntologyFixture
+	*recallEquivalenceFixture
 	cohort    []evalharness.RecallAccuracyCase
 	mapping   evalharness.KnowledgeMapping
 	sources   map[string]evalharness.RecallAccuracySource
-	evidence  map[string]topic.SourceHandle
+	evidence  map[string]equivalence.SourceHandle
 	vectors   bool
 	preserved string
 }
 
 func newRecallAccuracyFixture(t *testing.T, reverseIDs, vectors bool) *recallAccuracyFixture {
 	t.Helper()
-	f := &recallAccuracyFixture{recallOntologyFixture: newRecallOntologyFixture(t), cohort: evalharness.RecallAccuracyCohort(),
+	f := &recallAccuracyFixture{recallEquivalenceFixture: newRecallEquivalenceFixture(t), cohort: evalharness.RecallAccuracyCohort(),
 		mapping: evalharness.KnowledgeMapping{BySourceDocID: map[string]evalharness.Ref{}},
-		sources: map[string]evalharness.RecallAccuracySource{}, evidence: map[string]topic.SourceHandle{},
+		sources: map[string]evalharness.RecallAccuracySource{}, evidence: map[string]equivalence.SourceHandle{},
 		vectors: vectors}
 	var evidenceTimestampDefault string
 	require.NoError(t, f.admin.Raw(`SELECT column_default FROM information_schema.columns
@@ -79,9 +78,9 @@ func newRecallAccuracyFixture(t *testing.T, reverseIDs, vectors bool) *recallAcc
 		require.NoError(t, err)
 		require.Equal(t, id, ingest.Evidence[0].FragmentID)
 		f.sources[id] = source
-		f.evidence[source.ID] = topic.SourceHandle{Kind: topic.EvidenceSource, ID: id, Version: 1}
+		f.evidence[source.ID] = equivalence.SourceHandle{Kind: equivalence.EvidenceSource, ID: id, Version: 1}
 		f.mapping.BySourceDocID[source.ID] = evalharness.Ref{Type: "evidence", ID: id, SourceDocID: source.ID}
-		for documentIndex, ref := range []topic.SourceHandle{f.evidence[source.ID]} {
+		for documentIndex, ref := range []equivalence.SourceHandle{f.evidence[source.ID]} {
 			document, err := f.search.UpsertSearchDocument(ctx, knowledge.UpsertSearchDocumentInput{
 				TeamID: f.team, OwnerProfileID: f.owners[owner], SpaceID: f.space, SpaceGeneration: f.generation,
 				SourceKind: string(ref.Kind), SourceID: ref.ID, SourceVersion: ref.Version, DocumentText: source.Text,
@@ -99,40 +98,6 @@ func newRecallAccuracyFixture(t *testing.T, reverseIDs, vectors bool) *recallAcc
 		return tx.Exec(`UPDATE search_documents SET created_at='2026-01-01T00:00:00Z', updated_at='2026-01-01T00:00:00Z' WHERE team_id=?::uuid`, f.team).Error
 	}))
 	f.preserved = f.canonicalSnapshot(t)
-	var concepts []evalharness.RecallAccuracyConcept
-	hubIndex := -1
-	for _, c := range f.cohort {
-		if c.Case.Slices[0] != "graph_hubs" || hubIndex == -1 {
-			if c.Case.Slices[0] == "graph_hubs" {
-				hubIndex = len(concepts)
-			}
-			concepts = append(concepts, c.Concept)
-			continue
-		}
-		// The shared hub alias has one catalog owner, with every case's names and source assignments retained.
-		hub := &concepts[hubIndex]
-		for _, name := range append([]string{c.Concept.Key}, c.Concept.Aliases...) {
-			if name != hub.Key && !slices.Contains(hub.Aliases, name) {
-				hub.Aliases = append(hub.Aliases, name)
-			}
-		}
-		hub.SourceIDs = append(hub.SourceIDs, c.Concept.SourceIDs...)
-	}
-	for _, concept := range concepts {
-		definition := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{
-			Key: concept.Key, Label: concept.Key, Aliases: concept.Aliases}}
-		records := []topic.Record{definition}
-		seen := map[string]bool{}
-		for _, sourceID := range concept.SourceIDs {
-			handle := f.evidence[sourceID]
-			key := topic.SourceKey(handle)
-			if !seen[key] {
-				records = append(records, f.assignment(t, definition.ID, handle))
-				seen[key] = true
-			}
-		}
-		f.publication(t, records...)
-	}
 	require.NoError(t, f.admin.Exec("ANALYZE").Error)
 	require.Equal(t, f.preserved, f.canonicalSnapshot(t))
 	return f
@@ -174,7 +139,7 @@ func (f *recallAccuracyFixture) canonicalSnapshot(t testing.TB) string {
 type recallAccuracyObservation struct {
 	CaseID          string                               `json:"case_id"`
 	Variant         string                               `json:"variant"`
-	Organization    bool                                 `json:"ontology_enabled"`
+	Organization    bool                                 `json:"equivalence_enabled"`
 	RankedSources   [][]string                           `json:"ranked_sources"`
 	Score           evalharness.RetrievalScore           `json:"score"`
 	SearchState     string                               `json:"search_state"`
@@ -195,7 +160,7 @@ type recallAccuracyBranchHit struct {
 func (f *recallAccuracyFixture) branchTrace(t *testing.T, batch *recallcontract.RecallCandidateBatch) map[string][]recallAccuracyBranchHit {
 	t.Helper()
 	branches := map[string][]recallAccuracyBranchHit{}
-	for name, hits := range map[string][]SearchHit{"text": batch.TextHits, "vector": batch.VectorHits, "explicit": batch.ExpansionHits, "ontology": batch.OrganizationHits} {
+	for name, hits := range map[string][]SearchHit{"text": batch.TextHits, "vector": batch.VectorHits, "explicit": batch.ExpansionHits} {
 		require.LessOrEqual(t, len(hits), 60)
 		branches[name] = []recallAccuracyBranchHit{}
 		for index, hit := range hits {

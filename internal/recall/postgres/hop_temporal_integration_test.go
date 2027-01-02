@@ -60,7 +60,7 @@ func (p *temporalHopAdmissionProbe) Decide(ctx context.Context, req modelprovide
 func TestRecallHopRequiresPresentTemporalProjection(t *testing.T) {
 	for _, rerank := range []bool{false, true} {
 		t.Run(map[bool]string{false: "known_at_assessment", true: "known_at_rerank"}[rerank], func(t *testing.T) {
-			f := newRecallOntologyFixture(t)
+			f := newRecallEquivalenceFixture(t)
 			metadata := map[string]any{"cohort": "temporal"}
 			old := f.evidence(t, 0, "Citrine project uses Tern Harbor.", metadata)
 			current := f.evidence(t, 0, "Citrine project uses Aurora Ridge.", metadata)
@@ -88,8 +88,8 @@ func TestRecallHopRequiresPresentTemporalProjection(t *testing.T) {
 			a, ok := requestctx.ActorFromContext(ctx)
 			require.True(t, ok && len(a.AllowedSpaces) == 1, "fixture reader scope unavailable")
 			require.True(t, requestctx.RecheckRecallRead(ctx, a.AllowedSpaces[0]) == nil, "fixture grant was not retained")
-			zero := 0
-			historical := recall.RecallRequest{Query: "citrine project", Limit: 10, TopicLimit: &zero, KnownAt: &at, MetadataFilter: map[string]string{"cohort": "temporal"}}
+
+			historical := recall.RecallRequest{Query: "citrine project", Limit: 10, KnownAt: &at, MetadataFilter: map[string]string{"cohort": "temporal"}}
 			contains := func(result *recall.RecallResult, id string) bool {
 				return result != nil && slices.ContainsFunc(result.Results, func(e recall.RecallResultItem) bool { return e.EvidenceID == id })
 			}

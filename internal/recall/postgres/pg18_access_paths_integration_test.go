@@ -20,7 +20,6 @@ import (
 	searchmaintenance "github.com/markhuangai/dense-mem/internal/search/maintenance"
 	searchpostgres "github.com/markhuangai/dense-mem/internal/search/postgres"
 	"github.com/markhuangai/dense-mem/internal/testfixture/pgplan"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -31,7 +30,7 @@ type recallPlanScope struct {
 }
 
 func TestRecallPG18AccessPaths(t *testing.T) {
-	f := newRecallOntologyFixtureWithoutSearchContract(t)
+	f := newRecallEquivalenceFixtureWithoutSearchContract(t)
 	pgplan.Environment(t, f.admin)
 	const dimensions = 1024
 	result, err := searchpostgres.NewStore(f.admin, f.rls).EnsureActiveSearchContract(t.Context(),
@@ -44,7 +43,7 @@ func TestRecallPG18AccessPaths(t *testing.T) {
 	require.True(t, result.CreatedGeneration)
 	suffix, ok := strings.CutPrefix(contract.PhysicalIndexName, "search_")
 	require.True(t, ok)
-	for _, prefix := range []string{"search_", "topic_", "heading_"} {
+	for _, prefix := range []string{"search_", "heading_"} {
 		name := pq.QuoteIdentifier(prefix + suffix)
 		t.Cleanup(func() { require.NoError(t, f.admin.Exec("DROP INDEX public."+name).Error) })
 	}
@@ -136,42 +135,30 @@ func TestRecallPG18AccessPaths(t *testing.T) {
 		}))
 	})
 
-	definition := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "planner-tail", Label: "Planner tail"}}
-	records := []topic.Record{definition}
-	for _, id := range live[240:] {
-		records = append(records, f.assignment(t, definition.ID, topic.SourceHandle{Kind: topic.EvidenceSource, ID: id, Version: 1}))
-	}
-	f.publication(t, records...)
 	for _, sample := range []struct {
 		name     string
 		ctx      context.Context
 		scope    recallPlanScope
 		pool     []string
 		known    []string
-		topics   []string
 		metadata map[string]string
 	}{
-		{"dense", allowed(foreignReader, foreign), foreign, large, nil, nil, nil},
-		{"ordinary", allowed(reader, shared), shared, live, nil, nil, nil},
-		{"private", allowed(private, shared), privateScope, privateIDs, nil, nil, nil},
-		{"known", allowed(reader, shared), shared, live[50:], live[:50], nil, nil},
-		{"topic", allowed(reader, shared), shared, live[240:], nil, []string{definition.ID}, nil},
-		{"metadata", allowed(reader, shared), shared, live[255:], nil, nil, map[string]string{"planner_selection": "255"}},
+		{"dense", allowed(foreignReader, foreign), foreign, large, nil, nil},
+		{"ordinary", allowed(reader, shared), shared, live, nil, nil},
+		{"private", allowed(private, shared), privateScope, privateIDs, nil, nil},
+		{"known", allowed(reader, shared), shared, live[50:], live[:50], nil},
+		{"metadata", allowed(reader, shared), shared, live[255:], nil, map[string]string{"planner_selection": "255"}},
 	} {
 		t.Run("selection/"+sample.name, func(t *testing.T) {
 			recorder := pgplan.NewRecorder()
 			db := f.app.Session(&gorm.Session{Logger: recorder})
 			require.NoError(t, f.rls.WithTeamReadOnlyRepeatableTx(sample.ctx, db, sample.scope.team, func(tx *gorm.DB) error {
 				pgplan.Configure(t, tx, false, "force_custom_plan")
-				input := RecallEvidenceInput{TeamID: sample.scope.team, SpaceID: sample.scope.space, QueryEmbedding: make([]float32, dimensions), KnownEvidenceIDs: sample.known, TopicIDs: sample.topics, OrganizationEnabled: sample.topics != nil, MetadataFilter: sample.metadata}
+				input := RecallEvidenceInput{TeamID: sample.scope.team, SpaceID: sample.scope.space, QueryEmbedding: make([]float32, dimensions), KnownEvidenceIDs: sample.known, MetadataFilter: sample.metadata}
 				if sample.name == "private" {
 					input.SpaceKind = string(domain.MemorySpacePrivate)
 				}
 				input.QueryEmbedding[0] = 1
-				if input.TopicIDs != nil {
-					require.NoError(t, f.search.recall.resolveTopicFilter(sample.ctx, tx, &input))
-					require.ElementsMatch(t, sample.pool, input.TopicEvidenceIDs)
-				}
 				measureFilteredVector(t, tx, recorder, input, contract, sample.pool, sample.name)
 				return nil
 			}))
@@ -196,7 +183,7 @@ func TestRecallPG18AccessPaths(t *testing.T) {
 	}
 }
 
-func seedRecallPlannerDocuments(t *testing.T, f *recallOntologyFixture, scope recallPlanScope, ctx context.Context, contract *ActiveSearchContract, count, prefix int) []string {
+func seedRecallPlannerDocuments(t *testing.T, f *recallEquivalenceFixture, scope recallPlanScope, ctx context.Context, contract *ActiveSearchContract, count, prefix int) []string {
 	t.Helper()
 	items := make([]knowledge.EvidenceInput, count)
 	ids := make([]string, count)

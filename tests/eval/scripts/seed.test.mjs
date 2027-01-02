@@ -1,6 +1,4 @@
 import { sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
-import { topicContinuation, topicLabels, topicPreparation, topicLabel } from "./seed-topics.mjs";
-import { authorizeTopicParent, dispatchRequest, freezeBatch, promoteAliases } from "../../../.github/scripts/seed-refresh.mjs";
 import { preparationLabel, preparationLabels, verifiedPreparation } from "./seed-headings.mjs";
 import { checkParentRelease } from "./heading-backfill.mjs";
 import { refreshLabels } from "./refresh-seeds.mjs";
@@ -13,9 +11,9 @@ import test from "node:test";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { RegistryClient } from "../../../.github/scripts/oci-registry-client.cjs";
 import { seedGitHubPages } from "../../../.github/scripts/seed-validation.mjs";
-import { seedRepository, requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
-import { bootstrapMigration, location, runBinary, setup, topicGenerationSettings, topicLogOptions } from "./workflow.mjs";
-import { preparePrivateTopicDataset, checkpointAdvice, saveTopicStage, verifyStagedDataset, hasPendingCheckpoint, prepareTopicBatch, findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
+import { requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
+import { bootstrapMigration, location, setup } from "./workflow.mjs";
+import { checkpointAdvice, findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
@@ -135,7 +133,7 @@ test("resume restores the original seed build settings and locks its local direc
   assert.deepEqual(savedSeedRequest(receipt, id, registry, registryHash), {
     pr: 777, dataset: ["hotpotqa"], workers: 20, skipAISecurityReview: true,
   });
-  assert.throws(() => savedSeedRequest({ ...receipt, variant: "ontology-on" }, id, registry, registryHash), /retired ontology preparation/);
+  assert.throws(() => savedSeedRequest({ ...receipt, resume_version: 3 }, id, registry, registryHash), /incompatible/);
   assert.throws(() => savedSeedRequest(receipt, id, registry, "c".repeat(64)), /incompatible/);
   assert.throws(() => savedSeedRequest({ ...receipt, datasets: ["hotpotqa", "musique"] }, id, registry, registryHash), /selection is invalid/);
   const unlock = lockSeedBuild(directory);
@@ -146,11 +144,6 @@ test("resume restores the original seed build settings and locks its local direc
   const paths = { directory, checkpointFile: path.join(directory, "import-checkpoint.json"), dataset: "hotpotqa", seedBuildID: id };
   fs.writeFileSync(paths.checkpointFile, '{"operation":"backfill-headings"}');
   assert.ok(checkpointAdvice(paths).includes(`--resume ${id}`));
-  fs.writeFileSync(paths.checkpointFile, '{"operation":"prepare-topics"}');
-  assert.match(checkpointAdvice(paths), /hotpotqa.*receipt is missing/);
-  assert.doesNotMatch(checkpointAdvice(paths), /--resume/);
-  fs.writeFileSync(path.join(directory, "topic-capture.json"), "{}");
-  assert.match(checkpointAdvice(paths), /must pass capture verification.*terminal failures/);
 });
 
 test("seed publication resume checks the verified image identity before updating latest", async (t) => {
@@ -384,54 +377,6 @@ test("local preparation and resume pin the PR worker without reading CI results"
   }
 });
 
-test("Topic worker identity follows the stable parent across new prereleases", async t => {
-  workerRegistry(t);
-  const f = seedGitHubFixture();
-  const tag = "v2.9.9";
-  const stable = { tag_name: tag, published_at: "2026-12-01T00:00:00Z" };
-  const release = "e".repeat(40);
-  f.routes.set("releases/latest", stable);
-  f.routes.set("releases", [stable]);
-  f.routes.set("git/ref/tags/" + tag, { object: { type: "commit", sha: release } });
-  f.routes.set(`compare/${release}...${f.main}`, { status: "ahead" });
-  const select = expected => localSeedSource(f.github, 42, f.source, expected, tag);
-  const pinned = await select();
-  assert.equal(pinned.releaseRevision, release);
-  f.routes.get("releases").unshift({ tag_name: "v2.9.10-rc.18", prerelease: true });
-  f.routes.set("git/ref/tags/v2.9.10-rc.18", { object: { type: "commit", sha: f.main } });
-  assert.deepEqual(await select(pinned), pinned);
-  assert.equal((await resolveSeedBuildSource(f.github, 42, f.source, undefined, tag)).baseRelease, tag);
-  // Only the initial local pilot may overlap validation of the same
-  // published preview. Pending work cannot authorize staging or siblings.
-  const pilot = () => resolveSeedBuildSource(f.github, 42, f.source, undefined, tag, { freshPilot: true });
-  const latest = { ...f.latest };
-  Object.assign(f.latest, { status: "in_progress", run_attempt: 1, conclusion: null });
-  f.statuses[1].state = "pending";
-  assert.equal((await pilot()).image, pinned.image);
-  await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source, undefined, tag), /passing current-head/);
-  await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source, "publisher", tag, { freshPilot: true }), /local Topic PR/);
-  f.jobs.jobs.push({ id: 1001, conclusion: "failure" });
-  await assert.rejects(pilot(), /job failed/);
-  f.jobs.jobs.pop();
-  f.checks.check_runs[0].conclusion = "failure";
-  await assert.rejects(pilot(), /CodeQL/);
-  f.checks.check_runs[0].conclusion = "success";
-  f.statuses[1].state = "success";
-  Object.assign(f.latest, latest);
-  const heading = await localSeedSource(f.github, 42, f.source);
-  assert.throws(() => checkParentRelease(heading, stable, tag), /current publisher release/);
-  const started = [], uploads = [];
-  await assert.rejects(prepareTopicBatch(registry.datasets.map(row => row.id), async dataset => {
-    started.push(dataset);
-    f.routes.get("git/ref/tags/" + tag).object.sha = f.main;
-  }, new AbortController().signal, () => select(pinned), dataset => uploads.push(dataset)), /source or worker changed/);
-  assert.deepEqual(started, ["hotpotqa"]);
-  assert.deepEqual(uploads, []);
-  await assert.rejects(select(pinned), /source or worker changed/);
-  f.routes.set("releases/latest", { ...stable, tag_name: "v2.9.10" });
-  await assert.rejects(select(pinned), /superseded/);
-});
-
 test("repeated preview publications use the live digest and producer without changing a saved worker", async (t) => {
   const worker = workerRegistry(t);
   const f = withoutCI(seedGitHubFixture());
@@ -637,8 +582,9 @@ test("seed checks bind public source counts, scope and real file checksums", asy
   await assert.rejects(verifySeedFiles(directory, "hotpotqa", registryHash, 9811, { bootable: true, diagnostic }),
     (error) => seedVerificationReason(error) === "seed_identity_incompatible");
   assert.equal(diagnostic.observed_registry_sha256, otherRegistry);
-  fs.writeFileSync(path.join(directory, "seed.json"), JSON.stringify({ ...bootable, ontology_preparation: null }));
-  await assert.rejects(verifySeedFiles(directory, "hotpotqa", registryHash, 9811, { bootable: true }), { code: "ontology_preparation_present" });
+  fs.writeFileSync(path.join(directory, "seed.json"), JSON.stringify({ ...bootable, extra_preparation: null }));
+  await assert.rejects(verifySeedFiles(directory, "hotpotqa", registryHash, 9811, { bootable: true }), { code: "seed_admission_incompatible" });
+  await assert.rejects(publishSeed(null, directory, "hotpotqa", "latest", {}, () => {}), { code: "seed_admission_incompatible" });
   fs.writeFileSync(path.join(directory, "seed.json"), JSON.stringify(bootable));
   fs.appendFileSync(path.join(directory, "mapping.json"), "corrupted mapping");
   await assert.rejects(verifySeedFiles(directory, "hotpotqa", registryHash, 9811, { bootable: true, diagnostic }),
@@ -658,7 +604,7 @@ test("live evaluation pins every seed before allocating provider-backed jobs", a
 });
 
 test("staged seed restore consumes space rows once and preserves all other data and post-data entries", () => {
-  const entries = ["; Archive created by pg_dump", "42; 0 123 TABLE DATA public teams densemem", "43; 0 124 TABLE DATA public memory_spaces densemem", "44; 0 125 TABLE DATA public topic_maintenance_markers densemem", "45; 1259 126 INDEX public memory_spaces_team_shared_unique densemem", "46; 2606 127 FK CONSTRAINT public memory_spaces team_fk densemem", ""];
+  const entries = ["; Archive created by pg_dump", "42; 0 123 TABLE DATA public teams densemem", "43; 0 124 TABLE DATA public memory_spaces densemem", "44; 0 125 TABLE DATA public equivalence_maintenance_markers densemem", "45; 1259 126 INDEX public memory_spaces_team_shared_unique densemem", "46; 2606 127 FK CONSTRAINT public memory_spaces team_fk densemem", ""];
   const remaining = remainingSeedRestoreEntries(entries.join("\n")).split("\n");
   assert.equal(remaining[2], `;${entries[2]}`);
   assert.deepEqual(remaining.filter((_, index) => index !== 2), entries.filter((_, index) => index !== 2));
@@ -782,361 +728,5 @@ test("local heading checkpoints pin all five stable parents independently of the
   for (const change of [{ EVAL_PHASE: "answers" }, { EVAL_DECISION_PROVIDER: "configured" }, { EVAL_SMOKE: "true" }, { EVAL_SCORING_SET: "quick-100" }]) {
     await assert.rejects(setup({ EVAL_LOCAL_SEED_ID: id, EVAL_LOCAL_SEED_ROOT: os.tmpdir(), EVAL_MODE: "live",
       EVAL_DATASET: "popqa", EVAL_SEED_IMAGE: receipt.heading_parents.popqa.image, ...change }, { operation: "backfill-headings" }), /without scoring/);
-  }
-});
-
-test("Topic argument errors show safe guidance before a build receipt exists", () => {
-  for (const [args, message] of [
-    [["--parent-release", "invalid-parent-canary"], "Seed build for Topic preparation requires --pr and --parent-release v2.9.9"],
-    [["--parent-release", "v2.9.9", "--workers", "33"], "Seed build for Topic preparation requires --workers to be a multiple of four between 4 and 64"],
-  ]) {
-    const result = spawnSync(process.execPath, ["tests/eval/scripts/local-seeds.mjs", "--prepare-topics", "--pr", "43", ...args],
-      { env: {}, encoding: "utf8", timeout: 10_000 });
-    assert.equal(result.status, 1);
-    assert.equal(result.stdout, "");
-    assert.equal(result.stderr.trim(), message);
-  }
-});
-
-test("Topic preparation checks space before starting the server and bounds private Docker logs", () => {
-  const requiredKiB = 64 * 1024 * 1024;
-  const disk = available => `Filesystem 1024-blocks Used Available Capacity Mounted on\noverlay 99999999 2000 ${available} 12% /`;
-  for (const output of ["", disk("invalid"), disk(requiredKiB - 1)]) {
-    assert.throws(() => topicLogOptions("hotpotqa", output), /64 GiB free/);
-  }
-  for (const { id } of registry.datasets) {
-    assert.deepEqual(topicLogOptions(id, disk(requiredKiB)), ["--log-driver=local", "--log-opt=mode=blocking", "--log-opt=compress=true",
-      "--log-opt=max-size=256m", `--log-opt=max-file=${id === "hotpotqa" ? 256 : 64}`]);
-  }
-});
-
-test("Topic generation workers split evenly and survive checkpoint recovery", () => {
-  const args = ["--pr", "43", "--prepare-topics", "--parent-release", "v2.9.9"];
-  const id = "local-" + "a".repeat(32);
-  const request = localSeedRequest([...args, "--workers", "48"], registry);
-  assert.equal(localSeedRequest(args, registry).workers, 64);
-  for (const workers of ["0", "3", "33", "68", "4.5"]) {
-    assert.throws(() => localSeedRequest([...args, "--workers", workers], registry));
-  }
-  const receipt = { resume_version: 3, parent_release: "v2.9.9", build_id: id, pr: 43, datasets: request.dataset,
-    skip_ai_security_review: false, workers: 48, registry_sha256: registryHash, version: seedBuildVersion("v2.9.9"),
-    heading_parents: Object.fromEntries(request.dataset.map(d => [d, { image: "fixture" }])) };
-  assert.deepEqual(savedSeedRequest(receipt, id, registry, registryHash), request);
-  assert.throws(() => savedSeedRequest({ ...receipt, workers: 3 }, id, registry, registryHash));
-  for (const dataset of request.dataset) {
-    const paths = location({ EVAL_LOCAL_SEED_ID: id, EVAL_LOCAL_SEED_ROOT: os.tmpdir(), EVAL_DATASET: dataset });
-    assert.deepEqual(topicGenerationSettings(paths, request.workers), {
-      DENSE_MEM_EVAL_TOPIC_RUN: id + "-" + dataset, AI_VERIFIER_MAX_CONCURRENCY: dataset === "hotpotqa" ? "48" : "12",
-    });
-  }
-  assert.throws(() => topicGenerationSettings({ dataset: "hotpotqa" }, 64));
-  const phases = [];
-  return assert.rejects(prepareTopicBatch(request.dataset, async id => {
-    assert.equal(id, "hotpotqa");
-  }, new AbortController().signal, phase => {
-    phases.push(phase);
-    if (phase === "parallel") throw new Error("CI pending");
-  }, () => assert.fail("premature upload")), /CI pending/).then(() => assert.deepEqual(phases, ["hotpotqa", "parallel"]));
-});
-
-test("Topic pilot gates four independent builds and reports every failed dataset after all settle", async () => {
-  const { dataset } = localSeedRequest(["--pr", "43", "--prepare-topics", "--parent-release", "v2.9.9"], registry);
-  assert.throws(() => localSeedRequest(["--prepare-topics", "--parent-release", "v2.9.9"], registry));
-  const started = [], verified = [], uploads = [];
-  const controller = new AbortController();
-  await assert.rejects(prepareTopicBatch(dataset, async id => {
-    started.push(id);
-    if (id === "hotpotqa") return;
-    if (id === "musique" || id === "popqa") throw new Error("private failure " + id);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(started.length, 5);
-    controller.signal.throwIfAborted();
-    verified.push(id);
-  }, controller.signal, () => {}, id => uploads.push(id)), error => {
-    assert(error instanceof AggregateError);
-    assert.match(error.message, /musique, popqa/);
-    assert.doesNotMatch(error.message, /private failure/);
-    assert.deepEqual(error.errors.map(e => e.message), ["private failure musique", "private failure popqa"]);
-    return true;
-  });
-  assert.deepEqual(uploads, []);
-  assert.deepEqual(started, dataset);
-  assert.deepEqual(verified, ["2wikimultihopqa", "nq_rear"]);
-  assert.equal(controller.signal.aborted, false);
-  const pilot = [];
-  await assert.rejects(prepareTopicBatch(dataset, async id => { pilot.push(id); throw new Error("pilot"); }, controller.signal, () => {}), /hotpotqa/);
-  assert.deepEqual(pilot, ["hotpotqa"]);
-  await assert.rejects(prepareTopicBatch(dataset, async () => controller.abort(), controller.signal, () => {}, id => uploads.push(id)), { name: "AbortError" });
-  assert.deepEqual(uploads, []);
-});
-
-test("Topic proof binds original heading bytes and enforces unrounded per-pack membership", () => {
-  const seed = { dataset: "hotpotqa", registry_sha256: registryHash, canonical_sha256: registryHash, mapping_sha256: registryHash,
-    search_sha256: registryHash, source_revision: "a".repeat(40), base_release: "v2.9.8", schema_version: 20261226010001 };
-  const parent = { notice: registryHash, heading: "original", image: "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + registryHash };
-  const worker = { source_revision: "b".repeat(40), image: "ghcr.io/markhuangai/dense-mem-preview@sha256:" + registryHash,
-    expected_headings: { digest: registryHash }, model: "dense-mem-testing" };
-  const proof = { version: 1, notice_sha256: parent.notice, digest: registryHash, policy_sha256: registryHash, eligible: 100, assigned: 98, uncategorized: 2 };
-  const labels = topicLabels(seed, parent, worker, proof);
-  const verify = (input, data = seed) => topicPreparation(input, data, worker.expected_headings, true, parent.notice);
-  assert.throws(() => topicPreparation(labels, seed, worker.expected_headings, true));
-  assert.throws(() => topicPreparation(labels, seed, worker.expected_headings, false, "e".repeat(64)));
-  assert.deepEqual(verify(labels), proof);
-  assert.throws(() => verify({ ...labels, [preparationLabel]: "changed" }));
-  assert.throws(() => verify(labels, { ...seed, dataset: "musique" }));
-  assert.throws(() => verify(labels, { ...seed, schema_version: 1 }));
-  assert.throws(() => verify({}));
-  assert.equal(topicPreparation({}, seed, null, false), undefined);
-  for (const [eligible, assigned, uncategorized] of [[99, 97, 2], [100, 98, 1], [0, 0, 0]]) {
-    const changed = JSON.parse(labels[topicLabel]);
-    Object.assign(changed.proof, { eligible, assigned, uncategorized });
-    assert.throws(() => topicPreparation({ ...labels, [topicLabel]: JSON.stringify(changed) }, seed, worker.expected_headings, false, parent.notice));
-  }
-});
-
-test("a private continuation binds both workers and old receipts, never a public Topic proof", async t => {
-  const oldID = "local-" + "a".repeat(32), id = "local-" + "b".repeat(32), dataset = "hotpotqa";
-  const image = digit => "ghcr.io/markhuangai/dense-mem-preview@sha256:" + digit.repeat(64);
-  const from = { revision: "a".repeat(40), image: image("a"), model: "dense-mem-testing" };
-  const to = { revision: "b".repeat(40), image: image("b"), model: from.model };
-  const parent = { notice: registryHash, heading: "headings", image: "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + registryHash };
-  const seed = { dataset, registry_sha256: registryHash, canonical_sha256: registryHash, mapping_sha256: registryHash,
-    search_sha256: registryHash, source_revision: "d".repeat(40), base_release: "v2.9.8", schema_version: 20261226010001 };
-  const worker = { source_revision: to.revision, image: to.image, model: to.model, expected_headings: { digest: registryHash } };
-  const proof = { version: 1, notice_sha256: parent.notice, digest: registryHash, policy_sha256: registryHash, eligible: 100, assigned: 99, uncategorized: 1 };
-  const checkpoint = (buildID, w) => ({ version: 3, operation: "prepare-topics", run_id: buildID + "-" + dataset,
-    volume: "densemem-eval-" + buildID + "-" + dataset + "-postgres", source_revision: w.revision, image: w.image, model: w.model,
-    registry_sha256: registryHash, bootstrap_image: parent.image, scope: { generation: 1 }, topic_workers: 64,
-    base_release: "v2.9.9", policy: "remember.heading.v1", skip_ai_security_review: false });
-  const previous = JSON.stringify(checkpoint(oldID, from)), current = checkpoint(id, to);
-  const priorCapture = JSON.stringify({ first: registryHash }), capture = { first: registryHash, second: "c".repeat(64) };
-  const transition = JSON.stringify({ version: 1, dataset, source_build: oldID, destination_build: id, prior_worker: from, current_worker: to,
-    prior_batches: 1, previous_checkpoint_sha256: sha256(previous), capture_sha256: sha256(priorCapture), publication_authorized: false });
-  const build = { private_local_build: true, publication_authorized: false, transition_sha256: sha256(transition),
-    build_id: id, source_revision: to.revision, image: to.image, workers: 64, parent_release: current.base_release,
-    registry_sha256: registryHash, heading_parents: { [dataset]: parent } };
-  const input = { transition, previous, current, priorCapture, capture, build, dataset };
-  const expected = topicContinuation(input);
-  const labels = topicLabels(seed, parent, worker, proof, expected);
-  const verify = (value, history) => topicPreparation(value, seed, worker.expected_headings, true, parent.notice, history);
-  assert.deepEqual(verify(labels, expected), proof);
-  const lineage = JSON.parse(labels[topicLabel]);
-  assert.deepEqual(lineage.worker, to);
-  assert.deepEqual(lineage.private_history.previous, from);
-  assert.equal(lineage.private_history.capture_sha256, sha256(priorCapture));
-  assert.throws(() => verify(labels), /inconsistent/);
-  assert.throws(() => verify(topicLabels(seed, parent, worker, proof), expected), /inconsistent/);
-  lineage.private_history.previous = to;
-  assert.throws(() => verify({ ...labels, [topicLabel]: JSON.stringify(lineage) }, expected), /inconsistent/);
-  for (const change of [
-    { capture: {} }, { capture: { first: "b".repeat(64) } }, { priorCapture: JSON.stringify(capture) },
-    { transition: transition + " " }, { previous: JSON.stringify(current) }, { build: { ...build, publication_authorized: true } },
-    ...[{ scope: { generation: 2 } }, { source_revision: from.revision }, { image: from.image },
-      { topic_workers: 32 }, { bootstrap_image: "other" }].map(change => ({ current: { ...current, ...change } })),
-  ]) assert.throws(() => topicContinuation({ ...input, ...change }), /frozen checkpoint/);
-
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "private-topic-"));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const env = { EVAL_LOCAL_SEED_ROOT: directory, EVAL_LOCAL_SEED_ID: id, EVAL_DATASET: dataset,
-    EVAL_IMAGE: to.image, EVAL_SOURCE_REVISION: to.revision };
-  const paths = location(env);
-  fs.mkdirSync(path.join(paths.directory, "public"), { recursive: true });
-  fs.writeFileSync(path.join(directory, "transition.json"), transition);
-  fs.writeFileSync(path.join(directory, "predecessor-import-checkpoint.json"), previous);
-  fs.writeFileSync(path.join(directory, "predecessor-topic-capture.json"), priorCapture);
-  fs.writeFileSync(paths.checkpointFile, JSON.stringify(current));
-  fs.writeFileSync(path.join(paths.directory, "topic-capture.json"), JSON.stringify(capture));
-  fs.writeFileSync(path.join(paths.directory, "public/seed-staged.json"), "{}");
-  await assert.rejects(preparePrivateTopicDataset(env, build, t.signal), /cannot be staged/);
-  await assert.rejects(setup(env, { operation: "prepare-topics", continuation: expected }), /local verification/);
-  assert.throws(() => savedSeedRequest(build, id, registry, registryHash), /cannot stage or request promotion/);
-
-  // A smoke resume can request promotion before the normal worker checks.
-  // Exercise the CLI in isolation with no credentials or network tools.
-  const work = path.join(directory, "cli"), saved = path.join(work, "tmp/eval-seeds", id);
-  fs.mkdirSync(saved, { recursive: true, mode: 0o700 });
-  fs.mkdirSync(path.join(work, "tests/eval"), { recursive: true });
-  fs.writeFileSync(path.join(work, "tests/eval/datasets.json"), JSON.stringify(registry));
-  fs.writeFileSync(path.join(saved, "source.json"), JSON.stringify(build));
-  fs.writeFileSync(path.join(saved, "transition.json"), transition);
-  const result = spawnSync(process.execPath, [path.resolve("tests/eval/scripts/local-seeds.mjs"),
-    "--resume", id, "--promote-after-smoke", "42"], { cwd: work, env: { PATH: process.env.PATH }, encoding: "utf8" });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /private and cannot stage or request promotion/);
-  assert.equal(fs.existsSync(path.join(saved, "promotion.json")), false);
-});
-
-test("queued Topic requests require one complete batch and a smoke identity", () => {
-  const pin = "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:";
-  const candidates = registry.datasets.map(({ id }, i) => ({ dataset: id, image: pin + String(i).repeat(64),
-    previous: pin + registryHash, config: "sha256:" + registryHash }));
-  const batch = { operation: "topics", checkout: "a".repeat(40), pr: 43, smoke: "42", version: seedBuildVersion("v2.9.9"), candidates };
-  const parse = changes => dispatchRequest({ candidate: JSON.stringify({ ...batch, ...changes }), request_id: registryHash });
-  assert.deepEqual(parse({}), { topics: batch });
-  for (const changes of [{ smoke: "" }, { candidates: candidates.slice(1) }, { candidates: candidates.map(() => candidates[0]) },
-    { version: seedBuildVersion("v2.9.10") }]) assert.throws(() => parse(changes));
-});
-
-test("resume prepares only the failed dataset and reuses all five exports after an interrupted publication", async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "topic-stage-"));
-  t.after(() => fs.rmSync(root, { recursive: true }));
-  const datasets = registry.datasets.map(row => row.id);
-  const build = { version: seedBuildVersion("v2.9.9"), registry_sha256: registryHash, source_revision: "c".repeat(40),
-    heading_parents: {}, staged: {}, rows: {} };
-  const paths = dataset => ({ directory: path.join(root, dataset), dataset, checkpointFile: path.join(root, dataset, "import-checkpoint.json") });
-  const verified = new Set();
-  const attempts = [];
-  const signal = new AbortController().signal;
-  for (const dataset of datasets) {
-    const job = paths(dataset);
-    fs.mkdirSync(job.directory);
-    fs.writeFileSync(job.checkpointFile, "{}");
-    assert.equal(hasPendingCheckpoint(job), true);
-    build.rows[dataset] = 1;
-    build.heading_parents[dataset] = { image: "previous-" + dataset };
-  }
-  const prepare = async dataset => {
-    const job = paths(dataset);
-    await verifiedSeedExport(job, build, async dir => {
-      attempts.push(dataset);
-      if (dataset === "musique" && attempts.filter(id => id === dataset).length === 1) throw new Error("cold restore failed");
-      fs.writeFileSync(path.join(dir, "database.dump"), dataset);
-      fs.writeFileSync(path.join(dir, "mapping.json"), "{}");
-      fs.writeFileSync(path.join(dir, "NOTICE.md"), "fixture");
-      const id = "11111111-1111-4111-8111-111111111111";
-      fs.writeFileSync(path.join(dir, "seed.json"), JSON.stringify({ version: 1, dataset, corpus_rows: 1,
-        scope: { team_id: id, credential_id: id, owner_id: id, space_id: id, generation: 1 },
-        registry_sha256: registryHash, canonical_sha256: registryHash, search_sha256: registryHash,
-        mapping_sha256: await hashFile(path.join(dir, "mapping.json")), base_release: "v2.9.8", source_revision: "d".repeat(40),
-        postgres_image: "pgvector/pgvector:0.8.2-pg18-trixie", embedding_model: "text-embedding-3-small",
-        embedding_dimensions: 1536, schema_version: 20261226010001 }));
-      return { seed: await sealSeed(dir), bootableImage: "sha256:" + registryHash };
-    });
-    verified.add(dataset);
-  };
-  let interrupted = false;
-  const stage = async dataset => {
-    assert.equal(verified.size, 5);
-    const job = paths(dataset);
-    assert.equal(hasPendingCheckpoint(job), false);
-    const file = path.join(job.directory, "seed-staged.json");
-    const image = "image-" + dataset;
-    if (fs.existsSync(file)) {
-      verifyStagedDataset(JSON.parse(fs.readFileSync(file)), build, dataset, image);
-      return;
-    }
-    if (Object.keys(build.staged).length === 2 && !interrupted) {
-      interrupted = true;
-      throw new Error("interrupted upload");
-    }
-    const saved = await verifiedSeedExport(job, build, () => assert.fail("unexpected rebuild"));
-    build.staged[dataset] = saveTopicStage(file, { dataset, version: build.version, previous: saved.previousLatest,
-      config: saved.bootableImage }, image, build);
-  };
-  const runBatch = () => prepareTopicBatch(datasets, prepare, signal, () => {}, stage);
-  await assert.rejects(runBatch(), /musique/);
-  assert.deepEqual(build.staged, {});
-  assert.equal(verified.size, 4);
-  for (const dataset of datasets) assert.equal(hasPendingCheckpoint(paths(dataset)), dataset === "musique");
-  verified.clear();
-  await assert.rejects(runBatch(), /interrupted upload/);
-  verified.clear();
-  await runBatch();
-  assert.deepEqual(attempts, [...datasets, "musique"]);
-  assert.deepEqual(Object.keys(build.staged), datasets);
-});
-
-test("a new release holds refresh until an interrupted Topic batch reconciles", async () => {
-  const parent = { id: 91, tag_name: "v2.9.9", published_at: "2026-12-01T00:00:00Z" };
-  const prior = seedBuildVersion(parent.tag_name, new Date(parent.published_at));
-  const version = seedBuildVersion(parent.tag_name, new Date("2026-12-02"));
-  const next = { tag_name: "v2.9.10", version: seedBuildVersion("v2.9.10", new Date("2026-12-03")) };
-  let current = parent;
-  const get = async route => route === "/releases/tags/v2.9.9" ? parent : current;
-  const tags = new Map(), versions = [], labels = new Map();
-  const candidates = registry.datasets.map(({ id: dataset }, index) => {
-    const pin = n => seedRepository + "@sha256:" + n.toString(16).repeat(64);
-    const previous = pin(index + 1), image = pin(index + 6);
-    tags.set(seedReference(dataset), previous);
-    for (const [suffix, target] of [[prior, previous], [version, image]]) {
-      tags.set(seedReference(dataset, suffix), target);
-      versions.push({ name: target.split("@")[1], metadata: { container: { tags: [dataset + "-" + suffix] } } });
-      labels.set(target, suffix === prior ? {} : { [topicLabel]: "{}" });
-    }
-    return { dataset, previous, version, image };
-  });
-  const github = { request: async route => ({
-    data: route.includes("/releases/") ? await get(route.slice(route.indexOf("/releases/"))) : versions,
-  }) };
-  let writes = 0;
-  const client = {
-    image: seedRepository,
-    async head(tag) {
-      if (!tags.has(tag)) throw Object.assign(new Error("absent"), { status: 404 });
-      return tags.get(tag).split("@")[1];
-    },
-    async labels(pin) { return labels.get(pin); },
-    async runRegctl([, , image, tag]) { writes++; tags.set(tag, image); },
-  };
-  const admit = () => authorizeTopicParent(get, client, { version, candidates });
-  current = next;
-  await assert.rejects(admit(), /superseded/);
-  current = parent;
-  const admitted = await admit();
-  assert.deepEqual(admitted, parent);
-  // A release can be published on unchanged main while the worker verifies
-  // the smoke artifact and the ten parent and candidate images.
-  for (const changedRelease of [next, { ...parent, id: 92 }]) {
-    current = changedRelease;
-    await assert.rejects(promoteAliases(client, github, candidates, () => {}, admitted), /superseded|release changed/);
-    assert.equal(writes, 0);
-    for (const item of candidates) assert.equal(tags.get(seedReference(item.dataset)), item.previous);
-  }
-  current = parent;
-  await assert.rejects(promoteAliases(client, github, candidates, (event, item) => {
-    if (event === "seed_alias_verified" && item.dataset === candidates[1].dataset) throw new Error("interrupted");
-  }, admitted), /interrupted/);
-  current = next;
-  await assert.rejects(freezeBatch(github, client, next), /Incomplete Topic alias batch/);
-  const last = candidates.at(-1);
-  tags.set(seedReference(last.dataset), candidates[0].image);
-  await assert.rejects(admit(), /predecessor changed/);
-  tags.set(seedReference(last.dataset), last.previous);
-  assert.deepEqual(await admit(), parent);
-  await promoteAliases(client, github, candidates, () => {}, admitted);
-  assert.equal(writes, 5);
-  const refreshed = await freezeBatch(github, client, next);
-  for (const item of candidates) assert.equal(refreshed.batch.parents[item.dataset].image, item.image);
-});
-
-test("a failed Topic runner leaves other runners free to finish and blocks staging", async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "topic-runner-"));
-  t.after(() => fs.rmSync(root, { recursive: true }));
-  const binary = path.join(root, "builder");
-  fs.writeFileSync(binary, '#!/bin/sh\n[ "$2" != "$FAILED_PATH" ] || exit 1\necho "$1" > "$2"\n', { mode: 0o700 });
-  const signal = new AbortController().signal;
-  const failed = Promise.withResolvers();
-  const datasets = registry.datasets.map(d => d.id);
-  const prepare = async id => {
-    const paths = { runID: "fixture", dataset: id, directory: root, manifestFile: path.join(root, id) };
-    if (id !== "hotpotqa" && id !== "musique") await failed.promise;
-    try {
-      await runBinary("prepare-topics", { paths, state: { environment: {} } }, {
-        FAILED_PATH: path.join(root, "musique"), EVAL_RUNNER_BINARY: binary,
-        EVAL_MODEL_DEADLINE_EPOCH: String(Math.floor(Date.now() / 1000) + 15),
-      }, signal);
-    } finally {
-      if (id === "musique") failed.resolve();
-    }
-  };
-  await assert.rejects(prepareTopicBatch(datasets, prepare, signal, () => {}, () => assert.fail("unexpected upload")), error => {
-    assert.match(error.message, /failed for musique\./);
-    assert.equal(error.errors.length, 1);
-    assert.match(error.errors[0].message, /Runner binary operation failed/);
-    return true;
-  });
-  for (const id of datasets) {
-    if (id === "musique") assert.equal(fs.existsSync(path.join(root, id)), false);
-    else assert.equal(fs.readFileSync(path.join(root, id), "utf8"), "prepare-topics\n");
   }
 });

@@ -125,7 +125,7 @@ async def main():
     for entry in response.memories:
         assert entry.custom_metadata["densemem"]["space_kind"] == "private"
         assert entry.id == entry.custom_metadata["densemem"]["evidence_id"]
-    assert "related_topics" in response.custom_metadata["densemem"]
+    assert "search_states" in response.custom_metadata["densemem"]
     client = DenseMemClient(endpoint, token=keys["alice"])
     trace = await client.trace_memory({"evidence_id": sorted(evidence_ids)[0]})
     for evidence in trace["occurrences"]:

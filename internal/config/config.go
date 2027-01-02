@@ -140,7 +140,6 @@ type Config struct {
 	RecallExpansionEnabled          bool
 	RecallEvaluationHopExpected     *bool                            `json:"-"` // Immutable protected-run expectation; never enables Recall.
 	RecallEvaluationProfile         recallcontract.EvaluationProfile `json:"-"`
-	TopicSeedRun                    string                           `json:"-"`
 	RecallDisableQueryEmbedding     bool
 	DangerouslySkipAISecurityCheck  bool
 	PostgresDSN                     string `json:"-"`
@@ -677,15 +676,6 @@ func (in inputs) load(postgresDSN string) (Config, error) {
 				Message: "must be greater than 0",
 			}
 		}
-	}
-	if run := in.get("DENSE_MEM_EVAL_TOPIC_RUN"); run != "" {
-		if !topicSeedRun.MatchString(run) || cfg.RecallEvaluationProfile != "" || cfg.AIEmbeddingMaxConcurrency != 2 ||
-			cfg.AIVerifierModel != "dense-mem-testing" || cfg.AIVerifierMaxConcurrency > 64 ||
-			(strings.HasSuffix(run, "-hotpotqa") && cfg.AIVerifierMaxConcurrency%4 != 0) ||
-			(!strings.HasSuffix(run, "-hotpotqa") && cfg.AIVerifierMaxConcurrency > 16) {
-			return cfg, &ValidationError{Field: "DENSE_MEM_EVAL_TOPIC_RUN", Message: "invalid local Topic preparation settings"}
-		}
-		cfg.TopicSeedRun = run
 	}
 	if cfg.PostgresAdvisoryLockConcurrency != 0 || in.get("POSTGRES_ADVISORY_LOCK_CONCURRENCY") != "" {
 		if cfg.PostgresAdvisoryLockConcurrency < 1 || cfg.PostgresAdvisoryLockConcurrency >= cfg.PostgresMaxOpenConns {

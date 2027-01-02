@@ -1,7 +1,6 @@
 import type { UserOnboarding } from "../onboarding-types";
 import type { MemoryAccess } from "../credentialPermissions";
 import { ApiError, collectAllPages, readCookie, requestJson, type JsonRequestOptions } from "../http";
-import type { TopicCoverage, TopicDraftPage, TopicKind, TopicPublication, TopicPublicationPage, TopicRecord, TopicRecordPage, TopicSourcePage, SaveTopicEdits, SourceKind } from "./topic-types";
 export { ApiError } from "../http";
 
 export type UserTeam = {
@@ -101,32 +100,20 @@ export type RecallEvidenceContext = {
   equivalents_truncated: boolean;
 };
 
-export type RelatedTopic = {
-  topic_id: string;
-  name: string;
-  description: string;
-  eligible_evidence_count: number;
-  rank: number;
-};
-
 export type RecallPayload = {
   recall_id: string;
   results: RecallEvidenceContext[];
-  related_topics: RelatedTopic[];
-  topics_truncated: boolean;
   conflicts: Array<{ conflict_id: string; status: string }>;
   search_states: { evidence: string };
   degradations: Array<{ code: string; message: string }>;
 };
 
 export type RecallOptions = {
-  topicIDs?: string[];
-  topicLimit?: number;
   knownEvidenceIDs?: string[];
   knownAt?: string;
 };
 
-type RequestOptions = Pick<JsonRequestOptions, "method" | "body" | "headers" | "signal" | "cache" | "validateHeaders">;
+type RequestOptions = Pick<JsonRequestOptions, "method" | "body" | "headers" | "signal" | "cache">;
 
 export type UserAuthMode = "anonymous" | "api_key" | "api_key_session" | "sso";
 
@@ -288,12 +275,6 @@ function teamChangeMarker() {
   catch { return null; } // The response team and live session are checked even without storage.
 }
 
-export class HistoryWorkspaceError extends Error {
-  constructor(readonly missingTeam: boolean) {
-    super("Could not verify the workspace for this response.");
-  }
-}
-
 export class UserApi {
   private readonly token: string;
   private readonly authMode: UserAuthMode;
@@ -321,48 +302,6 @@ export class UserApi {
     this.activeSession = next;
   }
 
-  async topicRecords(kind: TopicKind | "" = "", cursor = ""): Promise<TopicRecordPage> {
-    return (await this.request<Envelope<TopicRecordPage>>(`/ui/api/topics/records?${new URLSearchParams({ kind, cursor, limit: "50" })}`)).data;
-  }
-  async topicRecord(id: string, version = 0): Promise<TopicRecord> {
-    return (await this.request<Envelope<TopicRecord>>(`/ui/api/topics/records/${encodeURIComponent(id)}?version=${version}`)).data;
-  }
-  async topicSources(kind: SourceKind = "evidence", cursor = "", query = ""): Promise<TopicSourcePage> {
-    return (await this.request<Envelope<TopicSourcePage>>(`/ui/api/topics/sources?${new URLSearchParams({ kind, cursor, q: query, limit: "50" })}`)).data;
-  }
-  async topicStatus(): Promise<TopicCoverage> { return (await this.request<Envelope<TopicCoverage>>("/ui/api/topics/status")).data; }
-  // A tab can switch away and back before /session returns. Check every
-  // response against the workspace that initiated the read.
-  private async history<T>(path: string, teamID: string, signal: AbortSignal): Promise<T> {
-    const result = await this.request<Envelope<T>>(path, {
-      signal: this.historySignal(signal),
-      validateHeaders(headers) {
-        const actual = headers.get("X-Dense-Mem-Team-ID");
-        if (!actual || actual !== teamID) throw new HistoryWorkspaceError(!actual);
-      },
-    });
-    return result.data;
-  }
-
-  // A closed view drops results immediately. Let cookie requests deliver a
-  // possible 401 until the portal actually replaces the session.
-  private historySignal(view: AbortSignal) {
-    return this.token ? view : this.sessionLifetime.signal;
-  }
-
-  topicDrafts(teamID: string, cursor: string, signal: AbortSignal): Promise<TopicDraftPage> {
-    return this.history(`/ui/api/topics/drafts?${new URLSearchParams({ cursor, limit: "50" })}`, teamID, signal);
-  }
-  async saveTopicEdits(input: SaveTopicEdits): Promise<TopicPublication> {
-    return (await this.request<Envelope<TopicPublication>>("/ui/api/topics/edits", { method: "POST", body: input })).data;
-  }
-  topicPublications(teamID: string, after: number, signal: AbortSignal): Promise<TopicPublicationPage> {
-    return this.history(`/ui/api/topics/publications?after=${after}&limit=50`, teamID, signal);
-  }
-  topicPublication(teamID: string, id: string, signal: AbortSignal): Promise<TopicPublication> {
-    return this.history(`/ui/api/topics/publications/${encodeURIComponent(id)}`, teamID, signal);
-  }
-
   async session(signal?: AbortSignal): Promise<UserSession> {
     const portal = readCookie(portalSessionCSRF().cookieName);
     const sso = readCookie(ssoSessionCSRF().cookieName);
@@ -378,16 +317,6 @@ export class UserApi {
     if (expected.credential) return original?.cookie === readCookie(portalSessionCSRF().cookieName);
     return original?.cookie === readCookie(ssoSessionCSRF().cookieName) &&
       original.teamChange === teamChangeMarker();
-  }
-
-  async matchesSession(expected: UserSession, signal: AbortSignal): Promise<boolean> {
-    // A role or grant can change without rotating the credential or cookie.
-    const current = await this.session(this.historySignal(signal));
-    const { grants, role } = current.membership;
-    return this.matchesBrowserSession(expected) &&
-      current.team.id === expected.team.id && current.credential?.id === expected.credential?.id &&
-      role === expected.membership.role && grants.length === expected.membership.grants.length &&
-      grants.every((grant) => expected.membership.grants.includes(grant));
   }
 
   async onboarding(signal: AbortSignal): Promise<UserOnboarding> {
@@ -502,8 +431,6 @@ export class UserApi {
         "valid_at_retired", "correct_and_resubmit");
     }
     const params = new URLSearchParams({ query, limit: String(limit) });
-    for (const id of options.topicIDs ?? []) params.append("topic_ids", id);
-    if (options.topicLimit !== undefined) params.set("topic_limit", String(options.topicLimit));
     for (const id of options.knownEvidenceIDs ?? []) params.append("known_evidence_ids", id);
     if (options.knownAt) params.set("known_at", options.knownAt);
     const payload = await this.request<Envelope<unknown>>(`/ui/api/recall?${params.toString()}`);
@@ -538,7 +465,6 @@ function isRecallPayload(value: unknown): value is RecallPayload {
   if (!value || typeof value !== "object") return false;
   const payload = value as Partial<RecallPayload>;
   return typeof payload.recall_id === "string" && Array.isArray(payload.results)
-    && Array.isArray(payload.related_topics) && typeof payload.topics_truncated === "boolean"
     && Array.isArray(payload.conflicts) && Array.isArray(payload.degradations);
 }
 

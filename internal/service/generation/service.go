@@ -44,8 +44,6 @@ type Attempt struct {
 	Validation                        *jsonstrict.ValidationError
 	Elapsed, ValidationElapsed        time.Duration
 	Err                               error
-	// Set by AfterTransport only after a paced request has been reconciled.
-	RetryRateLimit bool
 }
 
 func (a Attempt) EffectiveInputTokens() int {
@@ -223,12 +221,6 @@ func (s Service[T]) Run(ctx context.Context, task Task[T]) (final Result[T], ter
 			return final, nil
 		}
 		if attempt.Validation == nil {
-			if attempt.RetryRateLimit && turn < modelprovider.StructuredResponseLimit &&
-				reply.StatusCode == 429 && errors.Is(err, modelprovider.ErrVerifierRateLimit) {
-				// Replay the same conversation. The next turn receives a new
-				// exchange ID and goes through admission and pacing again.
-				continue
-			}
 			return final, err
 		}
 		issues := jsonstrict.BoundIssues(attempt.Validation.Errors)

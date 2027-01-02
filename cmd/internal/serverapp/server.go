@@ -18,6 +18,8 @@ import (
 	"github.com/markhuangai/dense-mem/internal/config"
 	conflictpostgres "github.com/markhuangai/dense-mem/internal/conflict/postgres"
 	"github.com/markhuangai/dense-mem/internal/crypto"
+	"github.com/markhuangai/dense-mem/internal/equivalence"
+	equivalencepostgres "github.com/markhuangai/dense-mem/internal/equivalence/postgres"
 	densehttp "github.com/markhuangai/dense-mem/internal/http"
 	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
@@ -37,8 +39,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/lockadmission"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
-	topics "github.com/markhuangai/dense-mem/internal/topics"
-	topicspostgres "github.com/markhuangai/dense-mem/internal/topics/postgres"
 )
 
 // runtimeWorkerFailure keeps the underlying cause for control flow while exposing a bounded message to logs.
@@ -147,11 +147,11 @@ func runActiveServer(
 	if err != nil {
 		return fmt.Errorf("active search bootstrap blocked: %w", err)
 	}
-	topicStore := topicspostgres.NewStore(pgDB.GetDB(), rlsHelper)
+	equivalenceStore := equivalencepostgres.NewStore(pgDB.GetDB(), rlsHelper)
 	recallStore := recallpostgres.NewStore(
 		pgDB.GetDB(), rlsHelper, searchRepo,
 		recallpostgres.LoadRecallEvidenceConflictRecords,
-	).WithOrganizationReader(func() recallpostgres.OrganizationReader { return topicStore.NewRecallReader() }).WithTopics(topicStore.NewTopicReader())
+	).WithOrganizationReader(func() recallpostgres.OrganizationReader { return equivalenceStore.NewRecallReader() })
 	operationLogDB, err := postgres.OpenOperationLogClient(startupCtx, &cfg, logger)
 	if err != nil {
 		return fmt.Errorf("open operation log sink pool: %w", err)
@@ -246,15 +246,12 @@ func runActiveServer(
 	if err != nil {
 		return fmt.Errorf("private-memory erasure boot blocked: %w", err)
 	}
-	recallStore.WithTopicDiagnostics(logger, diagnosticProtector)
-	publicationDiagnostics := topics.PublicationDiagnostics(rootDiagnosticLogger(logger), diagnosticProtector)
-	topicStore.WithPublicationDiagnostics(publicationDiagnostics)
 	telemetry, err := buildTelemetryApplication(startupCtx, cfg, appConfigService, telemetryLifecycleRepo, logger, diagnosticProtector)
 	if err != nil {
 		return fmt.Errorf("failed to build telemetry application: %w", err)
 	}
 	discoverabilityMetrics := telemetry.Metrics
-	topicStore.WithLockWaitObserver(topics.MaintenanceLockWaits(rootDiagnosticLogger(logger), discoverabilityMetrics))
+	equivalenceStore.WithLockWaitObserver(equivalence.MaintenanceLockWaits(rootDiagnosticLogger(logger), discoverabilityMetrics))
 	defer func() {
 		if err := telemetry.Exports.Shutdown(context.Background()); err != nil {
 			logger.Warn("optional OTLP shutdown incomplete", observability.String("reason", "shutdown_deadline"))
@@ -284,22 +281,13 @@ func runActiveServer(
 	}
 	sessionAssessmentLimits := assessmentLimits
 	sessionAssessmentLimits.MaxEvidenceItems = 100
-	topicMaintenance := buildTopicMaintenance(topicStore, appConfigService, assessorProvider, assessmentLimits, sessionModels.remember,
+	equivalenceMaintenance := buildEquivalenceMaintenance(equivalenceStore, appConfigService, assessorProvider, decisions, assessmentLimits, sessionModels.remember,
 		time.Duration(cfg.GetAIVerifierTimeoutSeconds())*time.Second, time.Duration(cfg.Decision.TimeoutSeconds)*time.Second,
-		auditService, rootDiagnosticLogger(logger), topics.MaintenanceDiagnostics(operationLogService, diagnosticProtector, rootDiagnosticLogger(logger)))
+		auditService, rootDiagnosticLogger(logger), equivalence.MaintenanceDiagnostics(operationLogService, diagnosticProtector, rootDiagnosticLogger(logger)))
 	rootLogger := rootDiagnosticLogger(logger)
-	topicAssignment := topics.NewAssignmentService(topicStore, appConfigService, assessorProvider, decisions, assessmentLimits, sessionModels.remember, rootLogger)
-	knowledgeStore.WithTopicAssignments(topicStore)
-	topicMaintenance.WithTopicProcessing(topicAssignment, topicStore, topicStore, topics.CommunityAssessor{
-		Transport: assessorProvider, Decisions: decisions, Settings: appConfigService, Limits: assessmentLimits, Logger: rootLogger,
-	}, appConfigService)
-	topicMaintenance.WithTopicEmbeddings(topicStore, retryEmbedder, time.Duration(cfg.GetAIEmbeddingTimeoutSeconds())*time.Second)
-	topicMaintenance.WithMetrics(discoverabilityMetrics)
-	if cfg.TopicSeedRun != "" {
-		topicMaintenance.WithSeedGeneration(cfg.TopicSeedRun, cfg.GetAIVerifierMaxConcurrency())
-	}
+	equivalenceMaintenance.WithMetrics(discoverabilityMetrics)
+
 	applications := buildApplicationBundle(applicationCompositionDependencies{
-		TopicAssignment:     topicAssignment,
 		PublicSeedAdmission: seedAdmission,
 		Knowledge:           knowledgeStore,
 		SessionRepository:   sessionpostgres.New(pgDB.GetDB(), rlsHelper, knowledgeStore.CommitEvidenceTx, knowledgeStore.WithSubmissionLock),
@@ -385,8 +373,7 @@ func runActiveServer(
 		operationLogHealth:       operationLogService.CheckReadiness,
 		usageMetrics:             usageMetricsService,
 		evidenceConflicts:        evidenceConflictService,
-		topicMaintenance:         topicMaintenance,
-		topicManagement:          topics.NewManagementService(topicStore, auditService).WithPublicationDiagnostics(publicationDiagnostics),
+		equivalenceMaintenance:   equivalenceMaintenance,
 		recall:                   recallSvc,
 	})
 	if err != nil {
@@ -527,8 +514,8 @@ func runActiveServer(
 	if err := startupCheck(); err != nil {
 		return abortStartup(err)
 	}
-	lifecycle.start("topic maintenance", func(ctx context.Context) {
-		topics.NewMaintenanceScheduler(topicMaintenance, rootSlogLogger(logger)).Start(ctx)
+	lifecycle.start("equivalence maintenance", func(ctx context.Context) {
+		equivalence.NewMaintenanceScheduler(equivalenceMaintenance, rootSlogLogger(logger)).Start(ctx)
 	})
 	if err := startupCheck(); err != nil {
 		return abortStartup(err)

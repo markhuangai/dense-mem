@@ -6,8 +6,8 @@ ownership and design review.
 
 ## Native owners
 
-- `internal/remember/service` prepares exact partitions, assessment, required
-  embeddings and eligible Topic assignments before atomic publication through
+- `internal/remember/service` prepares exact partitions, assessment and required
+  embeddings before atomic publication through
   Knowledge ports. Remember has no durable intake stage before provider work.
   `internal/assessor` validates complete security, equivalence and Evidence
   conflict decisions.
@@ -19,14 +19,11 @@ ownership and design review.
   work, then selects exact current-event excerpts with original Unicode offsets.
   Prior context is read-only. Session acceptance uses the same Evidence
   assessment and atomic commit owners as Remember.
-- `internal/topics/contract` owns organizational topics, direct Evidence
-  memberships, equivalence, dependency fingerprints and publication policy.
-  Manager edits use per-record versions without permanent override precedence.
-  The PostgreSQL adapter implements current shared-source reads, maintenance
-  coordination and atomic publications. Organization never writes submitted
-  Evidence or establishes factual support.
-- `internal/recall` owns Evidence candidate fusion, ranking, known-result
-  suppression, current topic hints, and direct-topic follow-up. Its adapter
+- `internal/equivalence` owns grouping, source validation and maintenance.
+  Its PostgreSQL adapter reads current shared sources, coordinates work and
+  publishes groups atomically. Intake duplicate checks remain independent.
+- `internal/recall` requires a query and owns Evidence candidate fusion,
+  ranking, known-result suppression and equivalent IDs. Its adapter
   scopes selection and counting before hydration and reauthorizes hydrated data.
 - `internal/trace` owns Evidence provenance and lifecycle budgets. Its adapter
   implements authorized repeatable reads.
@@ -49,12 +46,10 @@ or public capability ports without creating a second runtime authority.
 
 - Team, authenticated spaces, ownership, active generations, and current write
   permissions bound every read and mutation. Read visibility does not grant
-  another owner's lifecycle authority. Private Evidence never enters ontology.
-- Recall's topic filter selects the union of current direct memberships without
-  descendant expansion. Lifecycle, temporal eligibility, freshness, and known
-  exclusions apply before selection and counts. Topic metadata remains current
-  during temporal Evidence reads. Pause preserves eligible publications;
-  disabling organization removes it from Recall.
+  another owner's lifecycle authority. Private Evidence never enters shared groups.
+- Recall applies lifecycle, temporal eligibility, freshness and known
+  exclusions before selection. Pausing maintenance preserves valid groups.
+  Disabling grouping leaves ordinary Evidence retrieval available.
 - Trace derives its space from the authorized Evidence target. It never
   reconstructs a factual graph or promotes retrieved context into submitted
   Evidence.
@@ -78,7 +73,7 @@ capability to relocate a fixture to its native package.
 
 Each `precheck` root declares one Development `area` and `purpose` alongside
 its existing ID. Classify the primary assertion and keep all children together.
-Choose the area from `topics`, `access` (including privacy and audit),
+Choose a registered area. Examples include `access` (privacy and audit),
 `database` (including upgrades), `memory` (writes and sessions), `recall`
 (including search and trace), `operations` (including server)
 and `redis`. Use `functional` for behavior and state, `recovery` for

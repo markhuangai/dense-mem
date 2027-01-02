@@ -17,7 +17,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"github.com/markhuangai/dense-mem/internal/recall"
 	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 )
 
 // A concrete PostgreSQL adapter still owns all reads, snapshots and scope
@@ -94,11 +93,11 @@ func (p *positionReranker) Decide(ctx context.Context, req modelprovider.Decisio
 func TestRecallRerankDepthAndIsolation(t *testing.T) {
 	t.Run("actual_channel_reads", testRerankActualChannelReads)
 	t.Run("authorized_shortlist_promotes_position_21", testRerankPromotedPosition)
-	t.Run("final_conflicts_topics_and_selection", testRerankFinalContexts)
+	t.Run("final_conflicts_and_selection", testRerankFinalContexts)
 }
 
 func testRerankActualChannelReads(t *testing.T) {
-	f := newRecallOntologyFixture(t)
+	f := newRecallEquivalenceFixture(t)
 	ctx := f.actor(0, "member")
 	contract, err := f.search.GetActiveSearchContract(ctx)
 	require.NoError(t, err)
@@ -148,7 +147,7 @@ func testRerankActualChannelReads(t *testing.T) {
 }
 
 func testRerankPromotedPosition(t *testing.T) {
-	f := newRecallOntologyFixture(t)
+	f := newRecallEquivalenceFixture(t)
 	ctx := verifiedHopPostgresReader(t, f)
 	hidden := seedHopDecoys(t, f)
 	for i := range 62 {
@@ -157,8 +156,8 @@ func testRerankPromotedPosition(t *testing.T) {
 	filtered := f.evidence(t, 0, "citrine project ledger from another cohort", map[string]any{"cohort": "filtered"})
 	known := f.evidence(t, 0, "citrine project ledger already seen", map[string]any{"cohort": "hop"})
 	hidden = append(hidden, filtered.ID, known.ID)
-	zero := 0
-	q := recall.RecallRequest{Query: "citrine project", Limit: 10, TopicLimit: &zero, MetadataFilter: map[string]string{"cohort": "hop"}, KnownEvidenceIDs: []string{known.ID}}
+
+	q := recall.RecallRequest{Query: "citrine project", Limit: 10, MetadataFilter: map[string]string{"cohort": "hop"}, KnownEvidenceIDs: []string{known.ID}}
 	probe := &rerankObservedLimits{}
 	p := &positionReranker{}
 	deps := recall.RecallDependencies{Search: rerankReadProbe{f.search.recall, probe}, DisableQueryEmbedding: true, Decisions: p, DecisionSettings: hopPGSettings{}}
@@ -223,32 +222,27 @@ func testRerankPromotedPosition(t *testing.T) {
 // pair in turn must keep both authorized positions of that one conflict, not
 // the other pair merely because it too entered the wider scoring slate.
 func testRerankFinalContexts(t *testing.T) {
-	f := newRecallOntologyFixture(t)
+	f := newRecallEquivalenceFixture(t)
 	ctx := verifiedHopPostgresReader(t, f)
 	type pair struct {
-		ids     []string
-		topicID string
+		ids []string
 	}
 	var pairs []pair
-	for i, labels := range [][2]string{{"North", "South"}, {"Upper", "Lower"}} {
+	for _, labels := range [][2]string{{"North", "South"}, {"Upper", "Lower"}} {
 		identity := uuid.NewString()
 		in := citedEvidenceRememberInput(f.team, f.owners[0], identity, labels[0]+" names the citrine office.", labels[1]+" names the citrine office.", f.space, f.generation)
 		commitCitedEvidenceFixture(t, f.actor(0, "member"), f.knowledge, in)
-		definition := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: fmt.Sprintf("citrine-%d", i), Label: fmt.Sprintf("Citrine %d", i)}}
-		records := []topic.Record{definition}
 		var ids []string
 		for _, e := range in.Evidence {
 			ids = append(ids, e.FragmentID)
-			records = append(records, f.assignment(t, definition.ID, topic.SourceHandle{ID: e.FragmentID, Kind: topic.EvidenceSource, Version: 1}))
 		}
-		f.publication(t, records...)
-		pairs = append(pairs, pair{ids, definition.ID})
+		pairs = append(pairs, pair{ids})
 	}
 	for _, selected := range pairs {
 		p := &heldInitialReranker{prefer: selected.ids[0], admitted: make(chan struct{}), release: make(chan struct{})}
 		close(p.release)
 		svc := recall.NewRecallService(recall.RecallDependencies{Search: f.search.recall, DisableQueryEmbedding: true,
-			Decisions: p, DecisionSettings: hopPGSettings{rerank: true}, TopicMaintenanceConfig: evidenceOnlyTopicConfig(true)})
+			Decisions: p, DecisionSettings: hopPGSettings{rerank: true}, EquivalenceMaintenanceConfig: evidenceEquivalenceConfig(true)})
 		r, err := svc.Recall(ctx, recall.RecallRequest{Query: "citrine", Limit: 1})
 		require.NoError(t, err)
 		require.Equal(t, 1, p.calls)
@@ -257,9 +251,7 @@ func testRerankFinalContexts(t *testing.T) {
 		for _, id := range selected.ids {
 			require.True(t, slices.ContainsFunc(r.Conflicts[0].Positions, func(x recall.RecallConflictPosition) bool { return x.EvidenceID == id }), "surviving conflict did not retain its two authorized positions")
 		}
-		require.True(t, len(r.RelatedTopics) == 1 && r.RelatedTopics[0].TopicID == selected.topicID && r.RelatedTopics[0].Rank == 1, "topic selection did not follow the actual last selected Evidence")
 		refs := recall.SelectionRefs(r)
-		require.True(t, len(refs) == 2 && refs[0].Type == "evidence" && refs[0].ID == selected.ids[0] && refs[0].Rank == 1 &&
-			refs[1].Type == "topic" && refs[1].ID == selected.topicID && refs[1].Rank == 1, "diagnostic selection contains a provisional or unreturned reference")
+		require.True(t, len(refs) == 1 && refs[0].Type == "evidence" && refs[0].ID == selected.ids[0] && refs[0].Rank == 1, "diagnostic selection contains a provisional or unreturned reference")
 	}
 }

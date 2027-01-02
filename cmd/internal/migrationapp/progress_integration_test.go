@@ -20,7 +20,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
+
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -76,7 +76,7 @@ func progressHas(t testing.TB, l *progressLog, message, phase string) bool {
 	return false
 }
 
-func seedProgressMigration(t testing.TB, db *gorm.DB, recordCount int) {
+func seedProgressMigration(t testing.TB, db *gorm.DB) {
 	t.Helper()
 	ctx := context.Background()
 	rls := postgres.NewRLS()
@@ -132,7 +132,7 @@ func seedProgressMigration(t testing.TB, db *gorm.DB, recordCount int) {
 		if err := tx.Exec(`INSERT INTO ontology_publications(team_id,shared_space_id,space_generation,publication_id,revision,operation_key,request_hash,origin,reason,result) VALUES(?::uuid,?::uuid,?,?::uuid,1,'progress',?,'automatic','progress fixture','{}')`, team.ID, shared, generation, publication, "sha256:"+strings.Repeat("a", 64)).Error; err != nil {
 			return err
 		}
-		if err := insertProgressTopics(tx, team.ID.String(), shared, generation, publication, recordCount); err != nil {
+		if err := insertLegacyRecords(tx, team.ID.String(), shared, generation, publication, legacyBefore); err != nil {
 			return err
 		}
 		root, child, grandchild := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -154,26 +154,40 @@ func seedProgressMigration(t testing.TB, db *gorm.DB, recordCount int) {
 	}))
 }
 
-func insertProgressTopics(tx *gorm.DB, team, shared string, generation int64, publication string, recordCount int) error {
-	for offset := 0; offset < recordCount; offset += 500 {
-		var records []topic.Record
-		for i := offset; i < recordCount && i < offset+500; i++ {
-			record := topic.Record{ID: uuid.NewString(), Version: 1, Kind: topic.Topic, Definition: &topic.Definition{Key: fmt.Sprintf("topic_%d", i), Label: fmt.Sprintf("Topic %d", i), Description: "synthetic volume"}}
-			var err error
-			record.Fingerprint, err = topic.RecordFingerprintWithAcceptedSources(record, nil)
-			if err != nil {
-				return err
-			}
-			records = append(records, record)
-		}
-		data, err := json.Marshal(records)
-		if err != nil {
+func seedFeatureStorageProgress(t testing.TB, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, postgres.NewRLS().WithSystemTx(context.Background(), db, func(tx *gorm.DB) error {
+		var team, shared string
+		var generation int64
+		if err := tx.Raw(`SELECT team.id::text,space.id::text,space.generation FROM teams team
+		 JOIN memory_spaces space ON space.team_id=team.id AND space.kind='team_shared'
+		 WHERE team.name='progress-fixture'`).Row().Scan(&team, &shared, &generation); err != nil {
 			return err
 		}
-		if err := tx.Exec(`INSERT INTO ontology_record_revisions(team_id,shared_space_id,space_generation,record_id,version,kind,publication_id,retired,body,fingerprint)
-    SELECT ?::uuid,?::uuid,?,(body->>'id')::uuid,1,'topic',?::uuid,false,body,body->>'fingerprint' FROM jsonb_array_elements(?::jsonb) body`, team, shared, generation, publication, string(data)).Error; err != nil {
+		publication := uuid.NewString()
+		if err := tx.Exec(`INSERT INTO ontology_catalog_heads(team_id,shared_space_id,space_generation,revision) VALUES(?::uuid,?::uuid,?,1)`, team, shared, generation).Error; err != nil {
 			return err
 		}
-	}
-	return nil
+		if err := tx.Exec(`INSERT INTO ontology_publications(team_id,shared_space_id,space_generation,publication_id,revision,operation_key,request_hash,origin,reason,result)
+		 VALUES(?::uuid,?::uuid,?,?::uuid,1,'feature-storage-progress',?,'automatic','feature storage fixture','{}')`, team, shared, generation, publication, "sha256:"+strings.Repeat("a", 64)).Error; err != nil {
+			return err
+		}
+		if err := insertLegacyRecords(tx, team, shared, generation, publication, legacyAfter); err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO ontology_record_heads(team_id,shared_space_id,space_generation,record_id,version,kind,retired)
+		 SELECT team_id,shared_space_id,space_generation,record_id,version,kind,retired FROM ontology_record_revisions WHERE team_id=?::uuid AND publication_id=?::uuid`, team, publication).Error
+	}))
+}
+
+// Fixed v2 records preserve nonempty conversion checkpoints and marker history
+// on both sides of the evidence migration without importing the retired model.
+const legacyBefore = `[{"id":"a702349c-2338-4076-95f3-facdf6f1a800","version":1,"kind":"topic","retired":false,"definition":{"key":"topic_0","label":"Topic 0","description":"synthetic volume"},"fingerprint":"sha256:d8b69554833ca1595979710c8a02da86799b7e36ffe31277a7aacaa0ba0eb3fd"},
+{"id":"a702349c-2338-4076-95f3-facdf6f1a801","version":1,"kind":"topic","retired":false,"definition":{"key":"topic_1","label":"Topic 1","description":"synthetic volume"},"fingerprint":"sha256:f5798a17f7e46a231793314c3d61da4969d129cead45e69d87503ff2f1911dc7"}]`
+const legacyAfter = `[{"id":"a702349c-2338-4076-95f3-facdf6f1a802","version":1,"kind":"topic","retired":false,"definition":{"key":"topic_0","label":"Topic 0","description":"synthetic volume"},"fingerprint":"sha256:d4c64fca78cb5f61aef5c7613de5ee2caf21bcd9ff0b2dbdb60b975f62acfd05"},
+{"id":"a702349c-2338-4076-95f3-facdf6f1a803","version":1,"kind":"topic","retired":false,"definition":{"key":"topic_1","label":"Topic 1","description":"synthetic volume"},"fingerprint":"sha256:326dccbdaf2759e18245791edf8870c97cd61bd80ea51cb7c20b9e4717824da3"}]`
+
+func insertLegacyRecords(tx *gorm.DB, team, shared string, generation int64, publication, data string) error {
+	return tx.Exec(`INSERT INTO ontology_record_revisions(team_id,shared_space_id,space_generation,record_id,version,kind,publication_id,retired,body,fingerprint)
+    SELECT ?::uuid,?::uuid,?,(body->>'id')::uuid,1,'topic',?::uuid,false,body,body->>'fingerprint' FROM jsonb_array_elements(?::jsonb) body`, team, shared, generation, publication, data).Error
 }

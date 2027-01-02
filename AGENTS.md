@@ -58,7 +58,7 @@
 ## Target Architecture
 
 - PostgreSQL with `pgvector` is the only durable authority for Evidence,
-  provenance, workflow, security, audit, search, and organizational topics.
+  provenance, workflow, security, audit, search, and Evidence equivalence.
   The factual graph and Neo4j have no executable production or evaluation path.
 - Redis and process memory are coordination only. A single-node deployment may
   use process-local coordination; a multi-instance deployment requires Redis or
@@ -68,7 +68,7 @@
   domain policy.
 - Model providers propose structured assessments and exact session excerpts.
   Closed-schema validation and deterministic server policy decide durable
-  Evidence state, lifecycle, ownership, and organizational eligibility.
+  Evidence state, lifecycle, ownership, and equivalence eligibility.
 - Preserve existing package patterns where they enforce these boundaries. Do
   not rename the tree or create parallel v2 packages without a concrete need.
 
@@ -77,10 +77,10 @@
 - Exact Evidence is canonical memory. Retain its occurrences, source revisions,
   provenance, lifecycle, and Evidence conflicts. Factual Relationships,
   Entities, typed Values, predicates, support, and Dream are retired.
-- Topics, direct Evidence membership, equivalence, and topic hierarchy are
-  derived organizational metadata. Topic filters select the union of current
-  direct memberships without descendant expansion. Stored memory and search
-  context never become submitted Evidence.
+- Evidence equivalence groups eligible team-shared Evidence for Recall.
+  Grouping is off by default and independent of intake duplicate checks.
+  Preserve each source, occurrence and owner's authority. Recall requires a
+  query. Stored memory and search context never become submitted Evidence.
 - Remember accepts Evidence and provenance under `dense-mem.v2.8.0`, rejecting
   retired graph fields before provider work. Every new item is partitioned by semantic meaning using server-enumerated
   boundary IDs, preserving up to 16,384 code points exactly. Original submitted
@@ -117,7 +117,7 @@
 - PostgreSQL work crosses trust boundaries through explicit transactions with
   transaction-local team/profile RLS context. System and migration modes are
   separate, audited, and never request-selectable.
-- Scope source, full-text, vector, and topic-membership queries before IDs leave an
+- Scope source, full-text, vector, and equivalence queries before IDs leave an
   adapter, then authorize again during hydration or mutation. Redis namespacing
   prevents collisions; it is not an authorization boundary.
 - Use bound SQL parameters.
@@ -188,10 +188,8 @@
   stable promotion and release creation. Only its queued publisher updates
   dataset latest tags, including requests from the local builder. Bootstrap
   stays local.
-- Prepare Topics only in the verified local seed builder. Scoring reads
-  prepared data while maintenance stays paused. Topic promotion requires
-  a separately requested five-dataset Topics-on, Decisions-off Smoke 10 on
-  dated images and human merge before the queued main publisher runs.
+- Evaluation seeds require no grouping pass. Decision API selection remains
+  independent of Evidence equivalence.
 - Generated evaluation seeds, suites, downloaded datasets, imports, runtime
   databases, run outputs, and comparison artifacts stay in ignored local paths.
   Commit generators, source locks, provenance, validation, scoring, and required

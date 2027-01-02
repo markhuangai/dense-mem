@@ -27,6 +27,10 @@ type admission struct {
 	empty   bool
 }
 
+const groupingStep = localHistoryStep + 1
+
+func (a admission) grouping() bool { return a.applied >= groupingStep }
+
 func (a admission) localHistory() bool { return a.applied >= localHistoryStep }
 
 func refused(object, reason string) error {
@@ -68,6 +72,7 @@ var (
 	oauthRetirementCatalog = catalogDigests("v3_oauth_retirement.sha256")
 	deletionCatalog        = catalogDigests("v3_deletion.sha256")
 	localHistoryCatalog    = catalogDigests("v3_local_history.sha256")
+	groupingCatalog        = catalogDigests("v3_grouping.sha256")
 	dailyPartition         = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
 )
 
@@ -325,10 +330,10 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 			}
 		}
 		allowed, known := checkpointCatalog[name]
-		if !known && integrityCatalog[name] == nil && auditRetentionCatalog[name] == nil && deletionCatalog[name] == nil && localHistoryCatalog[name] == nil {
+		if !known && integrityCatalog[name] == nil && auditRetentionCatalog[name] == nil && deletionCatalog[name] == nil && localHistoryCatalog[name] == nil && groupingCatalog[name] == nil {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(localHistoryCatalog[name], digest) && !slices.Contains(auditRetentionCatalog[name], digest) && !slices.Contains(deletionCatalog[name], digest) && !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !(name == transferGuardName && digest == retiredTransferGuardDigest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
+		if !slices.Contains(groupingCatalog[name], digest) && !slices.Contains(localHistoryCatalog[name], digest) && !slices.Contains(auditRetentionCatalog[name], digest) && !slices.Contains(deletionCatalog[name], digest) && !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !(name == transferGuardName && digest == retiredTransferGuardDigest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
 		observed[name] = digest
@@ -337,7 +342,25 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 }
 
 func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string, a admission) error {
+	// Each changed object has an exact post-migration digest or an explicit
+	// absence. Reject a new shape under an older journal, including on restart.
+	for name, hashes := range groupingCatalog {
+		digest := observed[name]
+		if a.grouping() {
+			if digest == "" && hashes[0] == "-" {
+				continue
+			}
+			if !slices.Contains(hashes, digest) {
+				return refused(name, "grouping catalog disagrees with journal")
+			}
+		} else if digest != "" && slices.Contains(hashes, digest) {
+			return refused(name, "unrecorded grouping schema")
+		}
+	}
 	for name, hashes := range localHistoryCatalog {
+		if a.grouping() && groupingCatalog[name] != nil {
+			continue
+		}
 		if a.localHistory() {
 			if !(observed[name] == "" && hashes[0] == "-") && !slices.Contains(hashes, observed[name]) {
 				return refused(name, "local history catalog disagrees with journal")
@@ -347,7 +370,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		}
 	}
 	for name, hashes := range deletionCatalog {
-		if a.localHistory() && localHistoryCatalog[name] != nil {
+		if (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) {
 			continue
 		}
 		if name == "operation_logs_pYYYYMMDD" && observed[name] == "" {
@@ -365,7 +388,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		return refused("semantic_assessments", "placement trigger and entry history disagree")
 	}
 	for name, hashes := range auditRetentionCatalog {
-		if (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
+		if (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
 			continue
 		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 5) {
@@ -373,7 +396,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		}
 	}
 	for name, hashes := range oauthRetirementCatalog {
-		if (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
+		if (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
 			continue
 		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 3) {
@@ -381,7 +404,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		}
 	}
 	for name, hashes := range integrityCatalog {
-		if (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
+		if (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
 			continue
 		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 2) {
@@ -392,7 +415,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		return refused("transfer_guard", "Recall retirement and transfer guard disagree")
 	}
 	for name := range checkpointCatalog {
-		if (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
+		if (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
 			continue
 		}
 		if name == "recall_feedback_events" || name == "recall_outcomes" || name == "recall_rerank_outcomes" {
@@ -466,9 +489,13 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 	if !extensions {
 		return refused("extensions", "pgcrypto and vector are required")
 	}
+	state := "topic_maintenance_state"
+	if a.grouping() {
+		state = "equivalence_maintenance_state"
+	}
 	var complete bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM heading_maintenance WHERE singleton)
- AND EXISTS(SELECT FROM topic_maintenance_state WHERE singleton)
+ AND EXISTS(SELECT FROM `+state+` WHERE singleton)
  AND EXISTS(SELECT FROM security_settings WHERE id)
  AND EXISTS(SELECT FROM app_config WHERE key='update_time')`).Scan(&complete); err != nil {
 		return err
@@ -497,10 +524,11 @@ func VerifyV3Lineage(ctx context.Context, tx gorm.ConnPool, origin string) error
 	// Historical inspection can run before entry or between committed steps.
 	a := admission{origin: origin}
 	if err := tx.QueryRowContext(ctx, `SELECT CASE
+ WHEN to_regclass('public.equivalence_maintenance_state') IS NOT NULL THEN $3::integer
  WHEN to_regclass('public.historical_team_origins') IS NOT NULL THEN $1::integer
  WHEN to_regclass('public.team_deletions') IS NOT NULL THEN 6
  WHEN EXISTS (SELECT FROM goose_db_version WHERE version_id=$2 AND is_applied) THEN 4 ELSE 0 END`,
-		localHistoryStep, V3RecallRetirementVersion).Scan(&a.applied); err != nil {
+		localHistoryStep, V3RecallRetirementVersion, groupingStep).Scan(&a.applied); err != nil {
 		return err
 	}
 	if a.localHistory() {
@@ -510,7 +538,7 @@ func VerifyV3Lineage(ctx context.Context, tx gorm.ConnPool, origin string) error
 	}
 	switch origin {
 	case domain.V3Upgrade:
-		if err := verifyV2CheckpointReceipts(ctx, tx, a.localHistory()); err != nil {
+		if err := verifyV2CheckpointReceipts(ctx, tx, a); err != nil {
 			return err
 		}
 	case domain.V3Fresh:
@@ -539,7 +567,7 @@ func VerifyV3Lineage(ctx context.Context, tx gorm.ConnPool, origin string) error
 		return err
 	}
 	if a.applied >= 6 {
-		if err := verifyDeletionReceipts(ctx, tx, a.localHistory()); err != nil {
+		if err := verifyDeletionReceipts(ctx, tx, a); err != nil {
 			return err
 		}
 	}
@@ -616,7 +644,7 @@ func verifyPrivateMappings(ctx context.Context, tx gorm.ConnPool, a admission, r
 
 // Recompute the feature receipt in the executor's original pg_class.relname
 // order. Live rows can change after the cutover.
-func verifyV2CheckpointReceipts(ctx context.Context, tx gorm.ConnPool, local bool) error {
+func verifyV2CheckpointReceipts(ctx context.Context, tx gorm.ConnPool, a admission) error {
 	rows, err := tx.QueryContext(ctx, `SELECT work_unit,row_count,fingerprint FROM data_migration_checkpoints
  WHERE migration_version=20261113010001 AND phase='snapshot' ORDER BY work_unit COLLATE "C"`)
 	if err != nil {
@@ -638,7 +666,7 @@ func verifyV2CheckpointReceipts(ctx context.Context, tx gorm.ConnPool, local boo
 	inventory := sha256.Sum256([]byte(FeatureStorageLayout + "\n" + featureSourceInventory))
 	var valid bool
 	var report []byte
-	if err := tx.QueryRowContext(ctx, originSQL(receiptQuery, local), "sha256:"+source, fmt.Sprintf("sha256:%x", inventory)).Scan(&valid, &report); err != nil {
+	if err := tx.QueryRowContext(ctx, originSQL(receiptQuery, a.localHistory()), "sha256:"+source, fmt.Sprintf("sha256:%x", inventory)).Scan(&valid, &report); err != nil {
 		return err
 	}
 	if !valid || !validPrivateReport(report) {
@@ -648,7 +676,7 @@ func verifyV2CheckpointReceipts(ctx context.Context, tx gorm.ConnPool, local boo
 	if err != nil {
 		return err
 	}
-	return verifyRetained(ctx, tx, keys, local)
+	return verifyRetained(ctx, tx, keys, a)
 }
 
 // The private command decodes the original preflight report on every read.

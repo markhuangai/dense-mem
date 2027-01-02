@@ -148,7 +148,7 @@ func TestConfiguredSessionProvidersShareConcurrencyGate(t *testing.T) {
 	}
 }
 
-func TestTopicSeedProviderLimitsDuringRetries(t *testing.T) {
+func TestProviderLimitsDuringRetries(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		limit int
@@ -221,11 +221,11 @@ func TestTopicSeedProviderLimitsDuringRetries(t *testing.T) {
 			for range tc.limit + 1 {
 				go func() {
 					if tc.name == "embedding" {
-						_, _, err := embed.EmbedBatch(work, []string{"topic"})
+						_, _, err := embed.EmbedBatch(work, []string{"equivalence"})
 						done <- err
 						return
 					}
-					_, err := gen.Run(work, generation.Task[string]{ID: "topic", Capability: "topic_assignment", Tokenizer: "o200k_base",
+					_, err := gen.Run(work, generation.Task[string]{ID: "equivalence", Capability: "evidence_equivalence", Tokenizer: "o200k_base",
 						BeforeAttempt: func(ctx context.Context, turn, _ int) (context.Context, error) {
 							if turn > 1 {
 								waitForReplacement()

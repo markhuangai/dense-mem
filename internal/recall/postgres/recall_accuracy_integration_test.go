@@ -6,21 +6,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/markhuangai/dense-mem/internal/observability"
-	"github.com/markhuangai/dense-mem/internal/recall"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/markhuangai/dense-mem/internal/observability"
+	"github.com/markhuangai/dense-mem/internal/recall"
+
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	equivalence "github.com/markhuangai/dense-mem/internal/equivalence/contract"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	evalharness "github.com/markhuangai/dense-mem/internal/testfixture/evaluation"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 )
 
@@ -52,7 +53,7 @@ func TestRecallAccuracyCohort(t *testing.T) {
 				scores := []evalharness.RetrievalScore{}
 				cases, suite := []evalharness.Case{}, []evalharness.SuiteCase{}
 				for _, c := range f.cohort {
-					t.Run(c.Case.CaseID+map[bool]string{false: "/ordinary", true: "/ontology"}[enabled], func(t *testing.T) {
+					t.Run(c.Case.CaseID+map[bool]string{false: "/ordinary", true: "/equivalence"}[enabled], func(t *testing.T) {
 						observation := f.observe(t, c, enabled, "constant_vectors")
 						repetitions[repetition] = append(repetitions[repetition], observation)
 						scores = append(scores, observation.Score)
@@ -62,7 +63,7 @@ func TestRecallAccuracyCohort(t *testing.T) {
 				}
 				require.Len(t, scores, 24)
 				summary := evalharness.SummarizeScores("recall-accuracy", "baseline", lock.SeedID, lock.SeedHash, "suite.jsonl", suite, evalharness.IndexCases(cases), scores)
-				encoded, err := json.Marshal(map[string]any{"repetition": repetition, "ontology_enabled": enabled, "embedding_fixture": "constant unit vectors [1,0,0], dimensions 3; retrieval logic only", "summary": summary})
+				encoded, err := json.Marshal(map[string]any{"repetition": repetition, "equivalence_enabled": enabled, "embedding_fixture": "constant unit vectors [1,0,0], dimensions 3; retrieval logic only", "summary": summary})
 				require.NoError(t, err)
 				t.Logf("RECALL_ACCURACY_SUMMARY %s", encoded)
 			}
@@ -92,20 +93,35 @@ func TestRecallAccuracyVariations(t *testing.T) {
 			}
 			if !variant.vectors {
 				for _, c := range f.cohort {
-					if c.Case.Slices[0] == "synonyms" {
+					synonym := c.Case.Slices[0] == "synonyms"
+					if synonym {
 						ordinary := f.observe(t, c, false, "alias_only_control")
 						require.Zero(t, ordinary.Score.RelevantAtK)
-						organized := f.observe(t, c, true, "alias_only_control")
-						require.Equal(t, 1.0, organized.Score.RecallAtK)
 						f.groupAccuracySources(t, c.Sources[:2])
-						grouped := f.observe(t, c, true, "grouped_alternates")
-						require.Equal(t, 1.0, grouped.Score.RecallAtK)
-						require.Len(t, grouped.RankedSources, 1)
-						require.ElementsMatch(t, []string{c.Sources[0].ID, c.Sources[1].ID}, grouped.RankedSources[0])
+						// Grouping must not invent an alias match for a query with no lexical hits.
+						grouped := f.observe(t, c, true, "alias_only_control")
+						require.Zero(t, grouped.Score.RelevantAtK)
+					} else if c.Case.CaseID == evalharness.RecallAccuracyCasePrefix+"predicate_meaningful_predicate" || c.Case.CaseID == evalharness.RecallAccuracyCasePrefix+"name_common_word" {
+						ordinary := f.observe(t, c, false, "meaningful_query_control")
+						grouped := f.observe(t, c, true, "meaningful_query_control")
+						require.Equal(t, ordinary.RankedSources, grouped.RankedSources)
+					} else {
+						continue
 					}
-					if c.Case.CaseID == evalharness.RecallAccuracyCasePrefix+"predicate_meaningful_predicate" || c.Case.CaseID == evalharness.RecallAccuracyCasePrefix+"name_common_word" {
-						observation := f.observe(t, c, true, "meaningful_query_control")
-						require.Contains(t, flattenedAccuracySources(observation), c.Sources[0].ID)
+					// Check a direct lexical match separately. Keep the frozen query
+					// and judgments unchanged in every measured observation.
+					visible, err := f.search.RecallEvidence(f.actor(2, "member"), RecallEvidenceInput{
+						TeamID: f.team, SpaceID: f.space, Query: c.Sources[0].Subject + " " + c.Sources[0].Object,
+						Limit: 10, OrganizationEnabled: true,
+					})
+					require.NoError(t, err)
+					require.Len(t, visible.Results, 1)
+					hit := visible.Results[0]
+					if synonym {
+						require.ElementsMatch(t, []string{f.evidence[c.Sources[0].ID].ID, f.evidence[c.Sources[1].ID].ID},
+							append([]string{hit.EvidenceID}, hit.EquivalentEvidenceIDs...))
+					} else {
+						require.Equal(t, f.evidence[c.Sources[0].ID].ID, hit.EvidenceID)
 					}
 				}
 			}
@@ -124,13 +140,13 @@ func flattenedAccuracySources(observation recallAccuracyObservation) []string {
 func (f *recallAccuracyFixture) groupAccuracySources(t *testing.T, sources []evalharness.RecallAccuracySource) {
 	t.Helper()
 	meanings := map[string]string{}
-	var handles []topic.SourceHandle
+	var handles []equivalence.SourceHandle
 	for _, source := range sources {
 		meanings[source.Text] = "paraphrase"
 		handles = append(handles, f.evidence[source.ID])
 	}
 	organizer, calls := f.organizer(t, meanings)
-	result, err := organizer.Organize(context.Background(), f.team, topic.OrganizationInput{OperationKey: uuid.NewString(), Sources: handles})
+	result, err := organizer.Organize(context.Background(), f.team, equivalence.OrganizationInput{EquivalenceOnly: true, OperationKey: "equivalence:" + uuid.NewString(), Sources: handles})
 	require.NoError(t, err)
 	require.Empty(t, result.FailureCode)
 	require.NotNil(t, result.Publication)
@@ -142,11 +158,9 @@ func TestRecallAccuracyIsolation(t *testing.T) {
 	t.Run("bounded_one_hop", testScopedEvidenceExpansion)
 	t.Run("scoped_lexical_overlap", testScopedLexicalOverlap)
 	accuracyFrozenLock(t)
-	f := newRecallOntologyFixture(t)
+	f := newRecallEquivalenceFixture(t)
 	source := evalharness.RecallAccuracyCohort()[0].Sources[0]
 	shared := f.evidence(t, 0, source.Text, nil)
-	definition := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "accuracy isolation", Label: "Accuracy isolation"}}
-	f.publication(t, definition, f.assignment(t, definition.ID, shared))
 	privateIDs := []string{}
 	privateContexts := []context.Context{}
 	for owner, credential := range f.credentials {
@@ -186,7 +200,7 @@ func TestRecallAccuracyIsolation(t *testing.T) {
 	for owner := range f.owners {
 		for _, known := range append(privateIDs, foreignID) {
 			result, err := f.search.RecallEvidence(f.actor(owner, "member"), RecallEvidenceInput{TeamID: f.team, SpaceID: f.space,
-				Query: "accuracy isolation", QueryEmbedding: []float32{1, 0, 0}, Limit: 10, OrganizationEnabled: true, ExpansionEnabled: true, KnownEvidenceIDs: []string{known}})
+				Query: "Atlas PostgreSQL", QueryEmbedding: []float32{1, 0, 0}, Limit: 10, OrganizationEnabled: true, ExpansionEnabled: true, KnownEvidenceIDs: []string{known}})
 			require.NoError(t, err)
 			require.Len(t, result.Results, 1)
 			require.Equal(t, shared.ID, result.Results[0].EvidenceID)
@@ -204,7 +218,7 @@ func TestRecallAccuracyIsolation(t *testing.T) {
 }
 
 func testDiagnosticIsolation(t *testing.T) {
-	f := newRecallOntologyFixture(t)
+	f := newRecallEquivalenceFixture(t)
 	ctx := f.actor(0, "member")
 	actor, _ := requestctx.ActorFromContext(ctx)
 	private := f.credentials[0]

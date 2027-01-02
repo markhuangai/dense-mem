@@ -162,24 +162,6 @@ run_scenario() {
   docker_cli_paths
   local docker_socket
   docker_socket="$(docker_socket_path)"
-  local ontology_database_capabilities=""
-  if [[ "$scenario" == "ontology_organization" || "$scenario" == "ontology_management" ]]; then
-    ontology_database_capabilities="$(database_case_capabilities "$source_dir" scenario "$scenario")" ||
-      fail "ontology database case discovery failed for $scenario"
-  fi
-  if [[ -n "$ontology_database_capabilities" ]]; then
-    local go_image
-    go_image="$(env_value DENSE_MEM_CI_GO_TEST_IMAGE 2>/dev/null || printf '%s' golang:1.26.12-bookworm)"
-    run_go_source_container \
-      "$source_dir" "$go_image" "$project" "$run_id" "$attempt" "$phase" "$scenario" "$digest" "${project}_ci" "$docker_socket" "$ENV_FILE" -- \
-      "TESTCONTAINERS_RYUK_DISABLED=true" \
-      "DENSE_MEM_REPOSITORY_TESTCONTAINERS=1" \
-      "DENSE_MEM_REQUIRE_POSTGRES_TESTS=1" \
-      "DENSE_MEM_CI_PRECHECK_NETWORK=${project}_ci" -- \
-      go -C cmd/e2e run . --root /workspace \
-        --phase scenario --scenario "$scenario" --timeout 20m --total-timeout 25m ||
-      fail "ontology database cases failed for $scenario"
-  fi
   if [[ "$scenario" == "synchronous_write_primitives" ]]; then
     run_synchronous_primitives_driver "$source_dir" "$project" "$postgres_db" "$run_id" "$attempt" "$phase" "$scenario" "$digest" ||
       fail "synchronous-write primitive drivers failed"
@@ -321,10 +303,6 @@ run_scenario() {
   collect_scenario_failure_diagnostics() {
     ((failure_diagnostics_collected == 0)) || return 0
     failure_diagnostics_collected=1
-    if [[ -n "$container" && "$scenario" == "ontology_organization" ]]; then
-      collect_remember_failure_diagnostics "$container" "$source_dir" "$project" ||
-        printf '%s\n' 'Remember temporary failure diagnosis is unavailable' >&2
-    fi
     if [[ "$scenario" == "onboarding" ]]; then
       printf '%s\n' 'onboarding failure: private payload windows and fixture logs are not exported' >&2
       ci_compose ps --services --status running 2>/dev/null || true

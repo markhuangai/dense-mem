@@ -415,8 +415,7 @@ export function initialAssignment(report) {
     id.image, id.registry_sha256, id.dataset, id.seed_image, id.canonical_sha256, id.heading_policy ?? "",
     report.headings?.digest ?? "", id.reader_mode, id.decision_provider, id.multi_hop, s?.decision_route,
     s?.decision_configured, s?.recall_reranking, s?.multi_hop, id.model, id.embedding_model,
-    id.embedding_dimensions, id.prompt_sha256, report.initial_recall.roster_sha256,
-    ...(report.prepared_topics ? [id.condition, report.prepared_topics.digest] : [])]);
+    id.embedding_dimensions, id.prompt_sha256, report.initial_recall.roster_sha256]);
   return ordinal => sha256(header + ":" + ordinal);
 }
 
@@ -447,8 +446,8 @@ function verifiedInitial(report) {
 }
 
 export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, pr, scoring_set = "full", headingPolicy = "",
-    decision_provider = "default", reader_mode = "single", multi_hop = true, live = true, condition = "off", archivedPair = false }) {
-  if (condition !== "off" && (condition !== "enabled" || !live || headingPolicy !== "remember.heading.v1")) throw new Error("Invalid prepared Topic condition");
+    decision_provider = "default", reader_mode = "single", multi_hop = true, live = true, condition = "off" }) {
+  if (condition !== "off") throw new Error("Invalid scoring condition");
   dispatch.scoringSet(scoring_set, live, { reader_mode, multi_hop, decision_provider });
   const smoke = scoring_set === "smoke-10";
   if (smoke && !headingPolicy) throw new Error("Smoke requires prepared headings");
@@ -491,10 +490,8 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
         return unavailable("heading preparation or identity incomplete");
       }
     }
-    const topics = pins?.[id]?.topics;
-    if ((condition === "enabled" && !topics && !archivedPair) || !isDeepStrictEqual(topics, report.prepared_topics) ||
-        (decision_provider === "absent" && (report.server_usage?.recall_reranking?.attempts || report.server_usage?.recall_evidence_assessment?.attempts))) {
-      return unavailable("prepared Topics or Decision route differs from plan");
+    if (decision_provider === "absent" && (report.server_usage?.recall_reranking?.attempts || report.server_usage?.recall_evidence_assessment?.attempts)) {
+      return unavailable("Decision route differs from plan");
     }
     const matrix = report.comparison_matrix;
     if (report.expected_answers !== expected || report.corpus_rows !== corpus.rows ||
@@ -539,7 +536,6 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
     configs.add(JSON.stringify([settings?.decision_configured, settings?.recall_reranking, identity.model, identity.embedding_model, identity.embedding_dimensions, identity.context_window_tokens, identity.scoring_policy, identity.prompt_sha256]));
     return {
       ...plan, completed: report.completed_answers, complete, identity, matrix, source_metrics: metrics,
-      ...(topics && { prepared_topics: topics }),
       server_settings: { decision_route: ["absent", "openai/gpt-6-luna"].includes(settings?.decision_route) ? settings.decision_route : null,
         ...Object.fromEntries(["decision_configured", "recall_reranking", "multi_hop", "expansion"].map(key =>
         [key, typeof report.server_settings?.[key] === "boolean" ? report.server_settings[key] : null])) },
@@ -716,7 +712,7 @@ export function validWeightReplay(row) {
   return true;
 }
 
-const hopStops = new Set(["limit_one", "empty", "topic_only", "initial_degraded", "sufficient", "no_clue",
+const hopStops = new Set(["limit_one", "empty", "initial_degraded", "sufficient", "no_clue",
   "no_progress", "repeat_query", "exclusion_limit", "query_limit", "exhausted", "deadline",
   "assessment_unavailable", "stale_evidence", "search_degraded"]);
 const onlyKeys = (o, keys) => o && !Array.isArray(o) && typeof o === "object" && Object.keys(o).every(k => keys.includes(k));
@@ -917,7 +913,7 @@ function validSplitAxis(axis, scores, cellIdentity) {
 
 const splitSeedFailures = [
   "published_seed_missing", "registry_lookup_failed", "seed_extraction_failed", "seed_verification_failed",
-  "seed_file_missing", "seed_metadata_invalid_json", "ontology_preparation_present",
+  "seed_file_missing", "seed_metadata_invalid_json",
   "seed_admission_incompatible", "seed_dump_checksum_mismatch", "seed_fingerprint_missing",
   "seed_format_incompatible", "seed_generation_invalid", "seed_identity_incompatible",
   "seed_mapping_checksum_mismatch", "seed_runtime_incompatible", "seed_scope_incomplete",

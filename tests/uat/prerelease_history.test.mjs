@@ -344,8 +344,10 @@ test('only exact approved repair links compose across superseded pushes', t => {
   const script = 'scripts/check-postgres-migrations.sh';
   const check = (...refs) => spawnSync('bash', [script, ...refs], {encoding:'utf8',env});
   const hashes = [1, 2, 3].map(n => execFileSync('sha256sum', {input:migration.replace('SELECT 1','SELECT '+n)}).toString().split(' ')[0]);
-  let validator = readFileSync(script,'utf8').replace('20261110010000','20261212010000');
-  for (const [i,name] of ['ONTOLOGY_LOOKUP_REPAIR','PROGRESS'].entries()) {
+  let validator = readFileSync(script,'utf8');
+  const firstRepair = validator.match(/^KNOWN_(\w+)_VERSION="20261110010000"$/m)[1];
+  validator = validator.replace('20261110010000','20261212010000');
+  for (const [i,name] of [firstRepair,'PROGRESS'].entries()) {
     for (const [j,end] of ['BASE','CURRENT'].entries()) {
       const key = 'KNOWN_'+name+'_'+end+'_SHA=';
       validator = validator.replace(new RegExp(key+'".*"'),key+'"'+hashes[i+j]+'"');
@@ -453,9 +455,9 @@ test('owned status reporting preserves a newer run and terminal results on cance
 
 test('production history restarts a failed later page without mixing partial jobs or rerunning earlier attempts', async () => {
   const context = { repo: repository, runId: 100, runAttempt: 2, eventName: 'workflow_dispatch' };
-  const matrix = JSON.stringify({ include: [{ name: 'ontology_upgrade' }] });
+  const matrix = JSON.stringify({ include: [{ name: 'identity_cleanup' }] });
   const job = (name, id, attempt) => ({ ...successful(name), run_id: 100, id, run_attempt: attempt });
-  const scenario = 'ontology_upgrade / Run ontology_upgrade';
+  const scenario = 'identity_cleanup / Run identity_cleanup';
   const original = [job('Authorize and resolve production image', 1, 1), job('Rootless controller precheck', 2, 1),
     { ...job(scenario, 3, 1), conclusion: 'failure' }];
   const retry = { ...job(scenario, 4, 2), steps: ['Run scenario', 'Stop scenario stack'].map(successful) };
@@ -585,7 +587,7 @@ test('merge, squash and linear rebase histories emit the GitHub title only at ea
 });
 
 function mainEvidence(source) {
-  const {digest, measurements, schedule, key} = scheduler;
+  const {digest, schedule, key} = scheduler;
   const artifacts = [], archives = new Map(), jobs = [];
   function upload(name, file, value) {
     const bytes=execFileSync('python3',['-c',`import io,sys,zipfile
@@ -598,7 +600,7 @@ sys.stdout.buffer.write(b.getvalue())`,file],{input:JSON.stringify(value)});
     artifacts.push(artifact);
     return artifact;
   }
-  const rows = [...measurements, 'ordinary','session','audit','parallel','evidence_only','storage'].map((id,i) => ({
+  const rows = ['fixture/TestFirst','fixture/TestSecond','ordinary','session','audit','parallel','evidence_only','storage'].map((id,i) => ({
     id, name:'Test'+i, package:'./fixture', ...(i>=2?{profile:id,coverageOnly:true}:{})
   }));
   const plan = {...schedule('combined',rows),history:[],issued:1,environment:pgMatrix.environment,policy:pgMatrix.policyDigest(),

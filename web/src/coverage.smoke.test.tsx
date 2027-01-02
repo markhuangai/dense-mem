@@ -100,7 +100,7 @@ describe("coverage contracts", () => {
       const url = String(input);
       if (url === "/ui/api/session" && init?.method === "GET") return jsonResponse({ data: initial });
       if (url === "/ui/api/sso/team" && init?.method === "POST") return jsonResponse({ data: switched });
-      const data = url.includes("/recall?") ? { recall_id:"smoke", results: [], related_topics: [], topics_truncated:false, conflicts:[],degradations:[],search_states:{evidence:"current"} } : url.includes("/credentials?") ? [] : {};
+      const data = url.includes("/recall?") ? { recall_id:"smoke", results: [], conflicts:[],degradations:[],search_states:{evidence:"current"} } : url.includes("/credentials?") ? [] : {};
       return new Response(JSON.stringify({ data, pagination: { limit: 25, offset: 0, total: 0 } }), { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);

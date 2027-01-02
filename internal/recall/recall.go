@@ -27,41 +27,40 @@ const (
 
 var ErrRecallAuthContext = errors.New("recall: authenticated actor context is required")
 var ErrInvalidInput = recallcontract.ErrInvalidInput
-var ErrTopicUnavailable = recallcontract.ErrTopicUnavailable
 
 type RecallService = recallcontract.Service
 type RecallSearchRepository = recallcontract.SearchRepository
-type TopicMaintenanceConfigProvider interface {
-	TopicMaintenanceRuntimeConfig(context.Context) (domain.TopicMaintenanceConfig, error)
+type EquivalenceMaintenanceConfigProvider interface {
+	EquivalenceMaintenanceRuntimeConfig(context.Context) (domain.EquivalenceMaintenanceConfig, error)
 }
 type RecallDependencies struct {
-	Hop                    HopConfig
-	EvaluationProfile      recallcontract.EvaluationProfile
-	ExpansionEnabled       bool
-	DisableQueryEmbedding  bool
-	Decisions              modelprovider.DecisionProvider
-	DecisionSettings       modelprovider.DecisionSettings
-	Logger                 observability.LogProvider
-	DiagnosticProtector    observability.DiagnosticProtector
-	Search                 RecallSearchRepository
-	Provider               embeddingcontract.EmbeddingProviderInterface
-	TopicMaintenanceConfig TopicMaintenanceConfigProvider
-	Metrics                observability.DiscoverabilityMetrics
+	Hop                          HopConfig
+	EvaluationProfile            recallcontract.EvaluationProfile
+	ExpansionEnabled             bool
+	DisableQueryEmbedding        bool
+	Decisions                    modelprovider.DecisionProvider
+	DecisionSettings             modelprovider.DecisionSettings
+	Logger                       observability.LogProvider
+	DiagnosticProtector          observability.DiagnosticProtector
+	Search                       RecallSearchRepository
+	Provider                     embeddingcontract.EmbeddingProviderInterface
+	EquivalenceMaintenanceConfig EquivalenceMaintenanceConfigProvider
+	Metrics                      observability.DiscoverabilityMetrics
 }
 type recallService struct {
-	hop                    HopConfig
-	profile                recallcontract.EvaluationProfile
-	expansionEnabled       bool
-	disableQueryEmbedding  bool
-	decisions              modelprovider.DecisionProvider
-	decisionSettings       modelprovider.DecisionSettings
-	logger                 observability.LogProvider
-	diagnosticProtector    observability.DiagnosticProtector
-	search                 RecallSearchRepository
-	retrieval              *Retrieval
-	provider               embeddingcontract.EmbeddingProviderInterface
-	topicMaintenanceConfig TopicMaintenanceConfigProvider
-	metrics                observability.DiscoverabilityMetrics
+	hop                          HopConfig
+	profile                      recallcontract.EvaluationProfile
+	expansionEnabled             bool
+	disableQueryEmbedding        bool
+	decisions                    modelprovider.DecisionProvider
+	decisionSettings             modelprovider.DecisionSettings
+	logger                       observability.LogProvider
+	diagnosticProtector          observability.DiagnosticProtector
+	search                       RecallSearchRepository
+	retrieval                    *Retrieval
+	provider                     embeddingcontract.EmbeddingProviderInterface
+	equivalenceMaintenanceConfig EquivalenceMaintenanceConfigProvider
+	metrics                      observability.DiscoverabilityMetrics
 }
 
 func NewRecallService(deps RecallDependencies) RecallService {
@@ -74,7 +73,7 @@ func NewRecallService(deps RecallDependencies) RecallService {
 		metrics = observability.NoopDiscoverabilityMetrics()
 	}
 	return &recallService{hop: deps.Hop, profile: deps.EvaluationProfile, expansionEnabled: deps.ExpansionEnabled, disableQueryEmbedding: deps.DisableQueryEmbedding, decisions: deps.Decisions, decisionSettings: deps.DecisionSettings, logger: deps.Logger, diagnosticProtector: deps.DiagnosticProtector, search: deps.Search,
-		retrieval: &Retrieval{repository: deps.Search, decisions: deps.Decisions, logger: deps.Logger, protector: deps.DiagnosticProtector}, provider: deps.Provider, topicMaintenanceConfig: deps.TopicMaintenanceConfig, metrics: metrics}
+		retrieval: &Retrieval{repository: deps.Search, decisions: deps.Decisions, logger: deps.Logger, protector: deps.DiagnosticProtector}, provider: deps.Provider, equivalenceMaintenanceConfig: deps.EquivalenceMaintenanceConfig, metrics: metrics}
 }
 
 type RecallRequest = recallcontract.Request
@@ -93,7 +92,6 @@ type recallExecutionRequest struct {
 
 type RecallResult = recallcontract.RecallResult
 type RecallResultItem = recallcontract.RecallResultItem
-type RelatedTopic = recallcontract.RelatedTopic
 type RecallConflictSummary = recallcontract.RecallConflictSummary
 type RecallDegradationResult = recallcontract.RecallDegradationResult
 type RecallSearchStates = recallcontract.RecallSearchStates
@@ -111,7 +109,7 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 		ctx, timings = observability.WithReadTimings(ctx)
 		start := time.Now()
 		defer func() {
-			s.logTopics(ctx, slog.LevelDebug, "recall_timing", []observability.LogAttr{{Key: "stages_us", Value: timings.Durations()},
+			s.logRecall(ctx, slog.LevelDebug, "recall_timing", []observability.LogAttr{{Key: "stages_us", Value: timings.Durations()},
 				observability.Int("statements", timings.Statements()), observability.Int("elapsed_us", int(time.Since(start).Microseconds()))})
 		}()
 	}
@@ -157,7 +155,7 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 		defer func() {
 			if failure != nil || returned == nil {
 				reason, disposition := hopRequiredFailure(ctx, failure)
-				s.logTopics(ctx, slog.LevelError, "recall_hop_failed", append(hop.summary(reason), observability.String("disposition", disposition)))
+				s.logRecall(ctx, slog.LevelError, "recall_hop_failed", append(hop.summary(reason), observability.String("disposition", disposition)))
 				return
 			}
 			spaces := hop.existingSpaces()
@@ -167,9 +165,9 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 			}
 			s.logHopRanking(ctx, hop, "final", hop.stop, returned, spaces, hop.fresh)
 			if hop.degradation != "" {
-				s.logTopics(ctx, slog.LevelWarn, "recall_hop_degraded", hop.summary(hop.degradation))
+				s.logRecall(ctx, slog.LevelWarn, "recall_hop_degraded", hop.summary(hop.degradation))
 			}
-			s.logTopics(ctx, slog.LevelInfo, "recall_hop_finished", hop.summary(hop.stop))
+			s.logRecall(ctx, slog.LevelInfo, "recall_hop_finished", hop.summary(hop.stop))
 		}()
 	}
 	originalCtx := ctx
@@ -229,7 +227,7 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 		}
 		// Rebuild the complete initial ranking without a second provider decision
 		// or any of the targeted lookups informed by the old subject.
-		s.logTopics(ctx, slog.LevelWarn, "recall_heading_recompute", []observability.LogAttr{observability.String("reason", "dependency_changed")})
+		s.logRecall(ctx, slog.LevelWarn, "recall_heading_recompute", []observability.LogAttr{observability.String("reason", "dependency_changed")})
 		reads := ctx.Value(headingKey{}).(*headingReads)
 		first := reads.initial
 		if first == nil {
@@ -249,25 +247,22 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 		result.Degradation = &result.Degradations[0]
 	}
 	if result != nil {
-		if err = s.relatedTopics(ctx, req, result); err != nil {
-			return nil, err
-		}
 		if hop != nil {
 			if e := hop.recheckRequest(ctx); e != nil {
 				return nil, e
 			}
 		}
 		if req.MetadataFilter != nil {
-			s.logTopics(ctx, slog.LevelDebug, "recall_metadata_selected", []observability.LogAttr{
+			s.logRecall(ctx, slog.LevelDebug, "recall_metadata_selected", []observability.LogAttr{
 				observability.String("recall_id", result.RecallID),
 				{Key: "metadata_filter_count", Value: len(req.MetadataFilter)},
 				{Key: "evidence_ids", Value: recallResultEvidenceIDs(result.Results)},
 			})
 		}
 		reconcileDecisionSelections(ctx, s.logger, result)
-		s.logTopics(ctx, slog.LevelDebug, "recall_selected", []observability.LogAttr{observability.String("recall_id", result.RecallID), observability.String("method", result.RankingMethod), {Key: "evidence_ids", Value: recallResultEvidenceIDs(result.Results)}, observability.Int("degradations", len(result.Degradations))})
+		s.logRecall(ctx, slog.LevelDebug, "recall_selected", []observability.LogAttr{observability.String("recall_id", result.RecallID), observability.String("method", result.RankingMethod), {Key: "evidence_ids", Value: recallResultEvidenceIDs(result.Results)}, observability.Int("degradations", len(result.Degradations))})
 		if s.expansionEnabled && req.Query != "" {
-			s.logTopics(ctx, slog.LevelDebug, "recall_expansion_selected", []observability.LogAttr{
+			s.logRecall(ctx, slog.LevelDebug, "recall_expansion_selected", []observability.LogAttr{
 				observability.String("recall_id", result.RecallID), observability.String("method", result.RankingMethod),
 				{Key: "evidence_ids", Value: recallResultEvidenceIDs(result.Results)},
 			})
@@ -277,7 +272,7 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 			if policyDegradation != nil {
 				offReason = policyDegradation.Code
 			}
-			s.logTopics(ctx, slog.LevelInfo, "recall_hop_finished", []observability.LogAttr{observability.String("reason", offReason), observability.String("recall_id", result.RecallID), observability.Int("rounds", 0), observability.Int("lookups", 0), observability.Int("attempted_lookups", 0)})
+			s.logRecall(ctx, slog.LevelInfo, "recall_hop_finished", []observability.LogAttr{observability.String("reason", offReason), observability.String("recall_id", result.RecallID), observability.Int("rounds", 0), observability.Int("lookups", 0), observability.Int("attempted_lookups", 0)})
 		}
 		requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "preparing_result"})
 	}
@@ -309,8 +304,8 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 	}
 	if !req.organizationReady {
 		req.organizationReady = true
-		if s.topicMaintenanceConfig != nil {
-			config, configErr := s.topicMaintenanceConfig.TopicMaintenanceRuntimeConfig(ctx)
+		if s.equivalenceMaintenanceConfig != nil {
+			config, configErr := s.equivalenceMaintenanceConfig.EquivalenceMaintenanceRuntimeConfig(ctx)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -349,7 +344,7 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 	}
 	degradations := []RecallDegradationResult{}
 	if teamSharedBranch && req.organizationConfigDegraded {
-		degradations = append(degradations, organizationDegradation("evidence", "ontology_unavailable")...)
+		degradations = append(degradations, organizationDegradation("evidence", "equivalence_unavailable")...)
 	}
 	queryEmbedding := append([]float32(nil), req.recallEmbedding...)
 	if req.recallEmbeddingReady {
@@ -392,7 +387,6 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 		FullRelaxedVote: s.profile != "", SkipRefinement: !s.profile.Refine(), LengthFirst: s.profile == "legacy",
 		OrganizationEnabled: req.organizationEnabled && teamSharedBranch,
 		ExpansionEnabled:    s.expansionEnabled && req.Query != "",
-		TopicIDs:            req.TopicIDs,
 		TeamID:              actor.TeamID.String(),
 		Query:               req.Query,
 		QueryEmbedding:      queryEmbedding,
@@ -413,7 +407,7 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 	if !recallBranchMetricsSuppressed(ctx) {
 		selectRecallConflicts(result, []*RecallResult{result}, nil)
 	}
-	result.RankingMethod = recallRankingMethod(req.Query, len(queryEmbedding) != 0, s.expansionEnabled)
+	result.RankingMethod = recallRankingMethod(len(queryEmbedding) != 0, s.expansionEnabled)
 	appendEvidenceVectorFailureDegradation(result, recalled.SearchState)
 	if len(result.Degradations) > 0 {
 		result.Degradation = &result.Degradations[0]
@@ -464,7 +458,7 @@ func (s *recallService) queryEmbeddingResult(
 			if !queued.IsZero() {
 				wait += time.Since(queued)
 			}
-			s.logTopics(ctx, slog.LevelDebug, "recall_embedding_time", []observability.LogAttr{observability.Int("elapsed_us", int(time.Since(started).Microseconds())), observability.Int("queue_us", int(wait.Microseconds())), {Key: "cancelled", Value: ctx.Err() != nil}})
+			s.logRecall(ctx, slog.LevelDebug, "recall_embedding_time", []observability.LogAttr{observability.Int("elapsed_us", int(time.Since(started).Microseconds())), observability.Int("queue_us", int(wait.Microseconds())), {Key: "cancelled", Value: ctx.Err() != nil}})
 		}()
 	}
 	ctx = requestctx.WithProgressOperation(ctx, "recall_embedding")
@@ -539,33 +533,7 @@ func normalizeRecallRequest(req RecallRequest) RecallRequest {
 		req.Limit = maxRecallResultLimit
 	}
 	req.KnownEvidenceIDs = normalizeRecallRequestIDs(req.KnownEvidenceIDs)
-	if req.TopicIDs != nil {
-		req.TopicIDs = normalizeRecallRequestIDs(req.TopicIDs)
-	}
-	req.TopicLimit = normalizeRecallOptionalLimit(req.TopicLimit, 3, 10)
 	return req
-}
-
-func normalizeRecallOptionalLimit(value *int, defaultValue int, maxValue int) *int {
-	if value == nil {
-		normalized := defaultValue
-		return &normalized
-	}
-	normalized := *value
-	if normalized < 0 {
-		normalized = 0
-	}
-	if normalized > maxValue {
-		normalized = maxValue
-	}
-	return &normalized
-}
-
-func recallOptionalLimitValue(value *int) int {
-	if value == nil {
-		return 0
-	}
-	return *value
 }
 
 func normalizeRecallRequestIDs(values []string) []string {
@@ -608,10 +576,9 @@ func recallResultFromRepository(
 		conflicts = append(conflicts, recallEvidenceConflictSummaries(recalled.EvidenceConflicts)...)
 	}
 	result := &RecallResult{
-		RecallID:      "rec_" + uuid.NewString(),
-		RelatedTopics: []recallcontract.RelatedTopic{},
-		Results:       results,
-		Conflicts:     conflicts,
+		RecallID:  "rec_" + uuid.NewString(),
+		Results:   results,
+		Conflicts: conflicts,
 		SearchStates: RecallSearchStates{
 			Evidence: searchState,
 		},
@@ -662,24 +629,8 @@ func validateRecallRequest(req RecallRequest) error {
 	if err := recallcontract.ValidateMetadataFilter(req.MetadataFilter); err != nil {
 		return err
 	}
-	if req.TopicIDs != nil {
-		if len(req.TopicIDs) < 1 || len(req.TopicIDs) > 10 {
-			return errors.New("topic_ids must contain between 1 and 10 unique UUIDs")
-		}
-		seen := map[uuid.UUID]bool{}
-		for _, value := range req.TopicIDs {
-			id, err := uuid.Parse(value)
-			if err != nil || id == uuid.Nil || seen[id] {
-				return errors.New("topic_ids must contain between 1 and 10 unique UUIDs")
-			}
-			seen[id] = true
-		}
-	}
-	if req.TopicLimit != nil && (*req.TopicLimit < 0 || *req.TopicLimit > 10) {
-		return errors.New("topic_limit must be between 0 and 10")
-	}
-	if strings.TrimSpace(req.Query) == "" && len(req.TopicIDs) == 0 {
-		return errors.New("query or topic_ids is required")
+	if strings.TrimSpace(req.Query) == "" {
+		return errors.New("query is required")
 	}
 	return nil
 }

@@ -21,11 +21,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
-	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/crypto"
-	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
-
 	"github.com/markhuangai/dense-mem/internal/observability"
 	searchapp "github.com/markhuangai/dense-mem/internal/search"
 	searchpg "github.com/markhuangai/dense-mem/internal/search/postgres"
@@ -33,8 +30,6 @@ import (
 	settingspg "github.com/markhuangai/dense-mem/internal/settings/postgres"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
-	organization "github.com/markhuangai/dense-mem/internal/topics"
-	topicpg "github.com/markhuangai/dense-mem/internal/topics/postgres"
 	containerapi "github.com/moby/moby/api/types/container"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -53,7 +48,6 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	f := newRunnerServiceFixtureAtMigration(t, "seed")
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	require.NoError(t, f.native.Control(ctx, http.MethodPatch, "/config/topic-maintenance", map[string]any{"items": []map[string]string{{"key": domain.AppConfigTopicMaintenanceEnabled, "value": "false"}}}, nil))
 	key := "dm_seed_fixed_credential_identity_canary_782"
 	hash, err := crypto.HashKey(key)
 	require.NoError(t, err)
@@ -214,8 +208,6 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	restoredDB, restored := restoreRunnerDump(t, ctx, f, config, client, runPostgres)
 	require.NoError(t, restoredDB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=$1 AND is_applied)", validationVersion).Scan(&applied))
 	require.False(t, applied, "the restored seed must require the supported startup migration")
-	require.NoError(t, restoredDB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=$1 AND is_applied)", storagepostgres.RelationalTopicCutoverVersion).Scan(&applied))
-	require.True(t, applied, "the restored seed must retain the cutover receipt")
 	_, err = restoredDB.ExecContext(ctx, string(privileges))
 	require.NoError(t, err)
 	checkpoint(restoredDB, config.Database)
@@ -246,9 +238,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.False(t, crypto.VerifyKey("wrong-seed-key", loaded.KeyHash))
 	rls := storagepostgres.NewRLS()
 	restoredSettings := settings.NewAppConfigService(settingspg.NewAppConfigRepository(restored, rls), nil)
-	restoredMaintenance := buildTopicMaintenance(topicpg.NewStore(restored, rls), restoredSettings, nil,
-		assessor.DefaultSemanticAssessmentLimits(), manifest.Model, 0, 0, nil, nil, organization.MaintenanceDiagnosticCapture{})
-	restoredControl := runnerControlServer(t, restoredMaintenance, restoredSettings, searchapp.NewSearchConvergenceService(
+	restoredControl := runnerControlServer(t, restoredSettings, searchapp.NewSearchConvergenceService(
 		searchpg.NewStore(restored, rls), searchpg.NewStore(restored, rls),
 	))
 	native := *f.native
@@ -257,22 +247,24 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	_, _, _, cleanObservation, err := evalharness.VerifySeed(ctx, manifest, corpus, f.native.Client, &native)
 	require.NoError(t, err)
 	require.Equal(t, seed.CanonicalHash, cleanObservation.CanonicalHash, "heading migration must preserve the populated legacy receipt")
-	require.Empty(t, cleanObservation.TopicMaintenance.ConfigurationError)
+	require.True(t, cleanObservation.GroupingPaused)
 	require.Equal(t, beforeCalls, f.provider.calls, "restoring and verifying a seed performs no Remember provider work")
 	require.Equal(t, seed.Scope, native.Scope)
-	setRestoredOntology := func(value string) {
+	setRestoredGrouping := func(value string) {
 		t.Helper()
-		_, err := restoredSettings.UpdateTopicMaintenanceSettings(ctx, map[string]string{domain.AppConfigTopicMaintenanceEnabled: value}, "control", "", "")
+		err := rls.WithSystemTx(ctx, restored, func(tx *gorm.DB) error {
+			return tx.Exec("UPDATE app_config SET value=? WHERE key='EQUIVALENCE_MAINTENANCE_ENABLED'", value).Error
+		})
 		require.NoError(t, err)
 	}
-	setRestoredOntology("true")
+	setRestoredGrouping("true")
 	_, _, _, restoredObservation, err := evalharness.VerifySeed(ctx, manifest, corpus, f.native.Client, &native)
-	require.ErrorContains(t, err, "unexpected native Topic maintenance state")
-	require.True(t, restoredObservation.TopicMaintenance.Enabled)
+	require.ErrorContains(t, err, "disabled, paused and idle Evidence grouping")
+	require.True(t, restoredObservation.GroupingEnabled)
 	_, _, _, sourceObservation, err := evalharness.VerifySeed(ctx, manifest, corpus, f.native.Client, f.native)
 	require.NoError(t, err)
-	require.False(t, sourceObservation.TopicMaintenance.Enabled)
-	setRestoredOntology("false")
+	require.False(t, sourceObservation.GroupingEnabled)
+	setRestoredGrouping("false")
 	claimedSkip := seed
 	claimedSkip.AISecurityReview = "skipped"
 	claimedBody, err := json.Marshal(claimedSkip)
@@ -293,7 +285,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.NotEqual(t, seed.SearchHash, incompatibleSearch)
 	_, _, _, observation, err := evalharness.VerifySeed(ctx, manifest, corpus, f.native.Client, &native)
 	require.ErrorContains(t, err, "restored search state changed; rebuild the seed")
-	require.NoError(t, evalharness.NativeReady(observation, false, true, manifest, native.Scope.TeamID))
+	require.NoError(t, evalharness.NativeReady(observation, manifest))
 	require.Equal(t, seed.CanonicalHash, observation.CanonicalHash)
 	require.Equal(t, beforeCalls, f.provider.calls, "an incompatible seed must not trigger Remember provider work")
 	afterRejection, err := native.SearchFingerprint(ctx)
@@ -405,101 +397,4 @@ func restoreRunnerDump(t *testing.T, ctx context.Context, f *runnerServiceFixtur
 	require.Equal(t, target, restoredDatabase)
 
 	return restoredDB, restored
-}
-
-func verifyColdTopics(t *testing.T, ctx context.Context, f *runnerServiceFixture, manifest evalharness.Manifest, corpus []evalharness.CorpusItem, omitMembershipPayloads bool) {
-	t.Helper()
-	config, err := pgx.ParseConfig(f.admin.Dialector.(*gormpostgres.Dialector).Config.DSN)
-	require.NoError(t, err)
-	client, runPostgres := seedPostgresClient(t, ctx, config, &evalharness.Capture{Protector: evalharness.NewRunnerCredentialProtector(config.Password)})
-	dump := []string{"pg_dump", "--file=/tmp/seed.dump", "--format=custom", "--no-owner", "--no-privileges", "--exclude-table-data-and-children=public.operation_logs"}
-	if omitMembershipPayloads {
-		dump = append(dump, "--exclude-table-data=public.topic_membership_revision_payloads")
-	}
-	runPostgres(dump...)
-	db, restored := restoreRunnerDump(t, ctx, f, config, client, runPostgres)
-	privileges, err := os.ReadFile("../../../tests/eval/scripts/restore-seed-privileges.sql")
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, string(privileges))
-	require.NoError(t, err)
-	require.NoError(t, storagepostgres.NewMigratorWithDB(db).RunUp(ctx))
-	rls := storagepostgres.NewRLS()
-	cfg := settings.NewAppConfigService(settingspg.NewAppConfigRepository(restored, rls), nil)
-	store := topicpg.NewStore(restored, rls)
-	scheduler := buildTopicMaintenance(store, cfg, nil, assessor.DefaultSemanticAssessmentLimits(), manifest.Model, 0, 0, nil, nil, organization.MaintenanceDiagnosticCapture{})
-	search := searchpg.NewStore(restored, rls)
-	control := runnerControlServer(t, scheduler, cfg, searchapp.NewSearchConvergenceService(search, search))
-	native := *f.native
-	native.DB, native.ControlURL = db, control.URL
-	verify := func() error {
-		_, _, _, _, err := evalharness.VerifySeed(ctx, manifest, corpus, native.Client, &native)
-		return err
-	}
-	if omitMembershipPayloads {
-		var members, payloads int64
-		require.NoError(t, rls.WithSystemTx(ctx, restored, func(tx *gorm.DB) error {
-			return tx.Raw(`SELECT count(DISTINCT evidence_id),
-				(SELECT count(*) FROM topic_membership_revision_payloads) FROM topic_memberships WHERE NOT retired`).Row().Scan(&members, &payloads)
-		}))
-		require.Positive(t, members)
-		require.Equal(t, manifest.PreparedTopics.Assigned, members)
-		require.Zero(t, payloads)
-		require.ErrorContains(t, verify(), "invalid Topic coverage or ledger")
-		_, err = native.MeasureTopicFixture(ctx, manifest, manifest.PreparedTopics.Policy)
-		require.ErrorContains(t, err, "invalid Topic coverage or ledger")
-		return
-	}
-	require.NoError(t, verify())
-	setEnabled := func(value string) {
-		t.Helper()
-		_, err := cfg.UpdateTopicMaintenanceSettings(ctx, map[string]string{domain.AppConfigTopicMaintenanceEnabled: value}, "control", "", "")
-		require.NoError(t, err)
-		status, err := scheduler.Status(ctx)
-		require.NoError(t, err)
-		require.True(t, status.Paused)
-		require.Equal(t, value == "true", status.Enabled)
-		require.Zero(t, status.ActiveWork)
-	}
-	// Reproduce the scheduler's reopened state on the isolated restored copy.
-	// All work has settled, but the previous failure code survives reopening.
-	var scheduled string
-	require.NoError(t, db.QueryRowContext(ctx, `UPDATE topic_maintenance_runs SET status='pending',
-		failure_code='maintenance_paused', updated_at=clock_timestamp()
-		WHERE kind='scheduled' AND completed_batches>0 RETURNING run_id::text`).Scan(&scheduled))
-	reopened, err := native.MeasureTopicFixture(ctx, manifest, manifest.PreparedTopics.Policy)
-	require.NoError(t, err)
-	manifest.PreparedTopics = &reopened
-	require.NoError(t, verify())
-	_, err = db.ExecContext(ctx, `UPDATE topic_maintenance_runs SET status='running',updated_at=clock_timestamp() WHERE run_id=$1`, scheduled)
-	require.NoError(t, err)
-	require.NoError(t, verify())
-	setEnabled("true")
-	policy, err := cfg.TopicMaintenanceRuntimeConfig(ctx)
-	require.NoError(t, err)
-	rolled, err := store.EnsureMaintenanceWindow(ctx, policy, time.Now().Add(48*time.Hour))
-	require.NoError(t, err)
-	require.NotNil(t, rolled)
-	require.True(t, rolled.Policy.Enabled)
-	var closed bool
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT status='incomplete' AND failure_code='window_closed'
-		FROM topic_maintenance_runs WHERE run_id=$1`, scheduled).Scan(&closed))
-	require.True(t, closed)
-	setEnabled("false")
-	require.NoError(t, verify())
-	_, err = db.ExecContext(ctx, `UPDATE topic_maintenance_windows SET policy=jsonb_set(policy,'{model}','"changed"') WHERE window_id IN (SELECT window_id FROM topic_maintenance_batches)`)
-	require.ErrorContains(t, err, "window identity, policy and historical accounting are immutable")
-	require.NoError(t, verify())
-
-	// A forged receipt must fail even though the database remains unchanged.
-	original := manifest.PreparedTopics
-	changed := *original
-	changed.Policy = strings.Repeat("0", 64)
-	require.NotEqual(t, original.Policy, changed.Policy)
-	manifest.PreparedTopics = &changed
-	require.ErrorContains(t, verify(), "prepared Topics differ from pinned proof")
-	manifest.PreparedTopics = original
-	require.NoError(t, verify())
-	_, err = db.ExecContext(ctx, `UPDATE topic_maintenance_runs SET completed_batches=completed_batches+1 WHERE run_id=$1`, scheduled)
-	require.NoError(t, err)
-	require.ErrorContains(t, verify(), "prepared Topics differ from pinned proof")
 }

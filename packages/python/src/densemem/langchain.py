@@ -130,7 +130,6 @@ def _documents(result: RecallResult, k: int) -> list[Document]:
             raise ValueError
         context = {key: public[key] for key in RecallResult.__annotations__ if key != "results"}
         for key in (
-            "related_topics",
             "conflicts",
             "degradations",
         ):
@@ -138,8 +137,6 @@ def _documents(result: RecallResult, k: int) -> list[Document]:
                 not isinstance(item, dict) for item in context[key]
             ):
                 raise ValueError
-        if type(result["topics_truncated"]) is not bool:
-            raise ValueError
         states = result["search_states"]
         if not isinstance(states, dict) or any(
             states[key] not in ("current", "not_required", "pending", "failed")

@@ -95,12 +95,11 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   const submitted = context.payload?.inputs;
   if (standalone) {
     const select = mode === "live" ? liveScoringSelection : scoringSelection;
-    for (const field of ["smoke", "topic_baseline", "decision_provider"]) {
+    for (const field of ["smoke", "decision_provider"]) {
       if (Object.hasOwn(submitted || {}, field)) throw new Error(`The ${field} input is retired. Submit a new request.`);
     }
-    const topics = checkbox(submitted?.enable_topics);
     const decisions = checkbox(submitted?.enable_decision_api);
-    if (mode !== "live" && (topics || decisions)) throw new Error("Fixtures require both checkboxes off");
+    if (mode !== "live" && decisions) throw new Error("Fixtures require the Decision API off");
     const controls = select(submitted?.reader_mode, submitted?.multi_hop, decisions ? "configured" : "absent");
     scoringSet(submitted?.scoring_set, mode === "live", controls);
   }

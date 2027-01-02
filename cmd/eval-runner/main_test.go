@@ -155,7 +155,6 @@ func TestCLIValidatesPinnedFixturesAndRejectsIncompleteSetup(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(admission), scope.CredentialID)
 	require.Contains(t, string(admission), "eval:hotpotqa:row:0")
-	require.ErrorContains(t, execute(t.Context(), []string{"bake-ontology", path}, logger, protector, &console), "workflow-internal")
 
 	manifest.IntakeProof, manifest.Image = true, "sha256:"+strings.Repeat("e", 64)
 	manifest.DataDir = filepath.Join(root, "tests/eval/fixtures")
@@ -663,8 +662,6 @@ func runtimeProviderLogFixture(t *testing.T) string {
 		{"partition", "dense_mem_semantic_partition_response", map[string]int{"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}},
 		{"assessment", "dense_mem_evidence_assessment_response", map[string]int{"prompt_tokens": 4, "completion_tokens": 3}},
 		{"heading", "remember_heading_v2", map[string]int{"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}},
-		{"ontology-previous", "ontology_evidence_organization_v3", nil},
-		{"ontology", "ontology_evidence_organization_v4", nil},
 		{"embedding", "", map[string]int{"prompt_tokens": 7, "completion_tokens": 0, "total_tokens": 7}},
 		{"other", "unknown_schema", map[string]int{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 5}},
 	} {
@@ -833,22 +830,17 @@ func TestRuntimeLogCollectorReconstructsProtectedExchangesAndUsage(t *testing.T)
 	capture := evalharness.NewConsoleCapture(&output, logger.ContextSlog(), protector, "collector")
 	usage := map[string]evalharness.UsageTotals{}
 	require.NoError(t, logReader(context.Background(), strings.NewReader(logs), capture, usage))
-	require.Len(t, usage, 6)
+	require.Len(t, usage, 5)
 	require.Equal(t, evalharness.UsageTotals{Attempts: 1, Available: 1, Input: 1, Output: 2, Total: 3}, usage["heading_assessment"])
 	require.EqualValues(t, 1, usage["intake_partition"].Available)
 	require.EqualValues(t, 5, usage["intake_partition"].Total)
 	require.EqualValues(t, 1, usage["intake_assessment"].Partial)
 	require.EqualValues(t, 4, usage["intake_assessment"].Input)
-	require.EqualValues(t, 2, usage["ontology"].Unavailable)
 	require.EqualValues(t, 1, usage["embedding"].Available)
 	require.EqualValues(t, 7, usage["embedding"].Total)
 	require.EqualValues(t, 1, usage["other"].Partial)
-	for phase, total := range usage {
-		if phase == "ontology" {
-			require.EqualValues(t, 2, total.Attempts)
-		} else {
-			require.EqualValues(t, 1, total.Attempts)
-		}
+	for _, total := range usage {
+		require.EqualValues(t, 1, total.Attempts)
 	}
 	for _, text := range []string{logs, output.String()} {
 		require.NotContains(t, text, runtimeLogKeyCanary)
@@ -859,7 +851,7 @@ func TestRuntimeLogCollectorReconstructsProtectedExchangesAndUsage(t *testing.T)
 	require.NotContains(t, protected, runtimeLogURLCanary)
 	require.Contains(t, protected, "ordinary benchmark text")
 	events := runtimeCaptureEvents(t, output.Bytes())
-	require.Len(t, events, 714)
+	require.Len(t, events, 710)
 	for _, event := range events[:700] {
 		require.Equal(t, "runtime_log", event.Kind)
 		var payload map[string]string
@@ -878,7 +870,7 @@ func TestRuntimeLogCollectorReconstructsProtectedExchangesAndUsage(t *testing.T)
 		require.False(t, duplicate)
 		pairs[payload.Identity.ExchangeID][payload.Identity.Direction] = payload.Body
 	}
-	require.Len(t, pairs, 7)
+	require.Len(t, pairs, 5)
 	require.Equal(t, `{"input":["Exact public Evidence."]}`, pairs["embedding"]["request"])
 	require.Greater(t, len(pairs["embedding"]["response"]), 36_000)
 	require.Equal(t, `{"data":`+runtimeEmbeddingVectorFixture()+`,"usage":{"completion_tokens":0,"prompt_tokens":7,"total_tokens":7}}`, pairs["embedding"]["response"])
@@ -1334,7 +1326,7 @@ func TestInitialEvidenceHopRouteAndMissingChunk(t *testing.T) {
 
 func TestRuntimeEvidenceHopTerminalReasons(t *testing.T) {
 	for reason, failed := range map[string]bool{
-		"off": false, "limit_one": false, "topic_only": false, "empty": false, "sufficient": false, "no_clue": false,
+		"off": false, "limit_one": false, "empty": false, "sufficient": false, "no_clue": false,
 		"query_limit": false, "exclusion_limit": false, "exhausted": false, "no_progress": false, "stale_evidence": false,
 		"initial_degraded": true, "deadline": true, "assessment_unavailable": true, "search_degraded": true,
 		"recall_hop_settings_unavailable": true, "private-canary": false,

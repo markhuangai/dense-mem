@@ -1,4 +1,3 @@
-import { reserveTopicStartup } from "./seed-topics.mjs";
 import { guardSeedVerification, reserveHeadingStartup, verifyHeadingRole } from "./heading-admission.mjs";
 import { buildBootableSeed, dumpSeed, postgresImage, sealSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { docker as workflowDocker, seedSecrets, waitForServer } from "./workflow.mjs";
@@ -154,14 +153,14 @@ test("hosted cutoff stops the owned server before capture and preserves verified
   const query = (sql, container = pg) => workflowDocker(["exec", "-i", "--user", "postgres", container, "psql", "-XAtq",
     "-v", "ON_ERROR_STOP=1", "-U", "densemem", "-d", "densemem"], { input: "SET app.tx_mode='system'; " + sql });
   docker("stop", server);
-  query("UPDATE topic_maintenance_state SET paused=false; UPDATE app_config SET value='true' WHERE key='TOPIC_MAINTENANCE_ENABLED'");
+  query("UPDATE equivalence_maintenance_state SET paused=false; UPDATE app_config SET value='true' WHERE key='EQUIVALENCE_MAINTENANCE_ENABLED'");
   docker("restart", pg);
   const readyBy = Date.now() + 60000;
   while (spawnSync("docker", ["exec", pg, "pg_isready", "-h", "127.0.0.1", "-U", "densemem", "-d", "densemem"], { stdio: "ignore" }).status !== 0) {
     assert.ok(Date.now() < readyBy);
     await delay(200);
   }
-  const { migrationHistory } = await import("./refresh-seeds.mjs");
+  const { migrationHistory, verifyHistory } = await import("./refresh-seeds.mjs");
   const parent = migrationHistory(pg);
   // Run the actual restore and prelaunch checks against fresh storage.
   // A stopped server would still be visible here if either check ran too late.
@@ -172,7 +171,7 @@ test("hosted cutoff stops the owned server before capture and preserves verified
     try {
       await assert.rejects(setup(job, { operation: "verify-seed", seedImage, apiKey: seed.apiKey, beforeStartup }), expected);
       assert.equal(exists("container", prefix + "-server"), false);
-      assert.equal(query("SELECT (SELECT count(*) FROM topic_maintenance_attempts), (SELECT count(*) FROM topic_maintenance_batches)", prefix + "-postgres"), "0|0");
+      assert.equal(query("SELECT (SELECT count(*) FROM equivalence_maintenance_attempts), (SELECT count(*) FROM equivalence_maintenance_batches)", prefix + "-postgres"), "0|0");
     } finally {
       await cleanup(job);
       fs.rmSync(paths.directory, { recursive: true, force: true });
@@ -185,20 +184,19 @@ test("hosted cutoff stops the owned server before capture and preserves verified
   unsafeImage = await buildBootableSeed(workflowDocker, pg, restored.seedDir, seedSecrets(restored.state));
   await refused(unsafeImage, () => assert.fail("admission was open at history verification"),
     error => error.diagnostic?.includes("Seed must be disabled and paused before startup"));
-  await refused(seed.seedImage, container => migrationHistory(container, { ...parent, hash: "0".repeat(64) }),
-    /changed parent history/);
+  await refused(seed.seedImage, container => verifyHistory({ ...parent, hash: "0".repeat(64) }, migrationHistory(container)),
+    /history changed/);
 
-  // Only the local checkpoint path may close admission on a retained volume.
-  reserveTopicStartup(workflowDocker, pg, true);
+  query("UPDATE equivalence_maintenance_state SET paused=true; UPDATE app_config SET value='false' WHERE key='EQUIVALENCE_MAINTENANCE_ENABLED'");
   query("UPDATE goose_db_version SET is_applied=NOT is_applied WHERE id=(SELECT min(id) FROM goose_db_version)");
-  assert.throws(() => migrationHistory(pg, parent), /changed parent history/);
+  assert.throws(() => verifyHistory(parent, migrationHistory(pg)), /history changed/);
   assert.equal(docker("inspect", "--format", "{{.State.Running}}", server), "false");
-  assert.equal(query("SELECT count(*) FROM topic_maintenance_attempts"), "0");
+  assert.equal(query("SELECT count(*) FROM equivalence_maintenance_attempts"), "0");
   query("UPDATE goose_db_version SET is_applied=NOT is_applied WHERE id=(SELECT min(id) FROM goose_db_version)");
-  assert.deepEqual(migrationHistory(pg, parent), parent);
+  assert.deepEqual(migrationHistory(pg), parent);
   docker("start", server);
   await waitForServer("http://" + docker("port", server, "8080/tcp"), server, () => {});
-  assert.equal(query("SELECT paused, (SELECT count(*) FROM topic_maintenance_attempts), (SELECT count(*) FROM topic_maintenance_batches) FROM topic_maintenance_state"), "t|0|0");
+  assert.equal(query("SELECT paused, (SELECT count(*) FROM equivalence_maintenance_attempts), (SELECT count(*) FROM equivalence_maintenance_batches) FROM equivalence_maintenance_state"), "t|0|0");
   const runtimeEnv = JSON.parse(docker("inspect", "--format", "{{json .Config.Env}}", server));
   assert.ok(runtimeEnv.includes("AI_VERIFIER_MAX_CONCURRENCY=4"));
   assert.ok(runtimeEnv.includes("AI_API_EMBEDDING_MAX_CONCURRENCY=2"));
@@ -285,7 +283,7 @@ wait "$pid"
     const question = JSON.parse(messages.findLast(({ role }) => role === "user").content).question;
     const coordination = question.includes("coordination");
     const respond = () => {
-      const answer = { action: "answer", query: "", topic_id: "", evidence_id: "", answer: coordination ? "Redis" : "PostgreSQL", citations: [] };
+      const answer = { action: "answer", query: "", evidence_id: "", answer: coordination ? "Redis" : "PostgreSQL", citations: [] };
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) }, finish_reason: "stop" }],
         usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
@@ -409,7 +407,7 @@ wait "$pid"
     assert.equal(report.model_verified_before_cutoff, verified);
     assert.equal(report.identity.answer_workers, answerWorkers);
     assert.equal(report.expected_answers, questionCount * 2);
-    const reachedPhases = ["seed_verification", "ontology_off_scoring", "runtime_shutdown", "runtime_log_capture"];
+    const reachedPhases = ["seed_verification", "scoring", "runtime_shutdown", "runtime_log_capture"];
     if (verified) reachedPhases.push("final_verification");
     else assert.equal(Object.hasOwn(report.timings_ms, "final_verification"), false);
     for (const phase of reachedPhases) {
@@ -423,7 +421,7 @@ wait "$pid"
       assert.ok(report.timings_ms.scoring_through_flush > 0);
       assert.ok(Date.now() > deadline * 1000, "completed model result finished capture in the preservation window");
     } else {
-      assert.equal(report.failure, "ontology off incomplete");
+      assert.equal(report.failure, "scoring incomplete");
       assert.equal(report.capture_complete, true);
       assert.equal(report.completed_answers, (questionCount - 1) * 2);
       const records = console.split("\n").filter((line) => line.startsWith("{")).map(JSON.parse);

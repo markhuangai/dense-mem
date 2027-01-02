@@ -112,8 +112,6 @@ type Reproducibility struct {
 }
 
 type Report struct {
-	PreparedTopics     *TopicProof            `json:"prepared_topics,omitempty"`
-	Topics             *TopicReport           `json:"-"`
 	Initial            *InitialMeasurements   `json:"initial_recall,omitempty"`
 	Headings           *HeadingMeasurement    `json:"headings,omitempty"`
 	ServerSettings     *ServerSettings        `json:"server_settings,omitempty"`
@@ -260,7 +258,7 @@ func ScoreObservation(question Question, observation Observation, corpus map[str
 }
 
 func scoreInitial(question Question, observation Observation, corpus map[string]CorpusItem, mapping KnowledgeMapping, canonical map[string]CanonicalEvidence) (CaseScore, func([]MemoryCall) float64, error) {
-	if question.ID != observation.QuestionID || (observation.Condition != scoringCondition && observation.Condition != topicEnabled) {
+	if question.ID != observation.QuestionID || observation.Condition != scoringCondition {
 		return CaseScore{}, nil, errors.New("observation identity mismatch")
 	}
 	gold := map[string]bool{}
@@ -431,7 +429,7 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 	if phase == "" {
 		phase = "answers"
 	}
-	report := Report{PreparedTopics: manifest.PreparedTopics, Identity: Reproducibility{HeadingPolicy: manifest.HeadingPolicy, Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: answerScoringPolicy}, ExpectedAnswers: questionCount * len(readerPolicies(manifest.readerMode())), CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
+	report := Report{Identity: Reproducibility{HeadingPolicy: manifest.HeadingPolicy, Phase: phase, Pass: manifest.Pass, PR: manifest.PR, Version: 1, RunID: manifest.RunID, WorkflowRunID: manifest.WorkflowRunID, SourceRevision: manifest.SourceRevision, Image: manifest.Image, RegistryHash: manifest.RegistryHash, Dataset: manifest.Dataset, Condition: manifest.Condition, Model: manifest.Model, EmbeddingModel: manifest.EmbeddingModel, EmbeddingDimensions: manifest.EmbeddingDimensions, ContextWindowTokens: manifest.ContextWindowTokens, AnswerWorkers: manifest.effectiveAnswerWorkers(), SeedImage: manifest.SeedImage, ScoringPolicy: answerScoringPolicy}, ExpectedAnswers: questionCount * len(readerPolicies(manifest.readerMode())), CorpusRows: corpusCount, Scores: []CaseScore{}, NativeMeasurements: []NativeObservation{}, Limitations: []string{"Complete published curated packs; original upstream datasets are larger.", "Pinned dataset README supplies no clear common license; upstream attribution and licensing remain dataset-specific.", "Reported token totals include only available measurements; unavailable and partial measurements remain explicit.", "Actual gateway billing is unavailable; no monetary cost is inferred.", "Current-run provider usage excludes historical seed preparation.", "Retrieval uses original canonical source IDs at the first 1/5/10 Evidence slots; partitions and equivalent IDs add no extra source credit."}}
 	if manifest.ScoringSet != "" {
 		report.Identity.ScoringSet = manifest.ScoringSet
 		report.Identity.SelectionVersion = 1
@@ -495,7 +493,7 @@ func FinalizeReport(report *Report) error {
 		return errors.New("invalid reader_mode")
 	}
 	questions := report.ExpectedAnswers / len(policies)
-	if report.Identity.Condition != scoringCondition && (report.Identity.Condition != topicEnabled || report.PreparedTopics == nil) {
+	if report.Identity.Condition != scoringCondition {
 		return errors.New("invalid scoring condition")
 	}
 	if questions <= 0 || report.ExpectedAnswers%len(policies) != 0 {

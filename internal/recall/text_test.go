@@ -7,17 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
-	"github.com/markhuangai/dense-mem/internal/domain"
-	"github.com/markhuangai/dense-mem/internal/observability"
-	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
-	"github.com/markhuangai/dense-mem/internal/requestctx"
-	search "github.com/markhuangai/dense-mem/internal/search/contract"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
-	"github.com/stretchr/testify/require"
-	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
-	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
-	"google.golang.org/protobuf/proto"
 	"io"
 	"log/slog"
 	"net/http"
@@ -26,6 +15,18 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/domain"
+	equivalence "github.com/markhuangai/dense-mem/internal/equivalence/contract"
+	"github.com/markhuangai/dense-mem/internal/observability"
+	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
+	search "github.com/markhuangai/dense-mem/internal/search/contract"
+	"github.com/stretchr/testify/require"
+	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestRecallLocalProbes(t *testing.T) {
@@ -124,7 +125,7 @@ func TestRecallOverlapEligibility(t *testing.T) {
 	for _, change := range []func(*recallExecutionRequest){
 		func(v *recallExecutionRequest) { v.KnownAt = new(time.Time) },
 		func(v *recallExecutionRequest) { v.organizationEnabled = true }, func(v *recallExecutionRequest) { v.KnownEvidenceIDs = []string{"known"} },
-		func(v *recallExecutionRequest) { v.TopicIDs = []string{} }, func(v *recallExecutionRequest) { v.MetadataFilter = map[string]string{"a": "b"} },
+		func(v *recallExecutionRequest) { v.MetadataFilter = map[string]string{"a": "b"} },
 		func(v *recallExecutionRequest) { v.Query = "" }, func(v *recallExecutionRequest) { v.organizationConfigDegraded = true },
 	} {
 		v := r
@@ -206,7 +207,7 @@ func TestRecallOverlapJoinsAllBranches(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				result, err = service.Recall(ctx, RecallRequest{Query: "Ada Lovelace", TopicLimit: intPtr(0)})
+				result, err = service.Recall(ctx, RecallRequest{Query: "Ada Lovelace"})
 			}()
 			select {
 			case <-r.lexicalDone:
@@ -308,7 +309,7 @@ func TestRecallOverlapJoinsAllBranches(t *testing.T) {
 	}
 }
 func TestRecallLocalNamesAndGroups(t *testing.T) {
-	h := &rc.EvidenceHydration{Hits: map[string]rc.RecallEvidenceHit{}, Groups: []topic.RecallEvidenceGroup{{ID: "pair", Members: []string{"a", "b"}}}}
+	h := &rc.EvidenceHydration{Hits: map[string]rc.RecallEvidenceHit{}, Groups: []equivalence.RecallEvidenceGroup{{ID: "pair", Members: []string{"a", "b"}}}}
 	var order []recallCandidate
 	for i, text := range []string{"title", "Ada Lovelace 1843", "Ada Lovelace 1815", "Ada Lovelace 1815", "Ada Lovelace 1815"} {
 		id := []string{"top", "wrong", "a", "b", "matching"}[i]
@@ -372,7 +373,7 @@ func TestMCPStageTimingRecallOverlap(t *testing.T) {
 			service := NewRecallService(RecallDependencies{Search: reader, Provider: p})
 			done := make(chan error, 1)
 			go func() {
-				_, e := service.Recall(ctx, RecallRequest{Query: "Ada Lovelace", TopicLimit: intPtr(0)})
+				_, e := service.Recall(ctx, RecallRequest{Query: "Ada Lovelace"})
 				done <- e
 			}()
 			require.Eventually(t, func() bool { return strings.Contains(timingScrape(m), stageCount(tool, "lexical", "success", 2)) }, 5*time.Second, time.Millisecond)

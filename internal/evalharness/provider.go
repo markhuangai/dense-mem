@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -19,8 +18,6 @@ type AnswerTransport struct {
 	Client  *http.Client
 	Capture *Capture
 }
-
-type readerCostKey struct{}
 
 type incompleteAnswer struct{ reason string }
 
@@ -40,7 +37,6 @@ func (transport AnswerTransport) Complete(ctx context.Context, request modelprov
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 		Usage *struct {
-			Cost    json.RawMessage `json:"cost_usd"`
 			Details struct {
 				Cached *int64 `json:"cached_tokens"`
 			} `json:"prompt_tokens_details"`
@@ -62,12 +58,6 @@ func (transport AnswerTransport) Complete(ctx context.Context, request modelprov
 	result := modelprovider.StructuredResult{}
 	if response.Usage != nil {
 		result.UsageAvailable = true
-		if target, ok := ctx.Value(readerCostKey{}).(**float64); ok {
-			var cost *float64
-			if json.Unmarshal(response.Usage.Cost, &cost) == nil && cost != nil && *cost >= 0 {
-				*target = cost
-			}
-		}
 		if cached := response.Usage.Details.Cached; cached != nil && *cached >= 0 {
 			result.Diagnostics = &modelprovider.CallDiagnostics{Cache: &modelprovider.CacheDiagnostics{CachedTokens: cached}}
 		}

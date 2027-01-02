@@ -11,7 +11,6 @@ import (
 )
 
 var recallRun = regexp.MustCompile(`^[1-9][0-9]*-[a-z0-9_]+-off-([a-z]+)-(live|fixed)-[12]$`)
-var topicSeedRun = regexp.MustCompile(`^local-[0-9a-f]{32}-(hotpotqa|musique|2wikimultihopqa|nq_rear|popqa)$`)
 
 func loadEvaluationProfile(runID, path string, expansion bool) (recallcontract.EvaluationProfile, *bool, error) {
 	if runID == "" {

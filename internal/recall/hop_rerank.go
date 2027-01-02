@@ -10,10 +10,10 @@ import (
 	"strings"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
+	equivalence "github.com/markhuangai/dense-mem/internal/equivalence/contract"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 )
 
 var errHopPrivateShortlist = errors.New("recall: optional private target shortlist unavailable")
@@ -41,7 +41,7 @@ func hopShortlistProofError(ctx context.Context, err error, optionalPrivate bool
 	if errors.Is(err, requestctx.ErrRecallReadRecheck) || errors.Is(err, errMissingHopScope) || errors.Is(err, errStaleHopEvidence) {
 		return err
 	}
-	if errors.Is(err, topic.ErrUnauthorized) {
+	if errors.Is(err, equivalence.ErrUnauthorized) {
 		return errors.Join(errMissingHopScope, err)
 	}
 	if interrupted := ctx.Err(); interrupted != nil && errors.Is(err, interrupted) {
@@ -162,7 +162,7 @@ func (r *Retrieval) guardHopRerank(ctx context.Context, in rc.RecallEvidenceInpu
 					}
 				}
 				if v.Bridge != nil {
-					// Re-prove lineage under this very snapshot, including a Topic name or term.
+					// Re-prove lineage under this very snapshot, including the term.
 					bridgeReader, ok := repo.(rc.EvidenceBridgeRepository)
 					if !ok {
 						return errStaleHopEvidence
@@ -173,7 +173,7 @@ func (r *Retrieval) guardHopRerank(ctx context.Context, in rc.RecallEvidenceInpu
 					}
 					pathOK := false
 					for _, path := range paths {
-						if path.SeedID == v.Bridge.SeedID && path.EvidenceID == v.EvidenceID && path.Term == v.Bridge.Term && path.TopicID == v.Bridge.TopicID && path.TopicName == v.Bridge.TopicName && path.Fanout == v.Bridge.Fanout {
+						if path.SeedID == v.Bridge.SeedID && path.EvidenceID == v.EvidenceID && path.Term == v.Bridge.Term && path.Fanout == v.Bridge.Fanout {
 							pathOK = true
 							break
 						}

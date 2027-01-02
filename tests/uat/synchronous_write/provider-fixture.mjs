@@ -22,19 +22,12 @@ const fault = (process.env.DENSE_MEM_E2E_PROVIDER_FAULT || "none").trim();
 const timeoutDelayMs = Number(process.env.DENSE_MEM_E2E_PROVIDER_TIMEOUT_DELAY_MS || 35_000);
 const assessmentAttempts = new Map();
 const embeddingCallsByFault = new Map();
-let ontologyMode = "normal";
-let ontologyFailuresRemaining = 0;
-let ontologyFailureEvidence = "";
-let activeOntologyRequests = 0;
-let maxActiveOntologyRequests = 0;
-const heldOntologyRequests = new Set();
 let holdAdmissionRequests = false;
 const heldAdmissionRequests = new Set();
 const admissionTiming = { events: [], dropped: 0, instrumentation_ms: 0 };
 const embeddingTiming = { events: [], dropped: 0, instrumentation_ms: 0 };
 let assessmentCalls = 0;
 let embeddingCalls = 0;
-let upgradeSearchCalls = 0;
 let rerankingQueryCalls = 0;
 const chatRequests = [];
 const gatewayEnabled = process.env.DENSE_MEM_E2E_GATEWAY_HEADERS === "1";
@@ -81,7 +74,7 @@ const server = createServer(async (request, response) => {
   const isEmbedding = request.url?.endsWith("/embeddings");
   const sequence = isEmbedding ? ++embeddingCalls : 0;
   if (request.method === "GET" && request.url === "/health") {
-    sendJSON(response, 200, { status: "ok", fault, gateway, assessment_calls: assessmentCalls, embedding_calls: embeddingCalls, upgrade_search_calls: upgradeSearchCalls, reranking_query_calls: rerankingQueryCalls, chat_requests: chatRequests, active_ontology_requests: activeOntologyRequests, max_active_ontology_requests: maxActiveOntologyRequests, held_admission_requests: heldAdmissionRequests.size, admission_timing: admissionTiming, embedding_timing: embeddingTiming });
+    sendJSON(response, 200, { status: "ok", fault, gateway, assessment_calls: assessmentCalls, embedding_calls: embeddingCalls, reranking_query_calls: rerankingQueryCalls, chat_requests: chatRequests, held_admission_requests: heldAdmissionRequests.size, admission_timing: admissionTiming, embedding_timing: embeddingTiming });
     return;
   }
   let body = "";
@@ -138,21 +131,7 @@ const server = createServer(async (request, response) => {
   }
 
   if (await handleHopFixture(request, response, payload)) return;
-  if (handleDecisionFixture(request, response, payload, fixtureTopicAssignment, fixtureCommunityParent)) return;
-
-  if (request.method === "POST" && request.url === "/ontology-fixture") {
-    if (!["normal", "matching", "ambiguous", "fail-three-then-success", "community-partial-outage", "hold"].includes(payload.mode)) {
-      sendJSON(response, 400, { error: "invalid ontology fixture mode" });
-      return;
-    }
-    ontologyMode = payload.mode;
-    if (payload.mode !== "hold") for (const release of heldOntologyRequests) release();
-    if (payload.mode === "hold") maxActiveOntologyRequests = activeOntologyRequests;
-    ontologyFailuresRemaining = payload.mode === "fail-three-then-success" ? 3 : 0;
-    ontologyFailureEvidence = payload.mode === "fail-three-then-success" && typeof payload.evidence === "string" ? payload.evidence : "";
-    sendJSON(response, 200, { mode: ontologyMode });
-    return;
-  }
+  if (handleDecisionFixture(request, response, payload)) return;
 
   const route = isEmbedding ? "embedding" : request.url?.endsWith("/chat/completions") ? "assessment" : "other";
   if (gatewayEnabled && (route === "assessment" || route === "embedding")) {
@@ -180,8 +159,6 @@ const server = createServer(async (request, response) => {
       fault: routeFault,
       ...(providerRequestID ? { provider_request_id: providerRequestID } : {}),
       generated_fields: Object.keys(payload.response_format?.json_schema?.schema?.properties || {}),
-      source_kinds: ["ontology_evidence_organization_v4", "evidence_equivalence_v1"].includes(payload.response_format?.json_schema?.name)
-        ? [...new Set((assessmentInput(payload).items || []).map((item) => item.kind))] : [],
     });
   }
   let embeddingFaultCall = 0;
@@ -226,9 +203,6 @@ const server = createServer(async (request, response) => {
     }
     const dimensions = omitDimensions ? Number(process.env.DENSE_MEM_E2E_EMBEDDING_DIMENSIONS) : payload.dimensions;
     const inputs = Array.isArray(payload.input) ? payload.input : [payload.input || ""];
-    // Search reconciliation indexes the two identical synthetic Evidence fragments
-    // after each successful startup in the upgrade matrix. Never exempt a mixed batch.
-    if (inputs.length && inputs.every(input => input === "Exact progress Evidence. café 🧭")) upgradeSearchCalls++;
     // Numbered synthetic Recall corpus never forwards input to an external
     // embedding endpoint. Rank bootstrap text apart from its grounded support.
     if (process.env.DECISION_TLS === "1" && inputs.every(input => /orchardhop/i.test(String(input)))) {
@@ -245,8 +219,8 @@ const server = createServer(async (request, response) => {
     // other Decision queries on the normal embedding path.
     const rerankingQuery = process.env.DECISION_TLS === "1" && inputs.length === 1 &&
       /^Decision \([0-9a-f]{8}\)$/.test(inputs[0]);
-    if (rerankingQuery) rerankingQueryCalls++;
-    if (rerankingQuery || inputs.every((input) => String(input).includes("[fixture-ranking:ontology]"))) {
+    if (rerankingQuery) {
+      rerankingQueryCalls++;
       const embedding = Array.from({ length: dimensions }, (_, index) => Number(index === 0));
       sendJSON(response, 200, { model: payload.model, data: inputs.map((_, index) => ({ index, embedding })) });
       return;
@@ -320,13 +294,6 @@ const server = createServer(async (request, response) => {
 
   if (request.url?.endsWith("/chat/completions")) {
     assessmentCalls += 1;
-    if (ontologyMode === "community-partial-outage" && payload.response_format?.json_schema?.name === "community_placement_v1") {
-      const input = structuredInput(payload, (value) => value.topic && Array.isArray(value.candidates));
-      if (input.topic.name === "memory-storage") {
-        sendJSON(response, 503, { error: { message: "community placement fixture outage", code: "fixture_community_unavailable" } });
-        return;
-      }
-    }
     const assessmentRequest = assessmentInput(payload);
     const assessmentFault = onboardingFixture && onboardingMode === "incompatible" && assessmentRequest.request_id?.startsWith("onboarding-partition:") ? "partition-security-invalid" : routeFault;
     const attemptKey = assessmentRequest.request_id || "fixture";
@@ -337,19 +304,7 @@ const server = createServer(async (request, response) => {
       sendJSON(response, 200, { choices: [{ message: { content: "not-json" } }] });
       return;
     }
-    let assessment;
-    if (["ontology_evidence_organization_v4", "evidence_equivalence_v1", "topic_assignment_v1", "community_placement_v1"].includes(payload.response_format?.json_schema?.name)) {
-      activeOntologyRequests += 1;
-      maxActiveOntologyRequests = Math.max(maxActiveOntologyRequests, activeOntologyRequests);
-      try {
-        if (ontologyMode === "hold") await new Promise((resolve) => {
-          const release = () => { clearTimeout(timer); heldOntologyRequests.delete(release); resolve(); };
-          const timer = setTimeout(release, 30000);
-          heldOntologyRequests.add(release);
-        });
-        assessment = fixtureChatResponse(payload, assessmentFault, attempt);
-      } finally { activeOntologyRequests -= 1; }
-    } else assessment = fixtureChatResponse(payload, assessmentFault, attempt);
+    const assessment = fixtureChatResponse(payload, assessmentFault, attempt);
     const properties = payload.response_format?.json_schema?.schema?.properties;
     if (properties && !Object.hasOwn(properties, "evidence_security_results")) delete assessment.evidence_security_results;
     if (properties && !Object.hasOwn(properties, "evidence_equivalence_results")) delete assessment.evidence_equivalence_results;
@@ -452,25 +407,7 @@ function fixtureChatResponse(payload, requestFault = "none", attempt = 1) {
     return result;
   }
   if (schemaName === "session_evidence_excerpts_v2") return fixtureSessionExtraction(structuredInput(payload, (input) => input.window));
-  if (schemaName === "topic_assignment_v1") {
-    const input = structuredInput(payload, (value) => typeof value.evidence === "string" && Array.isArray(value.topics));
-    const result = fixtureTopicAssignment(input);
-    if (payload.messages?.some((message) => message.role === "system" && message.content?.startsWith("Propose only distinct generalizable topics"))) {
-      result.matches = [];
-      result.status = result.proposals.length ? "assigned" : "uncategorized";
-    }
-    if (ontologyFailuresRemaining > 0 && (!ontologyFailureEvidence || input.evidence === ontologyFailureEvidence)) {
-      ontologyFailuresRemaining--;
-      result.request_id = "wrong-request";
-    }
-    return result;
-  }
-  if (schemaName === "community_placement_v1") {
-    const input = structuredInput(payload, (request) => request.topic && Array.isArray(request.candidates));
-    return { parent_id: fixtureCommunityParent(input) };
-  }
-  if (schemaName === "topic_consolidation_v1") return { equivalent: false };
-  if (["ontology_evidence_organization_v4", "evidence_equivalence_v1"].includes(schemaName)) return fixtureOntologyOrganization(payload);
+  if (schemaName === "evidence_equivalence_v1") return fixtureEvidenceEquivalence(payload);
   if (schemaName !== "dense_mem_evidence_assessment_response") throw new Error(`unsupported fixture schema ${schemaName}`);
   const assessment = fixtureAssessment(assessmentInput(payload), requestFault);
   if (requestFault === "routed-field-repair" || requestFault === "routed-field-exhausted") {
@@ -492,70 +429,12 @@ function fixtureChatResponse(payload, requestFault = "none", attempt = 1) {
   return assessment;
 }
 
-function fixtureCommunityParent(input) {
-  const storage = input.candidates.find((topic) => topic.name === "memory-storage");
-  return input.topic.name === "storage-backups" && storage ? storage.id : "";
-}
-
-function fixtureTopicAssignment(input) {
-  const result = { request_id: input.request_id, status: "uncategorized", matches: [], proposals: [] };
-  if (ontologyMode === "ambiguous") return result;
-  const rules = [
-    [/postgresql|sqlite|durable memory|database platform/i, "memory-storage", "Database platform storage with PostgreSQL or SQLite."],
-    [/redis|keydb|coordination platform/i, "memory-coordination", "Coordination platform using Redis or KeyDB."],
-    [/backups?/i, "storage-backups", "Backup storage within a database platform."],
-  ];
-  if (ontologyMode === "matching") {
-    const selected = [[/\bheliostat\b/i,"suntracker"],[/\babout\b/i,"about"],[/\band\b/i,"conjunctioncatalog"]].find(([pattern]) => pattern.test(input.evidence));
-    if (selected) rules.splice(0, rules.length, [...selected, "Named topic in the matching fixture."]);
-  }
-  for (const [pattern,label,description] of rules) {
-    const quote = input.evidence.match(pattern)?.[0];
-    if (!quote) continue;
-    const existing = input.topics.find((topic) => [topic.label,...(topic.aliases || [])].includes(label));
-    if (existing) result.matches.push({ id: existing.id, quote });
-    else result.proposals.push({ label, description, quote });
-  }
-  const newlyIntroduced = input.topics.find((topic) => topic.label === "Atlas PostgreSQL alternative vocabulary");
-  const pg = input.evidence.match(/PostgreSQL/i);
-  if (newlyIntroduced && pg) result.matches.push({ id: newlyIntroduced.id, quote: pg[0] });
-  if (result.matches.length || result.proposals.length) result.status = "assigned";
-  return result;
-}
-
-function fixtureOntologyOrganization(payload) {
+function fixtureEvidenceEquivalence(payload) {
   const input = structuredInput(payload, (value) => Array.isArray(value.items) && Array.isArray(value.pairs));
-  if (ontologyFailuresRemaining > 0 && !ontologyFailureEvidence) {
-    ontologyFailuresRemaining -= 1;
-    return { request_id: input.request_id, definitions: [], items: [], equivalence: [] };
-  }
-  const questions = input.equivalence_only ? [] : input.items.filter((item) => !item.locked_definition_ref);
   const pairs = input.pairs.filter((pair) => !pair.required_relation);
-  if (ontologyMode === "ambiguous") {
-    return {
-      request_id: input.request_id, definitions: [],
-      items: questions.map((item) => ({ ref: item.ref, status: "ambiguous", definition_ref: "", reason: "classification_uncertain" })),
-      equivalence: pairs.map((pair) => ({ ref: pair.ref, relation: "ambiguous" })),
-    };
-  }
-  const definitions = [];
-  const created = new Map();
-  const items = questions.map((item) => {
-    const topicKey = /redis|keydb/i.test(JSON.stringify(item)) ? "memory-coordination" : "memory-storage";
-    const candidateKey = ontologyMode === "matching"
-      ? (/\bheliostat\b/i.test(item.text) ? "suntracker" : /\babout\b/i.test(item.text) ? "about" : /\band\b/i.test(item.text) ? "conjunctioncatalog" : "grammarnoise")
-      : topicKey;
-    let ref = item.preferred_definition_ref || input.definitions.find((definition) => definition.kind === "topic" && definition.key === candidateKey)?.ref || created.get(topicKey);
-    if (!ref) {
-      ref = `new-definition-${definitions.length}`;
-      created.set(topicKey, ref);
-      definitions.push({ ref, kind: "topic", key: topicKey, label: topicKey.replaceAll("-", " "), description: "Synthetic organization vocabulary", aliases: [topicKey === "memory-storage" ? "database platform" : "coordination platform"], parent_ref: "" });
-    }
-    return { ref: item.ref, status: "classified", definition_ref: ref, reason: "" };
-  });
   const sourceItems = new Map(input.items.map((item) => [item.ref, item]));
   const equivalentFixtureTexts = new Set(["Atlas stores PostgreSQL data.", "Atlas uses PostgreSQL for data storage."]);
-  return { request_id: input.request_id, definitions, items, equivalence: pairs.map((pair) => {
+  return { request_id: input.request_id, definitions: [], items: [], equivalence: pairs.map((pair) => {
     const left = sourceItems.get(pair.left_ref);
     const right = sourceItems.get(pair.right_ref);
     const equivalent = equivalentFixtureTexts.has(left?.text) && equivalentFixtureTexts.has(right?.text);
@@ -617,11 +496,7 @@ export function fixtureFault(payload, route) {
     const input = structuredInput(payload, (value) => value.window);
     return faultMarker([input.window?.before, ...(input.window?.core || []), input.window?.after].filter(Boolean).map((segment) => segment.text));
   }
-  if (schemaName === "topic_assignment_v1") {
-    const input = structuredInput(payload, (value) => typeof value.evidence === "string");
-    return faultMarker([input.evidence]);
-  }
-  if (["ontology_evidence_organization_v4", "evidence_equivalence_v1"].includes(schemaName)) {
+  if (schemaName === "evidence_equivalence_v1") {
     const input = structuredInput(payload, (value) => Array.isArray(value.items));
     return faultMarker((input.items || []).map((item) => item.text));
   }

@@ -15,7 +15,7 @@ func SelectionRefs(res *RecallResult) []SelectionRef {
 	if res == nil {
 		return []SelectionRef{}
 	}
-	refs := make([]SelectionRef, 0, len(res.Results)+len(res.RelatedTopics))
+	refs := make([]SelectionRef, 0, len(res.Results))
 	seen := map[string]int{}
 	appendRef := func(ref SelectionRef) {
 		key := ref.Type + "\x00" + ref.ID
@@ -49,9 +49,6 @@ func SelectionRefs(res *RecallResult) []SelectionRef {
 				Tier: "evidence", StatusAtRecall: res.SearchState,
 			})
 		}
-	}
-	for _, topic := range res.RelatedTopics {
-		appendRef(SelectionRef{Type: "topic", ID: topic.TopicID, Rank: topic.Rank, Tier: "topic", StatusAtRecall: "current"})
 	}
 	return refs
 }

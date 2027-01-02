@@ -34,9 +34,8 @@ type EvidenceFragment = knowledgecontract.EvidenceFragment
 type rLSHelper = storagepostgres.RLSHelper
 
 type Store struct {
-	topicAssignments topicAssignmentWriter
-	db               *gorm.DB
-	rls              rLSHelper
+	db  *gorm.DB
+	rls rLSHelper
 
 	rememberIdempotencyLockMu sync.Mutex
 	rememberIdempotencyLocks  map[string]*rememberIdempotencyLockEntry

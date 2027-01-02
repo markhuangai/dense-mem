@@ -48,7 +48,7 @@ const SecurityPanel = lazy(() => import("./control/SecurityPanel").then((module)
 const SSOPanel = lazy(() => import("./control/SSOPanel").then((module) => ({ default: module.SSOPanel })));
 const ConfigDrawer = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.ConfigDrawer })));
 const ConfigPanel = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.ConfigPanel })));
-const TopicMaintenanceConfigPanel = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.TopicMaintenanceConfigPanel })));
+const EquivalenceMaintenanceConfigPanel = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.EquivalenceMaintenanceConfigPanel })));
 const LogsPanel = lazy(() => import("./control/LogsPanel").then((module) => ({ default: module.LogsPanel })));
 const SearchConvergencePanel = lazy(() => import("./control/SearchConvergencePanel").then((module) => ({ default: module.SearchConvergencePanel })));
 const ConflictQueuePanel = lazy(() => import("./control/ConflictQueuePanel").then(module => ({ default: module.ConflictQueuePanel })));
@@ -356,7 +356,7 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
       {activeTab === "security" && <SecurityPanel api={api} />}
       {activeTab === "sso" && <><div className="section-tools"><Button variant="outline" onClick={() => setEditor("sso")}>Sign-in settings</Button></div><SSOPanel api={api} teams={teams} /></>}
       {activeTab === "config" && <ConfigPanel api={api} tab={parameters.get("tab") ?? undefined} onTabChange={(tab) => void navigate({ tab: tab ?? null }, !tab)} />}
-      {activeTab === "maintenance" && <TopicMaintenanceConfigPanel api={api} />}
+      {activeTab === "maintenance" && <EquivalenceMaintenanceConfigPanel api={api} />}
       {editor && <ConfigDrawer api={api} tab={editor} onClose={() => setEditor(undefined)} />}
     </Suspense>
     </PanelErrorBoundary>
@@ -518,7 +518,7 @@ function TeamEditor({
   }
 
   async function remove() {
-    if (!await confirm({ title: "Delete team?", confirmLabel: "Delete team", destructive: true, description: `Delete team "${team.name}"? This permanently erases shared memory, topics, all API keys and each key’s private memory on this installation. SSO members’ own notes are preserved. Audit events remain subject to audit log retention. Inseparable legacy records stay sealed and may retain some key text. You cannot undo this.` })) {
+    if (!await confirm({ title: "Delete team?", confirmLabel: "Delete team", destructive: true, description: `Delete team "${team.name}"? This permanently erases shared memory, all API keys and each key’s private memory on this installation. SSO members’ own notes are preserved. Audit events remain subject to audit log retention. Inseparable legacy records stay sealed and may retain some key text. You cannot undo this.` })) {
       return;
     }
     setBusy(true);

@@ -157,10 +157,6 @@ assertNoOAuthSecretsPersisted(phaseSecrets);
 assertNoOAuthSecretsInLogs(phaseSecrets);
 appendSecretHandoff("phase2", phaseSecrets);
 
-const topicsTeam = process.env.DENSE_MEM_E2E_RUN_PLAYWRIGHT === "1"
-  ? await seedTopicSourcesBrowserFixture(providers.entra.id)
-  : undefined;
-
 // Phase 3 (Playwright compose specs) runs from scripts/e2e-scenario.sh with this handoff.
 assert(typeof secondTeam.name === "string" && secondTeam.name.length > 0, "second team name missing for the Playwright handoff");
 writeFileSync(resultFile, JSON.stringify({
@@ -170,7 +166,6 @@ writeFileSync(resultFile, JSON.stringify({
   second_team_id: secondTeam.id,
   second_team_name: secondTeam.name,
   third_team_id: thirdTeam.id,
-  topic_sources_team_id: topicsTeam,
   provider_profiles: ["entra", "pingone", "generic"],
   metadata_and_challenges: true,
   team_selection_and_scope_intersection: true,
@@ -1507,57 +1502,6 @@ function assertProfilePrivateSpaces(identityID, allowedTeamIDs, deniedTeamID) {
   assert(actual.size === allowedTeamIDs.length, "OAuth identity received an unexpected profile-private space");
 }
 
-async function seedTopicSourcesBrowserFixture(providerID) {
-  const team = await createTeam(`${runID} Topic Sources`);
-  const scopes = ["read", "write"];
-  const group = `topics-manager-${randomUUID()}`;
-  await createMapping(providerID, team.id, group, scopes, "manager");
-  const identity = identityFixture(providerID, `topic-sources-${randomUUID()}`, true);
-  const membership = { ...membershipFixture(identity, team.id, scopes, group, "active"), teamAdmin: true };
-  const otherTeam = await createTeam(`${runID} Topic History`);
-  const otherGroup = `topics-manager-${randomUUID()}`;
-  await createMapping(providerID, otherTeam.id, otherGroup, scopes, "manager");
-  const other = { ...membershipFixture(identity, otherTeam.id, scopes, otherGroup, "active"), teamAdmin: true };
-  const session = randomUUID();
-  const csrf = randomUUID();
-  seedOAuthPrincipals([identity], [membership, other], membership, { session, csrf });
-  const credential = (await controlJSON(`/teams/${team.id}/credentials`, {
-    method: "POST", body: { name: "Topic Sources manager", scopes, role: "manager", rate_limit: 300 },
-  })).data;
-  appendSecretHandoff("topics-session", [session]);
-  appendSecretHandoff("topics-csrf", [csrf]);
-  appendSecretHandoff("topics-api-key", [credential.api_key]);
-
-  const seed = await remember(userURL, credential.api_key, {
-    idempotency_key: randomUUID(), target_space: "team_shared",
-    evidence: [{ content: "Page fixture seed.", source_type: "manual", force_insert: true }],
-  });
-  assert(seed.processing_state === "completed" && seed.evidence.length === 1, "could not create Topic Sources fixture ingest");
-  const seedID = seed.evidence[0].evidence_id;
-  assertUUID(seedID, "Topic Sources fixture Evidence ID");
-
-  const inserted = postgresCommand(`
-    BEGIN;
-    SELECT set_config('app.tx_mode', 'system', true);
-    WITH records AS (
-      SELECT gen_random_uuid() AS id, ordinal,
-        'Pagination fixture row ' || lpad(ordinal::text, 2, '0') ||
-        CASE WHEN ordinal % 2 = 0 THEN ' filtered' ELSE '' END AS content
-      FROM generate_series(1, 52) AS series(ordinal)
-    )
-    INSERT INTO evidence_fragments (team_id, fragment_id, ingest_id, owner_profile_id,
-      space_id, space_generation, evidence_index, content, content_hash, source_type, authority, force_insert)
-    SELECT seed.team_id, records.id, seed.ingest_id, seed.owner_profile_id, seed.space_id, seed.space_generation,
-      records.ordinal, records.content, 'sha256:' || encode(sha256(convert_to(records.content, 'UTF8')), 'hex'),
-      'manual', 'primary', true
-    FROM evidence_fragments AS seed CROSS JOIN records
-    WHERE seed.team_id=${sqlLiteral(team.id)}::uuid AND seed.fragment_id=${sqlLiteral(seedID)}::uuid;
-    COMMIT;
-  `);
-  assert(inserted.status === 0 && inserted.stdout.includes("INSERT 0 52"), "could not seed all Topic Sources rows");
-  return team.id;
-}
-
 async function createTeam(name) {
   const response = await controlJSON("/teams", {
     method: "POST",
@@ -1792,7 +1736,7 @@ function assertNoOAuthSecretsInLogs(secrets) {
 
 function postgresCommand(sql) {
   return spawnSync("docker", [
-    "compose", "-p", composeProject, "-f", composeFile, "exec", "-T", "-e", "PGOPTIONS=-c app.storage_layout=feature-storage-v1 -c app.topic_layout=topic-storage-v1", "postgres", "sh", "-ec",
+    "compose", "-p", composeProject, "-f", composeFile, "exec", "-T", "-e", "PGOPTIONS=-c app.storage_layout=feature-storage-v1", "postgres", "sh", "-ec",
     'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c "$1"',
     "oauth-mcp-e2e", sql,
   ], { cwd: repositoryRoot(), encoding: "utf8", maxBuffer: 20 * 1024 * 1024 });

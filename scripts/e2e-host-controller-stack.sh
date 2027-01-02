@@ -203,7 +203,7 @@ const fs = require("node:fs");
 const [destination, helpers, oauthToken, providerModel, providerDimensions, scenario, project, embeddingTimeoutSeconds] = process.argv.slice(2);
 const has = (name) => new Set(helpers.split(",").filter(Boolean)).has(name);
 const hosted = process.env.DENSE_MEM_CI_HOSTED === "1";
-const fixtureEmbeddingProvider = hosted || scenario === "identity_cleanup" || ["ontology_organization", "ontology_management", "ontology_upgrade"].includes(scenario) || has("synchronous_write") || scenario === "full";
+const fixtureEmbeddingProvider = hosted || scenario === "identity_cleanup" || has("synchronous_write") || scenario === "full";
 const fromEnv = (name, fallback) => JSON.stringify(fallback ? `\${${name}:-${fallback}}` : `\${${name}}`);
 const lines = ["# dense-mem-ci-e2e.v1 generated helper overlay", "services:"];
 const serverEnvironment = new Map();
@@ -223,16 +223,6 @@ if (scenario === "identity_cleanup") {
     AI_API_KEY: "dense-mem-identity-cleanup-e2e-key",
   })) serverEnvironment.set(key, value);
 }
-if (["ontology_organization", "ontology_management", "ontology_upgrade"].includes(scenario)) {
-  for (const [key, value] of Object.entries({
-    AI_API_URL: "http://synchronous-write-provider:8787/v1",
-    AI_API_KEY: "dense-mem-ontology-e2e-key",
-  })) serverEnvironment.set(key, value);
-}
-if (scenario === "ontology_organization") {
-  serverEnvironment.set("LOG_LEVEL", "");
-  serverEnvironment.set("AI_VERIFIER_MAX_CONCURRENCY", "12");
-}
 if (scenario === "mcp_transport_cancellation") {
   serverEnvironment.set("SSE_HEARTBEAT_SECONDS", "1");
 }
@@ -248,7 +238,7 @@ if (scenario === "space_aware_recall" || localSharedRecall) {
   serverEnvironment.set("LOG_LEVEL", "");
   serverEnvironment.set("RECALL_EXPANSION_ENABLED", "true");
 }
-if (["oauth_provider_compatibility", "ontology_management", "ontology_upgrade", "synchronous_write_telemetry_disabled"].includes(scenario)) {
+if (["oauth_provider_compatibility", "synchronous_write_telemetry_disabled"].includes(scenario)) {
   serverEnvironment.set("LOG_LEVEL", "");
   serverEnvironment.set("TELEMETRY_ENABLED", "false");
 }
@@ -753,7 +743,7 @@ start_stack() (
   current_phase=fixture_preparation
   local upgrade_seed_volume=""
   case "$scenario" in
-    identity_cleanup|ontology_upgrade|mcp_oauth) upgrade_seed_volume="${project}_upgrade_seed" ;;
+    identity_cleanup|mcp_oauth) upgrade_seed_volume="${project}_upgrade_seed" ;;
   esac
   seed_stack_inputs "$project" "$run_id" "$attempt" "$phase" "$scenario" "$source_dir"
   if ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 postgres >/dev/null; then
@@ -770,9 +760,6 @@ start_stack() (
     if ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 synchronous-write-provider >/dev/null; then
       fail "identity cleanup provider helper failed to start"
     fi
-  elif [[ "$scenario" == "ontology_upgrade" ]]; then
-    run_feature_storage_startup_matrix "$source_dir" "$project"
-    run_ontology_upgrade_startup_matrix "$source_dir" "$project"
   elif ! ci_compose "${profiles[@]}" up -d --wait --wait-timeout 300 >/dev/null; then
     fail "Compose stack failed to start"
   else
@@ -791,9 +778,7 @@ start_stack() (
     fail "failed to write the non-secret client runtime environment"
   fi
 
-  if [[ "$scenario" != "ontology_upgrade" ]]; then
-    start_stack_helpers "$project" "$source_dir" "$helpers" "$scenario"
-  fi
+  start_stack_helpers "$project" "$source_dir" "$helpers" "$scenario"
   write_runtime_compose "$runtime_compose_path" "$project" "$compose_image"
 
   report_phase fixture_preparation "$phase_started" 0

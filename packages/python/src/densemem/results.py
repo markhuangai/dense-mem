@@ -74,19 +74,9 @@ class RecallEvidence(TypedDict):
     equivalents_truncated: bool
 
 
-class RelatedTopic(TypedDict):
-    topic_id: str
-    name: str
-    description: str
-    eligible_evidence_count: int
-    rank: int
-
-
 class RecallResult(TypedDict):
     recall_id: str
     results: list[RecallEvidence]
-    related_topics: list[RelatedTopic]
-    topics_truncated: bool
     conflicts: list[dict[str, Any]]
     search_states: dict[str, SearchState]
     degradations: list[dict[str, Any]]

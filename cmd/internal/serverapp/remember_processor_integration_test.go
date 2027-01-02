@@ -54,7 +54,7 @@ func TestEvidenceOnlyPostgresRetiredRememberReceipts(t *testing.T) {
 	}))
 	actorCtx := rememberProcessorActorContext(t, ctx, adminDB, rls, teamID, ownerID)
 	ledger := knowledgepostgres.NewStore(appDB, rls)
-	transcript, records := captureOntologyPublicationConsole(t, func() {
+	transcript, records := captureDiagnosticConsole(t, func() {
 		logger := observability.NewWithProtector(slog.LevelDebug, observability.NewCredentialProtector("retirement-credential-canary"))
 		service := rememberapp.NewService(rememberapp.Dependencies{Synchronous: rememberapp.NewSynchronousProcessor(rememberapp.ProcessorDependencies{Ledger: ledger, Logger: logger})})
 		for _, version := range []string{"dense-mem.v2.7.0", "dense-mem.v2.6.8", "dense-mem.v2.6.3", "dense-mem.v2.6.2", "remember_request_hash_v1"} {

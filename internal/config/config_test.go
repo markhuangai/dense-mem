@@ -16,7 +16,6 @@ import (
 func clearEnv() {
 	envVars := []string{
 		"DENSE_MEM_CONFIG_FILE",
-		"DENSE_MEM_EVAL_TOPIC_RUN",
 		"POSTGRES_DSN",
 		"POSTGRES_DSN_FILE",
 		"POSTGRES_HOST",
@@ -121,33 +120,6 @@ func setRequiredEmbeddingEnv() {
 
 func setRequiredModelEnv() {
 	os.Setenv("AI_VERIFIER_MODEL", "verifier-model")
-}
-
-func TestTopicSeedGenerationConfiguration(t *testing.T) {
-	clearEnv()
-	setRequiredEnv()
-	defer clearEnv()
-	t.Setenv("AI_VERIFIER_MODEL", "dense-mem-testing")
-	t.Setenv("AI_API_EMBEDDING_MAX_CONCURRENCY", "2")
-	prefix := "local-" + strings.Repeat("a", 32) + "-"
-	for _, tc := range []struct {
-		run, workers string
-		valid        bool
-	}{
-		{prefix + "hotpotqa", "64", true}, {prefix + "musique", "16", true},
-		{prefix + "hotpotqa", "33", false}, {prefix + "musique", "64", false},
-		{"42-hotpotqa", "4", false}, {prefix + "unknown", "4", false},
-	} {
-		t.Setenv("DENSE_MEM_EVAL_TOPIC_RUN", tc.run)
-		t.Setenv("AI_VERIFIER_MAX_CONCURRENCY", tc.workers)
-		cfg, err := Load()
-		if tc.valid {
-			require.NoError(t, err)
-			require.Equal(t, tc.run, cfg.TopicSeedRun)
-		} else {
-			require.ErrorContains(t, err, "DENSE_MEM_EVAL_TOPIC_RUN")
-		}
-	}
 }
 
 func TestLoadDefaults(t *testing.T) {

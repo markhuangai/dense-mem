@@ -120,12 +120,8 @@ func (r *Store) EnsureActiveSearchContract(
 			EmbeddingDimensions: active.EmbeddingDimensions,
 			AnnStrategy:         active.IndexStrategy,
 			OperatorClass:       active.OperatorClass,
-			PhysicalIndexName:   strings.Replace(derivedSearchIndexName(active.EmbeddingContractID, active.EmbeddingDimensions, active.IndexStrategy), "search_", "topic_", 1),
+			PhysicalIndexName:   strings.Replace(derivedSearchIndexName(active.EmbeddingContractID, active.EmbeddingDimensions, active.IndexStrategy), "search_", "heading_", 1),
 		}
-		if err := r.createVectorPhysicalIndex(ctx, generation, "topic_embeddings"); err != nil {
-			return nil, err
-		}
-		generation.PhysicalIndexName = strings.Replace(generation.PhysicalIndexName, "topic_", "heading_", 1)
 		if err := r.createVectorPhysicalIndex(ctx, generation, "recall_heading_vectors"); err != nil {
 			return nil, err
 		}
@@ -621,7 +617,7 @@ func (r *Store) createVectorPhysicalIndex(ctx context.Context, generation search
 	switch table {
 	case "search_documents":
 		predicate = "AND search_state = 'current'"
-	case "topic_embeddings", "recall_heading_vectors":
+	case "recall_heading_vectors":
 	default:
 		return fmt.Errorf("search bootstrap: invalid vector relation")
 	}

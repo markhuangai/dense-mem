@@ -27,7 +27,7 @@ result and the boundary that keeps another caller's data safe.
 | A write is atomic, replayable or isolated | Real PostgreSQL with the relevant constraints, transactions, locks, role and row-level security |
 | A migration can resume or a concurrent worker stays fenced | Populated PostgreSQL fixtures, interruption or a real race, and checks on retained data and outcomes |
 | A public MCP, HTTP or browser operation works | Supported production entry point with real authentication, composition, persistence and serialization where applicable |
-| Retrieval or placement quality is preserved | Measured results on the applicable hosted evaluation, alongside functional checks |
+| Retrieval quality is preserved | Measured results on the applicable hosted evaluation, alongside functional checks |
 
 Use real PostgreSQL for `pgvector`, idempotency, cross-profile behavior and
 concurrency. A deterministic HTTP fixture may stand in for the upstream model

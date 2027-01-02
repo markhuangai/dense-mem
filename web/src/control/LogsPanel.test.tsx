@@ -240,12 +240,12 @@ describe("LogsPanel", () => {
           timestamp: "2026-11-27T20:43:53Z",
           severity: "ERROR",
           severity_rank: 40,
-          message: "topic_equivalence.batch_completed",
-          source: "internal/topics/equivalence_maintenance.go:57",
+          message: "evidence_equivalence.batch_completed",
+          source: "internal/equivalence/equivalence_maintenance.go:57",
           team_id: "team-1",
           profile_id: null,
           correlation_id: "",
-          error: "topic organization failed: accounting_unavailable",
+          error: "equivalence maintenance failed: accounting_unavailable",
           attrs: { stage: "equivalence", failure_code: "accounting_unavailable" },
         }],
         pagination: { limit: 100, offset: 0, total: 1 },
@@ -253,9 +253,9 @@ describe("LogsPanel", () => {
     } as unknown as ControlApi;
 
     render(<LogsPanel api={api} teams={[]} />);
-    await userEvent.click(await screen.findByText("topic_equivalence.batch_completed"));
+    await userEvent.click(await screen.findByText("evidence_equivalence.batch_completed"));
     const drawer = await screen.findByRole("dialog", { name: "Event details" });
-    expect(drawer).toHaveTextContent("topic organization failed: accounting_unavailable");
+    expect(drawer).toHaveTextContent("equivalence maintenance failed: accounting_unavailable");
     expect(within(drawer).getByText("equivalence")).toBeVisible();
   });
 });

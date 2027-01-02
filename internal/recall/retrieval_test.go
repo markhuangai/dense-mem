@@ -124,7 +124,7 @@ func TestRetrievalTieBreakers(t *testing.T) {
 
 }
 
-func TestRetrievalOntologyMembershipDoesNotAddRankingVotes(t *testing.T) {
+func TestRetrievalExpansionAddsWeightedVote(t *testing.T) {
 	for _, kind := range []string{"evidence"} {
 		t.Run(kind, func(t *testing.T) {
 			batch := &recallcontract.RecallCandidateBatch{}
@@ -134,42 +134,11 @@ func TestRetrievalOntologyMembershipDoesNotAddRankingVotes(t *testing.T) {
 				})
 			}
 			ordinary := fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{})
-			batch.OrganizationHits = []searchcontract.SearchHit{batch.VectorHits[59], batch.VectorHits[0], batch.VectorHits[59]}
-			withOntology := fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{})
-			require.Equal(t, ordinary, withOntology)
-			require.InDelta(t, 1.0/120, withOntology[59].Score, 1e-12)
+			require.InDelta(t, 1.0/120, ordinary[59].Score, 1e-12)
 			batch.ExpansionHits = []searchcontract.SearchHit{batch.VectorHits[59]}
 			explicit := fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{})
 			require.Equal(t, batch.VectorHits[59].SourceID, explicit[0].ID)
 			require.InDelta(t, 1.0/120+0.5/61, explicit[0].Score, 1e-12)
-		})
-	}
-}
-
-func TestRetrievalOntologyFallbackIsUniqueUnweightedAndKnownScoped(t *testing.T) {
-	for _, kind := range []string{"evidence"} {
-		t.Run(kind, func(t *testing.T) {
-			batch := &recallcontract.RecallCandidateBatch{
-				TextHits: []searchcontract.SearchHit{{SourceKind: kind, SourceID: "scored", SearchState: "current"}},
-				OrganizationHits: []searchcontract.SearchHit{
-					{SourceKind: kind, SourceID: "b", SearchState: "pending"},
-					{SourceKind: kind, SourceID: "a", SearchState: "failed"},
-					{SourceKind: kind, SourceID: "a", SearchState: "failed"},
-					{SourceKind: kind, SourceID: "known", SearchState: "current"},
-					{SourceKind: kind, SourceID: "scored", SearchState: "current"},
-					{SourceKind: "other", SourceID: "foreign-kind"},
-					{SourceKind: kind},
-				},
-			}
-			result := fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{KnownEvidenceIDs: []string{"known"}})
-			require.Equal(t, []string{"scored", "a", "b"}, recallCandidateIDs(result))
-			require.Positive(t, result[0].Score)
-			require.Zero(t, result[1].Score)
-			require.Zero(t, result[2].Score)
-			require.Equal(t, "failed", result[1].SearchState)
-			batch.TextHits = nil
-			require.Equal(t, []string{"a", "b", "scored"}, recallCandidateIDs(fuseRecallCandidates(batch, recallcontract.RecallEvidenceInput{KnownEvidenceIDs: []string{"known"}})))
-			require.Empty(t, fuseRecallCandidates(&recallcontract.RecallCandidateBatch{}, recallcontract.RecallEvidenceInput{}))
 		})
 	}
 }
@@ -270,7 +239,7 @@ func TestRelaxedVote(t *testing.T) {
 	batch.StrictTextCount = 1
 	batch.VectorHits = nil
 	require.Equal(t, 1.0/62, fuseRecallCandidates(&batch, input)[1].Score)
-	batch.VectorHits = []searchcontract.SearchHit{hit("known"), hit(""), {SourceKind: "topic", SourceID: "other"}}
+	batch.VectorHits = []searchcontract.SearchHit{hit("known"), hit(""), {SourceKind: "unsupported", SourceID: "other"}}
 	require.Equal(t, 1.0/62, fuseRecallCandidates(&batch, input)[1].Score)
 	batch.VectorHits = []searchcontract.SearchHit{hit("b")}
 	require.Equal(t, []string{"a", "b", "name"}, recallCandidateIDs(fuseRecallCandidates(&batch, input)))
@@ -312,7 +281,7 @@ func TestRelaxedVoteServiceProfiles(t *testing.T) {
 			reader = serial{f}
 		}
 		service := NewRecallService(RecallDependencies{Search: reader, Provider: &recallEmbeddingProviderStub{}, EvaluationProfile: profile})
-		result, err := service.Recall(ctx, RecallRequest{Query: "Ada Lovelace biography", Limit: 2, TopicLimit: intPtr(0)})
+		result, err := service.Recall(ctx, RecallRequest{Query: "Ada Lovelace biography", Limit: 2})
 		require.NoError(t, err)
 		require.Equal(t, scheduled && profile.Overlap(), f.evidenceInput.PreparedText != nil)
 		require.Equal(t, profile != "", f.evidenceInput.FullRelaxedVote)
@@ -397,7 +366,7 @@ func TestHeadingUnitRankingRevisionChange(t *testing.T) {
 			provider := &recallEmbeddingProviderStub{}
 			svc := NewRecallService(RecallDependencies{Search: search, Provider: provider})
 			ctx := hopFixtureContext(t.Context(), hopFixtureActor(hopFixtureSpace(domain.MemorySpacePrivate)), nil)
-			result, err := svc.Recall(ctx, RecallRequest{Query: "release", TopicLimit: intPtr(0)})
+			result, err := svc.Recall(ctx, RecallRequest{Query: "release"})
 			require.Equal(t, 1, provider.calls)
 			require.Len(t, search.inputs, min(changes+1, 2))
 			if changes == 2 {

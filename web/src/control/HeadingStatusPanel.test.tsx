@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import type { ControlApi } from "../api";
 import { HeadingStatusPanel } from "./HeadingStatusPanel";
 
-it("shows counted items separately from vectors without Topic controls", async () => {
+it("shows counted items separately from vectors without Equivalence controls", async () => {
   const getSearchConvergence = vi.fn().mockResolvedValue({ headings: {
     discovered: true, completed: 2, remaining: 3, skipped: 4, failed: 1, vectors: 9, retrying: 2,
   } });
