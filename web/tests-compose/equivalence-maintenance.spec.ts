@@ -43,7 +43,7 @@ test("operators save per-team concurrency for the next window and retain rejecte
     expect(saved.effective.team_concurrency_overrides).toContainEqual({ team_id: team.id, max_concurrency: 3 });
     await page.getByRole("button", { name: "Refresh equivalence coverage" }).click();
     await expect(page.getByText(/Staged: 3.*Saved: 3.*Current effective:/)).toBeVisible();
-    expect((await control("/equivalence-maintenance/status")).window.policy).toEqual(before.window.policy);
+    expect((await control("/equivalence-maintenance/status")).window?.policy).toEqual(before.window?.policy);
     await expectPageContained(page);
     await page.getByRole("button", { name: `Use default for ${team.name}`, exact: true }).click();
     await page.getByRole("button", { name: "Review changes", exact: true }).click();
@@ -53,8 +53,6 @@ test("operators save per-team concurrency for the next window and retain rejecte
     await control("/config/equivalence-maintenance", { items: original.items.map(({ key, value }: { key: string; value: string }) => ({ key, value })) });
   }
 });
-
-
 
 test("operators inspect equivalence coverage and pause or resume durable admission", async ({ page }) => {
   await page.goto(controlURL);
@@ -104,7 +102,7 @@ test("operators configure context capacity and retired budget controls reject wr
     await page.getByRole("button", { name: "Save config", exact: true }).click();
     await expect(page.getByText("Changes saved", { exact: true })).toBeVisible();
     expect((await control("/config/equivalence-maintenance")).effective.context_window_tokens).toBe(262144);
-    expect((await control("/equivalence-maintenance/status")).window.policy).toEqual(before.policy);
+    expect((await control("/equivalence-maintenance/status")).window?.policy).toEqual(before?.policy);
     await expectCompactNumberField(page, "Model context window (tokens)");
     await expect(page.getByRole("button", { name: "Add allowance now" })).toHaveCount(0);
     await expect(page.getByRole("progressbar", { name: "Input tokens", exact: true })).toHaveCount(0);

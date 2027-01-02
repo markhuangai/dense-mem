@@ -151,7 +151,7 @@ run_playwright() {
   local -a specs=("tests-compose/search-convergence.spec.ts" "tests-compose/compose-portal.spec.ts" "tests-compose/portal-audit.spec.ts")
   case "$SCENARIO" in
     onboarding) specs=("tests-compose/onboarding.spec.ts") ;;
-    decision_providers) specs=("tests-compose/decisions.spec.ts") ;;
+    decision_providers) specs=("tests-compose/decisions.spec.ts" "tests-compose/equivalence-maintenance.spec.ts") ;;
     synchronous_write) specs=("tests-compose/remember-attempts.spec.ts") ;;
     user_portal_prefix) specs=("tests-compose/user-portal-prefix.spec.ts") ;;
     oauth_provider_compatibility) specs=("tests-compose/entra-employee-sign-in.spec.ts") ;;
