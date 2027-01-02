@@ -14,7 +14,7 @@ const MaxSQLIntervals = 256
 // Bounded opt-in collectors account for two extra searches and up to three exchanges per round.
 const MaxRecallHopIntervals = 512
 const MaxRecallHopSQLIntervals = 4096
-const mcpStages = "decode validation invoke encode decision_policy query_embedding lexical join candidate_fetch rerank space_merge related_topics lock_wait replay_lookup partition duplicate_preparation assessment embedding topic_preparation commit failure_record session_staging extraction checkpoint page_read trace_read retraction provider_wait provider_attempt backoff provider_admission rerank_http assessment_http hop_assessment hop_search"
+const mcpStages = "decode validation invoke encode decision_policy query_embedding lexical join candidate_fetch rerank space_merge lock_wait replay_lookup partition duplicate_preparation assessment embedding commit failure_record session_staging extraction checkpoint page_read trace_read retraction provider_wait provider_attempt backoff provider_admission rerank_http assessment_http hop_assessment hop_search"
 const mcpOutcomes = "success cancelled rpc_error tool_error missing_result"
 
 type MCPObserver struct {

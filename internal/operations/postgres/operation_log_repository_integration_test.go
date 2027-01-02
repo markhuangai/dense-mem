@@ -233,7 +233,7 @@ func TestOperationLogRepositoryDynamicFiltersUseIndexes(t *testing.T) {
 	repo := NewOperationLogRepository(appDB, rls)
 	require.NoError(t, repo.AppendBatch(ctx, []domain.OperationLog{
 		{Timestamp: now, TeamID: &teamA, Severity: "ERROR", SeverityRank: 40, Message: "selected event", Error: "Café %_ failure", CorrelationID: "selected-correlation",
-			Attrs: map[string]any{"invocation_id": "selected-invocation", "reference_type": "topic_run", "reference_id": "selected-ref"}},
+			Attrs: map[string]any{"invocation_id": "selected-invocation", "reference_type": "equivalence_run", "reference_id": "selected-ref"}},
 		{Timestamp: now.Add(time.Second), TeamID: &teamA, Severity: "WARN", SeverityRank: 30, Message: "other event",
 			Attrs: map[string]any{"invocation_id": "selected-invocation"}},
 		{Timestamp: now.Add(2 * time.Second), TeamID: &teamA, Severity: "INFO", SeverityRank: 20, Message: "other event",
@@ -260,7 +260,7 @@ func TestOperationLogRepositoryDynamicFiltersUseIndexes(t *testing.T) {
 		{"invocation", operationLogInvocationColumnIndex, domain.OperationLogFilter{TeamID: &teamA, InvocationID: "selected-invocation", From: &now}, 2, []string{"team_id =", "invocation_id ="}},
 		{"event", "operation_logs_event_timestamp_idx", domain.OperationLogFilter{Event: "selected event"}, 1, []string{"message"}},
 		{"correlation", "operation_logs_correlation_timestamp_idx", domain.OperationLogFilter{CorrelationID: "selected-correlation"}, 2, []string{"correlation_id ="}},
-		{"reference", "operation_logs_reference_columns_timestamp_idx", domain.OperationLogFilter{ReferenceType: "topic_run", ReferenceID: "selected-ref"}, 1, []string{"reference_type =", "reference_id ="}},
+		{"reference", "operation_logs_reference_columns_timestamp_idx", domain.OperationLogFilter{ReferenceType: "equivalence_run", ReferenceID: "selected-ref"}, 1, []string{"reference_type =", "reference_id ="}},
 		{"severity", "idx_operation_logs_severity_value_timestamp", domain.OperationLogFilter{Severity: "ERROR"}, 1, []string{"severity"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -410,7 +410,7 @@ func TestOperationLogRepositoryAppendBatchSingleStatementPreservesRows(t *testin
 	for index := range entries {
 		entry := domain.OperationLog{ID: uuid.New(), Timestamp: base.Add(time.Duration(index) * time.Millisecond), Severity: "WARN", SeverityRank: 30,
 			Message: "batch row " + strconv.Itoa(index), Source: "batch", CorrelationID: "corr-" + strconv.Itoa(index),
-			Attrs: map[string]any{"reference_type": "topic_run", "reference_id": "ref-" + strconv.Itoa(index), "invocation_id": "inv-" + strconv.Itoa(index)}}
+			Attrs: map[string]any{"reference_type": "equivalence_run", "reference_id": "ref-" + strconv.Itoa(index), "invocation_id": "inv-" + strconv.Itoa(index)}}
 		if index%2 == 0 {
 			entry.TeamID, entry.ProfileID = &teamID, &profileID
 		}
@@ -455,7 +455,7 @@ func TestOperationLogRepositoryAppendBatchSingleStatementPreservesRows(t *testin
 		var attrs map[string]any
 		require.NoError(t, json.Unmarshal([]byte(row.Attrs), &attrs))
 		require.Equal(t, entry.Attrs["reference_id"], attrs["reference_id"])
-		require.Equal(t, "topic_run", *row.ReferenceType)
+		require.Equal(t, "equivalence_run", *row.ReferenceType)
 		require.Equal(t, entry.Attrs["reference_id"], *row.ReferenceID)
 		require.Equal(t, entry.Attrs["invocation_id"], *row.InvocationID)
 		if index == 7 {

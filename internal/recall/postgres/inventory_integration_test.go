@@ -140,7 +140,7 @@ func TestInventoryPagesCanonicalFragmentsWithoutSearchProjection(t *testing.T) {
 		var validIndex bool
 		var indexDefinition string
 		if err := tx.Raw(`SELECT indisvalid, pg_get_indexdef(indexrelid) FROM pg_index
-			WHERE indexrelid = 'public.topic_evidence_seek_idx'::regclass`).Row().Scan(&validIndex, &indexDefinition); err != nil {
+			WHERE indexrelid = 'public.group_evidence_seek_idx'::regclass`).Row().Scan(&validIndex, &indexDefinition); err != nil {
 			return err
 		}
 		require.True(t, validIndex)
@@ -165,7 +165,7 @@ func TestInventoryPagesCanonicalFragmentsWithoutSearchProjection(t *testing.T) {
 			plan.WriteString(line)
 			plan.WriteByte('\n')
 		}
-		require.Contains(t, plan.String(), "topic_evidence_seek_idx")
+		require.Contains(t, plan.String(), "group_evidence_seek_idx")
 		t.Log("inventory application-role indexed access:", plan.String())
 		return rows.Err()
 	}))

@@ -28,7 +28,7 @@ func TestRecallFusesAuthorizedSpacesWithLabelsAndStablePrivateTieBreak(t *testin
 		},
 	})
 
-	result, err := svc.Recall(ctx, RecallRequest{Query: "space query", TopicLimit: intPtr(0)})
+	result, err := svc.Recall(ctx, RecallRequest{Query: "space query"})
 	require.NoError(t, err)
 	require.Len(t, result.Results, 2)
 	require.Equal(t, string(domain.MemorySpacePrivate), result.Results[0].SpaceKind)
@@ -51,7 +51,7 @@ func TestRecallAcrossSpacesEmbedsQueryOnceAndReusesVector(t *testing.T) {
 		},
 	})
 
-	_, err := svc.Recall(ctx, RecallRequest{Query: "same vector", TopicLimit: intPtr(0)})
+	_, err := svc.Recall(ctx, RecallRequest{Query: "same vector"})
 	require.NoError(t, err)
 	require.Equal(t, 1, provider.calls)
 	require.Len(t, search.inputs, 2)
@@ -60,7 +60,7 @@ func TestRecallAcrossSpacesEmbedsQueryOnceAndReusesVector(t *testing.T) {
 
 	search.inputs = nil
 	lexical := NewRecallService(RecallDependencies{Search: search, Provider: provider, DisableQueryEmbedding: true})
-	result, err := lexical.Recall(ctx, RecallRequest{Query: "same vector", TopicLimit: intPtr(0)})
+	result, err := lexical.Recall(ctx, RecallRequest{Query: "same vector"})
 	require.NoError(t, err)
 	require.Equal(t, "full_text", result.RankingMethod)
 	require.Empty(t, result.Degradations)
@@ -87,7 +87,7 @@ func TestRecallAcrossSpacesReportsEmbeddingDegradationOnce(t *testing.T) {
 		},
 	})
 
-	result, err := svc.Recall(ctx, RecallRequest{Query: "degraded vector", TopicLimit: intPtr(0)})
+	result, err := svc.Recall(ctx, RecallRequest{Query: "degraded vector"})
 	require.NoError(t, err)
 	var degradationCount int
 	for _, degradation := range result.Degradations {
@@ -166,7 +166,7 @@ func TestRecallPrivateBranchFailureIsBounded(t *testing.T) {
 		},
 	})
 
-	result, err := svc.Recall(ctx, RecallRequest{Query: "space query", Limit: 1, TopicLimit: intPtr(0)})
+	result, err := svc.Recall(ctx, RecallRequest{Query: "space query", Limit: 1})
 	require.NoError(t, err)
 	require.Len(t, result.Results, 1)
 	require.Contains(t, result.Degradations, RecallDegradationResult{
@@ -193,7 +193,7 @@ func TestRecallSharedBranchFailureRemainsRequired(t *testing.T) {
 		},
 	})
 
-	result, err := svc.Recall(ctx, RecallRequest{Query: "space query", TopicLimit: intPtr(0)})
+	result, err := svc.Recall(ctx, RecallRequest{Query: "space query"})
 	require.Error(t, err)
 	require.Nil(t, result)
 }
@@ -217,8 +217,6 @@ func TestFuseRecallResultsDeduplicatesIdenticalDegradations(t *testing.T) {
 	}, 1)
 	require.Equal(t, []RecallDegradationResult{degradation}, fused.Degradations)
 }
-
-func intPtr(v int) *int { return &v }
 
 type spaceRecallStub struct {
 	contract       *searchcontract.ActiveSearchContract

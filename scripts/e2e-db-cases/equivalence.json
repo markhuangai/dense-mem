@@ -1,0 +1,258 @@
+{
+  "version": 1,
+  "capability": "equivalence",
+  "cases": [
+    {
+      "id": "repository/TestEquivalenceSharedSourceIsolationAndFreshness",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceSharedSourceIsolationAndFreshness$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "functional",
+      "source": "internal/equivalence/postgres/sources_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceAtomicReplayAndIsolation",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceAtomicReplayAndIsolation$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "functional",
+      "source": "internal/equivalence/postgres/organization_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceAttemptCommitCancellation",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceAttemptCommitCancellation$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceGlobalAccounting",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceGlobalAccounting$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenancePauseCommandsAndWindows",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenancePauseCommandsAndWindows$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceMarkerRollbackAndRLS",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceMarkerRollbackAndRLS$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenancePrivateGenerationAndABCIsolation",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenancePrivateGenerationAndABCIsolation$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "functional",
+      "source": "internal/equivalence/postgres/maintenance_invalidation_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceMarkerFrameRLS",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceMarkerFrameRLS$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "functional",
+      "source": "internal/equivalence/postgres/maintenance_invalidation_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceQueuedMarkerCoalescingAndConsumption",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceQueuedMarkerCoalescingAndConsumption$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_regressions_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceUnavailableSnapshotRetainsScopedHandleForMaintenance",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceUnavailableSnapshotRetainsScopedHandleForMaintenance$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "functional",
+      "source": "internal/equivalence/postgres/sources_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceCrossOwnerMultipleRelativeDays",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceCrossOwnerMultipleRelativeDays$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "functional",
+      "source": "internal/equivalence/postgres/followup_freshness_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceCrossOwnerSpatialContextRemainsSeparate",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceCrossOwnerSpatialContextRemainsSeparate$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "functional",
+      "source": "internal/equivalence/postgres/followup_freshness_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceParallelClaimsAndLimits",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceParallelClaimsAndLimits$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_concurrency_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceParallelWindowPolicy",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceParallelWindowPolicy$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_concurrency_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceConcurrentAccountingAndCompletionAvoidsGlobalLockStarvation",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceConcurrentAccountingAndCompletionAvoidsGlobalLockStarvation$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_lock_contention_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceBatchDefersContendedTeamLease",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceBatchDefersContendedTeamLease$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_lock_contention_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceFinalizationTakesRunRowLast",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceFinalizationTakesRunRowLast$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_lock_order_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceWindowFastPathTakesNoStateLock",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceWindowFastPathTakesNoStateLock$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_lock_order_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceAdmissionReportsRefusalReason",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceAdmissionReportsRefusalReason$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_lock_order_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceLockWaitLogged",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceLockWaitLogged$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_lock_order_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceParallelDefaultAndManualBound",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceParallelDefaultAndManualBound$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_concurrency_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceParallelClosureAndLeaseRecovery",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceParallelClosureAndLeaseRecovery$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_concurrency_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceParallelTokenAdmissionAndDrain",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceParallelTokenAdmissionAndDrain$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_concurrency_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceLeaseInterruptionReturnsPending",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceLeaseInterruptionReturnsPending$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceProgressBeyondFormerBudgets",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceProgressBeyondFormerBudgets$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "functional",
+      "source": "internal/equivalence/postgres/maintenance_concurrency_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceMaintenanceRetryScopeAndExpiry",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceMaintenanceRetryScopeAndExpiry$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "recovery",
+      "source": "internal/equivalence/postgres/maintenance_integration_test.go"
+    },
+    {
+      "id": "repository/TestIncrementalEquivalence",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestIncrementalEquivalence$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "functional",
+      "source": "internal/equivalence/postgres/organization_integration_test.go"
+    },
+    {
+      "id": "repository/TestEquivalenceRecallRetainsAuthorBoundaries",
+      "package": "./internal/equivalence/postgres",
+      "run": "^TestEquivalenceRecallRetainsAuthorBoundaries$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "functional",
+      "source": "internal/equivalence/postgres/organization_integration_test.go"
+    }
+  ]
+}

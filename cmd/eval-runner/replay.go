@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/markhuangai/dense-mem/internal/recall"
-	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +13,8 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	"github.com/markhuangai/dense-mem/internal/jsonstrict"
+	"github.com/markhuangai/dense-mem/internal/recall"
+	rc "github.com/markhuangai/dense-mem/internal/recall/contract"
 	search "github.com/markhuangai/dense-mem/internal/search/contract"
 )
 
@@ -182,7 +182,7 @@ func (r *retrievalReplay) observe(event string, line, body []byte) error {
 		if packet.Capture != h.Capture || packet.Space != h.Space || packet.Strict < 0 || packet.Strict > len(packet.Text) || packet.Generation < 1 || packet.Expected[h.Space] != packet.Generation || packet.IndexID == "" || packet.IndexGeneration < 1 {
 			return errors.New("invalid_branch_identity")
 		}
-		for _, hits := range [][]search.SearchHit{packet.Text, packet.Vector, packet.Organization, packet.Expansion} {
+		for _, hits := range [][]search.SearchHit{packet.Text, packet.Vector, packet.Expansion} {
 			for _, hit := range hits {
 				if hit.SourceID == "" {
 					return errors.New("invalid_hit_identity")

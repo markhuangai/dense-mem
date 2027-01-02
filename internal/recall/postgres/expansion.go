@@ -4,22 +4,18 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sort"
 
 	"github.com/lib/pq"
 	"gorm.io/gorm"
 
-	"github.com/markhuangai/dense-mem/internal/domain"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
-	topiccontract "github.com/markhuangai/dense-mem/internal/topics/contract"
 )
 
-// Five seeds, three terms and two topics per seed, and eight peers per path bound the round to 200 candidates.
+// Five seeds, three terms per seed and eight peers per term bound the round to 120 candidates.
 const (
 	maxExpansionSeeds = 5
 	termsPerSeed      = 3
-	topicsPerSeed     = topiccontract.MaxRecallPeerTopics
 	peersPerBridge    = 8
 )
 
@@ -37,9 +33,6 @@ func (r *Store) ReadEvidenceBridges(ctx context.Context, input RecallEvidenceInp
 		if err != nil {
 			return err
 		}
-		if err := r.resolveTopicFilter(ctx, tx, &input); err != nil {
-			return err
-		}
 		authorized, err := hydrateRecallEvidence(ctx, tx, input, contract, seeds)
 		if err != nil {
 			return err
@@ -54,34 +47,7 @@ func (r *Store) ReadEvidenceBridges(ctx context.Context, input RecallEvidenceInp
 			return nil
 		}
 		paths, err = readTermBridges(ctx, tx, input, contract, eligibleSeeds)
-		if err != nil {
-			return err
-		}
-		if !input.OrganizationEnabled || r.topics == nil || r.organizationFailure != "" || (input.SpaceKind != "" && input.SpaceKind != string(domain.MemorySpaceTeamShared)) || input.KnownAt != nil {
-			return nil
-		}
-		selection, err := r.topics(ctx, tx, input.TeamID, topiccontract.TopicReadInput{SpaceID: input.SpaceID, EvidenceIDs: eligibleSeeds, MaxMembers: peersPerBridge + 1})
-		if err != nil {
-			return &organizationReadError{cause: err}
-		}
-		peers := smallTopicBridges(eligibleSeeds, selection.Topics)
-		ids := make([]string, 0, len(peers))
-		for _, peer := range peers {
-			ids = append(ids, peer.EvidenceID)
-		}
-		if len(ids) == 0 {
-			return nil
-		}
-		eligible, err := hydrateRecallEvidence(ctx, tx, input, contract, domain.NormalizeReadIDList(ids))
-		if err != nil {
-			return err
-		}
-		for _, peer := range peers {
-			if _, ok := eligible[peer.EvidenceID]; ok && !slices.Contains(input.KnownEvidenceIDs, peer.EvidenceID) {
-				paths = append(paths, peer)
-			}
-		}
-		return nil
+		return err
 	})
 	return paths, err
 }
@@ -92,7 +58,7 @@ func readTermBridges(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput
 	if input.LengthFirst {
 		probes = termsPerSeed
 	}
-	args := []any{input.Query, pq.Array(topiccontract.VocabularyStopWords()), probes, pq.Array(seeds), input.TeamID, input.TeamID, contract.EmbeddingContractID, input.KnownAt, pq.Array(seeds)}
+	args := []any{input.Query, pq.Array(recallcontract.VocabularyStopWords()), probes, pq.Array(seeds), input.TeamID, input.TeamID, contract.EmbeddingContractID, input.KnownAt, pq.Array(seeds)}
 	args = append(args, filterArgs...)
 	args = append(args, peersPerBridge+1, peersPerBridge, termsPerSeed)
 	rows, err := tx.WithContext(ctx).Raw(`
@@ -153,36 +119,4 @@ func readTermBridges(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput
 		}
 	}
 	return paths, rows.Err()
-}
-
-func smallTopicBridges(seeds []string, topics []topiccontract.EvidenceTopic) []recallcontract.EvidenceBridge {
-	sort.Slice(topics, func(i, j int) bool {
-		if len(topics[i].EvidenceIDs) != len(topics[j].EvidenceIDs) {
-			return len(topics[i].EvidenceIDs) < len(topics[j].EvidenceIDs)
-		}
-		return topics[i].ID < topics[j].ID
-	})
-	isSeed := make(map[string]bool, len(seeds))
-	for _, seed := range seeds {
-		isSeed[seed] = true
-	}
-	var paths []recallcontract.EvidenceBridge
-	selected := map[string]int{}
-	for _, topic := range topics {
-		if len(topic.EvidenceIDs) < 2 || len(topic.EvidenceIDs) > peersPerBridge+1 {
-			continue
-		}
-		for _, seed := range topic.EvidenceIDs {
-			if !isSeed[seed] || selected[seed] == topicsPerSeed {
-				continue
-			}
-			selected[seed]++
-			for _, peer := range topic.EvidenceIDs {
-				if !isSeed[peer] {
-					paths = append(paths, recallcontract.EvidenceBridge{SeedID: seed, EvidenceID: peer, TopicID: topic.ID, TopicName: topic.Name, Fanout: len(topic.EvidenceIDs) - 1})
-				}
-			}
-		}
-	}
-	return paths
 }

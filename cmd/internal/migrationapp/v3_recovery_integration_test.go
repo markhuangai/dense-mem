@@ -358,7 +358,7 @@ func TestV3Recovery(t *testing.T) {
 			log.SetFlags(0)
 			log.SetPrefix("")
 			require.NoError(t, m.Status(ctx))
-			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n20261229031632 pending\n20261229032116 pending\n20261229180059 pending\n20261230121500 pending\n20261231135819 pending\n", output.String())
+			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n20261229031632 pending\n20261229032116 pending\n20261229180059 pending\n20261230121500 pending\n20261231135819 pending\n20270102155427 pending\n", output.String())
 		}()
 		_, afterStatus := s.dump(t, "zero_state", "--format=plain")
 		require.Empty(t, schemaDiff(t, original, afterStatus))
@@ -382,7 +382,7 @@ func TestV3Recovery(t *testing.T) {
 		verifyOrders()
 		var ids []int64
 		require.NoError(t, db.Raw("SELECT id FROM goose_db_version ORDER BY id").Scan(&ids).Error)
-		require.Equal(t, []int64{1, 3, 4, 5, 6, 7, 8, 9}, ids)
+		require.Equal(t, []int64{1, 3, 4, 5, 6, 7, 8, 9, 10}, ids)
 		traceImport()
 		// A restore without the historical origin would misattribute these mappings.
 		backup, _ := s.dump(t, "zero_state", "--exclude-table-data=public.historical_team_origins")
@@ -554,7 +554,7 @@ func TestV3Recovery(t *testing.T) {
 			require.NoError(t, run())
 			assertRetired(t, db, storage.V3RetirementVersion)
 			require.Equal(t, markers, retirementMarkers(t, db))
-			before = v3History(t, db, storage.V3LocalHistoryVersion+1)
+			before = v3History(t, db, storage.V3GroupingVersion+1)
 			require.NoError(t, run())
 			pool, err := db.DB()
 			require.NoError(t, err)
@@ -565,7 +565,7 @@ func TestV3Recovery(t *testing.T) {
 				origin = domain.V3Upgrade
 			}
 			v3Startup(t, db, origin)
-			require.Equal(t, before, v3History(t, db, storage.V3LocalHistoryVersion+1))
+			require.Equal(t, before, v3History(t, db, storage.V3GroupingVersion+1))
 			assertRetired(t, db, storage.V3RetirementVersion)
 			assertNextMigration(t, db)
 			require.Equal(t, markers, retirementMarkers(t, db))
@@ -622,9 +622,27 @@ func TestV3Recovery(t *testing.T) {
 		AdvanceToV3OAuthRetirement(t, db)
 		file, _ = s.dump(t, "stopped", "--format=plain")
 		oauth := s.open(t, "restored_oauth", file)
+		AdvanceToV3Deletion(t, db)
+		stopAfterNextCommit(t, db, storage.V3LocalHistoryVersion)
+		file, prefix := s.dump(t, "stopped", "--format=plain")
+		localHistory := s.open(t, "restored_local_history", file)
+		// Interrupt after the marker rename and catalog drop. Both schema and
+		// data must match the stopped backup before a retry can proceed.
+		s.setup(t, "stopped", `CREATE SCHEMA interrupt;
+ CREATE FUNCTION interrupt.stop() RETURNS event_trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'grouping interruption canary'; END $$;
+ CREATE EVENT TRIGGER interrupt_drop ON ddl_command_end WHEN TAG IN ('DROP TABLE') EXECUTE FUNCTION interrupt.stop()`)
+		logs := newProgressLog(t)
+		err = RunUp(ctx, db, time.Minute, logs.logger)
+		require.ErrorContains(t, err, "SQLSTATE P0001")
+		require.NotContains(t, err.Error(), "grouping interruption canary")
+		assertV3Failure(t, logs, "separate_groups", "v3_grouping", "v3_upgrade/20261231135819", "rolled_back")
+		s.setup(t, "stopped", "DROP EVENT TRIGGER interrupt_drop; DROP FUNCTION interrupt.stop(); DROP SCHEMA interrupt")
+		_, after := s.dump(t, "stopped", "--format=plain")
+		require.Empty(t, schemaDiff(t, prefix, after))
 		v3Startup(t, db, domain.V3Upgrade)
 		require.Equal(t, history, v3History(t, db, 20261223120001))
-		for _, copyDB := range []*gorm.DB{restored, integrity, oauth} {
+		for _, copyDB := range []*gorm.DB{restored, integrity, oauth, localHistory} {
 			v3Startup(t, copyDB, domain.V3Upgrade)
 			require.Equal(t, history, v3History(t, copyDB, 20261223120001))
 			require.Equal(t, before, preservedData(t, copyDB, true))

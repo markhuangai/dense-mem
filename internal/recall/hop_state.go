@@ -86,21 +86,13 @@ func (h *hopRun) recheckRequest(ctx context.Context) error {
 	if !requestctx.AuthenticationVerifiedFromContext(ctx) || len(h.actor.AllowedSpaces) == 0 {
 		return requestctx.ErrRecallReadDenied
 	}
-	checked := 0
 	for _, space := range h.actor.AllowedSpaces {
-		if h.request.TopicIDs != nil && space.Kind != domain.MemorySpaceTeamShared {
-			continue
-		}
 		if space.ID == uuid.Nil || space.Generation <= 0 {
 			return requestctx.ErrRecallReadDenied
 		}
 		if err := requestctx.RecheckRecallRead(ctx, space); err != nil {
 			return err
 		}
-		checked++
-	}
-	if checked == 0 {
-		return ErrTopicUnavailable
 	}
 	return nil
 }
@@ -159,7 +151,7 @@ func (h *hopRun) existingSpaces() map[string]string {
 
 func (h *hopRun) readInput(b *hopSpace) rc.RecallEvidenceInput {
 	req := h.request
-	return rc.RecallEvidenceInput{TeamID: h.actor.TeamID.String(), SpaceID: branchID(b.branch), SpaceKind: branchKind(b.branch), Query: req.Query, KnownAt: req.KnownAt, MetadataFilter: req.MetadataFilter, TopicIDs: req.TopicIDs, KnownEvidenceIDs: req.KnownEvidenceIDs, Limit: req.Limit, OrganizationEnabled: b.organization}
+	return rc.RecallEvidenceInput{TeamID: h.actor.TeamID.String(), SpaceID: branchID(b.branch), SpaceKind: branchKind(b.branch), Query: req.Query, KnownAt: req.KnownAt, MetadataFilter: req.MetadataFilter, KnownEvidenceIDs: req.KnownEvidenceIDs, Limit: req.Limit, OrganizationEnabled: b.organization}
 }
 
 func (h *hopRun) seen(space string) []string {

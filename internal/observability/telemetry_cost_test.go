@@ -30,12 +30,12 @@ func TestAIOperationContextUsesBoundedLabels(t *testing.T) {
 	if HasAIOperation(WithAIOperation(ctx, "unbounded-operation", 2)) {
 		t.Fatal("unknown operation unexpectedly has an AI operation")
 	}
-	graphCtx := WithAIOperation(ctx, AIOperationLegacyOrganization, 1)
+	equivalenceCtx := WithAIOperation(ctx, AIOperationEvidenceEquivalence, 1)
 	evidenceCtx := WithAIOperation(ctx, AIOperationSemanticAssessment, 1)
-	graphOperation, graphOK := aiOperationFromContext(graphCtx)
+	equivalenceOperation, equivalenceOK := aiOperationFromContext(equivalenceCtx)
 	evidenceOperation, evidenceOK := aiOperationFromContext(evidenceCtx)
-	if !graphOK || !evidenceOK || graphOperation.operation == evidenceOperation.operation {
-		t.Fatalf("graph/evidence AI operations are not distinct: graph=%#v evidence=%#v", graphOperation, evidenceOperation)
+	if !equivalenceOK || !evidenceOK || equivalenceOperation.operation == evidenceOperation.operation {
+		t.Fatalf("equivalence/evidence AI operations are not distinct: equivalence=%#v evidence=%#v", equivalenceOperation, evidenceOperation)
 	}
 
 	profileID := uuid.MustParse("33333333-3333-4333-8333-333333333333")

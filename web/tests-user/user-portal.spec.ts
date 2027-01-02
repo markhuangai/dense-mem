@@ -2,7 +2,6 @@ import AxeBuilder from "@axe-core/playwright";
 import { checkWorkspaceNavigation, navigate, openNavigation, confirmAction, expectPageContained, expectCompactNumberField } from "../tests-support/portal";
 import { expect, type Page, test } from "@playwright/test";
 import type { UserOnboarding } from "../src/onboarding-types";
-import type { SaveTopicEdits, TopicDraft } from "../src/user/topic-types";
 
 const team = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -92,17 +91,12 @@ const evidences = [
 
 
 for (const width of [1440, 900, 768, 390]) for (const theme of ["light", "dark"] as const) {
-  test(`redesign knowledge ${width}px ${theme}: Evidence search, topic and connection`, async ({ page }, testInfo) => {
+  test(`redesign knowledge ${width}px ${theme}: Evidence search and connection`, async ({ page }, testInfo) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.setViewportSize({ width, height: 1000 });
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
     await mockUserApi(page, { key: managerKey, canManageTeam: true, credentials: [memberCredential] });
-    await page.route("**/ui/api/topics/**", async (route) => {
-      const url = new URL(route.request().url());
-      const data = url.pathname.endsWith("/status") ? { observed_at: "2026-10-18T12:00:00Z", revision: 1, coverage_complete: true, discovery_complete: true, pending_markers: 0, counts: { eligible: 0, organized: 0, pending: 0, ambiguous: 0, failed: 0 } } : { records: [], sources: [], drafts: [], publications: [] };
-      await route.fulfill({ json: { data } });
-    });
     await page.goto("/ui/");
     await page.screenshot({ path: testInfo.outputPath("knowledge-auth.png"), fullPage: true });
     await page.getByLabel("API key").fill("dm_manager");
@@ -132,15 +126,8 @@ for (const width of [1440, 900, 768, 390]) for (const theme of ["light", "dark"]
     expect(nameWidth).toBeGreaterThan(rateWidth);
     await expectPageContained(page);
     await page.screenshot({ path: testInfo.outputPath("knowledge-team.png"), fullPage: true });
-    await navigate(page, "Topics");
-    const coverage = page.getByRole("region", { name: "Team topic coverage" });
-    await expect(coverage).toContainText("no eligible shared records discovered");
-    await expect(coverage.getByRole("progressbar")).toHaveCount(0);
-    await page.getByRole("button", { name: "New topic", exact: true }).click();
-    await expect(page.getByLabel("Definition key")).toBeVisible();
-    expect((await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa"]).analyze()).violations).toEqual([]);
-    await page.screenshot({ path: testInfo.outputPath("knowledge-topic.png"), fullPage: true });
     await page.keyboard.press("Escape");
+    await expect(page.getByLabel("Credential name", { exact: true })).toBeHidden();
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await expect(page.getByRole("dialog")).toContainText(team.id);
     await expect(page.getByRole("dialog")).toContainText("Private: Read/write");
@@ -150,91 +137,6 @@ for (const width of [1440, 900, 768, 390]) for (const theme of ["light", "dark"]
     expect(pageErrors).toEqual([]);
   });
 }
-for (const width of [1440, 768, 390]) for (const theme of ["light", "dark"] as const) {
-  test(`Topic editor controls and long draft/history labels ${width}px ${theme}`, async ({ page }, testInfo) => {
-    await page.setViewportSize({ width, height: 1000 });
-    await page.emulateMedia({ colorScheme: theme });
-    await mockUserApi(page, { key: managerKey, canManageTeam: true });
-    const reason = "Browser correction ".padEnd(512, "x");
-    const records = [{ id: "people", version: 1, kind: "topic", current: true, definition: { key: "people", label: "People", description: "People vocabulary" } }, { id: "researchers", version: 1, kind: "topic", current: true, definition: { key: "researchers", label: "Researchers", description: "Researcher vocabulary", parent_id: "people" } }];
-    const publication = { id: "publication-long", revision: 1, origin: "manager", reason, records: [], record_views: records };
-    const otherPublication = { ...publication, id: "publication-other", revision: 2, reason: "Another reviewed publication" };
-    const draft: TopicDraft = { id: "draft-long", version: 1, state: "open", base_revision: 1,
-      reason, updated_at: "2026-10-18T00:00:00Z", edits: [{ action: "define", kind: "topic", expected_version: 0,
-        definition: { key: "previous", label: "Vocabulary ".padEnd(128, "y"), description: "Previous correction", parent_id: "people" } }] };
-    const saved: SaveTopicEdits[] = [];
-    await page.route("**/ui/api/topics/**", async (route) => {
-      const request = route.request();
-      const path = new URL(request.url()).pathname;
-      if (request.method() === "POST" && path.endsWith("/edits")) {
-        saved.push(request.postDataJSON() as SaveTopicEdits);
-        await route.fulfill({ json: { data: publication } });
-        return;
-      }
-      if (request.method() !== "GET") {
-        await route.fulfill({ status: 410, json: { message: "Legacy topic mutations are retired" } });
-        return;
-      }
-      const data = path.endsWith("/status") ? { observed_at: "2026-10-18T12:00:00Z", revision: 1, coverage_complete: true, discovery_complete: true, pending_markers: 0, counts: { eligible: 0, organized: 0, pending: 0, ambiguous: 0, failed: 0 } }
-        : path.endsWith("/publications/publication-long") ? publication
-          : path.endsWith("/publications/publication-other") ? otherPublication
-          : { records, sources: [], drafts: [draft], publications: [publication, otherPublication] };
-      await route.fulfill({ headers: { "X-Dense-Mem-Team-ID": team.id }, json: { data } });
-    });
-    await openUserPortal(page, "dm_manager");
-    await navigate(page, "Topics");
-    await page.getByRole("button", { name: "New topic", exact: true }).click();
-    await page.getByLabel("Definition key").fill("browser-long");
-    await page.getByLabel("Definition label").fill("Vocabulary ".padEnd(128, "y"));
-    await page.getByLabel("Definition description").fill("Review a saved correction on a narrow screen.");
-    await page.getByLabel("Definition parent").fill("people");
-    await page.getByRole("button", { name: "Add topic change" }).click();
-    await expect(page.locator(".contextual-sheet")).toBeHidden();
-    await expectPageContained(page);
-    await page.getByRole("button", {name:"Review changes"}).click();
-    await page.getByLabel("Audit reason").fill(reason);
-    await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByRole("status")).toContainText("Topic changes saved.");
-    expect(saved).toHaveLength(1);
-    expect(saved[0].operation_key).toMatch(/^topics-/);
-    expect(saved[0].reason).toBe(reason);
-    expect(saved[0].edits).toEqual([{ action: "define", kind: "topic", expected_version: 0,
-      definition: { key: "browser-long", label: "Vocabulary ".padEnd(128, "y"),
-        description: "Review a saved correction on a narrow screen.", aliases: [], parent_id: "people" } }]);
-    await page.screenshot({ path: testInfo.outputPath("topic-semantic-save.png"), fullPage: true });
-    await expectPageContained(page);
-    await page.getByRole("tab", { name: "History", exact: true }).click();
-    const previous = page.getByRole("region", { name: "Previous drafts" });
-    await previous.locator("summary").filter({ hasText: reason }).click();
-    await expect(previous).toContainText("Previous correction");
-    await expect(previous).toContainText("Parent: People (people)");
-    await expect(previous.getByRole("button")).toHaveCount(0);
-    await expectPageContained(page);
-    await page.getByRole("button", { name: `Revision 1 · manager · ${reason}`, exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Publication revision 1", exact: true })).toBeVisible();
-    await expect(page.locator('[aria-label="Publication detail"]')).toContainText("Parent: People (people)");
-    await page.screenshot({ path: testInfo.outputPath("topic-semantic-history.png"), fullPage: true });
-    const other = page.getByRole("button", { name: "Revision 2 · manager · Another reviewed publication", exact: true });
-    await other.click();
-    await expect(page.getByRole("heading", { name: "Publication revision 2", exact: true })).toBeVisible();
-    await expect(page.getByLabel("Rollback reason", { exact: true })).toHaveCount(0);
-    await page.getByRole("tab", {name:"Catalog"}).click();
-    await page.getByRole("button", {name:"New topic"}).click();
-    await page.getByLabel("Definition label").fill("Keep this draft");
-    await page.keyboard.press("Escape");
-    await confirmAction(page, "Cancel");
-    await expect(page.getByLabel("Definition label")).toHaveValue("Keep this draft");
-    await page.getByRole("button", {name:"Close details panel"}).click();
-    await confirmAction(page, "Discard changes");
-    await navigate(page, "My credentials");
-    await expect(page.getByRole("heading", { name: "My credentials", exact: true })).toBeVisible();
-    await navigate(page, "Topics");
-    await expect(page.getByRole("button", {name:"Review changes"})).toBeDisabled();
-    await expectPageContained(page);
-    expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);
-  });
-}
-
 test("API key login, Evidence recall, and read-only navigation", async ({ page }) => {
   const calls = await mockUserApi(page, { key: readKey });
   await openUserPortal(page, "dm_read");
@@ -308,7 +210,6 @@ test("SSO manager sees the same team management destinations and explicit memory
   await expect(page.getByLabel("Name", { exact: true })).toHaveValue(team.name);
   await page.keyboard.press("Escape");
   await openNavigation(page);
-  await expect(page.getByRole("link", { name: "Topics", exact: true })).toBeVisible();
   if (await page.getByRole("dialog").isVisible()) await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByRole("dialog")).toContainText("Private: Read/write");
@@ -685,7 +586,6 @@ async function mockUserApi(
           recall_id: "rec-test",
           results: evidences,
           conflicts: [],
-          related_topics: [], topics_truncated: false,
           search_states: { evidence: "current" },
           degradations: [],
         },

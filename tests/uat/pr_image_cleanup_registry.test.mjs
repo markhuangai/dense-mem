@@ -451,7 +451,7 @@ test("development cleanup verifies real image ownership and preserves active or 
       versions = []; deletions = [];
       const untrusted = await addImage(64);
       const completed = await addImage(65);
-      runs.set(64, { ...workflowRun(64), head_branch: "topic" });
+      runs.set(64, { ...workflowRun(64), head_branch: "feature" });
       await assert.rejects(cleanup(), /trusted main/);
       assert.deepEqual(deletions, []);
       for (const value of [untrusted, completed]) await readManifest(base, imageRepository, value.version.name);
@@ -490,7 +490,7 @@ test("development cleanup verifies real image ownership and preserves active or 
       const result = await cleanup(event);
       assert.deepEqual(result.deleted.map(({ version_id }) => version_id), [cancelled.version.id]);
       await readManifest(base, imageRepository, other.version.name);
-      await assert.rejects(cleanup({ ...event, head_branch: "topic" }), /trusted main/);
+      await assert.rejects(cleanup({ ...event, head_branch: "feature" }), /trusted main/);
       await assert.rejects(cleanup({ ...event, path: ".github/workflows/untrusted.yml" }), /trusted main/);
     });
 

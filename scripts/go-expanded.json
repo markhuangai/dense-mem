@@ -4,13 +4,13 @@
     "packages": [
       "./internal/access/postgres",
       "./internal/conflict/postgres",
+      "./internal/equivalence/postgres",
       "./internal/knowledge/postgres",
       "./internal/operations/postgres",
       "./internal/privacy/postgres",
       "./internal/recall/postgres",
       "./internal/storage/postgres",
       "./internal/storage/redis",
-      "./internal/topics/postgres",
       "./internal/trace/postgres"
     ],
     "run": "^Test($|[^a-z])",

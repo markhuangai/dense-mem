@@ -37,12 +37,12 @@ type ScopedDiscoverabilityMetrics interface {
 // PrometheusMetrics exports Dense-Mem operational metrics through a private
 // registry. It is safe for concurrent use.
 type PrometheusMetrics struct {
-	registry         *prometheus.Registry
-	pricing          AIPricingResolver
-	operational      *operationalPrometheusMetrics
-	readPerformance  *readPerformancePrometheusMetrics
-	topicMaintenance *topicMaintenancePrometheusMetrics
-	credentialUsage  *credentialUsagePrometheusMetrics
+	registry               *prometheus.Registry
+	pricing                AIPricingResolver
+	operational            *operationalPrometheusMetrics
+	readPerformance        *readPerformancePrometheusMetrics
+	equivalenceMaintenance *equivalenceMaintenancePrometheusMetrics
+	credentialUsage        *credentialUsagePrometheusMetrics
 
 	httpRequests    *prometheus.CounterVec
 	httpDuration    *prometheus.HistogramVec
@@ -75,7 +75,7 @@ var _ ScopedDiscoverabilityMetrics = (*PrometheusMetrics)(nil)
 var _ HTTPMetrics = (*PrometheusMetrics)(nil)
 var _ AssessorMetrics = (*PrometheusMetrics)(nil)
 var _ AIOperationMetrics = (*PrometheusMetrics)(nil)
-var _ TopicMaintenanceMetrics = (*PrometheusMetrics)(nil)
+var _ EquivalenceMaintenanceMetrics = (*PrometheusMetrics)(nil)
 
 // NewPrometheusMetrics creates a Prometheus recorder with a private registry so
 // tests and multiple server instances do not collide with global collectors.
@@ -189,7 +189,7 @@ func NewPrometheusMetrics(pricingResolvers ...AIPricingResolver) *PrometheusMetr
 	}
 	m.operational = newOperationalPrometheusMetrics()
 	m.readPerformance = newReadPerformancePrometheusMetrics()
-	m.topicMaintenance = newTopicMaintenancePrometheusMetrics()
+	m.equivalenceMaintenance = newEquivalenceMaintenancePrometheusMetrics()
 	m.credentialUsage = newCredentialUsagePrometheusMetrics()
 	collectors := []prometheus.Collector{
 		m.httpRequests, m.httpDuration,
@@ -202,7 +202,7 @@ func NewPrometheusMetrics(pricingResolvers ...AIPricingResolver) *PrometheusMetr
 	}
 	collectors = append(collectors, m.operational.collectors()...)
 	collectors = append(collectors, m.readPerformance.collectors()...)
-	collectors = append(collectors, m.topicMaintenance.collectors()...)
+	collectors = append(collectors, m.equivalenceMaintenance.collectors()...)
 	collectors = append(collectors, m.credentialUsage.collectors()...)
 	collectors = append(collectors, promcollectors.NewGoCollector(), promcollectors.NewProcessCollector(promcollectors.ProcessCollectorOpts{}))
 	m.registry.MustRegister(collectors...)

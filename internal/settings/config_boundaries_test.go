@@ -30,16 +30,16 @@ func TestConfigurationRejectsInvalidStoredAndSubmittedValues(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidAppConfig)
 		}
 	}
-	for _, normalize := range []func(map[string]string) (map[string]string, error){normalizeOperationLogConfigValues, normalizePrivateMemoryConfigValues, normalizeTelemetryPricingConfigValues, normalizeTopicMaintenanceConfigValues} {
+	for _, normalize := range []func(map[string]string) (map[string]string, error){normalizeOperationLogConfigValues, normalizePrivateMemoryConfigValues, normalizeTelemetryPricingConfigValues, normalizeEquivalenceMaintenanceConfigValues} {
 		_, err := normalize(map[string]string{domain.AppConfigUpdateTimeKey: "replaced"})
 		require.ErrorIs(t, err, ErrInvalidAppConfig)
 	}
 	for key, value := range map[string]string{
-		domain.AppConfigTopicMaintenanceEnabled: "maybe", domain.AppConfigTopicMaintenanceModel: "line\nbreak",
-		domain.AppConfigTopicMaintenanceTeamOverrides: "[{}]", domain.AppConfigTopicMaintenanceCadenceHours: "3",
-		domain.AppConfigTopicMaintenanceContextWindow: "-1", domain.AppConfigTopicMaintenanceStartTime: "27:00",
+		domain.AppConfigEquivalenceMaintenanceEnabled: "maybe", domain.AppConfigEquivalenceMaintenanceModel: "line\nbreak",
+		domain.AppConfigEquivalenceMaintenanceTeamOverrides: "[{}]", domain.AppConfigEquivalenceMaintenanceCadenceHours: "3",
+		domain.AppConfigEquivalenceMaintenanceContextWindow: "-1", domain.AppConfigEquivalenceMaintenanceStartTime: "27:00",
 	} {
-		_, err := topicMaintenanceSettingsFromEntries(map[string]domain.AppConfigEntry{key: {Value: value}})
+		_, err := equivalenceMaintenanceSettingsFromEntries(map[string]domain.AppConfigEntry{key: {Value: value}})
 		require.ErrorIs(t, err, ErrInvalidAppConfig, key)
 	}
 }

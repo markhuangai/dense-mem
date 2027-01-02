@@ -17,7 +17,7 @@ const percentageSeverity = [{ color: "green", value: null }, { color: "yellow", 
 const latencySeverity = [{ color: "green", value: null }, { color: "yellow", value: 500 }, { color: "red", value: 1500 }];
 const countSeverity = [{ color: "green", value: null }, { color: "yellow", value: 1 }, { color: "red", value: 10 }];
 const sampleFloor = 20;
-const embeddingCoverage = "Covers Remember, session intake, search reconciliation, recall query embeddings and Topic embedding backfill. Requests and durations count each attempted chunk or retry including provider capacity waits; errors count terminal failures and deadlines.";
+const embeddingCoverage = "Covers Remember, session intake, search reconciliation and recall query embeddings. Requests and durations count each attempted chunk or retry including provider capacity waits; errors count terminal failures and deadlines.";
 const verifierComponent = "Verifier is the structured LLM provider component used by every structured AI operation.";
 const teamUUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 
@@ -208,7 +208,7 @@ const dashboards = [
       { start: 1, title: "Remember acknowledgement" },
       { start: 7, title: "MCP and logical operations" },
       { start: 32, title: "Durable Remember outcomes" },
-      { start: 38, title: "Topic maintenance" },
+      { start: 38, title: "Evidence equivalence maintenance" },
     ],
     panels: [
       panel(1, "Remember calls", "short", counter("densemem_remember_acknowledgements_total"), stat, "card/remember_requests"),
@@ -226,9 +226,9 @@ const dashboards = [
       panel(13, "Remember phase duration", "s", histogramAverage("densemem_remember_phase_duration_seconds", 1, "$__rate_interval", "phase,outcome"), timeseries),
       panel(37, "Remember phase outcomes", "short", counterBy("densemem_remember_phase_duration_seconds_count", "phase,outcome"), timeseries, "", "Assessment, embedding, and commit phase counts by outcome; use with phase duration to locate failures."),
       panel(32, "Remember attempts", "short", ledgerGauge("densemem_operational_remember_attempts", "window,outcome", 'window="$window"'), timeseries),
-      panel(38, "Batch outcomes by stage", "short", counterBy("densemem_topic_maintenance_batches_total", "stage,outcome"), timeseries, "", "Failed counts batches whose turn returned an error, including a batch with one rejected item; it does not mean the run failed. Interrupted counts batches stopped by a pause, disablement, a closed window or shutdown."),
-      panel(39, "Slow lock waits (≥ 1 s) by lock", "short", counterBy("densemem_topic_maintenance_slow_lock_wait_seconds_count", "lock"), timeseries, "", "Only waits of one second or more are recorded, matching the Topic maintenance lock-wait log."),
-      panel(40, "Lock waits over 10 s by lock", "short", `(${sparseIncrease("densemem_topic_maintenance_slow_lock_wait_seconds_count", "", "$__rate_interval", "lock")} - ${sparseIncrease("densemem_topic_maintenance_slow_lock_wait_seconds_bucket", 'le="10"', "$__rate_interval", "lock")}) > 0 and on() (${up})`, timeseries, "", "Waits above the 10 s histogram bucket; the lock-wait log reports these at WARN."),
+      panel(38, "Batch outcomes by stage", "short", counterBy("densemem_equivalence_maintenance_batches_total", "stage,outcome"), timeseries, "", "Failed counts batches whose turn returned an error, including a batch with one rejected item; it does not mean the run failed. Interrupted counts batches stopped by a pause, disablement, a closed window or shutdown."),
+      panel(39, "Slow lock waits (≥ 1 s) by lock", "short", counterBy("densemem_equivalence_maintenance_slow_lock_wait_seconds_count", "lock"), timeseries, "", "Only waits of one second or more are recorded, matching the Evidence equivalence maintenance lock-wait log."),
+      panel(40, "Lock waits over 10 s by lock", "short", `(${sparseIncrease("densemem_equivalence_maintenance_slow_lock_wait_seconds_count", "", "$__rate_interval", "lock")} - ${sparseIncrease("densemem_equivalence_maintenance_slow_lock_wait_seconds_bucket", 'le="10"', "$__rate_interval", "lock")}) > 0 and on() (${up})`, timeseries, "", "Waits above the 10 s histogram bucket; the lock-wait log reports these at WARN."),
     ],
   },
   {

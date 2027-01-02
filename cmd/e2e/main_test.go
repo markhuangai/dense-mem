@@ -667,7 +667,7 @@ func TestRecallHopHostedPrecheckInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := []string{"recall/TestRecallHopAuthorizationAndFreshness", "repository/TestRecallEvidenceIsolatesCredentialPrivateSpacesWithinTeam", "repository/TestRecallMetadataEquivalenceAndKnownEvidence", "recall/TestEvidenceOnlyPostgresTopicsRejectUnavailableAndReauthorizeCurrentMembership", "repository/TestRecallEvidenceHistoricalExcludesEvidenceRetractedAtKnownAt", "repository/TestEvidenceConflictRecallRequiresEveryPositionToRemainEligible", "server/TestRecallRetirementIsolation", "repository/TestCanonicalCredentialScopesRespectMembershipGrants", "repository/TestOAuthASLifecycleRevocationUnderForcedRLS"}
+	ids := []string{"recall/TestRecallHopAuthorizationAndFreshness", "repository/TestRecallEvidenceIsolatesCredentialPrivateSpacesWithinTeam", "repository/TestRecallMetadataEquivalenceAndKnownEvidence", "repository/TestRecallEvidenceHistoricalExcludesEvidenceRetractedAtKnownAt", "repository/TestEvidenceConflictRecallRequiresEveryPositionToRemainEligible", "server/TestRecallRetirementIsolation", "repository/TestCanonicalCredentialScopesRespectMembershipGrants", "repository/TestOAuthASLifecycleRevocationUnderForcedRLS"}
 	rows, err := loadCases(root, "precheck", "", "", strings.Join(ids, ","))
 	if err != nil {
 		t.Fatal(err)
@@ -676,8 +676,8 @@ func TestRecallHopHostedPrecheckInventory(t *testing.T) {
 		t.Fatalf("got %d unique precheck cases, want %d", len(rows), len(ids))
 	}
 	required := map[string][]string{
-		ids[0]: {"recover_in_full_ten", "two_completed_lookups", "known_and_filtered", "parent_retracted_during_second_assessment", "grant_revoked_during_assessment", "generation_changed_during_assessment", "direct_topic_membership_removed_during_assessment"},
-		ids[7]: {"recall_live_read_scope_and_generation"}, ids[8]: {"recall_rechecks_original_access_token"},
+		ids[0]: {"recover_in_full_ten", "two_completed_lookups", "known_and_filtered", "parent_retracted_during_second_assessment", "grant_revoked_during_assessment", "generation_changed_during_assessment"},
+		ids[6]: {"recall_live_read_scope_and_generation"}, ids[7]: {"recall_rechecks_original_access_token"},
 	}
 	seen := map[string]bool{}
 	for _, c := range rows {

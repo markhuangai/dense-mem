@@ -36,5 +36,6 @@ test -f v2_9/20261229032116_retire_recall_feedback.sql
 test -f v2_9/20261229180059_audit_log_retention.sql
 test -f v2_9/20261230121500_local_team_deletion.sql
 test -f v2_9/20261231135819_retire_team_transfer.sql
+test -f v2_9/20270102155427_separate_evidence_groups.sql
 sha256sum -c v3.sha256
 chmod -R a+rX .

@@ -16,9 +16,6 @@ const (
 	AIOperationRecallAssessment        = "recall_evidence_assessment"
 	AIOperationSearchDocumentEmbedding = "search_document_embedding"
 
-	AIOperationLegacyOrganization  = "ontology_organization"
-	AIOperationTopicAssignment     = "topic_assignment"
-	AIOperationCommunityPlacement  = "community_placement"
 	AIOperationEvidenceEquivalence = "evidence_equivalence"
 
 	AIComponentVerifier  = "verifier"

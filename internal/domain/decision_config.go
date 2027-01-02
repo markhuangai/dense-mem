@@ -7,19 +7,17 @@ const (
 	AppConfigDecisionSecurity               = "DECISION_SECURITY_REVIEW_ENABLED"
 	AppConfigDecisionConflict               = "DECISION_CONFLICT_REVIEW_ENABLED"
 	AppConfigDecisionReranking              = "DECISION_RECALL_RERANKING_ENABLED"
-	AppConfigDecisionTopicAssignment        = "DECISION_TOPIC_ASSIGNMENT_ENABLED"
-	AppConfigDecisionCommunityPlacement     = "DECISION_COMMUNITY_PLACEMENT_ENABLED"
+	AppConfigDecisionEvidenceEquivalence    = "DECISION_EVIDENCE_EQUIVALENCE_ENABLED"
 	AppConfigDecisionMaxInputTokens         = "DECISION_MAX_INPUT_TOKENS"
 	AppConfigDecisionMaxQuestionInputTokens = "DECISION_MAX_QUESTION_INPUT_TOKENS"
 )
 
 type DecisionTasks struct {
-	Deduplication      bool `json:"deduplication"`
-	SecurityReview     bool `json:"security_review"`
-	ConflictReview     bool `json:"conflict_review"`
-	RecallReranking    bool `json:"recall_reranking"`
-	TopicAssignment    bool `json:"topic_assignment"`
-	CommunityPlacement bool `json:"community_placement"`
+	Deduplication       bool `json:"deduplication"`
+	SecurityReview      bool `json:"security_review"`
+	ConflictReview      bool `json:"conflict_review"`
+	RecallReranking     bool `json:"recall_reranking"`
+	EvidenceEquivalence bool `json:"evidence_equivalence"`
 }
 
 type DecisionProviderStatus struct {

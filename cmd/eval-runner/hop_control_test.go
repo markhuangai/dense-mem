@@ -482,20 +482,3 @@ func TestHeadingUnitSeedRuntimeBinding(t *testing.T) {
 		})
 	}
 }
-
-func TestTopicProbeTargetRequiresEmptyRuntimeIdentity(t *testing.T) {
-	f := runtimeTarget(t, "http://127.0.0.1:18090", evalharness.Manifest{Mode: "live", Phase: "answers", Operation: "run", Dataset: "topic_probes", WorkflowRunID: "42", Condition: "probes", TopicBaseline: true, Image: "pinned-image", HeadingPolicy: "remember.heading.v1", DecisionProvider: "configured"})
-	f.pg.Config.Image = evalharness.PostgresImage
-	f.app.Config.Labels["io.dense-mem.heading-policy"] = f.m.HeadingPolicy
-	f.app.Config.Labels["org.opencontainers.image.revision"] = strings.Repeat("a", 40)
-	f.env["EVAL_IMAGE_REVISION"] = strings.Repeat("a", 40)
-	f.app.Config.Env = append(f.app.Config.Env, "AI_DECISION_PROVIDER=openai", "AI_DECISION_MODEL=gpt-6-luna", "AI_DECISION_API_URL=https://api.openai.com/v1")
-	_, err := f.verify()
-	require.Error(t, err)
-	f.pg.Path = "docker-entrypoint.sh"
-	_, err = f.verify()
-	require.NoError(t, err)
-	f.volume.Labels["io.dense-mem.eval.run"] = "another-run"
-	_, err = f.verify()
-	require.Error(t, err)
-}

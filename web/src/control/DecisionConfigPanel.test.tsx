@@ -4,12 +4,12 @@ import { ControlApi, type DecisionConfig } from "../api";
 import { jsonResponse } from "../App.test-helpers";
 import { DecisionConfigPanel } from "./ConfigPanel";
 
-const keys = ["DECISION_DEDUPLICATION_ENABLED", "DECISION_SECURITY_REVIEW_ENABLED", "DECISION_CONFLICT_REVIEW_ENABLED", "DECISION_RECALL_RERANKING_ENABLED"];
+const keys = ["DECISION_DEDUPLICATION_ENABLED", "DECISION_SECURITY_REVIEW_ENABLED", "DECISION_CONFLICT_REVIEW_ENABLED", "DECISION_RECALL_RERANKING_ENABLED", "DECISION_EVIDENCE_EQUIVALENCE_ENABLED"];
 function snapshot(configured = true): DecisionConfig {
-  const tasks = { deduplication: true, security_review: true, conflict_review: true, recall_reranking: true };
+  const tasks = { deduplication: true, security_review: true, conflict_review: true, recall_reranking: true, evidence_equivalence: true };
   const items = keys.map((key) => ({ key, value: "", effective_value: String(configured), updated_at: "2026-10-26T12:00:00Z", source: "default" as const }));
   for (const key of ["DECISION_MAX_INPUT_TOKENS", "DECISION_MAX_QUESTION_INPUT_TOKENS"]) items.push({ key, value: "", effective_value: "32000", updated_at: "2026-10-26T12:00:00Z", source: "default" });
-  return { update_time: "2026-10-26T12:00:00Z", items, effective: { revision: "revision-one", provider: { configured, provider: "openai", model: "gpt-6-luna", max_input_tokens: 32000, max_question_input_tokens: 32000, long_context_enabled: false }, preferences: tasks, effective: { ...tasks, ...(!configured ? { deduplication: false, security_review: false, conflict_review: false, recall_reranking: false } : {}) }, overrides: { deduplication: false, security_review: false, conflict_review: false, recall_reranking: false }, stale: false, last_verified_at: "2026-10-26T12:00:00Z" } };
+  return { update_time: "2026-10-26T12:00:00Z", items, effective: { revision: "revision-one", provider: { configured, provider: "openai", model: "gpt-6-luna", max_input_tokens: 32000, max_question_input_tokens: 32000, long_context_enabled: false }, preferences: tasks, effective: { ...tasks, ...(!configured ? { deduplication: false, security_review: false, conflict_review: false, recall_reranking: false, evidence_equivalence: false } : {}) }, overrides: { deduplication: false, security_review: false, conflict_review: false, recall_reranking: false, evidence_equivalence: false }, stale: false, last_verified_at: "2026-10-26T12:00:00Z" } };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -26,7 +26,8 @@ describe("Decision preferences", () => {
     vi.stubGlobal("fetch", fetcher);
     render(<DecisionConfigPanel api={new ControlApi("http://localhost", "fixture-control")} />);
     expect(await screen.findByText(/Provider configured: openai/)).toBeVisible();
-    expect(screen.getAllByRole("switch")).toHaveLength(4);
+    expect(screen.getAllByRole("switch")).toHaveLength(keys.length);
+    expect(screen.getByRole("switch", { name: "Evidence equivalence On" })).toBeChecked();
     for (const control of screen.getAllByRole("switch")) expect(control).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
     fireEvent.click(screen.getByRole("switch", { name: /Security review/ }));
@@ -43,13 +44,13 @@ describe("Decision preferences", () => {
     render(<DecisionConfigPanel api={new ControlApi("http://localhost", "fixture-control")} />);
     expect(await screen.findByText(/Decision provider is not configured/)).toBeVisible();
     for (const control of screen.getAllByRole("switch")) expect(control).toHaveAttribute("aria-checked", "true");
-    expect(screen.getAllByText("Default on · Effective off")).toHaveLength(4);
+    expect(screen.getAllByText("Default on · Effective off")).toHaveLength(keys.length);
   });
 
   it("saves and clears a capacity override and shows provider validation errors", async () => {
     let current = snapshot();
     current.effective.configuration_error = "The request budget exceeds the provider ceiling";
-    current.items[4].validation_error = "Reduce the request budget";
+    current.items[keys.length].validation_error = "Reduce the request budget";
     const fetcher = vi.fn(async (_url: unknown, init?: RequestInit) => {
       if (init?.method === "PATCH") {
         const input = JSON.parse(String(init.body));
@@ -76,7 +77,7 @@ describe("Decision preferences", () => {
 
   it("prevents capacity edits while a refresh is in flight", async () => {
     const current = snapshot();
-    current.items[4] = { ...current.items[4], value: "40000", effective_value: "40000", source: "override" };
+    current.items[keys.length] = { ...current.items[keys.length], value: "40000", effective_value: "40000", source: "override" };
     let finishRefresh: (response: Response) => void = () => {};
     const fetcher = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ data: current }))

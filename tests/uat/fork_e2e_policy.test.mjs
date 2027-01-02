@@ -15,8 +15,10 @@ const approved = { version: 1, pr_number: 42, source_sha: "a".repeat(40), source
 const run = { id: 200, run_attempt: 1, repository: { full_name: approved.source_repository }, head_sha: approved.source_sha,
   event: "workflow_dispatch", path: policy.REQUEST_WORKFLOW, status: "completed", conclusion: "success",
   run_started_at: "2026-10-01T00:01:00Z", referenced_workflows: [{ path: `${policy.SIGNER_WORKFLOW}@${approved.trusted_revision}`, sha: approved.trusted_revision }] };
-const jobs = policy.requiredForkJobs(scenarios).map((name) => ({ name: `Contributor E2E / ${name}`, conclusion: "success",
+const successfulJobs = names => names.map((name) => ({ name: `Contributor E2E / ${name}`, conclusion: "success",
   steps: name.startsWith("Fork PostgreSQL ") ? [{name:"Run real PostgreSQL precheck shard and cleanup",conclusion:"success"}] : name.startsWith("Fork scenario ") ? ["Run scenario", "Stop scenario stack"].map((name) => ({ name, conclusion: "success" })) : [] }));
+
+const jobs = successfulJobs(policy.requiredForkJobs(scenarios));
 
 test("fork receipt accepts the full job name declared by the reusable workflow", async () => {
   const workflow = await readFile(new URL("../../.github/workflows/production-e2e-scenario.yml", import.meta.url), "utf8");
@@ -222,9 +224,20 @@ test("only the matching pre-migration harness can issue a version one receipt",(
   const receipt=policy.successReceipt(previous,legacyRun,scenarios);
   assert.equal(receipt.version,1);
   assert.deepEqual(receipt.postgres_prechecks,Array(7).fill("success"));
-  const legacy=jobs.filter(j=>!j.name.includes("Fork PostgreSQL") || /shard [0-6]$/.test(j.name));
+  const legacyNames = policy.requiredForkJobs(scenarios, trustedRevision);
+  const legacy = successfulJobs(legacyNames);
   policy.requireCompleteForkJobs(legacy,scenarios,{trustedRevision});
-  assert.throws(()=>policy.requireCompleteForkJobs(legacy,scenarios,{trustedRevision:approved.trusted_revision}));
+  // The smaller inventory can fit the same seven shards as the old harness.
+  // Check job completeness independently of the signed plan and revision.
+  const current = policy.successReceipt(approved,run,scenarios);
+  assert.equal(current.version,2);
+  assert.match(current.postgres_plan,/^[a-f0-9]{64}$/);
+  assert.equal(current.postgres_prechecks.length,jobs.filter(j=>j.name.includes("Fork PostgreSQL")).length);
+  const incomplete = jobs.filter(j=>!j.name.endsWith("Fork PostgreSQL precheck shard 0"));
+  assert.throws(()=>policy.requireCompleteForkJobs(incomplete,scenarios,{trustedRevision:approved.trusted_revision}));
+  if (current.postgres_prechecks.length !== 7) {
+    assert.throws(()=>policy.requireCompleteForkJobs(legacy,scenarios,{trustedRevision:approved.trusted_revision}));
+  }
   assert.throws(()=>policy.successReceipt(approved,legacyRun,scenarios));
   assert.notEqual(policy.receiptBytes({...receipt,trusted_revision:approved.trusted_revision}),
     policy.receiptBytes(policy.successReceipt(approved,run,scenarios)));

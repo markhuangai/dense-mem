@@ -24,8 +24,6 @@ func skipHop(req RecallRequest, r *RecallResult) string {
 	switch {
 	case req.Limit == 1:
 		return "limit_one"
-	case req.Query == "":
-		return "topic_only"
 	case hopResultDegraded(r):
 		return "initial_degraded"
 	case len(r.Results) == 0:

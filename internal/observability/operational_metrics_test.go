@@ -121,7 +121,7 @@ func TestProviderUsageAggregateCardinalityDoesNotFollowModelNames(t *testing.T) 
 	}
 	body := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(body, httptest.NewRequest("GET", "/metrics", nil))
-	const wantSeries = (9 + 1) * 4 * 3 * 3 // known operations plus unknown, components, token kinds, and sources
+	const wantSeries = (6 + 1) * 4 * 3 * 3 // known operations plus unknown, components, token kinds, and sources
 	var aggregateSeries int
 	for _, line := range strings.Split(body.Body.String(), "\n") {
 		if strings.HasPrefix(line, "densemem_operation_provider_tokens_total{") {

@@ -1,4 +1,4 @@
-import { captureSemanticAssessmentWindow, structuredLogRecords, reconstructDiagnosticBody } from "../../topic_assessment_diagnostics.mjs";
+import { captureSemanticAssessmentWindow, structuredLogRecords, reconstructDiagnosticBody } from "../../assessment_diagnostics.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -1029,7 +1029,7 @@ export function postgresExec(sql, label) {
   const composeArgs = ["compose", "-p", composeProject, "-f", composeFile];
   composeArgs.push("-f", composeOverlay);
   composeArgs.push(
-    "exec", "-T", "-e", "PGOPTIONS=-c app.storage_layout=feature-storage-v1 -c app.topic_layout=topic-storage-v1", "postgres", "sh", "-ec",
+    "exec", "-T", "-e", "PGOPTIONS=-c app.storage_layout=feature-storage-v1", "postgres", "sh", "-ec",
     'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c "$1"',
     label,
     scopedSQL,

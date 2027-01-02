@@ -16,9 +16,9 @@ import (
 func TestProgressStageMessages(t *testing.T) {
 	// Each stage of a single operation needs a distinct, nonterminal label.
 	for operation, stages := range map[string]string{
-		"remember": "validating_input checking_replay returning_replay idempotency_wait preparing_intake preparing_boundaries partitioning validating_partitions regenerating_partitions checking_duplicates duplicate_embeddings assessing_evidence validating_assessment regenerating_assessment topic_assignment validating_topic_assignment preparing_search committing preparing_result recording_failure",
+		"remember": "validating_input checking_replay returning_replay idempotency_wait preparing_intake preparing_boundaries partitioning validating_partitions regenerating_partitions checking_duplicates duplicate_embeddings assessing_evidence validating_assessment regenerating_assessment preparing_search committing preparing_result recording_failure",
 		"session":  "session_lock session_windows session_window_wait session_extraction session_validation session_regeneration session_checkpoint",
-		"recall":   "recall_policy recall_contract recall_embedding recall_search recall_expansion recall_hydration recall_conflicts recall_hop_assessment recall_hop_search recall_reranking recall_topics",
+		"recall":   "recall_policy recall_contract recall_embedding recall_search recall_expansion recall_hydration recall_conflicts recall_hop_assessment recall_hop_search recall_reranking",
 		"other":    "reading_evidence trace_read retraction_apply",
 	} {
 		t.Run(operation, func(t *testing.T) {

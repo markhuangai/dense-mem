@@ -9,7 +9,7 @@ import (
 )
 
 // A peer-only vote depends on the exact seed occurrence and the matching
-// term or Topic path in this particular lookup, not only on the readable peer.
+// term path in this particular lookup, not only on the readable peer.
 // An Evidence independently discovered by the ordinary channels has no such
 // requirement, even if it also received an expansion vote.
 type hopPeerSource struct {
@@ -114,7 +114,7 @@ func (l *hopLookupLineage) withheld(ctx context.Context, repo rc.SearchRepositor
 		got, ok := eligible[want.path.SeedID]
 		if !ok || got.ContextTruncated || want.seedSHA == "" || hashHopText(got.Context) != want.seedSHA || got.Source != want.seedSource || got.SourceType != want.seedType ||
 			!slices.ContainsFunc(paths, func(p rc.EvidenceBridge) bool {
-				return p.EvidenceID == id && p.SeedID == want.path.SeedID && p.Term == want.path.Term && p.TopicID == want.path.TopicID && p.TopicName == want.path.TopicName
+				return p.EvidenceID == id && p.SeedID == want.path.SeedID && p.Term == want.path.Term
 			}) {
 			out[id] = true
 		}

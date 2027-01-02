@@ -15,12 +15,10 @@ import (
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	session "github.com/markhuangai/dense-mem/internal/session/contract"
 	settings "github.com/markhuangai/dense-mem/internal/settings"
-	"github.com/markhuangai/dense-mem/internal/topics"
 	traceapp "github.com/markhuangai/dense-mem/internal/trace"
 )
 
 type applicationCompositionDependencies struct {
-	TopicAssignment             *topics.AssignmentService
 	PublicSeedAdmission         *rememberapp.PublicSeedAdmission
 	Knowledge                   *knowledgepostgres.Store
 	SessionRepository           session.Repository
@@ -61,7 +59,6 @@ func buildApplicationBundle(deps applicationCompositionDependencies) application
 	embeddingExecutor := semanticwrite.NewProviderExecutor(deps.EmbeddingProvider)
 	rememberService := buildRememberApplication(rememberApplicationDependencies{
 		PublicSeedAdmission: deps.PublicSeedAdmission,
-		TopicAssignment:     deps.TopicAssignment,
 		Persistence:         deps.RememberPersistence,
 		Assessor:            deps.Assessor,
 		Decisions:           deps.Decisions,
@@ -80,16 +77,16 @@ func buildApplicationBundle(deps applicationCompositionDependencies) application
 		Logger: deps.Logger, DiagnosticProtector: deps.DiagnosticProtector, Audit: deps.Audit,
 	}, deps.SessionRepository, deps.GeneratorTransport, deps.RememberModel, deps.SessionEnabled)
 	recallService := buildRecallApplication(recallApplicationDependencies{
-		DiagnosticProtector:    deps.DiagnosticProtector,
-		Search:                 deps.RecallSearch,
-		EvaluationProfile:      deps.RecallEvaluationProfile,
-		ExpansionEnabled:       deps.RecallExpansionEnabled,
-		Hop:                    deps.RecallHop,
-		DisableQueryEmbedding:  deps.RecallDisableQueryEmbedding,
-		Provider:               deps.RetryEmbeddingProvider,
-		TopicMaintenanceConfig: deps.AppConfig,
-		Metrics:                deps.Metrics,
-		Decisions:              deps.Decisions, DecisionSettings: deps.DecisionSettings, Logger: deps.Logger,
+		DiagnosticProtector:          deps.DiagnosticProtector,
+		Search:                       deps.RecallSearch,
+		EvaluationProfile:            deps.RecallEvaluationProfile,
+		ExpansionEnabled:             deps.RecallExpansionEnabled,
+		Hop:                          deps.RecallHop,
+		DisableQueryEmbedding:        deps.RecallDisableQueryEmbedding,
+		Provider:                     deps.RetryEmbeddingProvider,
+		EquivalenceMaintenanceConfig: deps.AppConfig,
+		Metrics:                      deps.Metrics,
+		Decisions:                    deps.Decisions, DecisionSettings: deps.DecisionSettings, Logger: deps.Logger,
 	})
 	lifecycleService := buildLifecycleApplication(lifecycleApplicationDependencies{
 		Port: deps.Knowledge,

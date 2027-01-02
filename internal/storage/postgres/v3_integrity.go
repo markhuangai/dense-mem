@@ -45,10 +45,10 @@ func VerifyV3Authority(ctx context.Context, tx gorm.ConnPool, origin string) err
 	if err != nil {
 		return err
 	}
-	if a.origin != origin || len(versions) < localHistoryStep || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3AuditRetentionVersion || versions[5] != V3DeletionVersion || versions[6] != V3LocalHistoryVersion {
+	if a.origin != origin || len(versions) < groupingStep || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3AuditRetentionVersion || versions[5] != V3DeletionVersion || versions[6] != V3LocalHistoryVersion || versions[7] != V3GroupingVersion {
 		return refused("v3 authority", "missing integrity history or incompatible origin")
 	}
-	for i := localHistoryStep; i < len(versions); i++ {
+	for i := groupingStep; i < len(versions); i++ {
 		if versions[i] <= versions[i-1] {
 			return refused("v3 authority", "invalid subsequent history")
 		}
@@ -185,7 +185,7 @@ func verifyIntegrity(ctx context.Context, tx gorm.ConnPool, a admission) error {
 		return refused("v3 authority", "invalid origin or integrity receipt")
 	}
 	if a.applied >= 6 {
-		if err := verifyDeletionReceipts(ctx, tx, a.localHistory()); err != nil {
+		if err := verifyDeletionReceipts(ctx, tx, a); err != nil {
 			return err
 		}
 	}
@@ -208,7 +208,7 @@ func verifyIntegrity(ctx context.Context, tx gorm.ConnPool, a admission) error {
 		return refused("private_memory_migration_records", "local mapping identity or ownership changed")
 	}
 	if origin == domain.V3Upgrade {
-		if err := verifyRetained(ctx, tx, proof.Retained, a.localHistory()); err != nil {
+		if err := verifyRetained(ctx, tx, proof.Retained, a); err != nil {
 			return err
 		}
 	} else if proof.Total != 0 || string(proof.Retained) != "[]" || proof.Holds != (inventoryDigest{}) || mappings.Count != 0 {
@@ -253,9 +253,13 @@ func retainedKeys(ctx context.Context, tx gorm.ConnPool) (json.RawMessage, error
 	return keys, err
 }
 
-func verifyRetained(ctx context.Context, tx gorm.ConnPool, keys json.RawMessage, local bool) error {
+func verifyRetained(ctx context.Context, tx gorm.ConnPool, keys json.RawMessage, a admission) error {
+	query := originSQL(referenceText("v3_retained.sql"), a.localHistory())
+	if a.grouping() {
+		query = strings.NewReplacer("historical_topic_marker_dispositions", "historical_migration_markers", "'translated_active_topic'", "'translated'").Replace(query)
+	}
 	var ok bool
-	if err := tx.QueryRowContext(ctx, originSQL(referenceText("v3_retained.sql"), local), string(keys)).Scan(&ok); err != nil {
+	if err := tx.QueryRowContext(ctx, query, string(keys)).Scan(&ok); err != nil {
 		return err
 	}
 	if !ok {
@@ -272,7 +276,7 @@ func VerifyDeletionIntegrity(ctx context.Context, tx gorm.ConnPool) error {
  WHERE marker_kind='v3_integrity' AND version=$1`, integrityVersion).Scan(&origin); err != nil {
 		return err
 	}
-	a := admission{origin: origin, applied: localHistoryStep}
+	a := admission{origin: origin, applied: groupingStep}
 	if origin != domain.V3Upgrade && origin != domain.V3Fresh {
 		return refused("v3 authority", "invalid origin")
 	}
@@ -343,9 +347,13 @@ const localOmissions = ` OR EXISTS (
 // verifyDeletionReceipts checks the same proof before commit and at startup.
 // A detached space must have a deletion audit or proof of its expiry.
 // The one shared-space receipt distinguishes team deletion from individual erasure.
-func verifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool, local bool) error {
+func verifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool, a admission) error {
+	batches := "topic_maintenance_batches"
+	if a.grouping() {
+		batches = "equivalence_maintenance_batches"
+	}
 	history, omissions := "historical_audit_events", localOmissions
-	if !local {
+	if !a.localHistory() {
 		history, omissions = "team_transfer_history", legacyOmissions
 	}
 	var invalid bool
@@ -407,7 +415,7 @@ func verifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool, local bool) e
   ) ledger WHERE ledger.space_id IS NOT NULL
     AND NOT EXISTS(SELECT FROM memory_spaces s WHERE s.team_id=ledger.team_id AND s.id=ledger.space_id)
     AND NOT EXISTS(SELECT FROM retired_memory_spaces r WHERE r.team_id=ledger.team_id AND r.space_id=ledger.space_id))
- OR EXISTS (SELECT FROM topic_maintenance_batches b WHERE b.shared_space_id IS NULL
+ OR EXISTS (SELECT FROM `+batches+` b WHERE b.shared_space_id IS NULL
    AND NOT EXISTS(SELECT FROM team_deletions d JOIN retired_memory_spaces r USING(team_id)
     WHERE d.team_id=b.team_id AND r.owner_membership_id IS NULL))
  OR EXISTS (SELECT FROM private_memory_migration_records p WHERE p.destination_membership_id IS NOT NULL

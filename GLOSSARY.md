@@ -14,20 +14,10 @@ when equivalent content is shared.
 
 **Factual Relationship**:
 A subject-predicate-object claim connecting an Entity to another Entity or a
-typed Value, with supporting Evidence. This differs from topic membership.
+typed Value, with supporting Evidence.
 _Avoid_: Using Relationship to mean any association
 
-**Topic**:
-A named organizational concept used to discover related Evidence.
-
-**Topic membership**:
-A derived association placing Evidence under a Topic. Membership describes
-organization and does not assert that one item supports another item's claims.
-
-**Topic assignment**:
-The derived selection of all grounded Topics for one Evidence item.
-
-**Community placement**:
-The arrangement of a Topic under a suitable broader Topic for browsing. A
-top-level Topic is standalone. Explicit Topic filters select direct
-memberships.
+**Evidence equivalence**:
+An optional grouping of team-shared reports that are interchangeable in
+context. Recall can return one report with the IDs of eligible alternatives.
+Each report keeps its original text, provenance and owner.

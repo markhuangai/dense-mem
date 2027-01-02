@@ -118,7 +118,7 @@ func ReadSeed(dir string) (SeedMetadata, KnowledgeMapping, error) {
 func VerifySeed(ctx context.Context, manifest Manifest, corpus []CorpusItem, client *HTTPClient, native *Native) (SeedMetadata, KnowledgeMapping, map[string]CanonicalEvidence, NativeObservation, error) {
 	seed, mapping, canonical, observation, err := verifySeedContent(ctx, manifest, corpus, client, native)
 	if err == nil {
-		err = verifySeedCondition(native, manifest, observation)
+		err = NativeReady(observation, manifest)
 	}
 	if err == nil && manifest.Phase == "retrieval" && manifest.Operation == "run" {
 		err = native.bindRetrievalSeed(manifest, seed, corpus, mapping, canonical)
@@ -130,8 +130,7 @@ func VerifySeed(ctx context.Context, manifest Manifest, corpus []CorpusItem, cli
 			"expected_rows": len(corpus), "mapped_rows": len(mapping.BySourceDocID),
 			"expected_registry_sha256": manifest.RegistryHash, "observed_registry_sha256": seed.RegistryHash,
 			"expected_canonical_sha256": seed.CanonicalHash, "observed_canonical_sha256": observation.CanonicalHash,
-			"ontology_enabled": observation.TopicMaintenance.Enabled, "ontology_paused": observation.TopicMaintenance.Paused,
-			"organized": observation.TopicMaintenance.Counts.Organized, "attempts": len(observation.ProviderAttempts),
+			"grouping_enabled": observation.GroupingEnabled, "grouping_paused": observation.GroupingPaused, "grouping_busy": observation.GroupingBusy,
 			"search": observation.Search, "error": client.Capture.ProtectError(err),
 		})
 	}
@@ -163,7 +162,7 @@ func verifySeedContent(ctx context.Context, manifest Manifest, corpus []CorpusIt
 		}
 	}
 	observation, err = native.Snapshot(ctx)
-	if err == nil && (observation.CanonicalHash != seed.CanonicalHash || observation.ForeignSources != 0 || observation.ForeignWork != 0) {
+	if err == nil && (observation.CanonicalHash != seed.CanonicalHash || observation.ForeignSources != 0) {
 		err = errors.New("restored seed canonical data or scope differs")
 	}
 	if err == nil {
@@ -174,13 +173,6 @@ func verifySeedContent(ctx context.Context, manifest Manifest, corpus []CorpusIt
 		}
 	}
 	return seed, mapping, canonical, observation, err
-}
-
-func verifySeedCondition(native *Native, manifest Manifest, observation NativeObservation) error {
-	if observation.TopicMaintenance.Counts.Organized != 0 || len(observation.ProviderAttempts) != 0 {
-		return errors.New("restored seed contains organized sources or topic maintenance attempts")
-	}
-	return NativeReady(observation, false, true, manifest, native.Scope.TeamID)
 }
 
 func Prepare(ctx context.Context, manifest Manifest, corpus []CorpusItem, client *HTTPClient, native *Native) (SeedMetadata, error) {
@@ -201,8 +193,11 @@ func Prepare(ctx context.Context, manifest Manifest, corpus []CorpusItem, client
 	if err != nil {
 		return seed, err
 	}
-	if (before.EvidenceCount != 0 && manifest.ResumeScope == nil) || before.ForeignSources != 0 || before.TopicMaintenance.Enabled || !before.TopicMaintenance.Paused {
-		return seed, errors.New("seed preparation requires an empty bootstrap with topic maintenance disabled and paused")
+	if err = before.checkGrouping(); err != nil {
+		return seed, err
+	}
+	if (before.EvidenceCount != 0 && manifest.ResumeScope == nil) || before.ForeignSources != 0 {
+		return seed, errors.New("seed preparation requires an empty bootstrap")
 	}
 	options := corpusImportOptions{native: native}
 	if manifest.SeedBuildID != "" && !manifest.IntakeProof {
@@ -216,7 +211,7 @@ func Prepare(ctx context.Context, manifest Manifest, corpus []CorpusItem, client
 		if len(canonical) != before.EvidenceCount {
 			return seed, errors.New("checkpoint contains Evidence outside its recorded shared space")
 		}
-		if err = NativeReady(before, false, true, manifest, native.Scope.TeamID); err != nil {
+		if err = NativeReady(before, manifest); err != nil {
 			return seed, err
 		}
 		if seed.AISecurityReview == "skipped" {
@@ -242,11 +237,8 @@ func Prepare(ctx context.Context, manifest Manifest, corpus []CorpusItem, client
 	if err != nil {
 		return seed, err
 	}
-	if err = NativeReady(ready, false, true, manifest, native.Scope.TeamID); err != nil {
+	if err = NativeReady(ready, manifest); err != nil {
 		return seed, err
-	}
-	if ready.TopicMaintenance.Counts.Organized != 0 {
-		return seed, errors.New("seed contains organized Evidence")
 	}
 	seed.Scope, seed.CanonicalHash = native.Scope, ready.CanonicalHash
 	seed.SearchHash, err = native.SearchFingerprint(work)

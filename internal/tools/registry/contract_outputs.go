@@ -3,7 +3,6 @@ package registry
 import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/recall"
-	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
 	tracecontract "github.com/markhuangai/dense-mem/internal/trace/contract"
 )
@@ -27,9 +26,6 @@ func recallContractOutput(res *recall.RecallResult) map[string]any {
 			results[len(results)-1]["context_truncated"] = true
 		}
 	}
-	if res.RelatedTopics == nil {
-		res.RelatedTopics = []recallcontract.RelatedTopic{}
-	}
 	if res.Conflicts == nil {
 		res.Conflicts = []recall.RecallConflictSummary{}
 	}
@@ -43,7 +39,7 @@ func recallContractOutput(res *recall.RecallResult) map[string]any {
 	if state == "" {
 		state = string(domain.SearchProjectionCurrent)
 	}
-	return map[string]any{"recall_id": res.RecallID, "results": results, "conflicts": res.Conflicts, "related_topics": res.RelatedTopics, "topics_truncated": res.TopicsTruncated, "search_states": map[string]any{"evidence": state}, "degradations": res.Degradations}
+	return map[string]any{"recall_id": res.RecallID, "results": results, "conflicts": res.Conflicts, "search_states": map[string]any{"evidence": state}, "degradations": res.Degradations}
 }
 func traceContractOutput(trace *tracecontract.EvidenceTraceResult) (map[string]any, error) {
 	return structToMap(trace)

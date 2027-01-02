@@ -119,7 +119,7 @@ identity_postgres_scalar() {
   local statement="$1" database="${2:-$DENSE_MEM_CI_IDENTITY_POSTGRES_DATABASE}"
   ci_compose exec -T \
     -e "PGPASSWORD=${DENSE_MEM_CI_IDENTITY_POSTGRES_PASSWORD}" \
-    -e "PGOPTIONS=-c app.tx_mode=system -c app.storage_layout=feature-storage-v1 -c app.topic_layout=topic-storage-v1" \
+    -e "PGOPTIONS=-c app.tx_mode=system -c app.storage_layout=feature-storage-v1" \
     postgres psql -X -v ON_ERROR_STOP=1 -At \
     -h 127.0.0.1 \
     -U "$DENSE_MEM_CI_IDENTITY_POSTGRES_USER" \
@@ -232,7 +232,7 @@ start_recovered_candidate() {
 }
 
 verify_postgres_runtime_migration_state() {
-  local expected_version=20261231135819
+  local expected_version=20270102155427
   if [[ "$DENSE_MEM_IMAGE" == ghcr.io/markhuangai/dense-mem@sha256:4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f ]]; then
     expected_version=2026080603
   fi
@@ -371,7 +371,6 @@ stage_identity_cleanup_retirement_preflight() {
 BEGIN;
 SELECT set_config('app.tx_mode', 'system', true);
 SELECT set_config('app.storage_layout','feature-storage-v1',true);
-SELECT set_config('app.topic_layout','topic-storage-v1',true);
 SELECT set_config('app.current_team_id', '', true);
 SELECT set_config('app.current_profile_id', '', true);
 
@@ -553,9 +552,8 @@ run_identity_cleanup_startup_matrix() {
   verify_identity_cleanup_seed_upgrade v2.8.0
 }
 
-seed_ontology_upgrade_database() {
-  local source_dir="$1" project="$2" variant="$3" seed_variable="${4:-DENSE_MEM_E2E_ONTOLOGY_UPGRADE_VARIANT}" go_image database_url
-  local interrupted_database="${5:-}"
+seed_public_url_upgrade_database() {
+  local source_dir="$1" project="$2" go_image database_url
   go_image="$(env_value DENSE_MEM_CI_GO_TEST_IMAGE 2>/dev/null || printf '%s' golang:1.26.12-bookworm)"
   database_url="$(node - "$DENSE_MEM_CI_IDENTITY_POSTGRES_USER" "$DENSE_MEM_CI_IDENTITY_POSTGRES_PASSWORD" "$DENSE_MEM_CI_IDENTITY_POSTGRES_DATABASE" <<'NODE'
 const [user, password, database] = process.argv.slice(2);
@@ -571,25 +569,10 @@ NODE
     "$source_dir" "$go_image" "$project" "$DENSE_MEM_CI_RUN_ID" "$DENSE_MEM_CI_RUN_ATTEMPT" \
     "$DENSE_MEM_CI_PHASE" "$DENSE_MEM_CI_SCENARIO" "$DENSE_MEM_CI_IMAGE_DIGEST" "${project}_ci" "" "$ENV_FILE" \
     "$DENSE_MEM_CI_IDENTITY_POSTGRES_PASSWORD" -- \
-    "${seed_variable}=${variant}" "DATABASE_URL=${database_url}" \
-    "DENSE_MEM_E2E_ONTOLOGY_INTERRUPTED_DATABASE=${interrupted_database}" \
+    "DENSE_MEM_E2E_PUBLIC_URL_UPGRADE=1" "DATABASE_URL=${database_url}" \
     "DENSE_MEM_REQUIRE_POSTGRES_TESTS=1" -- \
-    go -C cmd/e2e run . --root /workspace --phase scenario --scenario ontology_upgrade \
+    go -C cmd/e2e run . --root /workspace --phase scenario --scenario mcp_oauth \
       --timeout 10m --total-timeout 12m >&2
-}
-
-feature_storage_fixture_fingerprints() {
-  local revision_table="$1" database="${2:-$DENSE_MEM_CI_IDENTITY_POSTGRES_DATABASE}" table
-  for table in evidence_sources evidence_source_revisions evidence_exact_aliases evidence_occurrences evidence_fragments evidence_security_events evidence_security_signals evidence_quarantines evidence_lifecycle_operations evidence_lifecycle_events evidence_conflict_cases evidence_conflict_positions evidence_conflict_events; do
-    identity_postgres_scalar "SELECT '${table}:'||md5(COALESCE(jsonb_agg(to_jsonb(row) ORDER BY to_jsonb(row)::text)::text,'[]')) FROM ${table} AS row" "$database" || return
-  done
-  identity_postgres_scalar "SELECT 'ontology_revisions:'||md5(COALESCE(jsonb_agg(to_jsonb(row) ORDER BY to_jsonb(row)::text)::text,'[]')) FROM ${revision_table} AS row" "$database"
-}
-
-collect_feature_storage_logs() {
-  local source_dir="$1" outcome="$2" output
-  output="$(ci_compose logs --no-color --no-log-prefix server 2>&1)" || fail "feature storage stdout capture failed"
-  printf '%s\n' "$output" | node "$source_dir/scripts/verify-feature-storage-logs.mjs" "$outcome" >&2 || fail "feature storage log-only diagnosis failed"
 }
 
 verify_public_base_url_cutover_startup() {
@@ -597,10 +580,10 @@ verify_public_base_url_cutover_startup() {
   local probe_compose="${DENSE_MEM_CI_PRIVATE_DIR}/public-url-probe.yml" rows canonical
   load_identity_postgres_config
   [[ "$fixture_database" != "$DENSE_MEM_CI_IDENTITY_POSTGRES_DATABASE" ]] || fail "public URL probe requires a separate database"
-  ontology_backup_command createdb -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" \
+  bootstrap_postgres_command createdb -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" \
     --template=template0 --owner=densemem_e2e_database_owner "$fixture_database" || fail "public URL probe database creation failed"
   provision_postgres_runtime_role "$fixture_database"
-  DENSE_MEM_CI_IDENTITY_POSTGRES_DATABASE="$fixture_database" seed_ontology_upgrade_database "$source_dir" "$project" v2.8.1 ||
+  DENSE_MEM_CI_IDENTITY_POSTGRES_DATABASE="$fixture_database" seed_public_url_upgrade_database "$source_dir" "$project" ||
     fail "pre-cutover public URL fixture seed failed"
   rows="$(identity_postgres_scalar "WITH changed AS (
     UPDATE app_config SET value=CASE key
@@ -625,7 +608,7 @@ YAML
     fail "repaired public URL lookup failed"
   [[ "$canonical" == "https://memory.public-url-fixture.invalid" ]] || fail "public URL recovery changed the prior MCP issuer"
   ci_compose --file "$probe_compose" rm -sf server >/dev/null || fail "recovered public URL probe failed to stop"
-  ontology_backup_command dropdb -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" "$fixture_database" ||
+  bootstrap_postgres_command dropdb -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" "$fixture_database" ||
     fail "public URL probe database cleanup failed"
 }
 
@@ -646,225 +629,6 @@ recover_public_base_url() {
   verify_postgres_runtime_migration_state "$fixture_database"
 }
 
-run_feature_storage_startup_matrix() {
-  local source_dir="$1" project="$2" before state
-  reset_identity_cleanup_database
-  seed_ontology_upgrade_database "$source_dir" "$project" interrupted DENSE_MEM_E2E_FEATURE_STORAGE_VARIANT || fail "feature storage fixture seed failed"
-  start_ontology_upgrade_helpers "$source_dir" "$project"
-  before="$(feature_storage_fixture_fingerprints ontology_record_revisions)" || fail "feature storage preservation snapshot failed"
-  with_v2_checkpoint recover_feature_storage "$source_dir" "$before"
-  start_recovered_candidate "$source_dir"
-  [[ "$(feature_storage_fixture_fingerprints topic_revision_records)" == "$before" ]] || fail "feature storage resumed conversion changed original data"
-  state="$(identity_postgres_scalar "SELECT concat(
-    (SELECT count(*) FROM topic_revision_payloads),'|',
-    EXISTS(SELECT 1 FROM data_migration_runs run JOIN v2_compatibility_markers marker ON marker.marker_kind='feature_storage' AND marker.version='feature-storage-v1' AND marker.status='compatible' WHERE run.migration_version=20261113010001 AND run.phase='complete' AND marker.metadata->>'source_fingerprint'=run.source_fingerprint))")"
-  [[ "$state" == '210|true' || "$state" == '210|t' ]] || fail "feature storage recovery receipt is incomplete: ${state}"
-  printf '%s\n' '{"scenario":"ontology_upgrade","feature_storage_failed_batch_rolled_back":true,"feature_storage_resumed":true,"feature_storage_evidence_preserved":true}' >&2
-}
-
-recover_feature_storage() {
-  local source_dir="$1" before="$2" state observed=0
-  ci_compose up -d redis prometheus server >/dev/null || fail "feature storage failure probe failed to start"
-  for _ in $(seq 1 90); do
-    if ci_compose logs --no-color --no-log-prefix server 2>&1 | grep -F 'feature_storage_migration_failed' >/dev/null; then observed=1; break; fi
-    sleep 1
-  done
-  ci_compose stop server >/dev/null || fail "feature storage failure probe failed to stop"
-  collect_feature_storage_logs "$source_dir" failed
-  ((observed == 1)) || fail "feature storage startup did not report its required failure"
-  state="$(identity_postgres_scalar "SELECT concat(
-    (SELECT count(*) FROM ontology_topic_revision_payloads),'|',
-    (SELECT row_count FROM data_migration_checkpoints WHERE migration_version=20261113010001 AND phase='copy' AND work_unit='ontology_record_revisions'),'|',
-    NOT EXISTS(SELECT 1 FROM v2_compatibility_markers WHERE marker_kind='feature_storage'),'|',
-    NOT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=20261113010001 AND is_applied))")"
-  [[ "$state" == '100|100|true|true' || "$state" == '100|100|t|t' ]] || fail "feature storage failed batch did not retain only committed progress: ${state}"
-  [[ "$(feature_storage_fixture_fingerprints ontology_record_revisions)" == "$before" ]] || fail "feature storage failed conversion changed original data"
-  # This writer has the current layout, but a partial copy is still fenced.
-  # An unexpected success raises inside the same transaction to undo the probe.
-  identity_postgres_scalar "DO \$probe\$
-    BEGIN
-      INSERT INTO operation_logs(severity,severity_rank,message,source,attrs)
-        VALUES('INFO',20,'writer fixture','test','{}');
-      RAISE EXCEPTION 'write succeeded during interrupted feature copy';
-    EXCEPTION WHEN SQLSTATE '55000' THEN
-      IF SQLERRM <> 'feature_storage_blocked: incompatible writer or incomplete migration' THEN RAISE; END IF;
-    END \$probe\$;" >/dev/null || fail "interrupted feature copy did not reject the system writer"
-  identity_postgres_scalar 'DROP TRIGGER feature_storage_fixture_failure ON ontology_topic_revision_payloads; DROP FUNCTION feature_storage_fixture_failure()' >/dev/null || fail "feature storage fixture failure removal failed"
-  if ! ci_compose up -d --force-recreate --wait --wait-timeout 300 redis prometheus server >/dev/null; then
-    collect_feature_storage_logs "$source_dir" resumed
-    fail "feature storage recovery failed to become healthy"
-  fi
-  collect_feature_storage_logs "$source_dir" resumed
-  verify_postgres_runtime_migration_state
-}
-
-start_ontology_upgrade_helpers() {
-  local source_dir="$1" project="$2" observed=0
-  ci_compose --profile verifier up -d redis prometheus synchronous-write-provider >/dev/null || fail "ontology upgrade helpers failed to start"
-  start_stack_helpers "$project" "$source_dir" verifier ontology_upgrade
-  for _ in $(seq 1 30); do
-    if ci_compose exec -T synchronous-write-provider node -e 'fetch("http://127.0.0.1:8787/health",{signal:AbortSignal.timeout(5000)}).then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))' >/dev/null 2>&1; then
-      observed=1
-      break
-    fi
-    sleep 1
-  done
-  ((observed == 1)) || fail "ontology upgrade provider was not ready before startup reconciliation"
-}
-
-ontology_backup_command() {
+bootstrap_postgres_command() {
   ci_compose exec -T -e "PGPASSWORD=${DENSE_MEM_CI_BOOTSTRAP_POSTGRES_PASSWORD}" postgres "$@"
-}
-
-restore_pre_cutover_backup() {
-  local source_dir="$1" archive="$2" before="$3" restored_database="topic_cutover_restore" schema
-  local restore_list="${archive}.restore-list"
-  ontology_backup_command createdb -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" \
-    --owner=densemem_e2e_database_owner "$restored_database" || fail "isolated pre-cutover restore database creation failed"
-  ontology_backup_command pg_restore --list "$archive" |
-    node --input-type=module -e '
-      import { readFileSync } from "node:fs";
-      import { pathToFileURL } from "node:url";
-      const { remainingSeedRestoreEntries } = await import(pathToFileURL(process.argv[1]));
-      process.stdout.write(remainingSeedRestoreEntries(readFileSync(0, "utf8")));
-    ' "$source_dir/.github/scripts/evaluation-seeds.mjs" |
-    ontology_backup_command sh -ec 'umask 077; cat > "$1"' sh "$restore_list" || fail "pre-cutover restore list preparation failed"
-  local -a restore=(pg_restore -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" --exit-on-error --single-transaction -d "$restored_database")
-  ontology_backup_command "${restore[@]}" --section=pre-data "$archive" || fail "pre-cutover schema restore failed"
-  # Legacy scope checks resolve the shared memory space while copying dependent rows.
-  ontology_backup_command "${restore[@]}" --data-only --schema=public --table=memory_spaces "$archive" || fail "pre-cutover memory space restore failed"
-  ontology_backup_command "${restore[@]}" --section=data --section=post-data --use-list="$restore_list" "$archive" || fail "pre-cutover data restore failed"
-  schema="$(identity_postgres_scalar "SELECT to_regclass('public.ontology_record_heads') IS NOT NULL
-    AND to_regclass('public.topic_record_heads') IS NULL AND EXISTS(SELECT 1 FROM ontology_publications WHERE operation_key='feature-storage-progress')
-    AND NOT EXISTS(SELECT 1 FROM v2_compatibility_markers WHERE marker_kind='topic_storage')" "$restored_database")"
-  [[ "$schema" == "t" ]] || fail "restored database has the wrong physical layout or missing operation"
-  [[ "$(feature_storage_fixture_fingerprints ontology_revision_records "$restored_database")" == "$before" ]] || fail "pre-cutover backup did not reproduce source history"
-}
-
-run_ontology_upgrade_startup_matrix() {
-  local source_dir="$1" project="$2" before archive state control_token
-  local interrupted_database=topic_upgrade_interrupted
-  reset_identity_cleanup_database
-  seed_ontology_upgrade_database "$source_dir" "$project" v2.8.1 || fail "v2.8.1 fixture seed failed"
-  before="$(feature_storage_fixture_fingerprints ontology_revision_records)" || fail "v2.8.1 source snapshot failed"
-  archive="$(ontology_backup_command mktemp /tmp/topic-precutover.XXXXXXXX)" || fail "pre-cutover archive allocation failed"
-  ontology_backup_command pg_dump -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" \
-    --format=custom --file="$archive" "$DENSE_MEM_CI_IDENTITY_POSTGRES_DATABASE" || fail "pre-cutover backup failed"
-  restore_pre_cutover_backup "$source_dir" "$archive" "$before"
-  start_ontology_upgrade_helpers "$source_dir" "$project"
-  with_v2_checkpoint start_topic_checkpoint
-  start_recovered_candidate "$source_dir"
-  [[ "$(feature_storage_fixture_fingerprints topic_revision_records)" == "$before" ]] ||
-    fail "v2.8.1 upgrade changed Evidence or Topic history"
-
-  reset_identity_cleanup_database
-  # Compile the driver once for both independently seeded databases.
-  ontology_backup_command createdb -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" \
-    --owner=densemem_e2e_database_owner "$interrupted_database" || fail "interrupted fixture database creation failed"
-  provision_postgres_runtime_role "$interrupted_database"
-  seed_ontology_upgrade_database "$source_dir" "$project" v2.9.0-interrupted-maintenance DENSE_MEM_E2E_ONTOLOGY_UPGRADE_VARIANT "$interrupted_database" ||
-    fail "v2.9.0 interrupted maintenance and interrupted relational fixture seed failed"
-  before="$(feature_storage_fixture_fingerprints topic_revision_records)" || fail "v2.9.0 interrupted maintenance source snapshot failed"
-  start_ontology_upgrade_helpers "$source_dir" "$project"
-  with_v2_checkpoint start_topic_checkpoint "$source_dir"
-  start_recovered_candidate "$source_dir"
-  [[ "$(feature_storage_fixture_fingerprints topic_revision_records)" == "$before" ]] ||
-    fail "v2.9.0 interrupted maintenance upgrade changed Evidence or Topic history"
-  control_token="$(env_value CONTROL_PORTAL_TOKEN)" || fail "control credential unavailable for Topic usage verification"
-  ci_compose exec -T -e "DENSE_MEM_CI_CONTROL_TOKEN=$control_token" synchronous-write-provider \
-    node --input-type=module - <<'NODE' >&2 || fail "v2.9.0 interrupted maintenance upgrade did not expose terminal unavailable usage"
-const response = await fetch('http://server:8090/control/api/topic-maintenance/status', {
-  headers: { Authorization: `Bearer ${process.env.DENSE_MEM_CI_CONTROL_TOKEN}` },
-  signal: AbortSignal.timeout(5000),
-});
-if (!response.ok) throw new Error(`Topic maintenance status returned HTTP ${response.status}`);
-const { data } = await response.json();
-const { unreconciled_attempts, unavailable_usage_attempts } = data.usage;
-if (unreconciled_attempts !== 0 || unavailable_usage_attempts !== 3) {
-  throw new Error('Topic usage did not retain the three interrupted attempts as unavailable');
-}
-const { attempts, reported_input_tokens, reported_output_tokens, reported_total_tokens } = data.usage;
-if (data.active_work !== 0 || attempts !== 4 || reported_input_tokens !== 11 ||
-    reported_output_tokens !== 7 || reported_total_tokens !== 18) {
-  throw new Error('Topic recovery left active work or changed the completed attempt and its reported usage');
-}
-const failures = await fetch('http://server:8090/control/api/topic-maintenance/work?stage=assignment&state=failed', {
-  headers: { Authorization: `Bearer ${process.env.DENSE_MEM_CI_CONTROL_TOKEN}` }, signal: AbortSignal.timeout(5000),
-});
-const {data: page} = await failures.json();
-if (!failures.ok || page.items.length !== 1 || !page.items[0].run_id || page.items[0].next_at || page.items[0].attempts !== undefined || !page.items[0].remedy) {
-  throw new Error('Expected one linked historical assignment failure without automatic retries');
-}
-process.stdout.write(JSON.stringify({ scenario: 'ontology_upgrade', unreconciled_attempts, unavailable_usage_attempts }) + '\n');
-NODE
-
-  ci_compose stop server >/dev/null || fail "v2.9.0 interrupted maintenance upgrade server failed to stop"
-  ontology_backup_command psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$DENSE_MEM_CI_BOOTSTRAP_POSTGRES_USER" \
-    -d template1 -v runtime_database="$DENSE_MEM_CI_IDENTITY_POSTGRES_DATABASE" \
-    -v interrupted_database="$interrupted_database" >/dev/null <<'SQL' || fail "interrupted relational fixture switch failed"
-BEGIN;
-ALTER DATABASE :"runtime_database" RENAME TO topic_upgrade_completed;
-ALTER DATABASE :"interrupted_database" RENAME TO :"runtime_database";
-COMMIT;
-SQL
-  before="$(feature_storage_fixture_fingerprints topic_revision_records)" || fail "current-layout source snapshot failed"
-  with_v2_checkpoint recover_relational_topics "$source_dir" "$before"
-  start_recovered_candidate "$source_dir"
-  [[ "$(feature_storage_fixture_fingerprints topic_revision_records)" == "$before" ]] ||
-    fail "relational recovery changed Evidence or Topic history"
-  state="$(identity_postgres_scalar "SELECT concat(
-    (SELECT count(*) FROM topics),'|',
-    EXISTS(SELECT 1 FROM data_migration_runs WHERE migration_version=20261125010001 AND phase='complete'),'|',
-    NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname IN ('offline_upgrade_fence','feature_storage_write_gate')))")"
-  [[ "$state" == "210|true|true" || "$state" == "210|t|t" ]] || fail "relational cutover receipt is incomplete"
-  reset_identity_cleanup_database
-  seed_ontology_upgrade_database "$source_dir" "$project" holds || fail "interrupted placement fixture failed"
-  start_ontology_upgrade_helpers "$source_dir" "$project"
-  with_v2_checkpoint start_topic_checkpoint
-  start_recovered_candidate "$source_dir"
-  printf '%s\n' '{"scenario":"ontology_upgrade","v2_8_1":true,"v2_9_0_interrupted_maintenance":true,"pre_cutover_restore_read":true,"relational_copy_resumed":true,"history_preserved":true}' >&2
-}
-
-start_topic_checkpoint() {
-  local source_dir="${1:-}" log_output
-  ci_compose --profile verifier up -d --wait --wait-timeout 300 >/dev/null || fail "released Topic upgrade failed"
-  verify_postgres_runtime_migration_state
-  if [[ -n "$source_dir" ]]; then
-    log_output="$(ci_compose logs --no-color --no-log-prefix server 2>&1)" || fail "interrupted maintenance stdout capture failed"
-    printf '%s\n' "$log_output" | node "$source_dir/scripts/verify-feature-storage-logs.mjs" topic-upgrade-cleanup >&2 ||
-      fail "interrupted maintenance cleanup log diagnosis failed"
-  fi
-}
-
-recover_relational_topics() {
-  local source_dir="$1" before="$2" observed=0 log_output state
-  ci_compose up -d --force-recreate server >/dev/null || fail "interrupted relational probe failed to start"
-  for _ in $(seq 1 90); do
-    if ci_compose logs --no-color --no-log-prefix server 2>&1 | grep -F 'relational_topic_migration_failed' >/dev/null; then
-      observed=1
-      break
-    fi
-    sleep 1
-  done
-  ci_compose stop server >/dev/null || fail "interrupted relational probe failed to stop"
-  ((observed == 1)) || fail "interrupted relational migration did not produce a failure receipt"
-  log_output="$(ci_compose logs --no-color --no-log-prefix server 2>&1)" || fail "interrupted relational stdout capture failed"
-  printf '%s\n' "$log_output" | node "$source_dir/scripts/verify-feature-storage-logs.mjs" relational-failed >&2 ||
-    fail "interrupted relational log-only diagnosis failed"
-  state="$(identity_postgres_scalar "SET app.tx_mode='migration'; SELECT concat(
-    (SELECT count(*) FROM topics),'|',
-    (SELECT row_count FROM data_migration_checkpoints WHERE migration_version=20261125010001 AND phase='copy'),'|',
-    NOT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=20261125010001 AND is_applied))" | tail -n1)"
-  [[ "$state" == "100|100|true" || "$state" == "100|100|t" ]] || fail "interrupted relational copy moved beyond its committed checkpoint"
-  [[ "$(feature_storage_fixture_fingerprints topic_revision_records)" == "$before" ]] || fail "interrupted relational copy changed source history"
-  if identity_postgres_scalar "UPDATE teams SET updated_at=updated_at" >/dev/null 2>&1; then
-    fail "offline upgrade fence allowed a write"
-  fi
-  identity_postgres_scalar "DROP TRIGGER relational_topic_fixture_failure ON topics; DROP FUNCTION relational_topic_fixture_failure()" >/dev/null ||
-    fail "interrupted relational fixture cleanup failed"
-  ci_compose --profile verifier up -d --force-recreate --wait --wait-timeout 300 server >/dev/null || fail "relational recovery failed"
-  log_output="$(ci_compose logs --no-color --no-log-prefix server 2>&1)" || fail "resumed relational stdout capture failed"
-  printf '%s\n' "$log_output" | node "$source_dir/scripts/verify-feature-storage-logs.mjs" relational-resumed >&2 ||
-    fail "resumed relational log-only diagnosis failed"
-  verify_postgres_runtime_migration_state
 }

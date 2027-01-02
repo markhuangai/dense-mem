@@ -5,6 +5,7 @@ import (
 	"time"
 
 	evidenceconflict "github.com/markhuangai/dense-mem/internal/conflict/evidence"
+	"github.com/markhuangai/dense-mem/internal/equivalence"
 	httpcontract "github.com/markhuangai/dense-mem/internal/http/contract"
 	"github.com/markhuangai/dense-mem/internal/http/handler"
 	operations "github.com/markhuangai/dense-mem/internal/operations"
@@ -12,7 +13,6 @@ import (
 	searchapp "github.com/markhuangai/dense-mem/internal/search"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	settings "github.com/markhuangai/dense-mem/internal/settings"
-	topics "github.com/markhuangai/dense-mem/internal/topics"
 )
 
 type PostgresPoolMetrics struct {
@@ -22,26 +22,26 @@ type PostgresPoolMetrics struct {
 }
 
 type ControlPortalServices struct {
-	AuditExport         AuditExportReader
-	Diagnostics         DiagnosticBundleReader
-	HTTPMetrics         httpcontract.HTTPMetrics
-	ScrapeHandler       nethttp.Handler
-	ScrapeToken         string
-	SSO                 *accessservice.SSOService
-	Directory           *accessservice.DirectoryIdentityService
-	ControlIdentity     *accessservice.ControlIdentityService
-	Onboarding          *accessservice.OnboardingService
-	ProviderTest        onboardingProbe
-	Config              settings.AppConfigService
-	Decisions           settings.DecisionConfigService
-	Logs                operations.OperationLogReader
-	TopicMaintenance    *topics.MaintenanceService
-	EvidenceConflicts   evidenceconflict.Reader
-	Convergence         searchapp.SearchConvergenceReader
-	RememberAttempts    rememberapp.RememberAttemptDiagnosticsReader
-	RememberInvocations rememberapp.RememberInvocationDiagnosticsReader
-	PrivateMemory       PrivateMemoryServiceInterface
-	PostgresPool        func() PostgresPoolMetrics
+	AuditExport            AuditExportReader
+	Diagnostics            DiagnosticBundleReader
+	HTTPMetrics            httpcontract.HTTPMetrics
+	ScrapeHandler          nethttp.Handler
+	ScrapeToken            string
+	SSO                    *accessservice.SSOService
+	Directory              *accessservice.DirectoryIdentityService
+	ControlIdentity        *accessservice.ControlIdentityService
+	Onboarding             *accessservice.OnboardingService
+	ProviderTest           onboardingProbe
+	Config                 settings.AppConfigService
+	Decisions              settings.DecisionConfigService
+	Logs                   operations.OperationLogReader
+	EquivalenceMaintenance *equivalence.MaintenanceService
+	EvidenceConflicts      evidenceconflict.Reader
+	Convergence            searchapp.SearchConvergenceReader
+	RememberAttempts       rememberapp.RememberAttemptDiagnosticsReader
+	RememberInvocations    rememberapp.RememberInvocationDiagnosticsReader
+	PrivateMemory          PrivateMemoryServiceInterface
+	PostgresPool           func() PostgresPoolMetrics
 	// OAuth serves built-in OAuth status and operator grant revocation.
 	OAuth ControlPortalOAuthService
 }
@@ -69,12 +69,12 @@ type controlDiagnosticsHandler struct {
 }
 
 type controlConfigHandler struct {
-	verifierModel    string
-	embeddingModel   string
-	appConfig        settings.AppConfigService
-	decisions        settings.DecisionConfigService
-	topicMaintenance *topics.MaintenanceService
-	security         settings.SecurityService
+	verifierModel          string
+	embeddingModel         string
+	appConfig              settings.AppConfigService
+	decisions              settings.DecisionConfigService
+	equivalenceMaintenance *equivalence.MaintenanceService
+	security               settings.SecurityService
 }
 
 type controlAccessHandler struct {

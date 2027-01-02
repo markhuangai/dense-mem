@@ -114,7 +114,7 @@ func TestSearchProjectionBoundaries(t *testing.T) {
 		"space_id":                  func(i *doc) { i.SpaceID = "bad" },
 		"space_generation":          func(i *doc) { i.SpaceGeneration = -1 },
 		"owner_profile_id":          func(i *doc) { i.OwnerProfileID = "" },
-		"source_kind":               func(i *doc) { i.SourceKind = "topic" },
+		"source_kind":               func(i *doc) { i.SourceKind = "unsupported" },
 		"source_id":                 func(i *doc) { i.SourceID = "" },
 		"source_version":            func(i *doc) { i.SourceVersion = 0 },
 		"projection_format_version": func(i *doc) { i.ProjectionFormat = 0 },

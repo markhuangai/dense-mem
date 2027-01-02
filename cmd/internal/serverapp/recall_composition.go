@@ -2,6 +2,8 @@ package serverapp
 
 import (
 	"context"
+	"time"
+
 	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/config"
 	embeddingcontract "github.com/markhuangai/dense-mem/internal/embedding/contract"
@@ -9,7 +11,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/observability"
 	recall "github.com/markhuangai/dense-mem/internal/recall"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
-	"time"
 )
 
 type recallApplicationDependencies struct {
@@ -24,8 +25,8 @@ type recallApplicationDependencies struct {
 	Search                recallcontract.SearchRepository
 	Provider              embeddingcontract.EmbeddingProviderInterface
 
-	TopicMaintenanceConfig recall.TopicMaintenanceConfigProvider
-	Metrics                observability.DiscoverabilityMetrics
+	EquivalenceMaintenanceConfig recall.EquivalenceMaintenanceConfigProvider
+	Metrics                      observability.DiscoverabilityMetrics
 }
 
 func buildRecallApplication(deps recallApplicationDependencies) recall.RecallService {
@@ -38,11 +39,11 @@ func (deps recallApplicationDependencies) recallDependencies() recall.RecallDepe
 		Hop:               deps.Hop,
 		ExpansionEnabled:  deps.ExpansionEnabled, DisableQueryEmbedding: deps.DisableQueryEmbedding,
 		Decisions: deps.Decisions, DecisionSettings: deps.DecisionSettings, Logger: deps.Logger,
-		DiagnosticProtector:    deps.DiagnosticProtector,
-		Search:                 deps.Search,
-		Provider:               deps.Provider,
-		TopicMaintenanceConfig: deps.TopicMaintenanceConfig,
-		Metrics:                deps.Metrics,
+		DiagnosticProtector:          deps.DiagnosticProtector,
+		Search:                       deps.Search,
+		Provider:                     deps.Provider,
+		EquivalenceMaintenanceConfig: deps.EquivalenceMaintenanceConfig,
+		Metrics:                      deps.Metrics,
 	}
 }
 

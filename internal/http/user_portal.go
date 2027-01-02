@@ -25,13 +25,11 @@ import (
 	"github.com/markhuangai/dense-mem/internal/recall"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	settings "github.com/markhuangai/dense-mem/internal/settings"
-	topics "github.com/markhuangai/dense-mem/internal/topics"
 )
 
 // UserPortalDeps holds the dependencies for the user portal.
 type UserPortalDeps struct {
 	UserPortalBasePath       string
-	TopicManagement          *topics.ManagementService
 	CredentialRepo           accessservice.CredentialStore
 	TeamSvc                  handler.TeamServiceInterface
 	CredentialSvc            handler.CredentialServiceInterface

@@ -14,7 +14,7 @@ import (
 
 func TestFeatureStoragePostgresLargeRetainedRows(t *testing.T) {
 	t.Run("resume", func(t *testing.T) {
-		db, dsn, fixture := featureStorageFixture(t, 3)
+		db, dsn, fixture := featureStorageFixture(t)
 		invocation := uuid.NewString()
 		require.NoError(t, execPostgresTxMode(context.Background(), db, "system", func(tx *sql.Tx) error {
 			_, err := tx.Exec(`INSERT INTO remember_invocation_diagnostics(team_id,invocation_id,owner_profile_id,provider_exchanges,expires_at)

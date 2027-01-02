@@ -915,393 +915,58 @@
       "phase": "precheck"
     },
     {
-      "id": "repository/TestOntologyAtomicPublicationReplayAndRaces",
-      "run": "^TestOntologyAtomicPublicationReplayAndRaces$",
+      "id": "repository/TestEquivalenceCrossOwnerMultipleRelativeDays",
+      "run": "^TestEquivalenceCrossOwnerMultipleRelativeDays$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestOntologyAutomaticRetirementPreservesGroupingOverrides",
-      "run": "^TestOntologyAutomaticRetirementPreservesGroupingOverrides$",
+      "id": "repository/TestEquivalenceCrossOwnerSpatialContextRemainsSeparate",
+      "run": "^TestEquivalenceCrossOwnerSpatialContextRemainsSeparate$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestOntologyCrossOwnerMultipleRelativeDays",
-      "run": "^TestOntologyCrossOwnerMultipleRelativeDays$",
+      "id": "repository/TestEquivalenceMaintenanceGlobalAccounting",
+      "run": "^TestEquivalenceMaintenanceGlobalAccounting$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestOntologyCrossOwnerSpatialContextRemainsSeparate",
-      "run": "^TestOntologyCrossOwnerSpatialContextRemainsSeparate$",
+      "id": "repository/TestEquivalenceMaintenanceMarkerFrameRLS",
+      "run": "^TestEquivalenceMaintenanceMarkerFrameRLS$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestOntologyCurrentReadersDistinguishDependencyAndSourceChanges",
-      "run": "^TestOntologyCurrentReadersDistinguishDependencyAndSourceChanges$",
+      "id": "repository/TestEquivalenceMaintenanceMarkerRollbackAndRLS",
+      "run": "^TestEquivalenceMaintenanceMarkerRollbackAndRLS$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestOntologyDefinitionChangesValidateActiveChildren",
-      "run": "^TestOntologyDefinitionChangesValidateActiveChildren$",
+      "id": "repository/TestEquivalenceMaintenancePauseCommandsAndWindows",
+      "run": "^TestEquivalenceMaintenancePauseCommandsAndWindows$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestOntologyEnrichmentBoundRejectsAtomically",
-      "run": "^TestOntologyEnrichmentBoundRejectsAtomically$",
+      "id": "repository/TestEquivalenceMaintenancePrivateGenerationAndABCIsolation",
+      "run": "^TestEquivalenceMaintenancePrivateGenerationAndABCIsolation$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestOntologyExcludesOldSharedGeneration",
-      "run": "^TestOntologyExcludesOldSharedGeneration$",
+      "id": "repository/TestEquivalenceMaintenanceQueuedMarkerCoalescingAndConsumption",
+      "run": "^TestEquivalenceMaintenanceQueuedMarkerCoalescingAndConsumption$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestOntologyFollowupCohort",
-      "run": "^TestOntologyFollowupCohort$",
+      "id": "repository/TestEquivalenceAtomicReplayAndIsolation",
+      "run": "^TestEquivalenceAtomicReplayAndIsolation$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestOntologyGroupingOverridesPreserveAssignmentFreshness",
-      "run": "^TestOntologyGroupingOverridesPreserveAssignmentFreshness$",
+      "id": "repository/TestEquivalenceSharedSourceIsolationAndFreshness",
+      "run": "^TestEquivalenceSharedSourceIsolationAndFreshness$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestOntologyMaintenanceAccountingFailurePreventsPublication",
-      "run": "^TestOntologyMaintenanceAccountingFailurePreventsPublication$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceBoundedCompletionUsesPersistedOutcomes",
-      "run": "^TestOntologyMaintenanceBoundedCompletionUsesPersistedOutcomes$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceContextConfigurationAndManualReuse",
-      "run": "^TestOntologyMaintenanceContextConfigurationAndManualReuse$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceClaimRefreshesCurrentVersion",
-      "run": "^TestOntologyMaintenanceClaimRefreshesCurrentVersion$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceCohort",
-      "run": "^TestOntologyMaintenanceCohort$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceCommandAuditIsAtomic",
-      "run": "^TestOntologyMaintenanceCommandAuditIsAtomic$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceCompetingAdmissionAndCrashRecovery",
-      "run": "^TestOntologyMaintenanceCompetingAdmissionAndCrashRecovery$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceCompletedRunDoesNotHideUnrelatedFailures",
-      "run": "^TestOntologyMaintenanceCompletedRunDoesNotHideUnrelatedFailures$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceConcurrentInterruptionPreservesRunWork",
-      "run": "^TestOntologyMaintenanceConcurrentInterruptionPreservesRunWork$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceControlInterruptionResumesSameWindow",
-      "run": "^TestOntologyMaintenanceControlInterruptionResumesSameWindow$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceDefinitionMarkersTargetReceiptsAndVocabulary",
-      "run": "^TestOntologyMaintenanceDefinitionMarkersTargetReceiptsAndVocabulary$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceEarlierAmbiguityKeepsBoundedRunIncomplete",
-      "run": "^TestOntologyMaintenanceEarlierAmbiguityKeepsBoundedRunIncomplete$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceEnrollsActiveTeamsDespiteRetiredOptouts",
-      "run": "^TestOntologyMaintenanceEnrollsActiveTeamsDespiteRetiredOptouts$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceExpiredLeaseAndNewInvalidation",
-      "run": "^TestOntologyMaintenanceExpiredLeaseAndNewInvalidation$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceGlobalAccounting",
-      "run": "^TestOntologyMaintenanceGlobalAccounting$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceInvalidationFamilies",
-      "run": "^TestOntologyMaintenanceInvalidationFamilies$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceLargeBacklogAndFairTurns",
-      "run": "^TestOntologyMaintenanceLargeBacklogAndFairTurns$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceMarkerFrameRLS",
-      "run": "^TestOntologyMaintenanceMarkerFrameRLS$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceMarkerRollbackAndRLS",
-      "run": "^TestOntologyMaintenanceMarkerRollbackAndRLS$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceOperatorHTTPAndScheduler",
-      "run": "^TestOntologyMaintenanceOperatorHTTPAndScheduler$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceOversizedGroupClosure",
-      "run": "^TestOntologyMaintenanceOversizedGroupClosure$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenancePauseCommandsAndWindows",
-      "run": "^TestOntologyMaintenancePauseCommandsAndWindows$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenancePrivateGenerationAndABCIsolation",
-      "run": "^TestOntologyMaintenancePrivateGenerationAndABCIsolation$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceProviderDisableDrain",
-      "run": "^TestOntologyMaintenanceProviderDisableDrain$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceProviderPauseDrain",
-      "run": "^TestOntologyMaintenanceProviderPauseDrain$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceQueuedMarkerCoalescingAndConsumption",
-      "run": "^TestOntologyMaintenanceQueuedMarkerCoalescingAndConsumption$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceRegenerationFailureRetry",
-      "run": "^TestOntologyMaintenanceRegenerationFailureRetry$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceRetryDoesNotReleaseUnselectedFailures",
-      "run": "^TestOntologyMaintenanceRetryDoesNotReleaseUnselectedFailures$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceRunCompletionUsesActiveScope",
-      "run": "^TestOntologyMaintenanceRunCompletionUsesActiveScope$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceScheduledRecoveryClearsCurrentReason",
-      "run": "^TestOntologyMaintenanceScheduledRecoveryClearsCurrentReason$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMaintenanceTransitiveInvalidation",
-      "run": "^TestOntologyMaintenanceTransitiveInvalidation$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementAuditFailureIsAtomic",
-      "run": "^TestOntologyManagementAuditFailureIsAtomic$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementCompetingDraftsAndPublications",
-      "run": "^TestOntologyManagementCompetingDraftsAndPublications$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementCompetingSavesKeepLosingEdits",
-      "run": "^TestOntologyManagementCompetingSavesKeepLosingEdits$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementCorrectionWhileMaintenanceInFlight",
-      "run": "^TestOntologyManagementCorrectionWhileMaintenanceInFlight$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementDraftIsolationReplayAndRLS",
-      "run": "^TestOntologyManagementDraftIsolationReplayAndRLS$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementEditAndUnpinTogether",
-      "run": "^TestOntologyManagementEditAndUnpinTogether$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementExcludesManagersOwnPrivateSpaces",
-      "run": "^TestOntologyManagementExcludesManagersOwnPrivateSpaces$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementHTTPPersistedWorkflow",
-      "run": "^TestOntologyManagementHTTPPersistedWorkflow$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementPinUnpinRollbackAndHistory",
-      "run": "^TestOntologyManagementPinUnpinRollbackAndHistory$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementPreviewsAreBoundedAndPreserveOtherGroups",
-      "run": "^TestOntologyManagementPreviewsAreBoundedAndPreserveOtherGroups$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementPrivateForeignAndStaleSources",
-      "run": "^TestOntologyManagementPrivateForeignAndStaleSources$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementRejectsCyclesAndExplicitReplacementCollisions",
-      "run": "^TestOntologyManagementRejectsCyclesAndExplicitReplacementCollisions$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementRetiredGroupSplitsIntoDistinctRecords",
-      "run": "^TestOntologyManagementRetiredGroupSplitsIntoDistinctRecords$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagementStatusCountsOnlyAuthenticatedTeam",
-      "run": "^TestOntologyManagementStatusCountsOnlyAuthenticatedTeam$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyManagerOverridesAndRollback",
-      "run": "^TestOntologyManagerOverridesAndRollback$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMigrationRLSAndHistory",
-      "run": "^TestOntologyMigrationRLSAndHistory$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMismatchedSourceVersionDoesNotCommit",
-      "run": "^TestOntologyMismatchedSourceVersionDoesNotCommit$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyMixedSeparationOverrideProtectsEvidenceGroups",
-      "run": "^TestOntologyMixedSeparationOverrideProtectsEvidenceGroups$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyOrganizationAmbiguousComparisonReceipt",
-      "run": "^TestOntologyOrganizationAmbiguousComparisonReceipt$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyOrganizationAtomicReplayAndIsolation",
-      "run": "^TestOntologyOrganizationAtomicReplayAndIsolation$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyOrganizationCancellationReceipt",
-      "run": "^TestOntologyOrganizationCancellationReceipt$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyOrganizationCohort",
-      "run": "^TestOntologyOrganizationCohort$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyOrganizationCompletedReceiptInvalidation",
-      "run": "^TestOntologyOrganizationCompletedReceiptInvalidation$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyOrganizationOverridesAndIncompleteGroups",
-      "run": "^TestOntologyOrganizationOverridesAndIncompleteGroups$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyOrganizationPreservesPerRecordDependencyBounds",
-      "run": "^TestOntologyOrganizationPreservesPerRecordDependencyBounds$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyOrganizationPreservesValidLargeSourceContext",
-      "run": "^TestOntologyOrganizationPreservesValidLargeSourceContext$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyOrganizationRejectsSplitGroupIdentityConflict",
-      "run": "^TestOntologyOrganizationRejectsSplitGroupIdentityConflict$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyOrganizationRejectsStaleAndMalformedPublication",
-      "run": "^TestOntologyOrganizationRejectsStaleAndMalformedPublication$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyOrganizationVocabularyAndSourceFences",
-      "run": "^TestOntologyOrganizationVocabularyAndSourceFences$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyRejectedInputsDoNotCommit",
-      "run": "^TestOntologyRejectedInputsDoNotCommit$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyRollbackRefreshesDependencyVersions",
-      "run": "^TestOntologyRollbackRefreshesDependencyVersions$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyRollbackRejectsStaleSources",
-      "run": "^TestOntologyRollbackRejectsStaleSources$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologySharedSourceIsolationAndFreshness",
-      "run": "^TestOntologySharedSourceIsolationAndFreshness$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyTransitiveSourceFreshness",
-      "run": "^TestOntologyTransitiveSourceFreshness$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyUnavailableSnapshotRetainsScopedHandleForMaintenance",
-      "run": "^TestOntologyUnavailableSnapshotRetainsScopedHandleForMaintenance$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyVocabularyUsesCurrentCandidateWindow",
-      "run": "^TestOntologyVocabularyUsesCurrentCandidateWindow$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestOntologyVocabularyWindowPreservesTeamIsolationAndNameReuse",
-      "run": "^TestOntologyVocabularyWindowPreservesTeamIsolationAndNameReuse$",
+      "id": "repository/TestEquivalenceUnavailableSnapshotRetainsScopedHandleForMaintenance",
+      "run": "^TestEquivalenceUnavailableSnapshotRetainsScopedHandleForMaintenance$",
       "phase": "precheck"
     },
     {
@@ -1355,73 +1020,53 @@
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallOntologyDiscoveryAliasesAndTemporalFallback",
-      "run": "^TestRecallOntologyDiscoveryAliasesAndTemporalFallback$",
+      "id": "repository/TestRecallHydrationEnforcesEligibilityAndState",
+      "run": "^TestRecallHydrationEnforcesEligibilityAndState$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallOntologyDiscoveryHydrationEnforcesEligibilityAndState",
-      "run": "^TestRecallOntologyDiscoveryHydrationEnforcesEligibilityAndState$",
+      "id": "repository/TestRecallEquivalenceAlternatesDoNotInflateResults",
+      "run": "^TestRecallEquivalenceAlternatesDoNotInflateResults$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallOntologyAlternatesDoNotInflateResults",
-      "run": "^TestRecallOntologyAlternatesDoNotInflateResults$",
+      "id": "repository/TestRecallEquivalenceGroupingKnownIDsAndStaleSources",
+      "run": "^TestRecallEquivalenceGroupingKnownIDsAndStaleSources$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallOntologyFrozenCohort",
-      "run": "^TestRecallOntologyFrozenCohort$",
+      "id": "repository/TestRecallEquivalenceHydrationUsesOneSnapshotAcrossRetraction",
+      "run": "^TestRecallEquivalenceHydrationUsesOneSnapshotAcrossRetraction$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallOntologyGroupingKnownIDsAndStaleSources",
-      "run": "^TestRecallOntologyGroupingKnownIDsAndStaleSources$",
+      "id": "repository/TestRecallEquivalenceMigratedAliasRemainsIneligibleWithCurrentProjection",
+      "run": "^TestRecallEquivalenceMigratedAliasRemainsIneligibleWithCurrentProjection$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallOntologyHydrationUsesOneSnapshotAcrossRetraction",
-      "run": "^TestRecallOntologyHydrationUsesOneSnapshotAcrossRetraction$",
+      "id": "repository/TestRecallEquivalenceOptionalFailureAndRequiredFailureRemainDistinct",
+      "run": "^TestRecallEquivalenceOptionalFailureAndRequiredFailureRemainDistinct$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallOntologyManagementLockedCohort",
-      "run": "^TestRecallOntologyManagementLockedCohort$",
+      "id": "repository/TestRecallEquivalenceGroupsReadNewEvidenceAndReauthorize",
+      "run": "^TestRecallEquivalenceGroupsReadNewEvidenceAndReauthorize$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallOntologyMigratedAliasRemainsIneligibleWithCurrentProjection",
-      "run": "^TestRecallOntologyMigratedAliasRemainsIneligibleWithCurrentProjection$",
+      "id": "repository/TestRecallEquivalencePrivateForeignAndOldGenerationSources",
+      "run": "^TestRecallEquivalencePrivateForeignAndOldGenerationSources$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallOntologyOptionalFailureAndRequiredFailureRemainDistinct",
-      "run": "^TestRecallOntologyOptionalFailureAndRequiredFailureRemainDistinct$",
+      "id": "repository/TestRecallEquivalenceReaderResetsBetweenTransactions",
+      "run": "^TestRecallEquivalenceReaderResetsBetweenTransactions$",
       "phase": "precheck"
     },
     {
-      "id": "repository/TestRecallOntologyPrefetchedGroupsReadNewEvidenceAndReauthorize",
-      "run": "^TestRecallOntologyPrefetchedGroupsReadNewEvidenceAndReauthorize$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestRecallOntologyPrivateForeignAndOldGenerationSources",
-      "run": "^TestRecallOntologyPrivateForeignAndOldGenerationSources$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestRecallOntologyPunctuatedKeysAndAliases",
-      "run": "^TestRecallOntologyPunctuatedKeysAndAliases$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestRecallOntologyReaderResetsBetweenTransactions",
-      "run": "^TestRecallOntologyReaderResetsBetweenTransactions$",
-      "phase": "precheck"
-    },
-    {
-      "id": "repository/TestRecallOntologySourceRevisionCorrectionAndDefinitionStaleness",
-      "run": "^TestRecallOntologySourceRevisionCorrectionAndDefinitionStaleness$",
+      "id": "repository/TestRecallEquivalenceSourceRevisionCorrection",
+      "run": "^TestRecallEquivalenceSourceRevisionCorrection$",
       "phase": "precheck"
     },
     {

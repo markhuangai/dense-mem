@@ -96,6 +96,7 @@ func TestReadManifestValidatesExecutionPins(t *testing.T) {
 	actual, err = ReadManifest(file)
 	require.NoError(t, err)
 	require.Equal(t, frozen.SeedImage, actual.PostgresRuntimeImage())
+	require.Equal(t, "absent", actual.DecisionProvider)
 	t.Run("bind live scoring set and isolate fixtures", func(t *testing.T) {
 		read := func(m Manifest, set string) error {
 			t.Setenv("EVAL_SCORING_SET", set)
@@ -156,9 +157,9 @@ func TestReadManifestValidatesExecutionPins(t *testing.T) {
 		name, message string
 		change        func(*Manifest)
 	}{
-		{"scoring without a condition", "requires topic maintenance to be disabled", func(m *Manifest) { m.RunID, m.Condition = "42-hotpotqa", "" }},
-		{"unknown condition", "requires topic maintenance to be disabled", func(m *Manifest) { m.Condition = "both" }},
-		{"retired condition", "requires topic maintenance to be disabled", func(m *Manifest) { m.Condition = "on" }},
+		{"scoring without a condition", "scoring condition differs from requested dataset job", func(m *Manifest) { m.RunID, m.Condition = "42-hotpotqa", "" }},
+		{"unknown condition", "scoring condition differs from requested dataset job", func(m *Manifest) { m.Condition = "both" }},
+		{"retired condition", "scoring condition differs from requested dataset job", func(m *Manifest) { m.Condition = "enabled" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			manifest := frozen
@@ -210,7 +211,6 @@ func TestReadManifestPermitsOnlyPublicSeedOperationsLocally(t *testing.T) {
 		change func(*Manifest)
 	}{
 		{"scoring", func(m *Manifest) { m.Operation = "run" }},
-		{"retired ontology preparation", func(m *Manifest) { m.Operation = "bake-ontology" }},
 		{"fixtures", func(m *Manifest) { m.Mode = "fixtures" }},
 		{"hosted identity", func(m *Manifest) { m.WorkflowRunID = "42" }},
 		{"different local build", func(m *Manifest) { m.SeedBuildID = "local-" + strings.Repeat("f", 32) }},
@@ -386,7 +386,7 @@ func TestReaderModeSelection(t *testing.T) {
 				require.NoError(t, writeJSON(file, m))
 				t.Setenv("EVAL_DECISION_PROVIDER", provider)
 				_, err = ReadManifest(file)
-				require.Equal(t, provider == "other", err != nil)
+				require.Equal(t, provider == "other" || provider == "default", err != nil)
 				t.Setenv("EVAL_DECISION_PROVIDER", "mismatch")
 				_, err = ReadManifest(file)
 				require.Error(t, err)

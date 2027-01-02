@@ -38,8 +38,8 @@ func TestRecallHopPolicyIsFreshAcrossCallsAndStableWhileInFlight(t *testing.T) {
 			}
 			return hopFixtureChoice(r, "")
 		})})
-	zero := 0
-	req := RecallRequest{Query: query, Limit: 10, TopicLimit: &zero}
+
+	req := RecallRequest{Query: query, Limit: 10}
 	entered, resume := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	store.probe = func(c context.Context, _ []string) error {
@@ -105,8 +105,8 @@ func TestRecallHopPolicyDegradesOnlyOptionalWorkAndPreservesAdmission(t *testing
 			return modelprovider.DecisionResult{}, nil
 		})}
 	srv := NewRecallService(deps)
-	zero := 0
-	req := RecallRequest{Query: "q", Limit: 10, TopicLimit: &zero}
+
+	req := RecallRequest{Query: "q", Limit: 10}
 	_, err := srv.Recall(ctx, RecallRequest{})
 	require.ErrorIs(t, err, ErrInvalidInput)
 	_, err = srv.Recall(t.Context(), req)
@@ -143,8 +143,8 @@ func TestRecallHopPolicyDegradesOnlyOptionalWorkAndPreservesAdmission(t *testing
 func TestRecallBoundStrategyRequiresAReadableMatchingPortalValue(t *testing.T) {
 	space := hopFixtureSpace(domain.MemorySpaceTeamShared)
 	ctx := hopFixtureContext(t.Context(), hopFixtureActor(space), nil)
-	zero := 0
-	req := RecallRequest{Query: "q", Limit: 1, TopicLimit: &zero}
+
+	req := RecallRequest{Query: "q", Limit: 1}
 	for _, want := range []bool{false, true} {
 		store := &hopPolicyStore{q: "q", base: map[string][]rc.RecallEvidenceHit{space.ID.String(): {hopFixtureHit("snow")}}}
 		value := want

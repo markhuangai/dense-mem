@@ -37,7 +37,6 @@ from densemem.langchain import DenseMemRecallWarning, DenseMemRetriever
 
 ENDPOINT = USER_URL + "/mcp"
 QUERY = "Dense-Mem durable memory PostgreSQL"
-OPTIONS = {"topic_limit": 0}
 
 
 class Callbacks(BaseCallbackHandler):
@@ -328,8 +327,6 @@ def assert_fidelity(documents, raw, team):
         ):
             assert metadata[key] == evidence[key]
         for key in (
-            "related_topics",
-            "topics_truncated",
             "conflicts",
             "search_states",
             "degradations",
@@ -379,7 +376,7 @@ async def faults(token, foreign_team, all_visible):
         empty = await DenseMemRetriever(
             ENDPOINT,
             token=token,
-            recall_options={**OPTIONS, "known_evidence_ids": sorted(all_visible)},
+            recall_options={"known_evidence_ids": sorted(all_visible)},
         ).ainvoke("zzzznotfound [fixture-fault:embedding-unavailable]")
     assert not empty
     emitted = [item.message for item in observed if isinstance(item.message, DenseMemRecallWarning)]
@@ -422,11 +419,11 @@ async def main():
     shared_c = await remember(token_c, "team_shared")
     private_oauth = await remember(oauth_token, "private")
     baseline = semantic_snapshot()
-    retriever = DenseMemRetriever(ENDPOINT, token=token_a, k=20, recall_options=OPTIONS)
+    retriever = DenseMemRetriever(ENDPOINT, token=token_a, k=20)
     assert isinstance(retriever, BaseRetriever)
     serialized = repr(retriever) + retriever.model_dump_json() + json.dumps(retriever.to_json())
     assert all(secret not in serialized for secret in SECRETS)
-    raw = await raw_call("recall_memory", {**OPTIONS, "query": QUERY, "limit": 20}, token_a)
+    raw = await raw_call("recall_memory", {"query": QUERY, "limit": 20}, token_a)
     callback = Callbacks()
     sync = await asyncio.to_thread(retriever.invoke, QUERY, {"callbacks": [callback]})
     assert callback.events == ["start", "end"]
@@ -442,9 +439,9 @@ async def main():
         (token_b, TEAM, {private_b, shared_a}, {private_a, shared_c, private_oauth}),
         (token_c, team_c, {shared_c}, {private_a, private_b, shared_a, private_oauth}),
     ):
-        direct = await raw_call("recall_memory", {**OPTIONS, "query": QUERY, "limit": 20}, token)
+        direct = await raw_call("recall_memory", {"query": QUERY, "limit": 20}, token)
         documents = await DenseMemRetriever(
-            ENDPOINT, token=token, k=20, recall_options=OPTIONS
+            ENDPOINT, token=token, k=20
         ).ainvoke(QUERY)
         assert_fidelity(documents, direct, team)
         assert {document.id for document in documents} == expected
@@ -457,8 +454,8 @@ async def main():
         resolutions.append(True)
         return supplied[0]
 
-    oauth = DenseMemRetriever(ENDPOINT, token_provider=provider, k=20, recall_options=OPTIONS)
-    direct = await raw_call("recall_memory", {**OPTIONS, "query": QUERY, "limit": 20}, oauth_token)
+    oauth = DenseMemRetriever(ENDPOINT, token_provider=provider, k=20)
+    direct = await raw_call("recall_memory", {"query": QUERY, "limit": 20}, oauth_token)
     documents = await oauth.ainvoke(QUERY)
     assert_fidelity(documents, direct, TEAM)
     assert {document.id for document in documents} == {private_oauth, shared_a}
@@ -478,7 +475,7 @@ async def main():
         resolutions
     ) == 2
     for k in (1, 50):
-        options = {**OPTIONS, "known_evidence_ids": [shared_a]}
+        options = {"known_evidence_ids": [shared_a]}
         direct = await raw_call("recall_memory", {**options, "query": QUERY, "limit": k}, token_a)
         bounded = await DenseMemRetriever(
             ENDPOINT, token=token_a, k=k, recall_options=options

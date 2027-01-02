@@ -21,11 +21,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
-	"github.com/markhuangai/dense-mem/internal/assessor"
 	"github.com/markhuangai/dense-mem/internal/crypto"
-	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
-
 	"github.com/markhuangai/dense-mem/internal/observability"
 	searchapp "github.com/markhuangai/dense-mem/internal/search"
 	searchpg "github.com/markhuangai/dense-mem/internal/search/postgres"
@@ -33,8 +30,6 @@ import (
 	settingspg "github.com/markhuangai/dense-mem/internal/settings/postgres"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
-	organization "github.com/markhuangai/dense-mem/internal/topics"
-	topicpg "github.com/markhuangai/dense-mem/internal/topics/postgres"
 	containerapi "github.com/moby/moby/api/types/container"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -53,7 +48,6 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	f := newRunnerServiceFixtureAtMigration(t, "seed")
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	require.NoError(t, f.native.Control(ctx, http.MethodPatch, "/config/topic-maintenance", map[string]any{"items": []map[string]string{{"key": domain.AppConfigTopicMaintenanceEnabled, "value": "false"}}}, nil))
 	key := "dm_seed_fixed_credential_identity_canary_782"
 	hash, err := crypto.HashKey(key)
 	require.NoError(t, err)
@@ -142,33 +136,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.NoError(t, err)
 	capture := f.native.Client.Capture
 	capture.Protector = evalharness.NewRunnerCredentialProtector(key, config.Password)
-	options := []testcontainers.ContainerCustomizer{
-		testcontainers.WithLabels(testfixture.PrecheckLabels()),
-		testcontainers.WithEntrypoint("sleep"), testcontainers.WithCmd("300"),
-		testcontainers.WithEnv(map[string]string{"PGHOST": config.Host, "PGPORT": fmt.Sprint(config.Port), "PGDATABASE": config.Database, "PGUSER": config.User, "PGPASSWORD": config.Password}),
-		testcontainers.WithWaitStrategy(wait.ForExec([]string{"true"}).WithStartupTimeout(time.Minute)),
-	}
-	if network := os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK"); network != "" {
-		options = append(options, tcnetwork.WithNetworkName(nil, network))
-	} else {
-		options = append(options, testcontainers.WithHostConfigModifier(func(host *containerapi.HostConfig) { host.NetworkMode = "host" }))
-	}
-	client, err := testcontainers.Run(ctx, evalharness.PostgresImage, options...)
-	require.Empty(t, capture.ProtectError(err))
-	t.Cleanup(func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		require.Empty(t, capture.ProtectError(client.Terminate(cleanup)))
-	})
-	runPostgres := func(arguments ...string) string {
-		exitCode, output, err := client.Exec(ctx, arguments, tcexec.Multiplexed())
-		require.Empty(t, capture.ProtectError(err))
-		details, err := io.ReadAll(io.LimitReader(output, (1<<20)+1))
-		require.Empty(t, capture.ProtectError(err))
-		require.LessOrEqual(t, len(details), 1<<20, "PostgreSQL command diagnostics exceeded capture bounds")
-		require.Zero(t, exitCode, capture.ProtectError(fmt.Errorf("%s: %s", arguments[0], details)))
-		return string(details)
-	}
+	client, runPostgres := seedPostgresClient(t, ctx, config, capture)
 	runPostgres("pg_dump", "--file=/tmp/upgrade-backup.dump", "--format=custom", "--no-owner", "--no-privileges")
 	backupEntries := strings.Split(runPostgres("pg_restore", "--list", "/tmp/upgrade-backup.dump"), "\n")
 	backupSpaces := 0
@@ -237,43 +205,12 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.NoError(t, err)
 	seedPath := filepath.Join(manifest.SeedDir, "seed.json")
 	require.NoError(t, os.WriteFile(seedPath, body, 0600))
-	target := "seed_restore_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	require.NoError(t, f.native.DB.PingContext(ctx))
-	_, err = f.native.DB.ExecContext(ctx, `CREATE DATABASE "`+target+`" TEMPLATE template0`)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, dropErr := f.native.DB.Exec(`DROP DATABASE "` + target + `" WITH (FORCE)`)
-		require.NoError(t, dropErr)
-	})
-	entries := strings.Split(runPostgres("pg_restore", "--list", "/tmp/seed.dump"), "\n")
-	spaces := 0
-	for index, entry := range entries {
-		if strings.Contains(entry, " TABLE DATA public memory_spaces ") {
-			entries[index] = ";" + entry
-			spaces++
-		}
-	}
-	require.Equal(t, 1, spaces)
-	require.NoError(t, client.CopyToContainer(ctx, []byte(strings.Join(entries, "\n")), "/tmp/seed-restore.list", 0600))
-	command := []string{"pg_restore", "--dbname", target, "--no-owner", "--no-privileges", "--exit-on-error", "--jobs=2"}
-	runPostgres(append(append([]string{}, command...), "--section=pre-data", "--clean", "--if-exists", "/tmp/seed.dump")...)
-	runPostgres(append(append([]string{}, command...), "--data-only", "--schema=public", "--table=memory_spaces", "/tmp/seed.dump")...)
-	runPostgres(append(append([]string{}, command...), "--section=data", "--section=post-data", "--use-list=/tmp/seed-restore.list", "/tmp/seed.dump")...)
-	config.Database = target
-	restoredDB := stdlib.OpenDB(*config)
-	t.Cleanup(func() { require.NoError(t, restoredDB.Close()) })
-	restored, err := gorm.Open(gormpostgres.New(gormpostgres.Config{Conn: restoredDB}), &gorm.Config{})
-	require.NoError(t, err)
-	var restoredDatabase string
-	require.NoError(t, restoredDB.QueryRowContext(ctx, "SELECT current_database()").Scan(&restoredDatabase))
-	require.Equal(t, target, restoredDatabase)
+	restoredDB, restored := restoreRunnerDump(t, ctx, f, config, client, runPostgres)
 	require.NoError(t, restoredDB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=$1 AND is_applied)", validationVersion).Scan(&applied))
 	require.False(t, applied, "the restored seed must require the supported startup migration")
-	require.NoError(t, restoredDB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM goose_db_version WHERE version_id=$1 AND is_applied)", storagepostgres.RelationalTopicCutoverVersion).Scan(&applied))
-	require.True(t, applied, "the restored seed must retain the cutover receipt")
 	_, err = restoredDB.ExecContext(ctx, string(privileges))
 	require.NoError(t, err)
-	checkpoint(restoredDB, target)
+	checkpoint(restoredDB, config.Database)
 	// Restore verification reserves ordinary and heading repair before startup.
 	_, err = restoredDB.ExecContext(ctx, strings.ReplaceAll(evalharness.HeadingGuardSQL, "GRANT USAGE ON SCHEMA eval_guard TO eval_runtime;", ""))
 	require.NoError(t, err)
@@ -301,9 +238,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.False(t, crypto.VerifyKey("wrong-seed-key", loaded.KeyHash))
 	rls := storagepostgres.NewRLS()
 	restoredSettings := settings.NewAppConfigService(settingspg.NewAppConfigRepository(restored, rls), nil)
-	restoredMaintenance := buildTopicMaintenance(topicpg.NewStore(restored, rls), restoredSettings, nil,
-		assessor.DefaultSemanticAssessmentLimits(), manifest.Model, 0, 0, nil, nil, organization.MaintenanceDiagnosticCapture{})
-	restoredControl := runnerControlServer(t, restoredMaintenance, restoredSettings, searchapp.NewSearchConvergenceService(
+	restoredControl := runnerControlServer(t, restoredSettings, searchapp.NewSearchConvergenceService(
 		searchpg.NewStore(restored, rls), searchpg.NewStore(restored, rls),
 	))
 	native := *f.native
@@ -312,22 +247,24 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	_, _, _, cleanObservation, err := evalharness.VerifySeed(ctx, manifest, corpus, f.native.Client, &native)
 	require.NoError(t, err)
 	require.Equal(t, seed.CanonicalHash, cleanObservation.CanonicalHash, "heading migration must preserve the populated legacy receipt")
-	require.Empty(t, cleanObservation.TopicMaintenance.ConfigurationError)
+	require.True(t, cleanObservation.GroupingPaused)
 	require.Equal(t, beforeCalls, f.provider.calls, "restoring and verifying a seed performs no Remember provider work")
 	require.Equal(t, seed.Scope, native.Scope)
-	setRestoredOntology := func(value string) {
+	setRestoredGrouping := func(value string) {
 		t.Helper()
-		_, err := restoredSettings.UpdateTopicMaintenanceSettings(ctx, map[string]string{domain.AppConfigTopicMaintenanceEnabled: value}, "control", "", "")
+		err := rls.WithSystemTx(ctx, restored, func(tx *gorm.DB) error {
+			return tx.Exec("UPDATE app_config SET value=? WHERE key='EQUIVALENCE_MAINTENANCE_ENABLED'", value).Error
+		})
 		require.NoError(t, err)
 	}
-	setRestoredOntology("true")
+	setRestoredGrouping("true")
 	_, _, _, restoredObservation, err := evalharness.VerifySeed(ctx, manifest, corpus, f.native.Client, &native)
-	require.ErrorContains(t, err, "unexpected native Topic maintenance state")
-	require.True(t, restoredObservation.TopicMaintenance.Enabled)
+	require.ErrorContains(t, err, "disabled, paused and idle Evidence grouping")
+	require.True(t, restoredObservation.GroupingEnabled)
 	_, _, _, sourceObservation, err := evalharness.VerifySeed(ctx, manifest, corpus, f.native.Client, f.native)
 	require.NoError(t, err)
-	require.False(t, sourceObservation.TopicMaintenance.Enabled)
-	setRestoredOntology("false")
+	require.False(t, sourceObservation.GroupingEnabled)
+	setRestoredGrouping("false")
 	claimedSkip := seed
 	claimedSkip.AISecurityReview = "skipped"
 	claimedBody, err := json.Marshal(claimedSkip)
@@ -348,7 +285,7 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.NotEqual(t, seed.SearchHash, incompatibleSearch)
 	_, _, _, observation, err := evalharness.VerifySeed(ctx, manifest, corpus, f.native.Client, &native)
 	require.ErrorContains(t, err, "restored search state changed; rebuild the seed")
-	require.NoError(t, evalharness.NativeReady(observation, false, true, manifest, native.Scope.TeamID))
+	require.NoError(t, evalharness.NativeReady(observation, manifest))
 	require.Equal(t, seed.CanonicalHash, observation.CanonicalHash)
 	require.Equal(t, beforeCalls, f.provider.calls, "an incompatible seed must not trigger Remember provider work")
 	afterRejection, err := native.SearchFingerprint(ctx)
@@ -391,4 +328,73 @@ func runnerSealSyntheticSeed(t *testing.T, directory string, seed evalharness.Se
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(directory, "seed.json"), body, 0600))
 	return seed
+}
+
+func seedPostgresClient(t *testing.T, ctx context.Context, config *pgx.ConnConfig, capture *evalharness.Capture) (testcontainers.Container, func(...string) string) {
+	t.Helper()
+	options := []testcontainers.ContainerCustomizer{
+		testcontainers.WithLabels(testfixture.PrecheckLabels()),
+		testcontainers.WithEntrypoint("sleep"), testcontainers.WithCmd("300"),
+		testcontainers.WithEnv(map[string]string{"PGHOST": config.Host, "PGPORT": fmt.Sprint(config.Port), "PGDATABASE": config.Database, "PGUSER": config.User, "PGPASSWORD": config.Password}),
+		testcontainers.WithWaitStrategy(wait.ForExec([]string{"true"}).WithStartupTimeout(time.Minute)),
+	}
+	if network := os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK"); network != "" {
+		options = append(options, tcnetwork.WithNetworkName(nil, network))
+	} else {
+		options = append(options, testcontainers.WithHostConfigModifier(func(host *containerapi.HostConfig) { host.NetworkMode = "host" }))
+	}
+	client, err := testcontainers.Run(ctx, evalharness.PostgresImage, options...)
+	require.Empty(t, capture.ProtectError(err))
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		require.Empty(t, capture.ProtectError(client.Terminate(cleanup)))
+	})
+	runPostgres := func(arguments ...string) string {
+		exitCode, output, err := client.Exec(ctx, arguments, tcexec.Multiplexed())
+		require.Empty(t, capture.ProtectError(err))
+		details, err := io.ReadAll(io.LimitReader(output, (1<<20)+1))
+		require.Empty(t, capture.ProtectError(err))
+		require.LessOrEqual(t, len(details), 1<<20, "PostgreSQL command diagnostics exceeded capture bounds")
+		require.Zero(t, exitCode, capture.ProtectError(fmt.Errorf("%s: %s", arguments[0], details)))
+		return string(details)
+	}
+
+	return client, runPostgres
+}
+
+func restoreRunnerDump(t *testing.T, ctx context.Context, f *runnerServiceFixture, config *pgx.ConnConfig, client testcontainers.Container, runPostgres func(...string) string) (*sql.DB, *gorm.DB) {
+	t.Helper()
+	target := "seed_restore_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	require.NoError(t, f.native.DB.PingContext(ctx))
+	_, err := f.native.DB.ExecContext(ctx, `CREATE DATABASE "`+target+`" TEMPLATE template0`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, dropErr := f.native.DB.Exec(`DROP DATABASE "` + target + `" WITH (FORCE)`)
+		require.NoError(t, dropErr)
+	})
+	entries := strings.Split(runPostgres("pg_restore", "--list", "/tmp/seed.dump"), "\n")
+	spaces := 0
+	for index, entry := range entries {
+		if strings.Contains(entry, " TABLE DATA public memory_spaces ") {
+			entries[index] = ";" + entry
+			spaces++
+		}
+	}
+	require.Equal(t, 1, spaces)
+	require.NoError(t, client.CopyToContainer(ctx, []byte(strings.Join(entries, "\n")), "/tmp/seed-restore.list", 0600))
+	command := []string{"pg_restore", "--dbname", target, "--no-owner", "--no-privileges", "--exit-on-error", "--jobs=2"}
+	runPostgres(append(append([]string{}, command...), "--section=pre-data", "--clean", "--if-exists", "/tmp/seed.dump")...)
+	runPostgres(append(append([]string{}, command...), "--data-only", "--schema=public", "--table=memory_spaces", "/tmp/seed.dump")...)
+	runPostgres(append(append([]string{}, command...), "--section=data", "--section=post-data", "--use-list=/tmp/seed-restore.list", "/tmp/seed.dump")...)
+	config.Database = target
+	restoredDB := stdlib.OpenDB(*config)
+	t.Cleanup(func() { require.NoError(t, restoredDB.Close()) })
+	restored, err := gorm.Open(gormpostgres.New(gormpostgres.Config{Conn: restoredDB}), &gorm.Config{})
+	require.NoError(t, err)
+	var restoredDatabase string
+	require.NoError(t, restoredDB.QueryRowContext(ctx, "SELECT current_database()").Scan(&restoredDatabase))
+	require.Equal(t, target, restoredDatabase)
+
+	return restoredDB, restored
 }

@@ -60,11 +60,6 @@ async def test_evidence_only_sdk_discovery_and_every_method_preserve_payload_and
         "evidence": [{"evidence_id": "stored", "disposition": "stored"}],
         "results": [{"context": " café 🧭\n", "equivalent_evidence_ids": ["B", "A"]}],
         "conflicts": [{"positions": ["second", "first"]}],
-        "related_topics": [{
-            "topic_id": "topic", "name": "Languages", "description": "Tools",
-            "eligible_evidence_count": 2, "rank": 1,
-        }],
-        "topics_truncated": False,
         "degradations": [{"code": "optional_context_omitted"}],
         "warnings": ["context omitted"],
         "session": {"event_id": "immutable"},
@@ -731,7 +726,7 @@ async def test_recall_metadata_request_typing_and_wire_payload(wire_server):
 
     assert get_type_hints(RecallRequest)["metadata_filter"] == dict[str, str]
     endpoint, state = wire_server
-    state["result"] = {"results": [], "related_topics": [], "topics_truncated": False}
+    state["result"] = {"results": []}
     request: RecallRequest = {
         "query": "needle",
         "metadata_filter": {"π.dot/[]": "  Café 🧭  ", "": ""},

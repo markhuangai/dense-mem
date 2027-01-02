@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
-import { structuredLogRecords, reconstructDiagnosticBody } from "../topic_assessment_diagnostics.mjs";
+import { structuredLogRecords, reconstructDiagnosticBody } from "../assessment_diagnostics.mjs";
 import { callTool, remember } from "./rpc.mjs";
 import { verifyDelayedHopAccess } from "./hop_access.mjs";
 

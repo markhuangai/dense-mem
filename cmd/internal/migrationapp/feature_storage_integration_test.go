@@ -11,7 +11,7 @@ import (
 )
 
 func TestFeatureStoragePostgresRestrictedRuntimeReceipt(t *testing.T) {
-	db, admin := openOntologyUpgradeRuntimeDB(t)
+	db, admin := openUpgradeRuntimeDB(t)
 	require.NoError(t, postgres.RunV2Fixture(t.Context(), db, "startup"))
 	pool, err := db.DB()
 	require.NoError(t, err)
@@ -24,7 +24,7 @@ func TestFeatureStoragePostgresRestrictedRuntimeReceipt(t *testing.T) {
 	// or lose the earlier feature cutover receipt.
 	ctx := t.Context()
 	logs := newRecordingLogger()
-	history := v3History(t, db, topicUpgradeTargetVersion)
+	history := v3History(t, db, v2CheckpointVersion)
 	extraMigration(t)
 	require.NoError(t, RunUp(ctx, db, 0, logs))
 	assertNextMigration(t, db)
@@ -36,21 +36,21 @@ func TestFeatureStoragePostgresRestrictedRuntimeReceipt(t *testing.T) {
 		return RunDown(ctx, db, 0, logs)
 	})
 	require.ErrorContains(t, m.RunDown(ctx), "rollback target changed")
-	require.Equal(t, history, v3History(t, db, topicUpgradeTargetVersion))
+	require.Equal(t, history, v3History(t, db, v2CheckpointVersion))
 	require.ErrorIs(t, postgres.RunDown(ctx, db), postgres.ErrInvalidMigrationState)
 	require.NoError(t, RunUp(ctx, db, 0, logs))
 	require.NoError(t, postgres.RunDown(ctx, db))
 
 	// A subsequent statement can fail after admission. The protected log
 	// must identify the failed step without exposing its SQL or values.
-	before := v3History(t, db, postgres.V3LocalHistoryVersion+1)
+	before := v3History(t, db, postgres.V3GroupingVersion+1)
 	require.NoError(t, admin.Exec("INSERT INTO app_config(key,value) VALUES ('fixture_next','reserved')").Error)
 	failure := newProgressLog(t)
 	err = RunUp(ctx, db, 0, failure.logger)
 	require.ErrorContains(t, err, "SQLSTATE 23505")
 	require.NotContains(t, err.Error(), "fixture_next")
-	assertV3Failure(t, failure, "apply_sql", "v3_migration", "v3_upgrade/20261231135819", "unknown")
-	require.Equal(t, before, v3History(t, db, postgres.V3LocalHistoryVersion+1))
+	assertV3Failure(t, failure, "apply_sql", "v3_migration", "v3_upgrade/20270102155427", "unknown")
+	require.Equal(t, before, v3History(t, db, postgres.V3GroupingVersion+1))
 	require.NoError(t, admin.Exec("DELETE FROM app_config WHERE key='fixture_next' AND value='reserved'").Error)
 	retry := newProgressLog(t)
 	require.NoError(t, RunUp(ctx, db, 0, retry.logger))
@@ -59,8 +59,8 @@ func TestFeatureStoragePostgresRestrictedRuntimeReceipt(t *testing.T) {
 	for _, event := range retry.records(t) {
 		if event["msg"] == "postgres_v3_migration" && event["stage"] == "validated" {
 			require.NotEmpty(t, event["migration_execution_id"])
-			require.EqualValues(t, postgres.V3LocalHistoryVersion+1, event["migration_version"])
-			require.Equal(t, "v3_upgrade/20261231135820", event["checkpoint"])
+			require.EqualValues(t, postgres.V3GroupingVersion+1, event["migration_version"])
+			require.Equal(t, "v3_upgrade/20270102155428", event["checkpoint"])
 			require.Equal(t, "committed", event["transaction_outcome"])
 			validated = true
 		}

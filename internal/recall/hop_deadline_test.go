@@ -79,8 +79,8 @@ func TestRecallHopDistinguishesSharedAndProviderDeadlines(t *testing.T) {
 				Logger: observability.NewConsoleWithProtector(slog.LevelInfo, protector, &logs), DiagnosticProtector: protector,
 				Hop: HopConfig{ReadEnabled: readHopFixture(true), Timeout: tc.childBudget, Transport: provider, Model: "fixture", Tokenizer: "o200k_base", MaxInputTokens: 16000, MaxOutputTokens: 256},
 			})
-			zero := 0
-			out, err := s.Recall(ctx, RecallRequest{Query: store.q, Limit: 10, TopicLimit: &zero})
+
+			out, err := s.Recall(ctx, RecallRequest{Query: store.q, Limit: 10})
 			require.Equal(t, int32(1), calls.Load())
 			require.ErrorIs(t, provider.lastError, modelprovider.ErrVerifierTimeout)
 			require.NotErrorIs(t, provider.lastError, context.DeadlineExceeded)
@@ -221,8 +221,8 @@ func TestRecallHopRerankAdmissionHonorsDecisionBudget(t *testing.T) {
 				return modelprovider.DecisionResult{Answers: map[string]modelprovider.DecisionAnswer{"evidence_0": scoreAnswer(3)}}, nil
 			})
 			s := NewRecallService(RecallDependencies{Search: store, DisableQueryEmbedding: true, Decisions: p, DecisionSettings: hopPolicySettings{rerank: true}, Hop: HopConfig{ReadEnabled: readHopFixture(true), Timeout: 8 * time.Second}})
-			zero := 0
-			result, err := s.Recall(ctx, RecallRequest{Query: "where", Limit: 10, TopicLimit: &zero})
+
+			result, err := s.Recall(ctx, RecallRequest{Query: "where", Limit: 10})
 			require.True(t, entered, "the selected admission proof must run inside the Decision budget")
 			require.NoError(t, outer.Err())
 			if tc.name == "HTTP timeout after admission" {

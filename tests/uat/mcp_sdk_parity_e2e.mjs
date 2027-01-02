@@ -85,7 +85,7 @@ for (const version of ["2025-11-25", "2026-07-28"]) {
 }
 const retiredPrompt = await rpc("prompts/get", {
   name: "export_memory_as_agent_skill",
-  arguments: { topic: "review workflows" },
+  arguments: { query: "review workflows" },
 }, { "MCP-Protocol-Version": "2025-11-25" });
 if (retiredPrompt.error?.code !== -32602 || retiredPrompt.result) {
   throw new Error("live SDK must reject the retired export_memory_as_agent_skill prompt");

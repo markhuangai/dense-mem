@@ -52,7 +52,6 @@ type HostQuestion struct {
 }
 
 type Manifest struct {
-	TopicBaseline        bool                `json:"topic_baseline,omitempty"`
 	DecisionProvider     string              `json:"decision_provider,omitempty"`
 	BoundSource          bool                `json:"bound_source,omitempty"`
 	ExpectedHeadings     *HeadingMeasurement `json:"expected_headings,omitempty"`
@@ -111,19 +110,15 @@ type MemoryCall struct {
 }
 
 type ProviderAttempt struct {
-	CostUSD      *float64 `json:"reported_cost_usd,omitempty"`
-	Cached       *int64   `json:"cached_tokens,omitempty"`
-	Retry        bool     `json:"retry,omitempty"`
-	Timeout      bool     `json:"timeout,omitempty"`
-	Turn         int      `json:"turn,omitempty"`
-	Regeneration int      `json:"regeneration,omitempty"`
-	Number       int      `json:"number"`
-	ElapsedMS    float64  `json:"elapsed_ms"`
-	UsageState   string   `json:"usage_state"`
-	Input        int      `json:"input_tokens"`
-	Output       int      `json:"output_tokens"`
-	Total        int      `json:"total_tokens"`
-	Error        string   `json:"error,omitempty"`
+	Turn         int     `json:"turn,omitempty"`
+	Regeneration int     `json:"regeneration,omitempty"`
+	Number       int     `json:"number"`
+	ElapsedMS    float64 `json:"elapsed_ms"`
+	UsageState   string  `json:"usage_state"`
+	Input        int     `json:"input_tokens"`
+	Output       int     `json:"output_tokens"`
+	Total        int     `json:"total_tokens"`
+	Error        string  `json:"error,omitempty"`
 }
 
 type ReaderWaitTiming struct {

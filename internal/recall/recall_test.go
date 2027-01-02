@@ -238,16 +238,16 @@ func TestValidateRecallEmbeddingRejectsInvalidVectors(t *testing.T) {
 	require.Error(t, validateRecallEmbedding([]float32{float32(math.Inf(1)), 0, 0}, 3))
 }
 
-type recallOntologyConfigStub struct {
+type recallEquivalenceConfigStub struct {
 	enabled bool
 	err     error
 }
 
-func (s recallOntologyConfigStub) TopicMaintenanceRuntimeConfig(context.Context) (domain.TopicMaintenanceConfig, error) {
+func (s recallEquivalenceConfigStub) EquivalenceMaintenanceRuntimeConfig(context.Context) (domain.EquivalenceMaintenanceConfig, error) {
 	if s.err != nil {
-		return domain.TopicMaintenanceConfig{}, s.err
+		return domain.EquivalenceMaintenanceConfig{}, s.err
 	}
-	return domain.TopicMaintenanceConfig{Enabled: s.enabled}, nil
+	return domain.EquivalenceMaintenanceConfig{Enabled: s.enabled}, nil
 }
 
 type recallProviderStub struct {
@@ -332,7 +332,7 @@ func TestRecallConflictSelectionConsole(t *testing.T) {
 			protector := observability.NewCredentialProtector("configured-secret")
 			search := &conflictSearch{&spaceRecallStub{contract: &searchcontract.ActiveSearchContract{EmbeddingDimensions: 3}}, shared.String()}
 			svc := NewRecallService(RecallDependencies{Search: search, Logger: observability.NewConsoleWithProtector(level, protector, &console), DiagnosticProtector: protector})
-			result, err := svc.Recall(ctx, RecallRequest{Query: "configured-secret", Limit: limit, TopicLimit: intPtr(0)})
+			result, err := svc.Recall(ctx, RecallRequest{Query: "configured-secret", Limit: limit})
 			require.NoError(t, err)
 			require.Len(t, result.Conflicts, limit-1)
 			require.NotContains(t, console.String(), "configured-secret")

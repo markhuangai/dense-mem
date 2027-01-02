@@ -10,7 +10,7 @@ import { buildBootableSeed, dumpSeed, excludedSeedData, extractSeed, hashFile, p
 import { guardSeedVerification, reserveHeadingStartup } from "./heading-admission.mjs";
 import { migrationHistory, refreshLabels, verifyHistory, verifyImport } from "./refresh-seeds.mjs";
 import { preparationLabel, preparationLabels, verifiedPreparation } from "./seed-headings.mjs";
-import { docker, saveRuntimeJSON } from "./workflow.mjs";
+import { docker, saveRuntimeJSON, verifyMaintenancePaused } from "./workflow.mjs";
 
 test("provider-free prepared seed boots, migrates once and rejects independent heading corruption", { timeout: 850_000 }, async t => {
   const root = fs.mkdtempSync(path.join(tmpdir(), "seed-roundtrip-"));
@@ -47,6 +47,16 @@ test("provider-free prepared seed boots, migrates once and rejects independent h
   }));
   const pg = await boot(postgresImage);
   sql(pg, fs.readFileSync(new URL("testdata/heading-seed.sql", import.meta.url), "utf8"));
+  sql(pg, `CREATE TABLE equivalence_maintenance_state(singleton boolean, paused boolean);
+    INSERT INTO equivalence_maintenance_state VALUES(true,false);
+    CREATE TABLE app_config(key text PRIMARY KEY,value text);
+    INSERT INTO app_config VALUES ('EQUIVALENCE_MAINTENANCE_ENABLED','true');`);
+  assert.throws(() => verifyMaintenancePaused(docker, pg));
+  assert.equal(sql(pg, "SELECT paused FROM equivalence_maintenance_state"), "f");
+  sql(pg, "UPDATE equivalence_maintenance_state SET paused=true; UPDATE app_config SET value='false'");
+  verifyMaintenancePaused(docker, pg);
+  assert.equal(sql(pg, "SELECT paused FROM equivalence_maintenance_state"), "t");
+  // Keep the admission state through both bootable image exports.
   // Keep the original boot fixture intact. Exercise the production query
   // with a maintenance receipt inserted after a higher ordinary version.
   const entry = 20261226010001;
@@ -66,6 +76,10 @@ test("provider-free prepared seed boots, migrates once and rejects independent h
     assert.notEqual(retired.steps, before.steps);
     assert.throws(() => verifyHistory(before, retired), /history changed/);
     verifyHistory(retired, migrationHistory(pg));
+    // A changed earlier row must block resume even if the latest version matches.
+    sql(pg, "UPDATE goose_db_version SET is_applied=false WHERE id=1");
+    assert.throws(() => verifyHistory(retired, migrationHistory(pg)), /history changed/);
+    assert.equal(sql(pg, "SELECT paused FROM equivalence_maintenance_state"), "t");
     histories.push(retired);
   }
   assert.notEqual(histories[0].steps, histories[1].steps);
@@ -101,6 +115,7 @@ test("provider-free prepared seed boots, migrates once and rejects independent h
     assert.equal(labels[preparationLabel], initialLabels[preparationLabel]);
     assert.deepEqual(verifiedPreparation(labels, actual, proof.policy).proof, proof);
     const id = await boot(current.image);
+    verifyMaintenancePaused(docker, id);
     verifyHistory(current.history, migrationHistory(id));
     assert.equal(sql(id, "SELECT NOT EXISTS(SELECT FROM pg_roles WHERE rolname='eval_runtime') AND to_regnamespace('eval_guard') IS NULL AND NOT EXISTS(SELECT FROM pg_event_trigger WHERE evtname='eval_heading_install')"), "t");
     for (const table of excludedSeedData) assert.equal(sql(id, "SELECT count(*) FROM " + table), "0");

@@ -5,9 +5,10 @@ package postgres
 import (
 	"context"
 	"fmt"
-	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	"testing"
 	"time"
+
+	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -338,7 +339,7 @@ func TestEvidenceConflictRecallRequiresEveryPositionToRemainEligible(t *testing.
 	require.Len(t, historical.EvidenceConflicts, 1, "known_at before the retraction should retain the cited conflict")
 }
 
-func measureConflictTimes(t *testing.T, f *recallOntologyFixture, submitted knowledgepostgres.SynchronousRememberCommitInput, original EvidenceConflictCaseRecord) {
+func measureConflictTimes(t *testing.T, f *recallEquivalenceFixture, submitted knowledgepostgres.SynchronousRememberCommitInput, original EvidenceConflictCaseRecord) {
 	approved, rejected := submitted.Evidence[0].FragmentID, submitted.Evidence[1].FragmentID
 	owner, reader := f.actor(0, "member"), f.actor(2, "member")
 	outside, foreign, space := historyReader(t, f)

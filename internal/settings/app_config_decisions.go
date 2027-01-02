@@ -105,7 +105,7 @@ func (s *AppConfigServiceImpl) UpdateDecisionSettings(ctx context.Context, value
 }
 
 func decisionKeys() []string {
-	return []string{domain.AppConfigDecisionDeduplication, domain.AppConfigDecisionSecurity, domain.AppConfigDecisionConflict, domain.AppConfigDecisionReranking, domain.AppConfigDecisionTopicAssignment, domain.AppConfigDecisionCommunityPlacement}
+	return []string{domain.AppConfigDecisionDeduplication, domain.AppConfigDecisionSecurity, domain.AppConfigDecisionConflict, domain.AppConfigDecisionReranking, domain.AppConfigDecisionEvidenceEquivalence}
 }
 
 func validateDecisionValues(values map[string]string) error {
@@ -114,7 +114,7 @@ func validateDecisionValues(values map[string]string) error {
 	}
 	for key, value := range values {
 		switch key {
-		case domain.AppConfigDecisionDeduplication, domain.AppConfigDecisionSecurity, domain.AppConfigDecisionConflict, domain.AppConfigDecisionReranking, domain.AppConfigDecisionTopicAssignment, domain.AppConfigDecisionCommunityPlacement:
+		case domain.AppConfigDecisionDeduplication, domain.AppConfigDecisionSecurity, domain.AppConfigDecisionConflict, domain.AppConfigDecisionReranking, domain.AppConfigDecisionEvidenceEquivalence:
 			if value != "true" && value != "false" {
 				return fmt.Errorf("%w: %s must be true or false", ErrInvalidAppConfig, key)
 			}
@@ -136,7 +136,7 @@ func decisionSettingsFromEntries(entries map[string]domain.AppConfigEntry, optio
 	provider := options.Provider
 	settings := domain.DecisionConfigSettings{UpdateTime: entries[domain.AppConfigUpdateTimeKey].Value, Items: []domain.DecisionConfigItem{}, Effective: domain.DecisionRuntimeConfig{Provider: provider, Revision: "default"}}
 	prefs, effective, overrides := &settings.Effective.Preferences, &settings.Effective.Effective, &settings.Effective.Overrides
-	targets := []struct{ preference, effective, override *bool }{{&prefs.Deduplication, &effective.Deduplication, &overrides.Deduplication}, {&prefs.SecurityReview, &effective.SecurityReview, &overrides.SecurityReview}, {&prefs.ConflictReview, &effective.ConflictReview, &overrides.ConflictReview}, {&prefs.RecallReranking, &effective.RecallReranking, &overrides.RecallReranking}, {&prefs.TopicAssignment, &effective.TopicAssignment, &overrides.TopicAssignment}, {&prefs.CommunityPlacement, &effective.CommunityPlacement, &overrides.CommunityPlacement}}
+	targets := []struct{ preference, effective, override *bool }{{&prefs.Deduplication, &effective.Deduplication, &overrides.Deduplication}, {&prefs.SecurityReview, &effective.SecurityReview, &overrides.SecurityReview}, {&prefs.ConflictReview, &effective.ConflictReview, &overrides.ConflictReview}, {&prefs.RecallReranking, &effective.RecallReranking, &overrides.RecallReranking}, {&prefs.EvidenceEquivalence, &effective.EvidenceEquivalence, &overrides.EvidenceEquivalence}}
 	for i, key := range decisionKeys() {
 		entry, exists := entries[key]
 		preference, source := true, "default"

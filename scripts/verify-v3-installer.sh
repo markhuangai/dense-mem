@@ -34,7 +34,7 @@ trap 'exit 1' INT TERM
 fail() { echo "$*" >&2; exit 1; }
 declare -A image
 while read -r tag revision digest count; do
-  if [[ $count == 2 && $mode == archive ]]; then continue; fi
+  if [[ $mode == archive && ( $count == 2 || $tag == v2.9.10-rc.18 ) ]]; then continue; fi
   ref="ghcr.io/markhuangai/dense-mem@sha256:$digest"
   image[$tag]=$ref
   git cat-file -e "$revision^{commit}" || git fetch --no-tags origin "$revision"
@@ -52,9 +52,14 @@ while read -r tag revision digest count; do
     'cd /app; find migrations/postgres -name "*.sql" -type f -exec sha256sum {} + | LC_ALL=C sort' >"$work/image"
   diff -u "$work/source" "$work/image"
   echo "$tag $revision $ref $count SQL files verified, inventory $(sha256sum <"$work/source" | cut -d' ' -f1)"
-  if [[ $count == 2 ]]; then
+  if [[ $count == 2 || $tag == v2.9.10-rc.18 ]]; then
     manifest="$work/$tag/migrations/postgres/v3.sha256"
-    [[ $(sha256sum <"$manifest" | cut -d' ' -f1) == ebbea330da9c50908480bde6055ea8b6ed49d538042c0569f5100f73b4518c30 ]]
+    expected=ebbea330da9c50908480bde6055ea8b6ed49d538042c0569f5100f73b4518c30
+    if [[ $tag == v2.9.10-rc.18 ]]; then
+      expected=578432ab23b796e06ca83612451c40508972f14a54d0b828f3ddee58470bd745
+      head -n "$count" migrations/postgres/v3.sha256 | cmp "$manifest" -
+    fi
+    [[ $(sha256sum <"$manifest" | cut -d' ' -f1) == "$expected" ]]
     docker run --rm --network none --label "$label" --entrypoint sh "$ref" -ec \
       'cd /app/migrations/postgres; sha256sum -c v3.sha256 >&2; cat v3.sha256' | cmp "$manifest" -
     continue
@@ -103,6 +108,7 @@ done <<PINS
 v2.9.10-rc.6 78aa0d22313a9e1f1a611c68c77a2409ac062356 9df259ae814918b97186da109be7f3588310608415d5e3eb6ce4df6e1b5360f7 2
 v2.9.10-rc.7 09002fa68fc4a7c648eb67be1379dafdcee9fe57 fda05cb358edb451d7b8d72bfda4c6e6ef9387c330bba05932196460b57bd293 2
 v2.9.10-rc.8 086ea742c4ee7810ab11ae46f06fbc7fe8175942 3bda2c884d3a956544ae4b34c931db33b2f42bba2a8066243258d05156d0b639 2
+v2.9.10-rc.18 dc63b6c8bc083138ccd05b9f704c5d9d0af236ff 85a85cbd972b2fa46191ebbe80458f8d9fef52b6cf8e1027db4e34d7bb7f742d 8
 v2.1.2 9c155642b31fd6ceaeb6a8c83172b93bfcbdbac4 e209c2d1781501f3141711c01c2bdf1b59f22e43cc3b1f2f67cc1e2a3e41031f 46
 v2.8.0 cf3b1f73cfc1db0d2733f63727d9a1da7284072f 7ece62ca19b44eebe888ad6a2505238ac03df1e2a55871c133e8fba73effeabf 142
 v2.9.9 $V2_REVISION 4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f 174
@@ -112,7 +118,10 @@ diff -u "$work/v2" "$work/source"
 if [[ $mode == candidate ]]; then
   mkdir "$work/base" "$work/current"
   git archive "$base" | tar -xp -C "$work/base"
-  git ls-files -z --cached --others --exclude-standard | tar -c --null -T - | tar -xp -C "$work/current"
+  git ls-files -z --cached --others --exclude-standard |
+    while IFS= read -r -d '' path; do
+      if [[ -e $path || -L $path ]]; then printf '%s\0' "$path"; fi
+    done | tar -c --null -T - | tar -xp -C "$work/current"
   build_image() {
     local name=$1 root=$2 dockerfile=$3 tag="$project-$1"
     docker build --platform linux/amd64 --provenance=false --build-arg IMAGE_VERSION=installer-rehearsal \
@@ -151,7 +160,8 @@ if [[ $mode == candidate ]]; then
   historical_image audit c1a0c8f045ce59698af4ee7ff96f25f0d2f0578d 842be8ac0a05b4cefbe7c6210d86b13f8b295bde7f518def4849d4f51bd7789c
   historical_image deletion 6a1f8157bdeb61aac11185f5d00b15bdbe8fd1d9 9db1036dd8450cd8b78147a575b907827ab52659dc5a72cabb711a944a226a00
   if [[ ${image[base]} != "${image[deletion]}" && ${image[base]} != "${image[audit]}" && ${image[base]} != "${image[recall]}" && ${image[base]} != "${image[integrity]}" && ${image[base]} != "${image[oauth]}" ]]; then
-    cmp "$work/base/$manifest" "$work/current/$manifest" || fail "unsupported comparison base manifest"
+    cmp -s "$work/base/$manifest" "$work/v2.9.10-rc.18/$manifest" ||
+      cmp "$work/base/$manifest" "$work/current/$manifest" || fail "unsupported comparison base manifest"
   fi
   build_image candidate "$work/current" Dockerfile
 fi
@@ -300,7 +310,11 @@ verify_origin() {
   local db=$1 origin=$2 count=$3
   [[ $(sql "$db" -c "SELECT count(*) FROM goose_db_version WHERE is_applied") == "$count" ]]
   [[ $(sql "$db" -c "SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind='$origin' AND status='compatible' AND version='dense-mem.v3.entry.v1'") == 1 ]]
-  [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20261231135819 ]]
+  [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == 20270102155427 ]]
+  [[ $(sql "$db" -c "SELECT to_regclass('public.equivalence_maintenance_state') IS NOT NULL
+    AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.historical_migration_markers'::regclass AND attname='original_marker')
+    AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p','v') AND relname ~ '(topic|ontology|community_)')
+    AND NOT EXISTS (SELECT FROM pg_trigger WHERE NOT tgisinternal AND tgname ~ '(topic|ontology|community_)')") == t ]]
   [[ $(sql "$db" -c "SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind='v3_local_history' AND version='dense-mem.v3.local-history.v1' AND status='compatible'") == 1 ]]
   [[ $(sql "$db" -c "SELECT count(*) FROM v2_compatibility_markers WHERE marker_kind='v3_integrity' AND version='dense-mem.v3.integrity.v1' AND status='compatible' AND metadata->>'origin'='$origin'") == 1 ]]
   if [[ $origin == v3_upgrade ]]; then
@@ -310,12 +324,37 @@ verify_origin() {
     diff -u "$work/legacy" "$work/current-data"
   fi
 }
+# Compare actual identities, membership, revision payloads and source hashes
+# across both the interrupted upgrade and a second run from its cold backup.
+group_snapshot() {
+  sql "$1" -c "SELECT f.team_id,f.space_id,f.fragment_id,f.owner_profile_id,f.content,f.content_hash,
+      g.record_id,g.version,g.members,p.body
+    FROM evidence_equivalences g JOIN evidence_equivalence_revision_payloads p
+      USING(team_id,shared_space_id,space_generation,record_id,version)
+    JOIN evidence_fragments f ON f.team_id=g.team_id AND f.space_id=g.shared_space_id
+      AND f.space_generation=g.space_generation AND f.fragment_id=ANY(g.members)
+    ORDER BY g.record_id,f.fragment_id"
+}
+verify_groups() {
+  group_snapshot "$1" | diff -u "$work/groups" -
+  [[ $(sql "$1" -c "SELECT
+    (SELECT paused FROM equivalence_maintenance_state WHERE singleton)
+    AND (SELECT value='true' FROM app_config WHERE key='EQUIVALENCE_MAINTENANCE_ENABLED')
+    AND (SELECT value='false' FROM app_config WHERE key='DECISION_EVIDENCE_EQUIVALENCE_ENABLED')
+    AND NOT EXISTS(SELECT FROM app_config WHERE key ~ '(TOPIC_|ONTOLOGY_|COMMUNITY_PLACEMENT)')
+    AND (SELECT count(*)=1 FROM equivalence_publications WHERE operation_key='equivalence:fixture')
+    AND (SELECT count(*)=1 FROM equivalence_publications)
+    AND (SELECT count(*)=1 FROM equivalence_record_heads)
+    AND (SELECT count(*)=1 FROM equivalence_revision_records)
+    AND (SELECT count(*)=2 FROM equivalence_source_dependencies)") == t ]]
+  echo "verified $1 group membership, original Evidence, attribution, pause and provider settings"
+}
 backup legacy checkpoint
 restore checkpoint rc
 upgrade v2.9.10-rc.2 rc
 history legacy >"$work/history"
 # Already-entered candidates share one prefix on both installation routes.
-for n in 6 7 8 integrity oauth recall audit deletion; do
+for n in 6 7 8 integrity oauth recall audit deletion 18; do
   tag="v2.9.10-rc.$n"
   prefix=20261226010001
   if [[ $n == integrity ]]; then
@@ -333,20 +372,47 @@ for n in 6 7 8 integrity oauth recall audit deletion; do
   elif [[ $n == deletion ]]; then
     tag=deletion
     prefix=20261230121500
+  elif [[ $n == 18 ]]; then
+    prefix=20261231135819
   fi
   for origin in v3_fresh v3_upgrade; do
     db="rc${n}_${origin}"
     if [[ $origin == v3_fresh ]]; then
       create_db "$db"
-      rows=8
+      rows=9
     else
       restore checkpoint "$db"
-      rows=181
+      rows=182
     fi
     upgrade "$tag" "$db"
     [[ $(sql "$db" -c 'SELECT max(version_id) FROM goose_db_version') == "$prefix" ]]
+    sql "$db" -c 'SELECT * FROM goose_db_version ORDER BY id' >"$work/prefix"
+    if [[ $n == 18 ]]; then
+      if [[ $origin == v3_fresh ]]; then
+        sql "$db" <scripts/verify-v3-grouping.sql
+        group_snapshot "$db" >"$work/groups"
+        [[ $(wc -l <"$work/groups") == 2 ]]
+      fi
+      backup "$db" "$db"
+      sql "$db" <<'SQL'
+CREATE SCHEMA rehearsal;
+CREATE FUNCTION rehearsal.interrupt() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'synthetic interruption during grouping separation';
+END $$;
+CREATE EVENT TRIGGER interrupt_installer ON ddl_command_end WHEN TAG IN ('DROP TABLE') EXECUTE FUNCTION rehearsal.interrupt();
+SQL
+      refuse candidate "$db" 'v3 separate_groups'
+      sql "$db" -c 'DROP EVENT TRIGGER interrupt_installer; DROP FUNCTION rehearsal.interrupt(); DROP SCHEMA rehearsal'
+      restore "$db" "${db}_restore"
+      upgrade candidate "${db}_restore"
+      verify_origin "${db}_restore" "$origin" "$rows"
+      if [[ $origin == v3_fresh ]]; then verify_groups "${db}_restore"; fi
+    fi
     upgrade candidate "$db"
     verify_origin "$db" "$origin" "$rows"
+    if [[ $n == 18 && $origin == v3_fresh ]]; then verify_groups "$db"; fi
+    sql "$db" -c "SELECT * FROM goose_db_version WHERE version_id<=$prefix ORDER BY id" | diff -u "$work/prefix" -
     refuse "$tag" "$db" 'v3 preflight'
     if [[ $n == deletion ]] && cmp -s "$work/base/$manifest" "$work/current/$manifest"; then
       upgrade base "$db"
@@ -356,9 +422,9 @@ for n in 6 7 8 integrity oauth recall audit deletion; do
 done
 create_db fresh
 upgrade candidate fresh
-verify_origin fresh v3_fresh 8
+verify_origin fresh v3_fresh 9
 upgrade candidate fresh
-verify_origin fresh v3_fresh 8
+verify_origin fresh v3_fresh 9
 refuse v2.9.9 fresh 'newer than|missing migration|migration state is invalid'
 restore floor older
 refuse candidate older 'v3 preflight'
@@ -375,15 +441,15 @@ SQL
 refuse candidate legacy 'v3 publish'
 sql legacy -c 'DROP EVENT TRIGGER interrupt_installer; DROP FUNCTION rehearsal.interrupt(); DROP SCHEMA rehearsal'
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 181
+verify_origin legacy v3_upgrade 182
 upgrade candidate legacy
-verify_origin legacy v3_upgrade 181
+verify_origin legacy v3_upgrade 182
 refuse v2.9.9 legacy 'newer than|missing migration|migration state is invalid'
 upgrade candidate rc
-verify_origin rc v3_upgrade 181
+verify_origin rc v3_upgrade 182
 restore checkpoint restored
 upgrade candidate restored
-verify_origin restored v3_upgrade 181
+verify_origin restored v3_upgrade 182
 # The stopped servers can straddle UTC midnight. Verify the default and
 # every dated child against the installation window before replacing dates.
 # If startup maintenance extended the horizon, compare both overlapping
@@ -435,7 +501,7 @@ import sys
 
 path, origin, contract = sys.argv[1:]
 schema = Path(path).read_text()
-prefixes = {"search": "search_documents", "topic": "topic_embeddings", "heading": "recall_heading_vectors"}
+prefixes = {"search": "search_documents", "heading": "recall_heading_vectors"}
 if origin == "legacy":
     prefixes["v2_search"] = "search_documents"
 for prefix, relation in prefixes.items():

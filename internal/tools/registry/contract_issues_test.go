@@ -85,16 +85,12 @@ func TestValidateContractInputIssuesRejectsMalformedRecallUUIDFilters(t *testing
 	recall, err := requireTool(toolMap(t), ToolRecallMemory)
 	require.NoError(t, err)
 
-	for _, field := range []string{"known_evidence_ids", "topic_ids"} {
-		t.Run(field, func(t *testing.T) {
-			result := ValidateContractInputIssues(recall, map[string]any{
-				"query": "durable memory",
-				field:   []any{"not-a-uuid"},
-			}, []string{"read"})
-			require.Len(t, result.Issues, 1)
-			require.Equal(t, field+"[0] must be a valid UUID", result.Issues[0].Message)
-		})
-	}
+	result := ValidateContractInputIssues(recall, map[string]any{
+		"query":              "durable memory",
+		"known_evidence_ids": []any{"not-a-uuid"},
+	}, []string{"read"})
+	require.Len(t, result.Issues, 1)
+	require.Equal(t, "known_evidence_ids[0] must be a valid UUID", result.Issues[0].Message)
 }
 
 func TestValidateContractInputIssuesRememberValidAndMalformedShapes(t *testing.T) {

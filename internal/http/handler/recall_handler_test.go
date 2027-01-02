@@ -16,7 +16,6 @@ import (
 
 	"github.com/markhuangai/dense-mem/internal/httperr"
 	"github.com/markhuangai/dense-mem/internal/recall"
-	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 )
 
@@ -62,8 +61,6 @@ func TestRecallHandlerRoutesHTTPToRecall(t *testing.T) {
 					Rank:       2,
 					Context:    "Dense-Mem uses PostgreSQL as the durable authority.",
 				}},
-				RelatedTopics:   []recallcontract.RelatedTopic{{TopicID: "22222222-2222-4222-8222-222222222222", Name: "PostgreSQL", Description: "Durable database Evidence", EligibleEvidenceCount: 4, Rank: 1}},
-				TopicsTruncated: true,
 			}, nil
 		},
 	}
@@ -73,7 +70,7 @@ func TestRecallHandlerRoutesHTTPToRecall(t *testing.T) {
 	e.Use(injectActorMiddleware(teamID, profileID))
 	e.GET("/ui/api/recall", h.Handle)
 
-	req := httptest.NewRequest(http.MethodGet, "/ui/api/recall?query=postgres&limit=3&known_evidence_ids=11111111-1111-4111-8111-111111111111&known_evidence_ids=33333333-3333-4333-8333-333333333333&topic_ids=22222222-2222-4222-8222-222222222222&topic_ids=44444444-4444-4444-8444-444444444444&topic_limit=1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/ui/api/recall?query=postgres&limit=3&known_evidence_ids=11111111-1111-4111-8111-111111111111&known_evidence_ids=33333333-3333-4333-8333-333333333333", nil)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
@@ -85,9 +82,6 @@ func TestRecallHandlerRoutesHTTPToRecall(t *testing.T) {
 	}
 	if got := captured.KnownEvidenceIDs; len(got) != 2 || got[0] != "11111111-1111-4111-8111-111111111111" || got[1] != "33333333-3333-4333-8333-333333333333" {
 		t.Fatalf("known_evidence_ids = %#v", got)
-	}
-	if len(captured.TopicIDs) != 2 || captured.TopicIDs[0] != "22222222-2222-4222-8222-222222222222" || captured.TopicIDs[1] != "44444444-4444-4444-8444-444444444444" || captured.TopicLimit == nil || *captured.TopicLimit != 1 {
-		t.Fatalf("topic input=%+v", captured)
 	}
 	if capturedActor.TeamID != teamID || capturedActor.OwnerID != profileID {
 		t.Fatalf("actor = %#v; want team=%s profile=%s", capturedActor, teamID, profileID)
@@ -106,9 +100,6 @@ func TestRecallHandlerRoutesHTTPToRecall(t *testing.T) {
 	item := resp.Data.Results[0]
 	if item.EvidenceID != "ev-1" || item.Context == "" {
 		t.Fatalf("result = %#v; want ev-1 with context", item)
-	}
-	if len(resp.Data.RelatedTopics) != 1 || resp.Data.RelatedTopics[0].EligibleEvidenceCount != 4 || !resp.Data.TopicsTruncated {
-		t.Fatalf("topic result=%+v", resp.Data)
 	}
 	if resp.Data.SearchStates.Evidence != string(domain.SearchProjectionCurrent) {
 		t.Fatalf("search states=%+v", resp.Data.SearchStates)
@@ -261,16 +252,13 @@ func injectActorMiddleware(teamID uuid.UUID, profileID uuid.UUID) echo.Middlewar
 	}
 }
 
-func TestEvidenceOnlyRecallHTTPRejectsRetiredAndInvalidTopics(t *testing.T) {
+func TestEvidenceOnlyRecallHTTPRequiresQueryAndRejectsUnknownParameters(t *testing.T) {
 	id := uuid.NewString()
 	for _, query := range []string{
 		"query=memory&relationship_limit=1", "query=memory&community_limit=1",
 		"query=memory&expand_from_entity_ids=" + id, "query=memory&known_relationship_ids=" + id,
-		"topic_ids=not-a-uuid", "topic_ids=" + uuid.Nil.String(),
-		"topic_ids=" + id + "," + uuid.NewString(),
+		"known_evidence_ids=" + id, "query=%20", "query=memory&obsolete_filter=1",
 		"query=memory&known_evidence_ids=" + id + "," + uuid.NewString(),
-		"topic_ids=" + id + "&topic_ids=" + strings.ToUpper(id),
-		"topic_ids=" + id + "&topic_limit=11", "topic_ids=" + id + "&topic_limit=-1",
 	} {
 		t.Run(query, func(t *testing.T) {
 			e := echo.New()
@@ -304,24 +292,5 @@ func TestRecallHTTPRejectsRetiredDateBeforeBinding(t *testing.T) {
 		if q != "valid_at=%ZZ" && !strings.Contains(body, `"reason_code":"valid_at_retired"`) {
 			t.Fatalf("missing retirement guidance: %s", body)
 		}
-	}
-}
-
-func TestEvidenceOnlyRecallHTTPTopicUnavailableIsBounded(t *testing.T) {
-	id := uuid.NewString()
-	e := echo.New()
-	e.HTTPErrorHandler = httperr.ErrorHandler
-	e.Use(injectProfileMiddleware(uuid.New()))
-	h := NewRecallHandler(&stubRecallService{recallFunc: func(_ context.Context, req recall.RecallRequest) (*recall.RecallResult, error) {
-		if req.Query != "" || len(req.TopicIDs) != 1 || req.TopicIDs[0] != id {
-			t.Fatalf("topic-only input=%+v", req)
-		}
-		return nil, errors.Join(recallcontract.ErrTopicUnavailable, errors.New("protected membership details "+id))
-	}})
-	e.GET("/ui/api/recall", h.Handle)
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/api/recall?topic_ids="+id, nil))
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), `"reason_code":"topic_unavailable"`) || strings.Contains(rec.Body.String(), id) || strings.Contains(rec.Body.String(), "protected membership") {
-		t.Fatalf("unavailable topic response=%d %s", rec.Code, rec.Body.String())
 	}
 }

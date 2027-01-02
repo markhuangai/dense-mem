@@ -6,9 +6,10 @@ import (
 	"errors"
 	"log/slog"
 
-	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	"sort"
 	"strings"
+
+	"github.com/markhuangai/dense-mem/internal/modelprovider"
 
 	"github.com/google/uuid"
 
@@ -70,21 +71,14 @@ func (s *recallService) recallAcrossSpaces(ctx context.Context, req recallExecut
 	req.recallEmbeddingDegradation = nil
 	branches := recallBranches(actor)
 	results := make([]*RecallResult, 0, len(branches))
-	var teamErr error
-	var executed []domain.MemorySpaceAccess
 	for _, branch := range branches {
-		if req.TopicIDs != nil && branch.Kind != domain.MemorySpaceTeamShared {
-			continue
-		}
-		executed = append(executed, branch)
 		branchResult, err := s.recallWithExecution(withRecallBranch(ctx, branch), req)
 		if err != nil {
 			if _, hop := ctx.Value(hopTraceKey{}).(hopTrace); hop && errors.Is(err, requestctx.ErrRecallReadRecheck) {
 				return nil, err
 			}
 			if branch.Kind == domain.MemorySpaceTeamShared || branch.Kind == "" {
-				teamErr = err
-				break
+				return nil, err
 			}
 			results = append(results, &RecallResult{
 				Results:      []RecallResultItem{},
@@ -93,12 +87,6 @@ func (s *recallService) recallAcrossSpaces(ctx context.Context, req recallExecut
 			continue
 		}
 		results = append(results, branchResult)
-	}
-	if req.TopicIDs != nil && len(results) == 0 && teamErr == nil {
-		return nil, ErrTopicUnavailable
-	}
-	if teamErr != nil {
-		return nil, teamErr
 	}
 	spaceTiming := observability.StartMCPStage(ctx, "space_merge")
 	fused = mergeRecallHits(results, req.Limit)
@@ -122,16 +110,16 @@ func (s *recallService) recallAcrossSpaces(ctx context.Context, req recallExecut
 			"case_count": len(cases), "retained_count": kept, "cases": cases,
 		})
 		if encodeErr != nil {
-			s.logTopics(ctx, slog.LevelWarn, "diagnostic_body_unavailable", []observability.LogAttr{observability.String("reason_code", "diagnostic_encoding_failed")})
+			s.logRecall(ctx, slog.LevelWarn, "diagnostic_body_unavailable", []observability.LogAttr{observability.String("reason_code", "diagnostic_encoding_failed")})
 			return
 		}
 		observability.LogDiagnosticBody(ctx, root.ContextSlog(), s.diagnosticProtector, "recall_conflict_selection", payload, modelprovider.MaxProviderDiagnosticBodyBytes,
 			slog.String("diagnostic_capture_id", uuid.NewString()), slog.String("recall_id", fused.RecallID),
 			slog.String("team_id", actor.TeamID.String()), slog.String("owner_profile_id", actor.OwnerID.String()),
-			slog.String("space_kind", branchKind(executed[index])), slog.String("space_id", branchID(executed[index])))
+			slog.String("space_kind", branchKind(branches[index])), slog.String("space_id", branchID(branches[index])))
 	})
 	spaceTiming.Finish(nil)
-	fused.RankingMethod = recallRankingMethod(req.Query, len(req.recallEmbedding) != 0, s.expansionEnabled)
+	fused.RankingMethod = recallRankingMethod(len(req.recallEmbedding) != 0, s.expansionEnabled)
 	if embeddingDegradation != nil {
 		fused.Degradations = append([]RecallDegradationResult{*embeddingDegradation}, fused.Degradations...)
 		fused.Degradation = &fused.Degradations[0]

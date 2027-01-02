@@ -80,7 +80,7 @@ export function checkSmokeReport(report, run, build) {
       run.run_attempt !== 1 || run.status !== "completed" || run.conclusion !== "success" ||
       run.head_sha !== build.checkout_revision || run.actor?.login !== build.dispatcher ||
       run.head_repository?.full_name !== "markhuangai/dense-mem" || String(run.id) !== String(report.workflow_run_id) ||
-      report.scoring_method !== "shared" || report.answer_workers !== 4 ||
+      report.condition !== "off" || report.scoring_method !== "shared" || report.answer_workers !== 4 ||
       (build.pr && report.requested_image !== "test-" + build.pr) ||
       report.scoring_set !== "smoke-10" || report.smoke !== true || report.full_public_campaign !== false || report.complete !== true ||
       report.source_revision !== build.checkout_revision || report.image !== build.image || report.image_revision !== build.source_revision ||
@@ -92,6 +92,9 @@ export function checkSmokeReport(report, run, build) {
     const staged = build.staged?.[dataset];
     if (!staged || !imagePattern.test(staged.image) || !row?.complete || row.owned_cleanup !== true ||
         row.expected !== 10 || row.completed !== 10 || row.identity?.scoring_set !== "smoke-10" || row.identity.seed_image !== staged.image ||
+        row.identity.condition !== report.condition || row.identity.decision_provider !== report.decision_provider ||
+        row.identity.run_id !== `${run.id}-${dataset}-${report.condition}` || row.identity.reader_mode !== "single" ||
+        row.identity.smoke !== true || row.identity.multi_hop !== true || row.server_settings?.multi_hop !== true ||
         !isDeepStrictEqual(row.headings, staged.headings) || !/^[a-f0-9]{64}$/.test(row.headings?.digest)) {
       throw new Error("Seed publication smoke differs from staged " + dataset);
     }

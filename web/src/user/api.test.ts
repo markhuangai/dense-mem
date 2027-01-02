@@ -101,17 +101,15 @@ describe("UserApi", () => {
 
 
 
-  it("returns Evidence and direct topic hints with scoped follow-up parameters", async () => {
-    const data={recall_id:"rec-1",results:[{evidence_id:"e-1",rank:1,context:"Exact café Evidence.",equivalent_evidence_ids:[],equivalents_truncated:false}],related_topics:[{topic_id:"11111111-1111-4111-8111-111111111111",name:"Storage",description:"Durable storage",eligible_evidence_count:2,rank:1}],topics_truncated:true,conflicts:[],degradations:[],search_states:{evidence:"current"}};
+  it("returns Evidence with scoped follow-up parameters", async () => {
+    const data={recall_id:"rec-1",results:[{evidence_id:"e-1",rank:1,context:"Exact café Evidence.",equivalent_evidence_ids:[],equivalents_truncated:false}],conflicts:[],degradations:[],search_states:{evidence:"current"}};
     const fetcher=vi.fn().mockResolvedValue(new Response(JSON.stringify({data}),{status:200}));
     vi.stubGlobal("fetch",fetcher);
-    const topicIDs = [data.related_topics[0].topic_id, "22222222-2222-4222-8222-222222222222"];
     const knownEvidenceIDs = ["33333333-3333-4333-8333-333333333333", "44444444-4444-4444-8444-444444444444"];
-    const result=await new UserApi("key").recall("",10,{topicIDs,topicLimit:0,knownEvidenceIDs,knownAt:"2026-11-01T00:00:00Z"});
+    const result=await new UserApi("key").recall("storage",10,{knownEvidenceIDs,knownAt:"2026-11-01T00:00:00Z"});
     expect(result).toEqual(data);
     const url=new URL(fetcher.mock.calls[0][0],"http://localhost");
-    expect(url.searchParams.getAll("topic_ids")).toEqual(topicIDs);
-    expect(url.searchParams.get("topic_limit")).toBe("0");
+    expect(url.searchParams.get("query")).toBe("storage");
     expect(url.searchParams.getAll("known_evidence_ids")).toEqual(knownEvidenceIDs);
     expect(url.searchParams.get("known_at")).toBe("2026-11-01T00:00:00Z");
     expect(url.searchParams.has("valid_at")).toBe(false);
@@ -124,7 +122,7 @@ describe("UserApi", () => {
     const api = new UserApi("key");
     for (const options of [
       { validAt: "2026-01-01T00:00:00Z", knownAt: "2026-01-02T00:00:00Z" },
-      { valid_at: null, topicLimit: 0 },
+      { valid_at: null, knownAt: "2026-01-02T00:00:00Z" },
     ]) {
       await expect(api.recall("notes", 10, options)).rejects.toMatchObject({
         status: 422, reason_code: "valid_at_retired", next_action: "correct_and_resubmit",

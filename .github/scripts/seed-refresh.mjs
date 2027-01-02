@@ -42,7 +42,7 @@ export function dispatchRequest(inputs) {
   if (release_run && !candidate && !request_id && /^[1-9]\d*$/.test(release_run) && Number.isSafeInteger(Number(release_run))) return { run: Number(release_run) };
   if (release_run || !candidate || !/^[0-9a-f]{64}$/.test(request_id || "")) throw new Error("Select exactly one seed publication operation");
   const local = JSON.parse(candidate);
-  if (!datasets.includes(local.dataset) || !local.version || local.version === "latest" || !pinned.test(local.image) ||
+  if (local.operation !== undefined || !datasets.includes(local.dataset) || !local.version || local.version === "latest" || !pinned.test(local.image) ||
       (local.previous !== null && !pinned.test(local.previous)) || !configID.test(local.config) ||
       !/^[0-9a-f]{40}$/.test(local.checkout) || (local.pr !== null && (!Number.isSafeInteger(local.pr) || local.pr < 1))) {
     throw new Error("Invalid local seed candidate");

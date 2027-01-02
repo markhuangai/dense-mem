@@ -163,7 +163,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
   if (!split) {
     lines.push("", "| Dataset | Scoring (s) | Capture sink (s) | Runtime log preservation (s) |", "| --- | ---: | ---: | ---: |");
     for (const { dataset, timings_ms: timings } of report.datasets) {
-      lines.push(`| ${label(dataset)} | ${seconds(timings?.ontology_off_scoring)} | ${seconds(timings?.capture_sink_ms)} | ${seconds(timings?.runtime_log_capture)} |`);
+      lines.push(`| ${label(dataset)} | ${seconds(timings?.scoring)} | ${seconds(timings?.capture_sink_ms)} | ${seconds(timings?.runtime_log_capture)} |`);
     }
   }
   if (split) {
@@ -172,7 +172,7 @@ export function evaluationSummary(report, { heading, source, image, workers }) {
       "| --- | --- | ---: | ---: | --- | --- |");
     for (const row of report.datasets) for (const policy of policies) {
       const cell = row.cells?.find(item => item.reader_policy === policy);
-      lines.push(`| ${label(row.dataset)} | ${policy} | ${seconds(cell?.timings_ms?.ontology_off_scoring)} | ${seconds(cell?.timings_ms?.capture_sink_ms)} | ${label(cell?.scores_sha256, 64)} | ${label(cell?.cleanup_sha256, 64)} |`);
+      lines.push(`| ${label(row.dataset)} | ${policy} | ${seconds(cell?.timings_ms?.scoring)} | ${seconds(cell?.timings_ms?.capture_sink_ms)} | ${label(cell?.scores_sha256, 64)} | ${label(cell?.cleanup_sha256, 64)} |`);
     }
     lines.push("", "| Dataset | Reader | Server first Recall p50 / p95 / p99 (ms) | Client first Recall p50 / p95 / p99 (ms) | Time to answer p50 / p95 / p99 (ms) | Server provider attempts | Reader retries / timeouts | Total time to failure (s) |",
       "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");

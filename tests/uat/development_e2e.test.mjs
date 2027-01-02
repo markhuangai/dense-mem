@@ -54,7 +54,7 @@ test("development request pins a pushed branch once without needing a PR", async
 test("development request accepts a full commit and rejects a non-admin rerunner", async () => {
   await apiFixture((incoming) => incoming.url.endsWith("/permission") ? { permission: "admin" } : { sha: revision }, async (api) => {
     assert.equal((await policy.resolveDevelopmentRequest(request(api, { sourceRef: revision }))).source_revision, revision);
-    await assert.rejects(policy.resolveDevelopmentRequest(request(api, { ref: "refs/heads/topic" })), /from main/);
+    await assert.rejects(policy.resolveDevelopmentRequest(request(api, { ref: "refs/heads/feature" })), /from main/);
   });
   await apiFixture((incoming) => ({ permission: incoming.url.includes("/outsider/") ? "write" : "admin" }), async (api) => {
     await assert.rejects(policy.resolveDevelopmentRequest(request(api, { triggeringActor: "outsider" })), /repository-admin/);
@@ -64,7 +64,7 @@ test("development request accepts a full commit and rejects a non-admin rerunner
 
 test("development request rejects malformed, pull-ref, and foreign-repository inputs", async () => {
   await apiFixture(() => ({ permission: "admin" }), async (api) => {
-    for (const sourceRef of ["", "topic\ncommand", "refs/pull/42/head", "other/repo@" + revision, "main~1", " main"]) {
+    for (const sourceRef of ["", "feature\ncommand", "refs/pull/42/head", "other/repo@" + revision, "main~1", " main"]) {
       await assert.rejects(policy.resolveDevelopmentRequest(request(api, { sourceRef })));
     }
   });
@@ -94,24 +94,24 @@ test("development selections support E2E-only, integration-only, subsets, and al
   const scenarios = await policy.selectDevelopmentTests(registry, "synchronous_write, mcp_oauth", "");
   assert.deepEqual(scenarios.scenario_matrix.include.map(({ name }) => name).sort(), ["mcp_oauth", "synchronous_write"]);
   assert.equal(scenarios.has_postgres, false);
-  const postgres = await policy.selectDevelopmentTests(registry, "", "topics");
+  const postgres = await policy.selectDevelopmentTests(registry, "", "recall");
   assert.equal(postgres.has_scenarios, false);
-  const topics = JSON.parse(await readFile(new URL("../../scripts/e2e-db-cases/topics.json", import.meta.url), "utf8"));
-  const topicIds = topics.cases.filter(({ phase }) => phase === "precheck").map(({ id }) => id);
-  const byId = await policy.selectDevelopmentTests(registry, "", topicIds.join(","));
-  assert.equal(postgres.count, topicIds.length);
+  const recall = JSON.parse(await readFile(new URL("../../scripts/e2e-db-cases/recall.json", import.meta.url), "utf8"));
+  const recallIds = recall.cases.filter(({ phase }) => phase === "precheck").map(({ id }) => id);
+  const byId = await policy.selectDevelopmentTests(registry, "", recallIds.join(","));
+  assert.equal(postgres.count, recallIds.length);
   assert.deepEqual(postgres.postgres_matrix, byId.postgres_matrix);
-  const witness = "repository/TestOrganizationDiagnosticCoverageWitnessResultProtection";
+  const witness = "recall/TestRecallHopAuthorizationAndFreshness";
   assert.equal((await policy.selectDevelopmentTests(registry, "", witness)).count, 1);
   assert.ok(postgres.postgres_matrix.include.length > 1);
-  const forward = await policy.selectDevelopmentTests(registry, "", "topics,migration");
-  const reversed = await policy.selectDevelopmentTests(registry, "", "migration,topics");
+  const forward = await policy.selectDevelopmentTests(registry, "", "recall,migration");
+  const reversed = await policy.selectDevelopmentTests(registry, "", "migration,recall");
   assert.ok(forward.count > postgres.count);
   assert.equal(forward.count, reversed.count);
   assert.deepEqual(forward.postgres_matrix, reversed.postgres_matrix);
   const id = "migration/TestV3Installer";
   assert.equal((await policy.selectDevelopmentTests(registry, "", id)).count, 1);
-  for (const selection of ["0","2,0","6","migration,"+id,"topics,,migration","all,topics"])
+  for (const selection of ["0","2,0","6","migration,"+id,"recall,,migration","all,recall"])
     await assert.rejects(policy.selectDevelopmentTests(registry, "", selection));
   const all = await policy.selectDevelopmentTests(registry, "all", "all");
   assert.equal(all.scenario_matrix.include.length, registry.scenarios.length);
@@ -152,7 +152,7 @@ test("the dispatched integration input validates the whole tested registry befor
   await save();
   await assert.rejects(select("sample"), /sample\/TestOne.*main/);
   assert.equal((await select("", "full")).has_postgres, false);
-  Object.assign(cases[0], {area:"topics", purpose:"functional"});
+  Object.assign(cases[0], {area:"recall", purpose:"functional"});
   for (const purpose of [undefined, "constructor", ["load"], "unknown"]) {
     Object.assign(cases[1], {area:"memory", purpose});
     await save();
@@ -160,24 +160,24 @@ test("the dispatched integration input validates the whole tested registry befor
   }
   cases[1].purpose = "recovery";
   await save();
-  const chosen = await select("area:topics/functional", "full");
+  const chosen = await select("area:recall/functional", "full");
   assert.equal(chosen.count, 1);
-  assert.equal(chosen.postgres_matrix.include[0].name, "Development integration · Topics · Functional");
+  assert.equal(chosen.postgres_matrix.include[0].name, "Development integration · Recall & search · Functional");
   assert.equal(chosen.has_scenarios, true);
 });
 
 test("areas, purposes, capabilities and root IDs select disjoint sets", async () => {
   const select = value => policy.selectDevelopmentTests(readRegistry(), "", value);
-  const topics = await select("area:topics");
-  assert.equal(topics.count, (await select("topics")).count+2);
-  assert.equal((await select("purpose:load")).count, 9);
+  const recall = await select("area:recall");
+  assert.ok(recall.count > (await select("recall")).count);
+  assert.equal((await select("purpose:load")).count, scheduler.readRegistry(".", true, true).filter(row => row.purpose === "load").length);
   assert.equal((await select("area:redis")).count, 10);
-  const combined = await select("area:redis/functional, repository/TestOntologyMaintenanceRevalidationRecovery");
+  const combined = await select("area:redis/functional, recall/TestRecallBridgeRecovery");
   assert.equal(combined.count, 9);
   assert.equal(combined.postgres_matrix.include.length, 2);
-  assert.deepEqual(combined, await select("repository/TestOntologyMaintenanceRevalidationRecovery,area:redis/functional"));
+  assert.deepEqual(combined, await select("recall/TestRecallBridgeRecovery,area:redis/functional"));
   const load = scheduler.manualPlan(".", "development", ["purpose:load"]).plan;
-  assert.ok(load.rows.some(r=>r.id==="server/TestRunnerOntologyPacingUnderForegroundLoad"));
+  assert.ok(load.rows.some(r=>r.id==="migration/TestV3RetentionMeasurement"));
   const recoveryCases = {
     access: ["repository/TestPrivateMemoryMissingRetiredCredentialLosesClaim", "service/TestAuditRetention"],
     database: ["postgres/TestFixtureCloneCleanup", "postgres/TestFeatureStoragePostgresLargeRetainedRows"],
@@ -187,8 +187,6 @@ test("areas, purposes, capabilities and root IDs select disjoint sets", async ()
       "repository/TestHeadingMaintenancePublication"],
     recall: ["repository/TestSearchReconciliationSelectionAndHashFence",
       "recall/TestRecallHopRevalidatesSkippedInitialRerank"],
-    topics: ["repository/TestOntologyOrganizationBatchedPublicationFences",
-      "repository/TestCommunityHierarchyRejectionPersistenceFailureFailsBatch"],
   };
   for (const [area, ids] of Object.entries(recoveryCases)) {
     const { plan } = scheduler.manualPlan(".", "development", ["area:"+area+"/recovery"]);
@@ -198,8 +196,8 @@ test("areas, purposes, capabilities and root IDs select disjoint sets", async ()
   // Its last assertion fences a stale generation, but the primary contract is private visibility.
   const functional = scheduler.manualPlan(".", "development", ["area:memory/functional"]).plan;
   assert.ok(functional.rows.some(r => r.id === "repository/TestSessionPrivateRLSAndGenerationFence"));
-  for (const invalid of ["area:topics,topics", "purpose:load,area:topics", "area:redis/load",
-    "area:topics/", "purpose:unknown", "area:unknown", "area:topics,recovery", "migration/TestOntologyUpgradeComposeSeed"])
+  for (const invalid of ["area:recall,recall", "purpose:load,area:database", "area:redis/load",
+    "area:recall/", "purpose:unknown", "area:unknown", "area:recall,recovery", "migration/TestPublicURLUpgradeComposeSeed"])
     await assert.rejects(select(invalid));
 });
 
@@ -374,7 +372,7 @@ test("manual jobs authorize from the workflow revision before using cached outpu
 test("Development restarts incomplete job pagination and requires current cleanup", async () => {
   const context = { repo: { owner: "owner", repo: "repo" }, runId: 10, runAttempt: 1 };
   const expected = Array.from({ length: 31 }, (_, i) => ({
-    group: "Topics · Functional", name: "Development integration · Topics · Functional · "+(i+1)+"/31", count: 1,
+    group: "Recall & search · Functional", name: "Development integration · Recall & search · Functional · "+(i+1)+"/31", count: 1,
   }));
   const jobs = expected.map(({ name }) => ({
     name, run_id: 10, run_attempt: 1, status: "completed", conclusion: "success",
@@ -392,7 +390,7 @@ test("Development restarts incomplete job pagination and requires current cleanu
       return first.concat(jobs.slice(params.per_page));
     } };
   const check = () => policy.integrationReport(github, context, expected, ms => waits.push(ms));
-  assert.deepEqual(await check(), { rows: [["Topics · Functional", "31", "passed", "—"]], error: undefined });
+  assert.deepEqual(await check(), { rows: [["Recall & search · Functional", "31", "passed", "—"]], error: undefined });
   assert.deepEqual(waits, [1000]);
   failures = 3;
   const unavailable = await check();
@@ -414,7 +412,7 @@ test("Development restarts incomplete job pagination and requires current cleanu
 });
 
 test("Development assigns every selected root once to its named group and charges setup globally",()=>{
-  const {schedule, measurements, TARGET} = scheduler;
+  const {schedule, TARGET} = scheduler;
   const root = process.cwd(), rows = scheduler.readRegistry(root);
   const {plan,hash,matrix}=scheduler.manualPlan(root,"development",["all"]);
   const cases=new Map(plan.rows.map(r=>[r.id,r]));
@@ -435,14 +433,14 @@ test("Development assigns every selected root once to its named group and charge
   assert.equal(plan.finish,Math.max(...queue));
   assert.equal(plan.cost,queue.reduce((a,b)=>a+b,0));
   assert.equal(plan.waves[0],Math.ceil(plan.workers.length/7));
-  assert.equal(plan.workers.filter(w=>measurements.some(id=>w.stages[0].length===1 && w.stages[0][0]===id)).length,2);
-  const recovery=scheduler.manualPlan(root,"development",["area:topics/recovery"]).plan;
-  assert.ok(recovery.rows.every(r=>r.area==="topics" && r.purpose==="recovery"));
-  assert.ok(recovery.workers.every(w=>w.group==="Topics · Concurrency & recovery"));
+  assert.ok(plan.workers.every(w=>w.stages.length===1));
+  const recovery=scheduler.manualPlan(root,"development",["area:recall/recovery"]).plan;
+  assert.ok(recovery.rows.every(r=>r.area==="recall" && r.purpose==="recovery"));
+  assert.ok(recovery.workers.every(w=>w.group==="Recall & search · Concurrency & recovery"));
 });
 
 test("Development estimates cold cases across groups and splits only when needed", () => {
-  const known = { area:"topics", purpose:"recovery", package:"./sample", name:"TestKnown", id:"sample/TestKnown" };
+  const known = { area:"recall", purpose:"recovery", package:"./sample", name:"TestKnown", id:"sample/TestKnown" };
   const fixtures = Array.from({length:41}, (_,i) => ({
     ...known, purpose:"functional", name:"Test"+i, id:"sample/Test"+i,
   }));
@@ -452,21 +450,20 @@ test("Development estimates cold cases across groups and splits only when needed
     assert.equal(plan.workers.length, 2);
     assert.equal(plan.times[fixtures[0].id], plan.times[known.id]);
     assert.equal(plan.workers[0].batchSetup, count===40 ? 4000 : 8000);
-    assert.equal(plan.workers[0].name, "Development integration · Topics · Functional");
+    assert.equal(plan.workers[0].name, "Development integration · Recall & search · Functional");
   }
 });
 
-test("Development reserves both first stages at the global job limit",()=>{
-  const {schedule, measurements, key, TARGET} = scheduler;
-  const items=Array.from({length:253},(_,i)=>({area:"access",purpose:"functional",package:"./fixture",name:"Test"+i,id:"fixture/Test"+i}));
-  for (const id of [...measurements,"fixture/TestLarge"])
-    items.push({id,name:id.split("/")[1],area:"topics",purpose:"load",package:"./fixture"});
-  const times=Object.fromEntries(items.map(r=>[key(r),measurements.includes(r.id)?1000:TARGET]));
+test("Development reserves capacity for every group at the global job limit",()=>{
+  const {schedule, key, TARGET} = scheduler;
+  const items=Array.from({length:255},(_,i)=>({area:"access",purpose:"functional",package:"./fixture",name:"Test"+i,id:"fixture/Test"+i}));
+  items.push({id:"fixture/TestSmall",name:"TestSmall",area:"recall",purpose:"load",package:"./fixture"});
+  const times=Object.fromEntries(items.map(r=>[key(r),r.area==="recall"?1000:TARGET]));
   const plan=schedule("development",items,[{times}]);
   assert.equal(plan.workers.length,255);
   assert.deepEqual(plan.workers.flatMap(w=>w.stages.flat()).sort(),items.map(r=>r.id).sort());
   assert.match(plan.cause,/indivisible/);
-  for (const id of measurements) assert.ok(plan.workers.some(w=>w.stages[0].length===1 && w.stages[0][0]===id));
+  assert.deepEqual(plan.workers.find(w=>w.group==="Recall & search · Measurements & load").stages,[["fixture/TestSmall"]]);
 });
 
 test("the sparse report keeps independent results and blocks partial success", async t => {
@@ -476,7 +473,17 @@ test("the sparse report keeps independent results and blocks partial success", a
   const script = workflow.jobs.report.steps.at(-1).with.script;
   const run = new Function("require", "process", "core", "github", "context", "return (async()=>{" + script + "})()");
   const context = { repo: { owner: "owner", repo: "repo" }, serverUrl:"https://github.com", runId:10, runAttempt:1 };
-  const selected = await policy.selectDevelopmentTests(readRegistry(), "", "area:redis,area:topics/functional");
+  const selected = await policy.selectDevelopmentTests(readRegistry(), "", "area:redis,area:recall/functional");
+  // Exercise a split group even when all current Recall cases fit in a single job.
+  const rows = selected.postgres_matrix.include;
+  const index = rows.findIndex(job => job.group === "Recall & search · Functional");
+  const first = rows[index];
+  if (rows.filter(job => job.group === first.group).length === 1) {
+    assert.ok(first.count > 1);
+    rows.splice(index, 1, ...[1, 2].map(part => ({
+      ...first, name: first.name + " · " + part + "/2", count: part === 1 ? 1 : first.count - 1,
+    })));
+  }
   const env = { HAS_POSTGRES: "true", HAS_SCENARIOS: "false", AUTHORIZE: "success", BUILD: "success",
     SCENARIOS: "skipped", POSTGRES: "success", POSTGRES_MATRIX: JSON.stringify(selected.postgres_matrix) };
   const step = workflow.jobs.postgres.steps.at(-1);
@@ -496,12 +503,12 @@ test("the sparse report keeps independent results and blocks partial success", a
   await report();
   assert.match(tables.at(-1)[1][3], /runs\/10\/job\/42/);
   assert.ok(tables.at(-1).slice(1).every(row=>row[2]==="passed"));
-  const split = jobs.filter(job=>job.name.includes("Topics"));
+  const split = jobs.filter(job=>job.name.includes("Recall & search"));
   assert.ok(split.length>1);
   assert.ok(split.every(job=>job.name.endsWith("/"+split.length)));
   split[0].conclusion = "failure";
   await assert.rejects(report(), /integration execution/);
-  assert.equal(tables.at(-1).find(row=>row[0]==="Topics · Functional")[2], "failure");
+  assert.equal(tables.at(-1).find(row=>row[0]==="Recall & search · Functional")[2], "failure");
   assert.equal(tables.at(-1).find(row=>row[0]==="Redis coordination · Functional")[2], "passed");
   env.BUILD = "failure";
   env.POSTGRES = "skipped";
@@ -575,7 +582,7 @@ test("an expired Development budget identifies setup without blaming a case", as
   const beforePlan = step.run.slice(0, step.run.indexOf("PG_PLAN_HASH="));
   const afterPlan = step.run.slice(step.run.indexOf("remaining="));
   const env = {PATH:process.env.PATH, RUNNER_TEMP:tmpdir(), SHARD:"5", POSTGRES_DEADLINE:"1",
-    PG_START_MS:String(Date.now()), INTEGRATION_NAME:"Development integration · Topics · Functional"};
+    PG_START_MS:String(Date.now()), INTEGRATION_NAME:"Development integration · Recall & search · Functional"};
   const result = spawnSync("bash",["-c",beforePlan+afterPlan],{env,encoding:"utf8"});
   assert.equal(result.status,124,result.stderr);
   const event = JSON.parse(result.stderr);

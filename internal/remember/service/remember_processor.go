@@ -20,13 +20,11 @@ import (
 	remembercontract "github.com/markhuangai/dense-mem/internal/remember/contract"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
-	"github.com/markhuangai/dense-mem/internal/topics"
 )
 
 // rememberSynchronousProcessor owns the request-scoped Remember boundary:
 // assessment, one embedding batch, and one terminal repository transaction.
 type rememberSynchronousProcessor struct {
-	topicAssignment    *topics.AssignmentService
 	ledger             remembercontract.Persistence
 	provider           assessor.Provider
 	decisions          modelprovider.DecisionProvider
@@ -43,7 +41,6 @@ type rememberSynchronousProcessor struct {
 // ProcessorDependencies contains only provider, policy, and persistence ports
 // needed for one request-owned Remember execution.
 type ProcessorDependencies struct {
-	TopicAssignment     *topics.AssignmentService
 	Ledger              remembercontract.Persistence
 	Assessor            assessor.Provider
 	Decisions           modelprovider.DecisionProvider
@@ -67,7 +64,7 @@ func NewSynchronousProcessor(deps ProcessorDependencies) *rememberSynchronousPro
 		staleInput = IsRememberStaleInputError
 	}
 	return &rememberSynchronousProcessor{
-		topicAssignment: deps.TopicAssignment, ledger: deps.Ledger, provider: deps.Assessor, embeddingExecutor: deps.EmbeddingExecutor,
+		ledger: deps.Ledger, provider: deps.Assessor, embeddingExecutor: deps.EmbeddingExecutor,
 		limits: deps.Limits, metrics: deps.Metrics, logger: deps.Logger, protector: deps.DiagnosticProtector,
 		isStaleInput: staleInput, commitFailureStage: deps.CommitFailureStage,
 		decisions: deps.Decisions, decisionSettings: deps.DecisionSettings,

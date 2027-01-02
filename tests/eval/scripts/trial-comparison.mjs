@@ -199,8 +199,10 @@ function projectHostedProvenance(input, campaign, run) {
   const jobs = new Map();
   const jobIDs = new Set();
   for (const { dataset, reader_policy: reader, job_id: job, job_name: name } of report.jobs) {
+    // Archived split jobs may include a disabled feature label between the dataset and reader.
+    const cell = typeof name === "string" && name.split(" / ").at(-1).match(/^Evaluate ([a-z0-9_]+)(?: [a-z]+ off)? ([a-z_]+)$/);
     requireValid(datasets.includes(dataset) && readers.includes(reader) && runNumber.test(String(job)) &&
-      typeof name === "string" && (name === `Evaluate ${dataset} ontology off ${reader}` || name.endsWith(` / Evaluate ${dataset} ontology off ${reader}`)),
+      cell && cell[1] === dataset && cell[2] === reader,
     "Saved Actions job does not match an expected reader cell");
     const key = `${dataset}/${reader}`;
     requireValid(!jobs.has(key) && !jobIDs.has(String(job)), "Duplicate job in saved Actions metadata");

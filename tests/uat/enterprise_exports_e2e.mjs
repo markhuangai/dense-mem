@@ -118,7 +118,7 @@ const failed = assertTerminalRememberResult(await tool("remember", rememberArgum
 assert.equal(failed.processing_state, "failed"); assert.ok(failed.errors.length > 0);
 
 function sql(statement) {
-  const result = spawnSync("docker", ["exec", "-i", "-e", "PGOPTIONS=-c app.storage_layout=feature-storage-v1 -c app.topic_layout=topic-storage-v1", postgresID, "sh", "-ec", 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -At'], { input: statement, encoding: "utf8", timeout: 10000 });
+  const result = spawnSync("docker", ["exec", "-i", "-e", "PGOPTIONS=-c app.storage_layout=feature-storage-v1", postgresID, "sh", "-ec", 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -At'], { input: statement, encoding: "utf8", timeout: 10000 });
   assert.equal(result.status, 0, "export authorization fixture SQL failed"); return result.stdout.trim();
 }
 const [providerID, identityID] = sql("BEGIN; SELECT set_config('app.tx_mode','system',true); SELECT provider_id,id FROM sso_identities WHERE active ORDER BY id LIMIT 1; COMMIT;").split("\n").find((line) => /^[0-9a-f-]{36}\|[0-9a-f-]{36}$/.test(line)).split("|");

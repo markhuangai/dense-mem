@@ -447,7 +447,7 @@ function verifiedInitial(report) {
 
 export function aggregate(registry, reports, { runID, source, image, registryHash, answerWorkers, pins, pr, scoring_set = "full", headingPolicy = "",
     decision_provider = "default", reader_mode = "single", multi_hop = true, live = true, condition = "off" }) {
-  if (condition !== "off" && (condition !== "enabled" || headingPolicy !== "remember.heading.v1" || !dispatch.topicBaseline(true, live, scoring_set, { reader_mode, multi_hop, decision_provider }, String(answerWorkers)))) throw new Error("Invalid Topic comparison condition");
+  if (condition !== "off") throw new Error("Invalid scoring condition");
   dispatch.scoringSet(scoring_set, live, { reader_mode, multi_hop, decision_provider });
   const smoke = scoring_set === "smoke-10";
   if (smoke && !headingPolicy) throw new Error("Smoke requires prepared headings");
@@ -489,6 +489,9 @@ export function aggregate(registry, reports, { runID, source, image, registryHas
           !Number.isSafeInteger(proof.vectors) || proof.vectors < 1 || !/^[a-f0-9]{64}$/.test(proof.digest || "")) {
         return unavailable("heading preparation or identity incomplete");
       }
+    }
+    if (decision_provider === "absent" && (report.server_usage?.recall_reranking?.attempts || report.server_usage?.recall_evidence_assessment?.attempts)) {
+      return unavailable("Decision route differs from plan");
     }
     const matrix = report.comparison_matrix;
     if (report.expected_answers !== expected || report.corpus_rows !== corpus.rows ||
@@ -709,7 +712,7 @@ export function validWeightReplay(row) {
   return true;
 }
 
-const hopStops = new Set(["limit_one", "empty", "topic_only", "initial_degraded", "sufficient", "no_clue",
+const hopStops = new Set(["limit_one", "empty", "initial_degraded", "sufficient", "no_clue",
   "no_progress", "repeat_query", "exclusion_limit", "query_limit", "exhausted", "deadline",
   "assessment_unavailable", "stale_evidence", "search_degraded"]);
 const onlyKeys = (o, keys) => o && !Array.isArray(o) && typeof o === "object" && Object.keys(o).every(k => keys.includes(k));
@@ -910,7 +913,7 @@ function validSplitAxis(axis, scores, cellIdentity) {
 
 const splitSeedFailures = [
   "published_seed_missing", "registry_lookup_failed", "seed_extraction_failed", "seed_verification_failed",
-  "seed_file_missing", "seed_metadata_invalid_json", "ontology_preparation_present",
+  "seed_file_missing", "seed_metadata_invalid_json",
   "seed_admission_incompatible", "seed_dump_checksum_mismatch", "seed_fingerprint_missing",
   "seed_format_incompatible", "seed_generation_invalid", "seed_identity_incompatible",
   "seed_mapping_checksum_mismatch", "seed_runtime_incompatible", "seed_scope_incomplete",

@@ -78,7 +78,7 @@ function receipt(run, { model = "synthetic", value = 0.75, split = true, hop = f
     expected_answers: 10000, completed_answers: 10000, complete: true,
     full_public_campaign: !split, datasets: rows };
   const hosted = { run_id: run, run_attempt: 1, source_revision: source, created_at: "2026-12-16T20:08:10Z",
-    jobs: [{ dataset: "hotpotqa", reader_policy: "single", job_id: "123", job_name: "Evaluate hotpotqa ontology off single" }] };
+    jobs: [{ dataset: "hotpotqa", reader_policy: "single", job_id: "123", job_name: "Evaluate hotpotqa legacy off single" }] };
   return { report, sha256: sha(JSON.stringify(report)), artifacts: artifactDir,
     provenance: { report: hosted, sha256: sha(JSON.stringify(hosted)) } };
 }
@@ -143,6 +143,12 @@ test("wrong run or duplicate cell metadata fails closed", () => {
   bad.provenance.report.run_id = "1";
   assert.throws(() => renderTrialComparison({ current: bad }), /metadata differs/);
   bad.provenance.report.run_id = "2";
+  const job = bad.provenance.report.jobs[0];
+  for (const name of ["Evaluate musique single", "Evaluate hotpotqa legacy on single", "Evaluate hotpotqa multi_turn"]) {
+    job.job_name = name;
+    assert.throws(() => renderTrialComparison({ current: bad }), /expected reader cell/);
+  }
+  job.job_name = "Evaluate hotpotqa single";
   bad.provenance.report.jobs.push(bad.provenance.report.jobs[0]);
   assert.throws(() => renderTrialComparison({ current: bad }), /Duplicate job/);
 });

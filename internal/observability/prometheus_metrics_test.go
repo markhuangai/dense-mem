@@ -161,7 +161,7 @@ func TestPrometheusMetricsRecordsLifecycleAndPricedAIOperations(t *testing.T) {
 		},
 	)
 	RecordAIOperationUsage(
-		WithAIOperation(ctx, AIOperationLegacyOrganization, 1),
+		WithAIOperation(ctx, AIOperationEvidenceEquivalence, 1),
 		metrics,
 		AIOperationUsage{
 			Component:    AIComponentVerifier,
@@ -191,7 +191,7 @@ func TestPrometheusMetricsRecordsLifecycleAndPricedAIOperations(t *testing.T) {
 			t.Fatalf("override verifier unexpectedly has a cost: %s", line)
 		}
 	}
-	if got := prometheusCounterValue(t, body, "densemem_ai_operation_unpriced_total", append(identity, "operation=\"ontology_organization\"", "component=\"verifier\"", "model=\"organization-override\"", "reason=\"missing_price\"")...); got != 1 {
+	if got := prometheusCounterValue(t, body, "densemem_ai_operation_unpriced_total", append(identity, "operation=\"evidence_equivalence\"", "component=\"verifier\"", "model=\"organization-override\"", "reason=\"missing_price\"")...); got != 1 {
 		t.Fatalf("override verifier unpriced count = %v; want 1", got)
 	}
 

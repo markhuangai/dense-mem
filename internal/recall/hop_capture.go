@@ -50,7 +50,7 @@ func (s *recallService) hopLogger(ctx context.Context) *slog.Logger {
 func (s *recallService) hopBody(ctx context.Context, logger *slog.Logger, event, space string, value any) {
 	data, err := json.Marshal(value)
 	if err != nil {
-		s.logTopics(ctx, slog.LevelWarn, "diagnostic_body_unavailable", []observability.LogAttr{observability.String("reason_code", "diagnostic_encoding_failed")})
+		s.logRecall(ctx, slog.LevelWarn, "diagnostic_body_unavailable", []observability.LogAttr{observability.String("reason_code", "diagnostic_encoding_failed")})
 		return
 	}
 	attrs := append(hopScopeAttrs(ctx, space), slog.String("diagnostic_capture_id", uuid.NewString()))
@@ -198,7 +198,7 @@ func (s *recallService) logHopSearch(ctx context.Context, h *hopRun, clue hopOpt
 }
 
 func (h *hopRun) filterDigest() string {
-	b, _ := json.Marshal([]any{h.request.KnownAt, h.request.MetadataFilter, h.request.TopicIDs, h.request.KnownEvidenceIDs})
+	b, _ := json.Marshal([]any{h.request.KnownAt, h.request.MetadataFilter, h.request.KnownEvidenceIDs})
 	return hashHopText(string(b))
 }
 

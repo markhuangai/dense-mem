@@ -102,7 +102,6 @@ describe("UserPortalApp", () => {
     expect(screen.getByLabelText("Knowledge navigation")).toHaveClass("primary-rail");
     expect(screen.getByLabelText("Knowledge sections")).toHaveClass("rail-tabs");
     expect(screen.getByLabelText("Current workspace")).not.toHaveTextContent("Mine");
-	 expect(screen.queryByRole("button", { name: "Communities" })).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/credentials"))).toBe(false);
   });
 
@@ -366,12 +365,12 @@ describe("UserPortalApp", () => {
 
   it("does not request manager data on a restricted deep link", async () => {
     const { initial, switched } = ssoSessions(baseSession);
-    window.history.replaceState(null, "", "/ui/?section=topics");
+    window.history.replaceState(null, "", "/ui/?section=team");
     const fetchMock = mockSSOUserFetch(initial, switched);
     render(<UserPortalApp />);
     await screen.findByLabelText("Keyword");
     expect(screen.getByRole("alert")).toHaveTextContent("unavailable");
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/ui/api/topics"))).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/ui/api/team/"))).toBe(false);
     window.history.replaceState(null, "", "/ui/");
   });
 

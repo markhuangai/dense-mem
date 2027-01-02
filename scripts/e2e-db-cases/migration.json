@@ -88,12 +88,12 @@
       "source": "cmd/internal/migrationapp/migration_integration_test.go"
     },
     {
-      "id": "migration/TestOntologyUpgradeComposeSeed",
+      "id": "migration/TestPublicURLUpgradeComposeSeed",
       "package": "./cmd/internal/migrationapp",
-      "run": "^TestOntologyUpgradeComposeSeed$",
+      "run": "^TestPublicURLUpgradeComposeSeed$",
       "phase": "scenario",
-      "scenario": "ontology_upgrade",
-      "source": "cmd/internal/migrationapp/topic_upgrade_compose_integration_test.go"
+      "scenario": "mcp_oauth",
+      "source": "cmd/internal/migrationapp/public_url_upgrade_compose_integration_test.go"
     },
     {
       "id": "migration/TestFeatureStoragePostgresRestrictedRuntimeReceipt",

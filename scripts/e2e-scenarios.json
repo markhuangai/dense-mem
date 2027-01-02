@@ -11,28 +11,6 @@
       "playwright": true
     },
     {
-      "name": "ontology_organization",
-      "isolation": "exclusive",
-      "runtime": "production",
-      "helper_profiles": [
-        "verifier",
-        "playwright"
-      ],
-      "timeout_minutes": 40,
-      "playwright": true
-    },
-    {
-      "name": "ontology_management",
-      "isolation": "exclusive",
-      "runtime": "production",
-      "helper_profiles": [
-        "verifier",
-        "playwright"
-      ],
-      "timeout_minutes": 45,
-      "playwright": true
-    },
-    {
       "name": "full",
       "isolation": "exclusive",
       "runtime": "production",
@@ -52,16 +30,6 @@
         "synchronous_write"
       ],
       "timeout_minutes": 60,
-      "playwright": false
-    },
-    {
-      "name": "ontology_upgrade",
-      "isolation": "exclusive",
-      "runtime": "production",
-      "helper_profiles": [
-        "verifier"
-      ],
-      "timeout_minutes": 30,
       "playwright": false
     },
     {

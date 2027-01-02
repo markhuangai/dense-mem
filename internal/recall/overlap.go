@@ -20,7 +20,7 @@ type preparedBranch struct {
 func (s *recallService) canOverlap(req recallExecutionRequest) bool {
 	return s.profile.Overlap() && !s.expansionEnabled && !req.organizationEnabled && !req.organizationConfigDegraded &&
 		!req.recallEmbeddingReady && !s.disableQueryEmbedding && s.provider != nil && req.Query != "" &&
-		req.KnownAt == nil && req.TopicIDs == nil && len(req.MetadataFilter) == 0 && len(req.KnownEvidenceIDs) == 0
+		req.KnownAt == nil && len(req.MetadataFilter) == 0 && len(req.KnownEvidenceIDs) == 0
 }
 
 func (s *recallService) prepareRecall(ctx context.Context, actor requestctx.Actor, req *recallExecutionRequest, reader recallcontract.LexicalRepository) error {
@@ -66,7 +66,7 @@ func (s *recallService) prepareRecall(ctx context.Context, actor requestctx.Acto
 	<-done
 	joinTiming.Finish(work.Err())
 	req.recallEmbeddingReady = true
-	s.logTopics(ctx, slog.LevelDebug, "recall_overlap", []observability.LogAttr{observability.String("team_id", actor.TeamID.String()),
+	s.logRecall(ctx, slog.LevelDebug, "recall_overlap", []observability.LogAttr{observability.String("team_id", actor.TeamID.String()),
 		observability.String("contract", contract.EmbeddingContractID), observability.String("generation", contract.SearchIndexGenerationID),
 		observability.Int("lexical_us", int(join.Sub(start).Microseconds())), observability.Int("join_us", int(time.Since(join).Microseconds())),
 		observability.LogAttr{Key: "cancelled", Value: ctx.Err() != nil}, observability.LogAttr{Key: "failed", Value: err != nil}})

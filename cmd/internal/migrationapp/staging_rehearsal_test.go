@@ -266,7 +266,7 @@ func assertStagingEvidenceOnlyCatalog(t *testing.T, ctx context.Context, db *gor
 	var remaining int
 	require.NoError(t, db.WithContext(ctx).Raw(`SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace
 		AND relname ~ '^(entity_|value_|relationship_|predicate_|team_predicate_|hypothes|dream_|community_)'
-		AND relname NOT IN ('community_placement_outcomes','community_placement_outcomes_pkey','community_placement_operation_idx','community_placement_topic_idx')`).Row().Scan(&remaining))
+		AND NOT (? AND relname IN ('community_placement_outcomes','community_placement_outcomes_pkey','community_placement_operation_idx','community_placement_topic_idx'))`, legacy).Row().Scan(&remaining))
 	require.Zero(t, remaining, "factual graph catalog remains after rehearsal")
 	if !legacy {
 		var origin string

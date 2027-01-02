@@ -430,14 +430,14 @@ func TestQueuedCaptureRetainsProtectionBudgetFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	capture.startQueue(cancel)
-	capture.setPhase("ontology off")
+	capture.setPhase("scoring")
 	require.NoError(t, capture.EmitContext(ctx, "answer_wire_request", map[string]string{
 		"content": strings.Repeat("%61", 3000), "credential": canary,
 	}))
 	require.ErrorContains(t, capture.finishQueue(t.Context()), "did not drain")
 	failure := capture.firstFailure.Load()
 	require.NotNil(t, failure)
-	require.Equal(t, "ontology off", failure.Phase)
+	require.Equal(t, "scoring", failure.Phase)
 	require.Equal(t, "answer_wire_request", failure.Kind)
 	require.Equal(t, 1, failure.Sequence)
 	require.Equal(t, "matching_work_exceeded", failure.Reason)

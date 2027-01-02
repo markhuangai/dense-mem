@@ -10,7 +10,7 @@ the boundaries between browsing, ranked Recall and single-item Trace.
 
 Omit the cutoff for current results. A `known_at` RFC 3339 timestamp excludes
 Evidence recorded later, even if the text describes an earlier event. Current
-access, erasure, quarantine and direct Topic membership still apply. A cutoff
+access, erasure and quarantine still apply. A cutoff
 between two source revisions can miss both versions (#1060). Use authorized
 Trace by Evidence ID to inspect retained history.
 
@@ -21,6 +21,11 @@ endpoint returns HTTP 422 for the retired parameter. Never substitute a
 recorded-time cutoff for a real-world effective date.
 
 ## Client upgrade
+
+A nonblank `query` is required. Use `known_evidence_ids` to exclude previous
+results and `metadata_filter` for literal occurrence matches. Independent
+Evidence equivalence can group current shared results. Only authorized,
+eligible alternate IDs are returned. A temporal read omits current grouping.
 
 Refresh tool discovery and stop submitting ratings. A cached
 `submit_recall_session_feedback` call receives JSON-RPC `-32601` with
@@ -39,8 +44,8 @@ vote and uses the same text rule when recomputing ranks. Check `relaxed_weight`
 and `weight_reason` in the protected `recall_ranking` event. On ambiguous queries, local refinement can promote two stronger matches among
 the first twenty eligible representatives. Strict hits and reserved bridge positions stay fixed.
 When enabled, Decision reranking changes ordering, not candidate read depth.
-Every physical ranking batch carries one `shared` object for the query,
-topic IDs and temporal bounds. Each question can use that object and its own
+Every physical ranking batch carries one `shared` object for the query
+and temporal bounds. Each question can use that object and its own
 candidate and bridge. Hop assessment groups clues under their exact passages
 in both routes. The original ordered choices still govern validation.
 The service-wide Prompt caching switch is frozen for the entire Recall.
@@ -57,7 +62,7 @@ transaction. A valid response covers the whole submitted shortlist and stable
 ties keep the previous order. On exhausted optional failure, keep the full
 prior authorized order and report a degradation; do not merge partial scores.
 Cancellation or a lost required grant is not an optional failure. Recheck
-eligibility before returning, and derive conflicts and related Topics from
+eligibility before returning, and derive conflicts from
 the final selection. Keep `recall_id` for correlation with protected diagnostics.
 
 Current, unfiltered reads can run one embedding alongside sequential scoped text reads.
@@ -68,7 +73,7 @@ Use DEBUG events `recall_overlap`, `recall_ranking` and `recall_timing` to separ
 from SQL and selection time. Overlapping intervals cannot be summed into request latency.
 
 For a dispatched MCP call, the DEBUG console event `mcp_tool_timing` also covers
-policy, embedding, reranking, space merge and related topics
+policy, embedding, reranking and space merge
 when reached. Compare `lexical` and `query_embedding` offsets. The `join`
 interval measures only the remaining wait after the lexical branches finish.
 The read-stage `total` can occur once per space. Use the handler's `elapsed_us`

@@ -47,7 +47,7 @@ PostgreSQL 与 pgvector 是唯一持久权威。Redis 只负责协调：单节�
 - **明确访问权限。** 私有记忆与团队共享记忆有显式目标；共享可见性不会授予修改
   其他 owner 的 Evidence 的权限。
 - **追踪历史。** Recall 返回有效 Evidence，Trace 解释来源；更正和撤回保留历史链路。
-- **组织而不制造事实。** 派生主题帮助发现内容，Evidence 始终是规范记忆。
+- **减少重复。** 启用等价分组后，Recall 可在一条结果中列出其他等价 Evidence 的 ID，同时保留每位作者的权限。
 
 [Using Dense-Mem](https://markhuang.ai/docs/dense-mem/guides/using-dense-mem)
 介绍记忆使用流程；[Architecture](https://markhuang.ai/docs/dense-mem/guides/architecture)

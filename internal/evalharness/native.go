@@ -3,25 +3,16 @@ package evalharness
 import (
 	"context"
 	"database/sql"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
-	"github.com/markhuangai/dense-mem/internal/topics/contract"
 )
-
-//go:embed maintenance_snapshot.sql
-var MaintenanceSnapshotSQL string
-
-//go:embed legacy_maintenance_snapshot.sql
-var legacyMaintenanceSnapshotSQL string
 
 type Scope struct {
 	TeamID       string `json:"team_id"`
@@ -51,7 +42,6 @@ func (n *Native) TakeRetrievalSeed() *RetrievalSeed {
 
 type Native struct {
 	retrieval           *RetrievalSeed
-	legacyMaintenance   bool
 	DB                  *sql.DB
 	Scope               Scope
 	ControlURL          string
@@ -64,72 +54,14 @@ type Native struct {
 	RetrievalCounters   map[string]int64
 }
 
-type NativeAttempt struct {
-	TeamID         string     `json:"team_id"`
-	SpaceID        string     `json:"space_id"`
-	Generation     int64      `json:"generation"`
-	WindowID       string     `json:"window_id"`
-	OperationKey   string     `json:"operation_key"`
-	AssessmentID   string     `json:"assessment_id"`
-	Number         int        `json:"number"`
-	AdmittedAt     time.Time  `json:"admitted_at"`
-	ReconciledAt   *time.Time `json:"reconciled_at"`
-	Terminal       bool       `json:"terminal"`
-	UsageAvailable bool       `json:"usage_available"`
-	Input          int64      `json:"input_tokens"`
-	Output         int64      `json:"output_tokens"`
-	Total          int64      `json:"total_tokens"`
-	Outcome        string     `json:"outcome"`
-}
-
-type AttemptMeasurement struct {
-	Attempts     int   `json:"attempts"`
-	UnknownUsage int   `json:"unknown_usage"`
-	PartialUsage int   `json:"partial_usage"`
-	Unfinished   int   `json:"unfinished"`
-	Input        int64 `json:"input_tokens"`
-	Output       int64 `json:"output_tokens"`
-	Total        int64 `json:"total_tokens"`
-}
-
-func MeasureAttempts(attempts []NativeAttempt) (AttemptMeasurement, error) {
-	result := AttemptMeasurement{}
-	seen := map[string]bool{}
-	for _, attempt := range attempts {
-		key := attempt.OperationKey + ":" + attempt.AssessmentID + ":" + strconv.Itoa(attempt.Number)
-		if seen[key] || attempt.OperationKey == "" || attempt.AssessmentID == "" || attempt.Number <= 0 || attempt.Input < 0 || attempt.Output < 0 || attempt.Total < 0 {
-			return result, errors.New("invalid or duplicated durable provider attempt")
-		}
-		seen[key] = true
-		result.Attempts++
-		if !attempt.Terminal || attempt.ReconciledAt == nil {
-			result.Unfinished++
-		}
-		if !attempt.UsageAvailable {
-			result.UnknownUsage++
-		} else {
-			if attempt.Input+attempt.Output != attempt.Total {
-				result.PartialUsage++
-			}
-			result.Input += attempt.Input
-			result.Output += attempt.Output
-			result.Total += attempt.Total
-		}
-	}
-	return result, nil
-}
-
 type NativeObservation struct {
-	CanonicalHash      string                     `json:"canonical_hash"`
-	EvidenceCount      int                        `json:"evidence_count"`
-	ForeignSources     int                        `json:"foreign_sources"`
-	ActiveBatches      int                        `json:"active_batches"`
-	ActivePreparations int                        `json:"active_preparations"`
-	Unreconciled       int                        `json:"unreconciled_attempts"`
-	ForeignWork        int                        `json:"foreign_work"`
-	ProviderAttempts   []NativeAttempt            `json:"provider_attempts"`
-	TopicMaintenance   contract.MaintenanceStatus `json:"ontology"`
-	Search             struct {
+	CanonicalHash   string `json:"canonical_hash"`
+	EvidenceCount   int    `json:"evidence_count"`
+	ForeignSources  int    `json:"foreign_sources"`
+	GroupingEnabled bool   `json:"grouping_enabled"`
+	GroupingPaused  bool   `json:"grouping_paused"`
+	GroupingBusy    bool   `json:"grouping_busy"`
+	Search          struct {
 		Status   string `json:"status"`
 		Expected int    `json:"expected_documents"`
 		Current  int    `json:"current_documents"`
@@ -154,20 +86,9 @@ func (n *Native) ResolveScope(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	var currentLayout, legacyLayout bool
-	err = tx.QueryRowContext(ctx, `SELECT a.legacy_owner_id::text,m.id::text,m.generation,
-		to_regclass('public.topic_maintenance_batches') IS NOT NULL,
-		to_regclass('public.ontology_maintenance_batches') IS NOT NULL
+	return tx.QueryRowContext(ctx, `SELECT a.legacy_owner_id::text,m.id::text,m.generation
 		FROM ownership_aliases a JOIN memory_spaces m ON m.team_id=a.team_id AND m.kind='team_shared' AND m.lifecycle_state='active'
-		WHERE a.team_id=$1::uuid AND a.credential_id=$2::uuid`, n.Scope.TeamID, n.Scope.CredentialID).Scan(&n.Scope.OwnerID, &n.Scope.SpaceID, &n.Scope.Generation, &currentLayout, &legacyLayout)
-	if err != nil {
-		return err
-	}
-	if currentLayout == legacyLayout {
-		return errors.New("dataset runtime maintenance layout is incompatible")
-	}
-	n.legacyMaintenance = legacyLayout
-	return nil
+		WHERE a.team_id=$1::uuid AND a.credential_id=$2::uuid`, n.Scope.TeamID, n.Scope.CredentialID).Scan(&n.Scope.OwnerID, &n.Scope.SpaceID, &n.Scope.Generation)
 }
 
 func (n *Native) systemTx(ctx context.Context) (*sql.Tx, error) {
@@ -286,18 +207,24 @@ func (n *Native) Snapshot(ctx context.Context) (NativeObservation, error) {
 	if err = tx.QueryRowContext(ctx, fingerprint, n.Scope.TeamID).Scan(&observation.CanonicalHash, &observation.EvidenceCount, &observation.ForeignSources); err != nil {
 		return observation, err
 	}
-	var raw []byte
-	snapshotSQL := MaintenanceSnapshotSQL
-	if n.legacyMaintenance {
-		snapshotSQL = legacyMaintenanceSnapshotSQL
-	}
-	if err = tx.QueryRowContext(ctx, snapshotSQL, n.Scope.TeamID, n.Scope.OwnerID, n.Scope.SpaceID, n.Scope.Generation, n.Scope.CredentialID).Scan(&raw); err != nil {
+	// Read admission and in-flight work in the same snapshot as the seed.
+	const grouping = `SELECT (SELECT value FROM app_config WHERE key='EQUIVALENCE_MAINTENANCE_ENABLED')::boolean, paused,
+ EXISTS (SELECT FROM equivalence_maintenance_batches WHERE status='running')
+ OR EXISTS (SELECT FROM equivalence_maintenance_teams WHERE lease_until>clock_timestamp())
+ OR EXISTS (SELECT FROM equivalence_maintenance_attempts WHERE reconciled_at IS NULL)
+ FROM equivalence_maintenance_state WHERE singleton`
+	// A logical seed export can still be running against its pre-V3 database.
+	// The upgrade preserves the pause and enabled flags under their new names.
+	var legacy bool
+	if err = tx.QueryRowContext(ctx, `SELECT to_regclass('public.equivalence_maintenance_state') IS NULL
+ AND to_regclass('public.topic_maintenance_state') IS NOT NULL`).Scan(&legacy); err != nil {
 		return observation, err
 	}
-	if err = json.Unmarshal(raw, &observation); err != nil {
-		return observation, err
+	query := grouping
+	if legacy {
+		query = strings.NewReplacer("equivalence_maintenance_", "topic_maintenance_", "EQUIVALENCE_MAINTENANCE_ENABLED", "TOPIC_MAINTENANCE_ENABLED").Replace(grouping)
 	}
-	if err = n.maintenanceControl(ctx, http.MethodGet, "status", nil, &observation.TopicMaintenance); err != nil {
+	if err = tx.QueryRowContext(ctx, query).Scan(&observation.GroupingEnabled, &observation.GroupingPaused, &observation.GroupingBusy); err != nil {
 		return observation, err
 	}
 	if err = n.Control(ctx, http.MethodGet, "/search/convergence", nil, &observation.Search); err != nil {
@@ -306,68 +233,22 @@ func (n *Native) Snapshot(ctx context.Context) (NativeObservation, error) {
 	return observation, nil
 }
 
-func NativeReady(observation NativeObservation, topicMaintenanceEnabled, paused bool, manifest Manifest, teamID string) error {
-	if observation.ForeignSources != 0 || observation.ForeignWork != 0 {
-		return errors.New("dataset runtime contains foreign sources or work")
+func NativeReady(observation NativeObservation, manifest Manifest) error {
+	if observation.ForeignSources != 0 {
+		return errors.New("dataset runtime contains foreign sources")
 	}
 	search := observation.Search
 	if search.Contract == nil || search.Contract.Model != manifest.EmbeddingModel || search.Contract.Dimensions != manifest.EmbeddingDimensions || search.Status != "converged" || search.Drifted != 0 || search.Expected != search.Current {
 		return errors.New("search or embedding contract is not converged")
 	}
-	status := observation.TopicMaintenance
-	if status.Enabled != topicMaintenanceEnabled || status.Paused != paused {
-		return errors.New("unexpected native Topic maintenance state")
-	}
-	if err := nativeDrained(observation); err != nil {
-		return err
-	}
-	if !topicMaintenanceEnabled {
-		return nil
-	}
-	if err := fullTopicCoverage(status); err != nil {
-		return err
-	}
-	return nativeTopicMaintenancePolicy(status, manifest, teamID)
+	return observation.checkGrouping()
 }
 
-func fullTopicCoverage(status contract.MaintenanceStatus) error {
-	if status.ConfigurationError != "" || !status.DiscoveryComplete || !status.CoverageComplete || status.Counts.Pending != 0 || status.Counts.Failed != 0 || status.Counts.Ambiguous != 0 || status.Counts.Eligible <= 0 || status.Counts.Eligible != status.Counts.Organized {
-		return errors.New("topic maintenance coverage is incomplete")
+func (o NativeObservation) checkGrouping() error {
+	if o.GroupingEnabled || !o.GroupingPaused || o.GroupingBusy {
+		return errors.New("evaluation requires disabled, paused and idle Evidence grouping")
 	}
 	return nil
-}
-
-func nativeTopicMaintenancePolicy(status contract.MaintenanceStatus, manifest Manifest, teamID string) error {
-	if status.Window == nil || status.Window.Policy.Model != manifest.Model || status.Window.Policy.ContextWindowTokens != int64(manifest.ContextWindowTokens) || status.Window.Policy.MaxConcurrency != 4 || status.Window.Policy.TeamConcurrency(teamID) != 4 {
-		return errors.New("effective Topic maintenance capacity differs from evaluation settings")
-	}
-	return nil
-}
-
-func nativeDrained(observation NativeObservation) error {
-	if observation.ActiveBatches != 0 || observation.ActivePreparations != 0 || observation.Unreconciled != 0 || observation.TopicMaintenance.ActiveWork != 0 {
-		return errors.New("native model work has not drained")
-	}
-	measurement, err := MeasureAttempts(observation.ProviderAttempts)
-	if err != nil {
-		return err
-	}
-	if measurement.Unfinished != 0 {
-		return errors.New("durable attempts have not reconciled")
-	}
-	return nil
-}
-
-func (n *Native) Pause(ctx context.Context) error {
-	return n.maintenanceControl(ctx, http.MethodPost, "pause", map[string]string{"operation_key": uuid.NewString()}, nil)
-}
-
-func (n *Native) maintenanceControl(ctx context.Context, method, action string, input, out any) error {
-	prefix := "/topic-maintenance/"
-	if n.legacyMaintenance {
-		prefix = "/ontology/"
-	}
-	return n.Control(ctx, method, prefix+action, input, out)
 }
 
 func (n *Native) VerifyMappings(ctx context.Context, corpus []CorpusItem, mapping KnowledgeMapping) (map[string]CanonicalEvidence, error) {

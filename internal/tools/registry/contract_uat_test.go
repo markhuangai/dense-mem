@@ -10,7 +10,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 
 	recallapp "github.com/markhuangai/dense-mem/internal/recall"
-	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	rememberapp "github.com/markhuangai/dense-mem/internal/remember/service"
 )
 
@@ -175,12 +174,6 @@ func TestBuildActiveWiresExecutableRecallMemory(t *testing.T) {
 	}
 	if _, ok := out["related_hypotheses"]; ok {
 		t.Fatal("recall exposed retired hypotheses")
-	}
-	if _, ok := out["related_topics"].([]recallcontract.RelatedTopic); !ok {
-		t.Fatalf("related_topics = %#v", out["related_topics"])
-	}
-	if _, ok := out["topics_truncated"].(bool); !ok {
-		t.Fatalf("topics_truncated = %#v", out["topics_truncated"])
 	}
 	if _, ok := out["conflicts"].([]recallapp.RecallConflictSummary); !ok {
 		t.Fatalf("conflicts = %#v, want typed empty array", out["conflicts"])

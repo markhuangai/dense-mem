@@ -15,7 +15,8 @@ function scoringSelection(readerMode = "single", multiHop = "true", decisionProv
 // Keep archived
 // results and synthetic fixtures readable regardless of their reader mix.
 function liveScoringSelection(readerMode, multiHop, decisionProvider) {
-  const selection = scoringSelection(readerMode, multiHop, decisionProvider);
+  const selection = scoringSelection(readerMode, multiHop, decisionProvider ?? "absent");
+  if (selection.decision_provider === "default") throw new Error("Select configured or absent Decisions");
   if (selection.multi_hop && selection.reader_mode === "single+multiple") {
     throw new Error("Live scoring with Decisions and multi-hop requires reader_mode=single. Set multi_hop=false to use both readers.");
   }
@@ -25,20 +26,17 @@ function liveScoringSelection(readerMode, multiHop, decisionProvider) {
 function scoringSet(value = "full", live, controls) {
   if (!["full", "quick-100", "smoke-10"].includes(value)) throw new Error("Invalid scoring_set");
   if (value === "smoke-10" && (!live || controls.reader_mode !== "single" ||
-      controls.decision_provider !== "configured" || !controls.multi_hop)) {
-    throw new Error("Smoke requires live single-turn, configured Decisions and multi-hop");
+      !controls.multi_hop)) {
+    throw new Error("Smoke requires live single-turn and multi-hop");
   }
   if (!live && value !== "full") throw new Error("Fixtures require scoring_set=full");
   return value;
 }
 
-function topicBaseline(value, live, set, controls, workers) {
-  if (value === undefined || value === false || value === "false") return false;
-  if ((value !== true && value !== "true") || !live || set !== "quick-100" || controls.reader_mode !== "single" ||
-      controls.decision_provider !== "configured" || !controls.multi_hop || ![undefined, "", "4"].includes(workers)) {
-    throw new Error("Topic comparison requires live quick-100, single reader, configured Decisions, multi-hop and four workers");
-  }
-  return true;
+function checkbox(value = false) {
+  if (value === true || value === "true") return true;
+  if (value === false || value === "false") return false;
+  throw new Error("Invalid evaluation checkbox");
 }
 
 function imageReference(image, repository) {
@@ -97,10 +95,13 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   const submitted = context.payload?.inputs;
   if (standalone) {
     const select = mode === "live" ? liveScoringSelection : scoringSelection;
-    const controls = select(submitted?.reader_mode, submitted?.multi_hop, submitted?.decision_provider);
-    if (Object.hasOwn(submitted || {}, "smoke")) throw new Error("The smoke input is retired. Use scoring_set=smoke-10 for a preflight.");
-    const set = scoringSet(submitted?.scoring_set, mode === "live", controls);
-    topicBaseline(submitted?.topic_baseline, mode === "live", set, controls, submitted?.answer_workers);
+    for (const field of ["smoke", "decision_provider"]) {
+      if (Object.hasOwn(submitted || {}, field)) throw new Error(`The ${field} input is retired. Submit a new request.`);
+    }
+    const decisions = checkbox(submitted?.enable_decision_api);
+    if (mode !== "live" && decisions) throw new Error("Fixtures require the Decision API off");
+    const controls = select(submitted?.reader_mode, submitted?.multi_hop, decisions ? "configured" : "absent");
+    scoringSet(submitted?.scoring_set, mode === "live", controls);
   }
   if ((submitted?.evaluation_phase && submitted.evaluation_phase !== "answers") || String(submitted?.end_campaign) === "true") {
     throw new Error("Evaluation phases and campaigns are retired. Submit a fresh request without those inputs.");
@@ -150,4 +151,4 @@ async function authorizeDispatch({ github, context, triggeringActor, image, mode
   return { pull, image: preview.image };
 }
 
-module.exports = { topicBaseline, scoringSelection, liveScoringSelection, scoringSet, copiedPublisher, authorizeDispatch, evaluationSource, imageReference, requireDispatchAdmins };
+module.exports = { checkbox, scoringSelection, liveScoringSelection, scoringSet, copiedPublisher, authorizeDispatch, evaluationSource, imageReference, requireDispatchAdmins };

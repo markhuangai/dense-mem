@@ -5,9 +5,6 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/google/uuid"
-	"github.com/markhuangai/dense-mem/internal/requestctx"
-	"go.opentelemetry.io/otel/trace"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,6 +14,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
@@ -140,12 +141,9 @@ func TestOTLPPreservesBoundedProducerLabelVocabularies(t *testing.T) {
 		}
 		metrics.IncReadSQLStatement(operation, ReadStageTotal)
 	}
-	for _, operation := range []string{AIOperationTopicAssignment, AIOperationCommunityPlacement, AIOperationEvidenceEquivalence} {
-		ctx := WithAIOperation(context.Background(), operation, 1)
-		metrics.ObserveAIOperationUsage(ctx, AIOperationUsage{
-			Component: AIComponentVerifier, Model: "safe-model", InputTokens: 1, Source: AITokenSourceProvider,
-		})
-	}
+	metrics.ObserveAIOperationUsage(WithAIOperation(context.Background(), AIOperationEvidenceEquivalence, 1), AIOperationUsage{
+		Component: AIComponentVerifier, Model: "safe-model", InputTokens: 1, Source: AITokenSourceProvider,
+	})
 	signature := func(metric *dto.Metric) string {
 		labels := make(map[string]string)
 		for _, label := range metric.GetLabel() {

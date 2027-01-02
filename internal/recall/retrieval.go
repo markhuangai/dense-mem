@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"log/slog"
 	"slices"
 	"sort"
 	"strings"
+
+	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 
 	"github.com/google/uuid"
 
@@ -145,7 +146,7 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 	if len(candidates) == 0 {
 		r.logRanking(ctx, input, batch, packet, nil, nil, nil, 0)
 		return &recallcontract.RecallEvidenceResult{
-			TeamID: input.TeamID, SearchState: batch.SearchState, Degradations: organizationDegradation("evidence", batch.OrganizationDegradation), Results: []recallcontract.RecallEvidenceHit{},
+			TeamID: input.TeamID, SearchState: batch.SearchState, Results: []recallcontract.RecallEvidenceHit{},
 		}, nil
 	}
 	ids := recallCandidateIDs(candidates)
@@ -185,9 +186,6 @@ func (r *Retrieval) recallEvidence(ctx context.Context, input recallcontract.Rec
 	selection.Finish(nil, len(results))
 	r.logRanking(ctx, input, batch, packet, hydrated, candidates, results, promoted)
 	searchState := foldRecallProjection(batch.SearchState, results)
-	if organizationCode == "" {
-		organizationCode = batch.OrganizationDegradation
-	}
 	conflictsCtx, conflictsStage := observability.StartReadStage(ctx, observability.ReadOperationEvidenceRecall, observability.ReadStageConflicts)
 	requestctx.ReportProgress(conflictsCtx, requestctx.ProgressUpdate{Stage: "recall_conflicts"})
 	conflicts, err := r.repository.LoadRecallConflicts(conflictsCtx, input, conflictSources)
@@ -272,17 +270,6 @@ func fuseWithTail(batch *recallcontract.RecallCandidateBatch, kind string, known
 			candidate.SearchState = domain.CombineSearchProjectionStates(candidate.SearchState, hit.SearchState)
 		}
 	}
-	for _, hit := range batch.OrganizationHits {
-		if hit.SourceKind != kind || hit.SourceID == "" {
-			continue
-		}
-		if _, excluded := known[hit.SourceID]; excluded {
-			continue
-		}
-		if _, scored := candidates[hit.SourceID]; !scored {
-			candidates[hit.SourceID] = &recallCandidate{ID: hit.SourceID, SearchState: hit.SearchState}
-		}
-	}
 	result := make([]recallCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		result = append(result, *candidate)
@@ -352,15 +339,15 @@ func validateRecallEvidenceInput(input recallcontract.RecallEvidenceInput) error
 			return err
 		}
 	}
-	if input.Query == "" && len(input.TopicIDs) == 0 {
-		return errors.New("query or topic_ids is required")
+	if input.Query == "" {
+		return errors.New("query is required")
 	}
 	for _, id := range input.KnownEvidenceIDs {
 		if _, err := uuid.Parse(id); err != nil {
 			return errors.New("known_evidence_ids must contain UUIDs")
 		}
 	}
-	return validateRecallRequest(RecallRequest{Query: input.Query, TopicIDs: input.TopicIDs, MetadataFilter: input.MetadataFilter})
+	return validateRecallRequest(RecallRequest{Query: input.Query, MetadataFilter: input.MetadataFilter})
 }
 
 func (r *Retrieval) rankingPacket(ctx context.Context, input recallcontract.RecallEvidenceInput, contract *searchcontract.ActiveSearchContract, limit int, fused []recallCandidate) *RankingPacket {
@@ -371,7 +358,7 @@ func (r *Retrieval) rankingPacket(ctx context.Context, input recallcontract.Reca
 	actor, _ := requestctx.ActorFromContext(ctx)
 	branch, _ := recallBranchFromContext(ctx)
 	_, decision := recallDecisions(ctx)
-	p := &RankingPacket{Capture: uuid.NewString(), Space: input.SpaceID, Generation: branch.Generation, Expected: map[string]int64{}, Limit: input.Limit, CandidateLimit: limit, Query: input.Query, Plan: input.TextPlan, Known: input.KnownEvidenceIDs, SkipRefinement: input.SkipRefinement, LengthFirst: input.LengthFirst, Filtered: len(input.TopicIDs) > 0 || len(input.MetadataFilter) > 0 || input.KnownAt != nil, Decision: decision && r.decisions != nil, ExpansionEnabled: input.ExpansionEnabled, OrganizationEnabled: input.OrganizationEnabled, TextRun: input.Query != "", VectorRun: len(input.QueryEmbedding) > 0, OrganizationRun: input.OrganizationEnabled || input.Query == "" && input.TopicIDs != nil, Fused: slices.Clone(fused), Hydrated: map[string]string{}}
+	p := &RankingPacket{Capture: uuid.NewString(), Space: input.SpaceID, Generation: branch.Generation, Expected: map[string]int64{}, Limit: input.Limit, CandidateLimit: limit, Query: input.Query, Plan: input.TextPlan, Known: input.KnownEvidenceIDs, SkipRefinement: input.SkipRefinement, LengthFirst: input.LengthFirst, Filtered: len(input.MetadataFilter) > 0 || input.KnownAt != nil, Decision: decision && r.decisions != nil, ExpansionEnabled: input.ExpansionEnabled, OrganizationEnabled: input.OrganizationEnabled, TextRun: input.Query != "", VectorRun: len(input.QueryEmbedding) > 0, Fused: slices.Clone(fused), Hydrated: map[string]string{}}
 	p.HopOperation, _, p.HopRound, p.HopLookup = hopAttribution(ctx)
 	for _, b := range recallBranches(actor) {
 		p.Expected[branchID(b)] = b.Generation
@@ -388,11 +375,10 @@ func (r *Retrieval) logRanking(ctx context.Context, input recallcontract.RecallE
 		return
 	}
 	logger := r.logger.(interface{ ContextSlog() *slog.Logger }).ContextSlog()
-	p.Strict, p.Text, p.Vector, p.Expansion, p.Organization = batch.StrictTextCount, batch.TextHits, batch.VectorHits, batch.ExpansionHits, batch.OrganizationHits
+	p.Strict, p.Text, p.Vector, p.Expansion = batch.StrictTextCount, batch.TextHits, batch.VectorHits, batch.ExpansionHits
 	p.RelaxedWeight, p.WeightReason = relaxedVote(p.Vector, input)
 	p.Order = recallCandidateIDs(candidates)
 	p.Selected = make([]string, len(results))
-	p.Degraded = batch.OrganizationDegradation != ""
 	if hydrated != nil {
 		p.Groups = hydrated.Groups
 		_, suppressed, _ := eligibleEvidenceGroups(hydrated.Groups, hydrated.Hits, p.Known)
@@ -401,7 +387,7 @@ func (r *Retrieval) logRanking(ctx context.Context, input recallcontract.RecallE
 				p.Suppressed = append(p.Suppressed, id)
 			}
 		}
-		p.Degraded = p.Degraded || hydrated.OrganizationDegradation != ""
+		p.Degraded = hydrated.OrganizationDegradation != ""
 		for _, id := range p.Pool {
 			if h, ok := hydrated.Hits[id]; ok {
 				p.Hydrated[id] = fmt.Sprintf("%x", sha256.Sum256([]byte(h.Context)))

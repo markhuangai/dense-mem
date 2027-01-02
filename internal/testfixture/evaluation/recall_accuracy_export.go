@@ -164,11 +164,7 @@ func validateRecallAccuracy(cohort []RecallAccuracyCase) error {
 			}
 			seen[source.ID] = true
 		}
-		for _, id := range item.Concept.SourceIDs {
-			if sources[id].ID == "" {
-				return fmt.Errorf("unmapped ontology source in %s", item.Case.CaseID)
-			}
-		}
+
 	}
 	if len(families) != 6 {
 		return fmt.Errorf("recall accuracy has an unknown family")

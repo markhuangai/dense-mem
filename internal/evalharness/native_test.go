@@ -13,26 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 )
-
-func TestDurableUsageUnknownDoesNotBecomeZeroOrAnUnfinishedAttempt(t *testing.T) {
-	now := time.Now()
-	attempt := NativeAttempt{OperationKey: "maintenance:" + uuid.NewString(), AssessmentID: uuid.NewString(), Number: 1, Terminal: true, ReconciledAt: &now}
-	measurement, err := MeasureAttempts([]NativeAttempt{attempt})
-	require.NoError(t, err)
-	require.Equal(t, 1, measurement.UnknownUsage)
-	require.Zero(t, measurement.Unfinished)
-	_, err = MeasureAttempts([]NativeAttempt{attempt, attempt})
-	require.ErrorContains(t, err, "duplicated")
-	attempt.ReconciledAt = nil
-	measurement, err = MeasureAttempts([]NativeAttempt{attempt})
-	require.NoError(t, err)
-	require.Equal(t, 1, measurement.Unfinished)
-}
 
 func TestRunnerGuardRejectsLocalExecutionAndReruns(t *testing.T) {
 	t.Setenv("GITHUB_ACTIONS", "")
@@ -46,31 +29,19 @@ func TestRunnerGuardRejectsLocalExecutionAndReruns(t *testing.T) {
 	require.ErrorContains(t, RequireRunner(), "reruns")
 }
 
-func TestNativeReadinessRejectsUndrainedWorkAndCapacityDrift(t *testing.T) {
+func TestNativeReadinessRejectsActiveGroupingAndSearchDrift(t *testing.T) {
 	manifest := Manifest{Model: "synthetic", ContextWindowTokens: 500000, EmbeddingModel: "text-embedding-3-small", EmbeddingDimensions: 1536}
-	now := time.Now()
-	observation := NativeObservation{TopicMaintenance: topic.MaintenanceStatus{Enabled: true, Paused: true, DiscoveryComplete: true, CoverageComplete: true, Counts: topic.MaintenanceCounts{Eligible: 1, Organized: 1},
-		Window: &topic.MaintenanceWindow{Policy: domain.TopicMaintenanceConfig{Model: manifest.Model, ContextWindowTokens: 500000, MaxConcurrency: 4, TeamMaxConcurrency: 4}}},
-		ProviderAttempts: []NativeAttempt{{OperationKey: "operation", AssessmentID: "assessment", Number: 1, Terminal: true, ReconciledAt: &now, UsageAvailable: true, Input: 2, Output: 3, Total: 5}}}
+	observation := NativeObservation{GroupingPaused: true}
 	require.NoError(t, json.Unmarshal([]byte(`{"search":{"status":"converged","expected_documents":1,"current_documents":1,"contract":{"model":"text-embedding-3-small","dimensions":1536}}}`), &observation))
-	require.NoError(t, NativeReady(observation, true, true, manifest, "team"))
+	require.NoError(t, NativeReady(observation, manifest))
 	for name, change := range map[string]func(*NativeObservation){
 		"foreign source":       func(o *NativeObservation) { o.ForeignSources = 1 },
-		"foreign work":         func(o *NativeObservation) { o.ForeignWork = 1 },
 		"search drift":         func(o *NativeObservation) { o.Search.Drifted = 1 },
 		"embedding identity":   func(o *NativeObservation) { o.Search.Contract.Model = "different" },
 		"embedding dimensions": func(o *NativeObservation) { o.Search.Contract.Dimensions = 1024 },
-		"active batch":         func(o *NativeObservation) { o.ActiveBatches = 1 },
-		"unreconciled":         func(o *NativeObservation) { o.ProviderAttempts[0].ReconciledAt = nil },
-		"negative usage":       func(o *NativeObservation) { o.ProviderAttempts[0].Input = -1 },
-		"ontology state":       func(o *NativeObservation) { o.TopicMaintenance.Paused = false },
-		"coverage incomplete":  func(o *NativeObservation) { o.TopicMaintenance.CoverageComplete = false },
-		"empty ontology":       func(o *NativeObservation) { o.TopicMaintenance.Counts = topic.MaintenanceCounts{} },
-		"model drift":          func(o *NativeObservation) { o.TopicMaintenance.Window.Policy.Model = "different" },
-		"context drift":        func(o *NativeObservation) { o.TopicMaintenance.Window.Policy.ContextWindowTokens-- },
-		"team override": func(o *NativeObservation) {
-			o.TopicMaintenance.Window.Policy.TeamConcurrencyOverrides = []domain.TopicTeamConcurrencyOverride{{TeamID: "team", MaxConcurrency: 1}}
-		},
+		"enabled":              func(o *NativeObservation) { o.GroupingEnabled = true },
+		"unpaused":             func(o *NativeObservation) { o.GroupingPaused = false },
+		"busy":                 func(o *NativeObservation) { o.GroupingBusy = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			body, err := json.Marshal(observation)
@@ -78,17 +49,9 @@ func TestNativeReadinessRejectsUndrainedWorkAndCapacityDrift(t *testing.T) {
 			var changed NativeObservation
 			require.NoError(t, json.Unmarshal(body, &changed))
 			change(&changed)
-			require.Error(t, NativeReady(changed, true, true, manifest, "team"))
+			require.Error(t, NativeReady(changed, manifest))
 		})
 	}
-	attempts := append([]NativeAttempt(nil), observation.ProviderAttempts...)
-	attempts[0].Total = 8
-	measurement, err := MeasureAttempts(attempts)
-	require.NoError(t, err)
-	require.Equal(t, 1, measurement.PartialUsage)
-	require.EqualValues(t, 2, measurement.Input)
-	require.EqualValues(t, 3, measurement.Output)
-	require.EqualValues(t, 8, measurement.Total)
 }
 
 func TestRunnerStartupFailureStillDrainsAndCapturesCompleteDenominators(t *testing.T) {
@@ -96,17 +59,9 @@ func TestRunnerStartupFailureStillDrainsAndCapturesCompleteDenominators(t *testi
 	var logs bytes.Buffer
 	capture := captureFixture(&logs)
 	capture.Protector = NewRunnerCredentialProtector(key)
-	var pauses atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pauses.Add(1)
-		require.Equal(t, "/control/api/topic-maintenance/pause", r.URL.Path)
-		require.Equal(t, "Bearer "+key, r.Header.Get("Authorization"))
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer server.Close()
-	client := &HTTPClient{Capture: capture, Client: server.Client()}
+	client := &HTTPClient{Capture: capture, Client: http.DefaultClient}
 	collected := false
-	native := &Native{Scope: Scope{TeamID: "invalid"}, Client: client, ControlURL: server.URL, ControlToken: key,
+	native := &Native{Scope: Scope{TeamID: "invalid"}, Client: client, ControlToken: key,
 		ServerUsage: map[string]UsageTotals{"heading_assessment": {Attempts: 1}},
 		RuntimeLogs: func(ctx context.Context) error {
 			require.NoError(t, ctx.Err(), "shutdown retains its own bound after work cancellation")
@@ -119,9 +74,7 @@ func TestRunnerStartupFailureStillDrainsAndCapturesCompleteDenominators(t *testi
 	report, err := Run(ctx, manifest, []CorpusItem{{SourceDocID: "source", Content: "Public text."}}, []Question{{ID: "question", Query: "Public question?"}}, client, nil, native)
 	require.ErrorContains(t, err, "invalid runner team identity")
 	require.ErrorContains(t, err, "scoring performed historical heading work")
-	require.ErrorContains(t, err, "status 503")
 	require.True(t, collected)
-	require.EqualValues(t, 1, pauses.Load())
 	require.False(t, report.Complete)
 	require.False(t, report.CaptureComplete)
 	require.Equal(t, 2, report.ExpectedAnswers)
@@ -135,6 +88,24 @@ func TestRunnerStartupFailureStillDrainsAndCapturesCompleteDenominators(t *testi
 	require.Equal(t, "finished", events[len(events)-1].Kind)
 	for _, event := range events {
 		require.NotContains(t, string(event.Payload), key)
+	}
+}
+
+func TestRunnerRejectsCapturedDecisionTrafficWhenDisabled(t *testing.T) {
+	for _, workload := range []string{"recall_reranking", "recall_evidence_assessment"} {
+		t.Run(workload, func(t *testing.T) {
+			client := &HTTPClient{Capture: captureFixture(&bytes.Buffer{})}
+			native := &Native{Client: client}
+			native.RuntimeLogs = func(context.Context) error {
+				native.ServerUsage = map[string]UsageTotals{workload: {Attempts: 1}}
+				return nil
+			}
+			// Even an incomplete run must check the captured calls at shutdown.
+			m := Manifest{RunID: client.Capture.RunID, Condition: "off", DecisionProvider: "absent", OutputDir: t.TempDir(), ModelDeadline: time.Now()}
+			report, err := Run(t.Context(), m, nil, []Question{{ID: "q"}}, client, nil, native)
+			require.ErrorContains(t, err, "unexpected Decision API traffic")
+			require.False(t, report.Complete)
+		})
 	}
 }
 
@@ -164,9 +135,9 @@ func TestRunnerEarlyCancellationStopsBeforeCapture(t *testing.T) {
 	for _, cutoff := range []bool{false, true} {
 		var logs bytes.Buffer
 		capture := captureFixture(&logs)
-		var pauses atomic.Int32
+		var controlCalls atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			pauses.Add(1)
+			controlCalls.Add(1)
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}))
 		t.Cleanup(server.Close)
@@ -194,7 +165,7 @@ func TestRunnerEarlyCancellationStopsBeforeCapture(t *testing.T) {
 		report, err := Run(ctx, manifest, nil, nil, client, nil, native)
 		require.Error(t, err)
 		require.False(t, report.Complete)
-		require.Zero(t, pauses.Load())
+		require.Zero(t, controlCalls.Load())
 		require.Equal(t, []string{"stop", "capture"}, steps)
 	}
 }

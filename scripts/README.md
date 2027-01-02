@@ -80,14 +80,13 @@ isolated `GOMODCACHE` on main with `GOPROXY=off`, `GOTOOLCHAIN=local` and
 `DENSE_MEM_V2_ARCHIVE_REPO` pointing to that checkout. SQL-only tests skip
 the build. A missing pin, mismatched inventory or failed build stops setup.
 
-For `identity_cleanup`, `ontology_upgrade` and `mcp_oauth`, use the default
+For `identity_cleanup` and `mcp_oauth`, use the default
 `DENSE_MEM_CI_GO_TEST_IMAGE=golang:1.26.12-bookworm` in the dedicated E2E
 environment. The controller shares the verified release objects and Go caches
 between seeds in one project volume. The seed workers receive exported source
 without the Docker socket or host Git credentials. Project teardown removes
 the volume. The bridge pass runs just the identity seed. The released pass
-runs the second seed and all five current identity checks. Only the paired
-maintenance seed requires the interrupted relational database.
+runs the second seed and all five current identity checks.
 
 To replay the 24 historical SQL migration tests from #1189, run this from
 the pinned checkout with disposable Docker access. Check the printed list
@@ -144,7 +143,7 @@ Repository admins can test a pushed same-repository commit before opening a PR:
 gh workflow run development-e2e.yml --repo markhuangai/dense-mem --ref main \
   -f 'source_ref=<full-40-character-commit-sha>' \
   -f scenarios=synchronous_write,mcp_oauth \
-  -f integration=area:topics/recovery
+  -f integration=area:recall/recovery
 ```
 
 Development is optional. Supply `scenarios`, `integration` or both. The scenario
@@ -156,10 +155,10 @@ can use older sources.
 
 | `integration` example | What runs |
 | --- | --- |
-| `area:topics/recovery` | Topics concurrency and recovery |
+| `area:recall/recovery` | Recall concurrency and recovery |
 | `purpose:load` | Measurements and load across all areas |
-| `area:topics` | All Topics tests, including server pacing |
-| `topics` | Only the original Topics capability fragment |
+| `area:recall` | Retrieval, search and trace tests |
+| `recall` | Only the Recall capability fragment |
 | `area:redis,area:memory/functional` | Two disjoint selections |
 | `postgres/TestFixtureCloneIsolation` | One root with all its children |
 

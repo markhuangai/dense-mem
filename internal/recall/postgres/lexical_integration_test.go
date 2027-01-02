@@ -6,6 +6,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/config"
 	"github.com/markhuangai/dense-mem/internal/correlation"
@@ -18,11 +24,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
-	"log/slog"
-	"net/http"
-	"net/http/httptest"
-	"testing"
-	"time"
 )
 
 type heldQuery struct {
@@ -83,7 +84,7 @@ func (r timedLexicalStore) ReadLexicalCandidates(ctx context.Context, in RecallE
 
 func testScopedLexicalOverlap(t *testing.T) {
 	t.Run("rare_name_displacement", func(t *testing.T) {
-		f := newRecallOntologyFixture(t)
+		f := newRecallEquivalenceFixture(t)
 		ctx := f.actor(0, "member")
 		rare := f.evidence(t, 0, "Elara Voss worked here.", nil)
 		require.NoError(t, f.rls.WithSystemTx(ctx, f.admin, func(tx *gorm.DB) error {
@@ -113,7 +114,7 @@ func testScopedLexicalOverlap(t *testing.T) {
 		require.Equal(t, []string{rare.ID}, run())
 	})
 
-	f := newRecallOntologyFixture(t)
+	f := newRecallEquivalenceFixture(t)
 	ctx, cancel := context.WithTimeout(f.actor(0, "member"), 60*time.Second)
 	defer cancel()
 	contract, err := f.search.GetActiveSearchContract(ctx)
@@ -302,10 +303,7 @@ func testScopedLexicalOverlap(t *testing.T) {
 		}
 		control, measured := run(false), run(true)
 		require.Empty(t, control.timing)
-		// Both arms omit topic maintenance configuration, so optional discovery is unavailable.
-		require.Equal(t, []recall.RecallDegradationResult{{
-			Frontier: "topics", Optional: true, Code: "topic_unavailable", Message: "Related topics are unavailable.",
-		}}, control.result.Degradations)
+		require.Empty(t, control.result.Degradations)
 		require.Equal(t, control.result.Degradations, measured.result.Degradations)
 		require.Equal(t, control.result.SearchStates, measured.result.SearchStates)
 		require.Equal(t, control.result.RankingMethod, measured.result.RankingMethod)
@@ -509,7 +507,7 @@ func (r cancelledBranchStore) ReadLexicalCandidates(ctx context.Context, in Reca
 	}
 	return r.Store.ReadLexicalCandidates(ctx, in, c, n)
 }
-func testOverlapBranchErrors(t *testing.T, ctx context.Context, f *recallOntologyFixture, c *ActiveSearchContract) {
+func testOverlapBranchErrors(t *testing.T, ctx context.Context, f *recallEquivalenceFixture, c *ActiveSearchContract) {
 	actor, ok := requestctx.ActorFromContext(ctx)
 	require.True(t, ok)
 	cred := f.credentials[0]

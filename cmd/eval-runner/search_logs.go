@@ -34,15 +34,16 @@ func (s *searchLogs) diagnostic(ctx context.Context, c *evalharness.Capture, lev
 
 type searchLogKey struct{}
 type searchLogs struct {
-	multiHop  bool
-	answers   bool
-	calls     map[string]*callRecords
-	replay    *retrievalReplay
-	collect   bool
-	pass      string
-	counts    map[string]int64
-	requests  map[string]string
-	responses map[string][]float32
+	decisionProvider string
+	multiHop         bool
+	answers          bool
+	calls            map[string]*callRecords
+	replay           *retrievalReplay
+	collect          bool
+	pass             string
+	counts           map[string]int64
+	requests         map[string]string
+	responses        map[string][]float32
 }
 
 func (s *searchLogs) timing(ctx context.Context, c *evalharness.Capture, event, line string) error {
@@ -68,6 +69,9 @@ func (s *searchLogs) timing(ctx context.Context, c *evalharness.Capture, event, 
 		case "provider_absent", "task_disabled", "provider_enabled":
 		default:
 			return errors.New("unknown retrieval route")
+		}
+		if (s.decisionProvider == "absent" && route.Reason != "provider_absent") || (s.decisionProvider == "configured" && route.Reason != "provider_enabled") {
+			return errors.New("observed reranking route differs from requested Decision API setting")
 		}
 		c.RecordStage(timingCorrelation(route.Correlation), evalharness.StageObservation{Stage: "rerank_policy", Route: route.Reason})
 		receipt := map[string]string{"correlation_sha256": hashBytes([]byte(route.Correlation)), "reason": route.Reason, "settings_sha256": hashBytes([]byte(route.Revision)), "provider_sha256": hashBytes([]byte(route.Provider)), "model_sha256": hashBytes([]byte(route.Model))}
