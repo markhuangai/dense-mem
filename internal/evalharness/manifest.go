@@ -191,7 +191,11 @@ func ReadManifest(path string) (Manifest, error) {
 	if os.Getenv("EVAL_TOPIC_ARM") != "" || os.Getenv("EVAL_TOPIC_BASELINE") != "" {
 		return manifest, errors.New("retired Topic selector")
 	}
-	if manifest.PreparedTopics != nil && (!needsProof || topicBuild || !manifest.PreparedTopics.valid()) {
+	if manifest.SeedImage == hotpotPilot.Seed || os.Getenv("EVAL_SEED_VERSION") == hotpotPilot.Tag {
+		if !needsProof || !hotpotPilot.accepts(manifest) {
+			return manifest, errors.New("invalid HotpotQA pilot manifest")
+		}
+	} else if manifest.PreparedTopics != nil && (!needsProof || topicBuild || !manifest.PreparedTopics.valid()) {
 		return manifest, errors.New("invalid prepared Topic proof")
 	}
 	if topicBuild && (manifest.BaseRelease != "v2.9.9" || manifest.Dataset != os.Getenv("EVAL_DATASET") || os.Getenv("EVAL_TOPICS_ENABLED") != "") {

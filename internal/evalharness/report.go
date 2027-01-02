@@ -17,6 +17,7 @@ type CaseScore struct {
 	Membership          *SourceMembership     `json:"membership,omitempty"`
 	ReaderVersion       string                `json:"reader_input_version,omitempty"`
 	ReaderDigest        string                `json:"reader_input_sha256,omitempty"`
+	AnswerDigest        string                `json:"answer_sha256,omitempty"`
 	InitialMS           float64               `json:"initial_ms"`
 	InitialDigest       string                `json:"initial_sha256"`
 	AnswerWords         int                   `json:"answer_words"`
@@ -442,6 +443,9 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 		report.Limitations[0] = "Smoke only. First ten locked questions per dataset. Not a quality benchmark."
 	case scoringQuick:
 		report.Limitations[0] = "Quick sample only. Compare runs with matching fixed 100-question rosters per dataset."
+		if manifest.SeedImage == hotpotPilot.Seed {
+			report.Limitations = append(report.Limitations, "Experimental HotpotQA snapshot with one failed assignment and 11,578 deferred consolidation seeds. Topics also controls equivalence grouping.")
+		}
 	}
 	if phase == "answers" {
 		if manifest.DecisionProvider != "" {

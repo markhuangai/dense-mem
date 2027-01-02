@@ -19,17 +19,20 @@ import (
 var preparedTopicsSQL string
 
 type TopicProof struct {
-	Notice        string `json:"notice_sha256"`
-	Version       int    `json:"version"`
-	Eligible      int64  `json:"eligible"`
-	Assigned      int64  `json:"assigned"`
-	Uncategorized int64  `json:"uncategorized"`
-	Digest        string `json:"digest"`
-	Policy        string `json:"policy_sha256"`
+	Notice               string `json:"notice_sha256"`
+	Version              int    `json:"version"`
+	Eligible             int64  `json:"eligible"`
+	Assigned             int64  `json:"assigned"`
+	Uncategorized        int64  `json:"uncategorized"`
+	Failed               int64  `json:"failed,omitempty"`
+	PendingConsolidation int64  `json:"pending_consolidation,omitempty"`
+	Digest               string `json:"digest"`
+	Policy               string `json:"policy_sha256"`
 }
 
 func (p TopicProof) valid() bool {
-	return p.Version == 1 && digestPattern.MatchString(p.Notice) && digestPattern.MatchString(p.Digest) && digestPattern.MatchString(p.Policy) &&
+	return p.Version == 1 && p.Failed == 0 && p.PendingConsolidation == 0 &&
+		digestPattern.MatchString(p.Notice) && digestPattern.MatchString(p.Digest) && digestPattern.MatchString(p.Policy) &&
 		p.Eligible > 0 && p.Uncategorized >= 0 && p.Uncategorized <= p.Eligible/50 && p.Assigned == p.Eligible-p.Uncategorized
 }
 
@@ -47,7 +50,13 @@ func (n *Native) measureTopics(ctx context.Context, m Manifest, o NativeObservat
 	}
 	// Validate the settled data independently of the current scheduler window.
 	s.Enabled = true
-	if !settled(s) {
+	pilot := m.SeedImage == hotpotPilot.Seed
+	if pilot {
+		if !hotpotPilot.accepts(m) || !hotpotPilot.matchesStatus(s) {
+			return p, errors.New("HotpotQA pilot work changed")
+		}
+		p.Version, p.Failed, p.PendingConsolidation = hotpotPilot.Binding.Proof.Version, s.Counts.Failed, s.Work.PendingSeeds
+	} else if !settled(s) {
 		return p, errors.New("incomplete prepared Topic coverage")
 	}
 	o.TopicMaintenance.Enabled = false
@@ -90,7 +99,11 @@ func (n *Native) measureTopics(ctx context.Context, m Manifest, o NativeObservat
 	if policy != "" && p.Policy != policy {
 		return p, errors.New("historical Topic policy differs from the preparation receipt")
 	}
-	if !valid || !p.valid() || p.Eligible != s.Counts.Eligible || p.Assigned != s.Counts.Organized || p.Uncategorized != s.Counts.Uncategorized {
+	verified := p.valid()
+	if pilot {
+		verified = p == hotpotPilot.Binding.Proof
+	}
+	if !valid || !verified || p.Eligible != s.Counts.Eligible || p.Assigned != s.Counts.Organized || p.Uncategorized != s.Counts.Uncategorized {
 		return p, fmt.Errorf("invalid Topic coverage or ledger: eligible=%d assigned=%d uncategorized=%d", p.Eligible, p.Assigned, p.Uncategorized)
 	}
 	return p, nil

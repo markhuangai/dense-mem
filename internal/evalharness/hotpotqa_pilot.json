@@ -1,0 +1,28 @@
+{
+  "tag": "pilot-hotpotqa-adf703a745294354",
+  "seed_image": "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:f817a7f5a3fbeaa98246504b2ca6dde381b9fd33b84c10fbcc555e5094686a99",
+  "application": "ghcr.io/markhuangai/dense-mem-preview@sha256:ac0b9b955fd3638c5597614677863be2a05b49bfbf5e9239735d43a54400cc27",
+  "application_revision": "0d5860e9c4c43d756c96cd3ac79c1931c79e85ba",
+  "roster_sha256": "1012867eaf635c4bd94ad5ee76d1a5fcb45f987e396acd47b69d992842d97ca7",
+  "binding": {
+    "purpose": "hotpotqa-quick-100",
+    "version": 3,
+    "dataset": "hotpotqa",
+    "parent": "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:e276e2d95c5337be40ca64fcee261a3c6af52378badd6f8c6d461ed7358d85ab",
+    "source_revision": "891e6308a5e9eefc29a0d2aab7b465df182c68ef",
+    "registry_sha256": "514aa541824251d5aba6cab8839b951a9e82bc8a7fec72c3cbe49cdf1213655a",
+    "dump_sha256": "ad450c9ef39b1b1370b68b3fbbae84a3cf7ad4f42b849a4ed5da5026ead340ca",
+    "heading_sha256": "18f874537fe1eb3131fd3599247d44d2a60bb65219609e02348c82db58dc6af6",
+    "proof": {
+      "version": 3,
+      "eligible": 13810,
+      "assigned": 13628,
+      "uncategorized": 181,
+      "digest": "ba7607746e1f5d3b25ee02616e44dded5777ba6e613ce62bbef266021e66d893",
+      "policy_sha256": "2e45f3d67393b724e67f96ba0d67d172e9932e08a8795b1934ff2590f796b368",
+      "notice_sha256": "aa780ec50b6f0f546d415c9e06e8aa0957cbd10fb4e9c08c7dadb406e616977f",
+      "failed": 1,
+      "pending_consolidation": 11578
+    }
+  }
+}

@@ -509,6 +509,9 @@ func runCondition(ctx context.Context, manifest Manifest, corpus []CorpusItem, q
 					host := runHost(ctx, client, transport, manifest, HostQuestion{ID: question.ID, Query: question.Query}, initial, policy, condition, slot)
 					observation.Hosts = append(observation.Hosts, host)
 					score, edge, err = scorer(host)
+					if manifest.SeedImage == hotpotPilot.Seed && score.Completed {
+						score.AnswerDigest = bytesHash([]byte(question.ID + "\n" + host.Answer))
+					}
 				}
 				if err != nil {
 					fail(err)

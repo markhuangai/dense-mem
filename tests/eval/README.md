@@ -378,6 +378,21 @@ work only with Topics off. The evaluator checks prepared data in either
 mode and keeps maintenance paused. Missing or changed proofs stop scoring.
 There is no live catch-up or write probe.
 
+### Temporary HotpotQA comparison
+
+Only the experimental branch `eval/hotpotqa-quick100-pilot` accepts the
+[locked snapshot](../../internal/evalharness/hotpotqa_pilot.json) in a manual
+**Run evaluation** request. Select only HotpotQA, the pinned application,
+the temporary seed tag, `quick-100`, the single reader, server multi-hop,
+four workers and Decisions off. Change only `enable_topics` between runs.
+Compare the same question IDs for exact match, F1 and changes in
+`answer_sha256` (the question ID, newline and answer text hashed together).
+
+The full corpus has 13,628 direct assignments, 181 uncategorized outcomes
+and one failed assignment. Maintenance stays paused with 11,578 Topics
+awaiting consolidation. This snapshot cannot qualify for seed promotion.
+The comparison includes equivalence grouping and covers one dataset.
+
 ### Build a prepared Topic batch
 
 Use the dedicated local Docker seed environment with the exact reviewed PR

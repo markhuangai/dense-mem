@@ -1,4 +1,6 @@
 import { sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
+import { hotpotPilot, pilotProof } from "./hotpotqa-pilot.mjs";
+import pilot from "../../../internal/evalharness/hotpotqa_pilot.json" with { type: "json" };
 import { topicContinuation, topicLabels, topicPreparation, topicLabel } from "./seed-topics.mjs";
 import { authorizeTopicParent, dispatchRequest, freezeBatch, promoteAliases } from "../../../.github/scripts/seed-refresh.mjs";
 import { preparationLabel, preparationLabels, verifiedPreparation } from "./seed-headings.mjs";
@@ -20,6 +22,49 @@ import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
 const registryHash = "a".repeat(64);
+
+test("the experimental HotpotQA pin admits only the two manual quick-100 settings", () => {
+  const env = {
+    GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted", GITHUB_RUN_ATTEMPT: "1", GITHUB_RUN_ID: "42",
+    GITHUB_SHA: "a".repeat(40), GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REPOSITORY: "markhuangai/dense-mem",
+    GITHUB_REF: "refs/heads/eval/hotpotqa-quick100-pilot", EVAL_SOURCE_REVISION: "a".repeat(40),
+    EVAL_MODE: "live", EVAL_PHASE: "answers", EVAL_SCORING_SET: "quick-100", EVAL_READER_MODE: "single",
+    EVAL_MULTI_HOP: "true", EVAL_DECISION_PROVIDER: "absent", EVAL_ANSWER_WORKERS: "4", EVAL_HEADING_POLICY: "remember.heading.v1",
+    EVAL_IMAGE: pilot.application, EVAL_IMAGE_REVISION: pilot.application_revision, EVAL_SEED_VERSION: pilot.tag,
+    EVAL_DATASET_SELECTION: JSON.stringify({ hotpotqa: true, musique: false, "2wikimultihopqa": false, nq_rear: false, popqa: false }),
+  };
+  for (const EVAL_TOPICS_ENABLED of ["true", "false"]) {
+    const job = { ...env, EVAL_TOPICS_ENABLED };
+    assert.deepEqual(hotpotPilot(job, registry), { reference: seedRepository + ":" + pilot.tag, image: pilot.seed_image });
+    assert.equal(hotpotPilot({ ...job, EVAL_SEED_VERSION: "latest" }, registry), undefined);
+    for (const [key, value] of Object.entries({
+      GITHUB_ACTIONS: "false", GITHUB_RUN_ATTEMPT: "2", GITHUB_REF: "refs/heads/main", GITHUB_EVENT_NAME: "pull_request",
+      EVAL_MODE: "fixtures", EVAL_SCORING_SET: "smoke-10", EVAL_PHASE: "retrieval", EVAL_MULTI_HOP: "false",
+      EVAL_READER_MODE: "single+multiple", EVAL_DECISION_PROVIDER: "configured", EVAL_ANSWER_WORKERS: "5",
+      EVAL_IMAGE: "other", EVAL_IMAGE_REVISION: "c".repeat(40), EVAL_DATASET_SELECTION: '{"hotpotqa":true,"popqa":true}',
+    })) assert.throws(() => hotpotPilot({ ...job, [key]: value }, registry));
+  }
+});
+
+test("pilot proof is unique to the frozen snapshot and cannot certify an ordinary seed", () => {
+  const b = pilot.binding;
+  const seed = { dataset: b.dataset, source_revision: b.source_revision, registry_sha256: b.registry_sha256, dump_sha256: b.dump_sha256 };
+  const proof = (image = pilot.seed_image, metadata = seed, receipt = b, heading = b.heading_sha256, notice = b.proof.notice_sha256) =>
+    pilotProof(image, metadata, receipt, heading, notice);
+  assert.deepEqual(proof(), b.proof);
+  assert.throws(() => proof(b.parent));
+  for (const field of Object.keys(seed)) assert.throws(() => proof(undefined, { ...seed, [field]: "changed" }));
+  for (const field of Object.keys(b.proof)) {
+    assert.throws(() => proof(undefined, seed, { ...b, proof: { ...b.proof, [field]: "changed" } }));
+  }
+  assert.throws(() => proof(undefined, seed, b, "changed"));
+  assert.throws(() => proof(undefined, seed, b, b.heading_sha256, "changed"));
+  assert.throws(() => seedReference("hotpotqa", pilot.tag));
+  const labels = { [topicLabel]: JSON.stringify(b), [preparationLabel]: "{}" };
+  for (const enabled of [true, false]) {
+    assert.throws(() => topicPreparation(labels, seed, {}, enabled, b.proof.notice_sha256), /inconsistent/);
+  }
+});
 
 test("seed preparation selects complete registered packs and validates worker capacity", () => {
   assert.deepEqual(seedBuildRequest(registry, "all", 20), { dataset: registry.datasets.map((row) => row.id), workers: 20 });

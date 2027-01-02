@@ -1,4 +1,4 @@
-import { verifiedPreparation } from "./seed-headings.mjs";
+import { preparationLabel, verifiedPreparation } from "./seed-headings.mjs";
 import { guardSeedVerification, headingPolicy, reserveHeadingStartup } from "./heading-admission.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,6 +12,7 @@ import { requireRunner, configuration, resolveAnswerWorkers, resolveImportWorker
 import dispatch from "../../../.github/scripts/evaluation-dispatch.cjs";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { topicLabel, topicPreparation, reserveTopicStartup } from "./seed-topics.mjs";
+import { hotpotPilot, pilotProof } from "./hotpotqa-pilot.mjs";
 import { evaluationSummary } from "./report.mjs";
 
 const label = "io.dense-mem.eval.run";
@@ -255,6 +256,12 @@ export function bootstrapMigration(seed, checkpoint, { runID, network }, pgEnv) 
     "/app/server", "private-memory-migrate"];
 }
 
+async function scoringTopics(pilot, image, labels, seed, directory, headings, required, continuation) {
+  const notice = labels[topicLabel] === undefined ? undefined : await hashFile(path.join(directory, "NOTICE.md"));
+  if (pilot) return pilotProof(image, seed, JSON.parse(labels[topicLabel]), sha256(labels[preparationLabel]), notice);
+  return topicPreparation(labels, seed, headings, required, notice, continuation);
+}
+
 export async function setup(env, options = {}) {
   rejectRetiredSelectors(env);
   if (env.EVAL_PHASE && !["answers", "retrieval"].includes(env.EVAL_PHASE)) throw new Error("Unsupported evaluation phase");
@@ -321,6 +328,10 @@ export async function setup(env, options = {}) {
   const registry = JSON.parse(registryBytes);
   registryMatrix(registry);
   const dataset = registry.datasets.find((row) => row.id === paths.dataset);
+  const pilot = hotpotPilot(env, registry);
+  if (pilot && (operation !== "run" || paths.dataset !== "hotpotqa" || seedImage !== pilot.image || !env.EVAL_SOURCE_PR)) {
+    throw new Error("Invalid HotpotQA pilot job");
+  }
   if (!dataset && operation !== "bootstrap") throw new Error("Dataset is not registered");
   const dataDir = options.dataDirectory || path.join(paths.directory, "data");
   const outputDir = path.join(paths.directory, "public");
@@ -383,8 +394,8 @@ export async function setup(env, options = {}) {
       if (manifest.heading_policy && bootable && (!backfill || topicBuild)) {
         const labels = JSON.parse(docker(["image", "inspect", seedImage]))[0].Config.Labels;
         manifest.expected_headings = verifiedPreparation(labels, seed, manifest.heading_policy).proof;
-        manifest.prepared_topics = topicPreparation(labels, seed, manifest.expected_headings, manifest.condition === "enabled",
-          labels[topicLabel] === undefined ? undefined : await hashFile(path.join(inputSeedDir, "NOTICE.md")), options.continuation);
+        manifest.prepared_topics = await scoringTopics(pilot, seedImage, labels, seed, inputSeedDir,
+          manifest.expected_headings, manifest.condition === "enabled", options.continuation);
         if (topicBuild && manifest.prepared_topics) throw new Error("Topic parent has already been prepared");
         if (operation === "run") {
           const pin = JSON.parse(env.EVAL_PINNED_SEEDS || "{}")[paths.dataset];
@@ -631,7 +642,9 @@ export async function main(mode, env = process.env, signal) {
   const selection = live ? env.EVAL_DATASET_SELECTION : undefined;
   if (mode === "matrix") {
     const workers = resolveAnswerWorkers(env.EVAL_ANSWER_WORKERS);
-    const datasets = evaluationDatasets(read(registryPath), selection);
+    const registry = read(registryPath);
+    hotpotPilot(env, registry);
+    const datasets = evaluationDatasets(registry, selection);
     const matrix = { include: datasets.map(dataset => ({
       dataset: dataset.id, roster_sha256: live ? scoringRoster(dataset, scoringSet).roster_sha256 : undefined,
     })) };
@@ -645,8 +658,9 @@ export async function main(mode, env = process.env, signal) {
     const registry = JSON.parse(bytes);
     const registryHash = sha256(bytes);
     const images = {};
+    const pilot = hotpotPilot(env, registry);
     for (const { id, corpus } of evaluationDatasets(registry, selection)) {
-      const reference = seedReference(id, env.EVAL_SEED_VERSION || "latest");
+      const reference = pilot?.reference ?? seedReference(id, env.EVAL_SEED_VERSION || "latest");
       const name = `seed-pin-${env.GITHUB_RUN_ID}-${id}-off`;
       const directory = path.join(env.RUNNER_TEMP, name);
       const details = { run_id: env.GITHUB_RUN_ID, dataset: id, condition, reference,
@@ -655,6 +669,7 @@ export async function main(mode, env = process.env, signal) {
       let failure = "registry_lookup_failed";
       try {
         const image = await resolveSeedImage(reference, env);
+        if (pilot && image !== pilot.image) throw new Error("HotpotQA pilot digest changed");
         if (!image) {
           failure = "published_seed_missing";
           throw new Error(failure);
@@ -667,8 +682,7 @@ export async function main(mode, env = process.env, signal) {
         const seed = await verifySeedFiles(directory, id, registryHash, corpus.rows, { ...bootable, diagnostic: details });
         const labels = JSON.parse(docker(["image", "inspect", image]))[0].Config.Labels;
         const headings = env.EVAL_HEADING_POLICY ? verifiedPreparation(labels, seed, env.EVAL_HEADING_POLICY).proof : undefined;
-        const prepared = topicPreparation(labels, seed, headings, topics,
-          labels[topicLabel] === undefined ? undefined : await hashFile(path.join(directory, "NOTICE.md")));
+        const prepared = await scoringTopics(pilot, image, labels, seed, directory, headings, topics);
         images[id] = { image, headings, topics: prepared };
         process.stdout.write(`${JSON.stringify({ level: "INFO", event: "eval_seed_pinned", ...details, elapsed_ms: Date.now() - started })}\n`);
       } catch (error) {
@@ -702,7 +716,7 @@ export async function main(mode, env = process.env, signal) {
     const registry = read(registryPath);
     const datasets = evaluationDatasets(registry, selection);
     const seedVersion = env.EVAL_SEED_VERSION || "latest";
-    if (live) seedReference(datasets[0].id, seedVersion);
+    if (live && !hotpotPilot(env, registry)) seedReference(datasets[0].id, seedVersion);
     const root = path.join(env.RUNNER_TEMP, "evaluation-reports");
     const downloaded = env.EVAL_DOWNLOAD_OUTCOME === "success";
     const reports = [];
