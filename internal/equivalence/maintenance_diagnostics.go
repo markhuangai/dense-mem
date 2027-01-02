@@ -239,17 +239,6 @@ func assessmentAttemptsLogValue(attempts []contract.AssessmentAttempt) []map[str
 	return items
 }
 
-func revisionRefsLogValue(records []contract.RevisionRef) []map[string]any {
-	items := make([]map[string]any, 0, len(records))
-	for _, record := range records {
-		items = append(items, map[string]any{
-			"id":      record.ID,
-			"version": record.Version,
-		})
-	}
-	return items
-}
-
 func (s *MaintenanceService) logMaintenanceDiscovery(ctx context.Context, turn contract.MaintenanceTurn, result contract.MaintenanceDiscoveryResult, err error) {
 	if s.deps.Logger == nil {
 		return

@@ -15,11 +15,10 @@ import (
 )
 
 type Store struct {
-	db                  *gorm.DB
-	rls                 storage.RLSHelper
-	recallCache         *recallReadCache
-	publicationObserver group.PublicationObserver
-	lockWaitObserver    group.LockWaitObserver
+	db               *gorm.DB
+	rls              storage.RLSHelper
+	recallCache      *recallReadCache
+	lockWaitObserver group.LockWaitObserver
 }
 type scope struct {
 	TeamID     string
@@ -28,11 +27,6 @@ type scope struct {
 }
 
 func NewStore(db *gorm.DB, rls storage.RLSHelper) *Store { return &Store{db: db, rls: rls} }
-
-func (s *Store) WithPublicationDiagnostics(observer group.PublicationObserver) *Store {
-	s.publicationObserver = observer
-	return s
-}
 
 // WithLockWaitObserver reports maintenance lock waits of at least
 // group.LockWaitReportThreshold to observer.

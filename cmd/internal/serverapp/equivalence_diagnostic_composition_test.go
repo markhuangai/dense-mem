@@ -91,7 +91,9 @@ func TestEquivalenceFailureCaptureUsesPrivateSinkAndCompleteManifests(t *testing
 	const secret = "known-provider-key"
 	const authentication = "presented-request-credential"
 	ctx := observability.WithAuthenticationSecrets(context.Background(), authentication)
-	diagnostic := equivalence.MaintenanceDiagnostics(sink, observability.NewCredentialProtector(secret), nil)
+	var console bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&console, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	diagnostic := equivalence.MaintenanceDiagnostics(sink, observability.NewCredentialProtector(secret), logger)
 	claim := contract.MaintenanceClaim{TeamID: uuid.NewString(), RunID: uuid.NewString(), ID: uuid.NewString()}
 	result := contract.OrganizationResult{AssessmentID: uuid.NewString(), FailureCode: "provider_response_invalid"}
 	response := `{"error":"` + strings.Repeat("provider detail ", 1000) + secret + authentication + `"}`
@@ -101,6 +103,10 @@ func TestEquivalenceFailureCaptureUsesPrivateSinkAndCompleteManifests(t *testing
 	require.Greater(t, len(sink.records), 2)
 	manifest := sink.records[len(sink.records)-1]
 	require.Equal(t, "equivalence_failure_capture", manifest.Message)
+	require.Contains(t, console.String(), manifest.Attrs["attempt_id"])
+	for _, private := range []string{secret, authentication, "provider detail", "admitted", "payload_chunk"} {
+		require.NotContains(t, console.String(), private)
+	}
 	require.Equal(t, float64(len(sink.records)-1), manifest.Attrs["record_count"])
 	var responseBody strings.Builder
 	var responseChunks []observability.DiagnosticBodyChunk

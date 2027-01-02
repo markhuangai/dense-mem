@@ -51,13 +51,13 @@ func organizationAssessmentDiagnostics(logger *slog.Logger, protector observabil
 			if err != nil {
 				captureState = "formatting_failed"
 			} else {
-				for _, chunk := range observability.CaptureDiagnosticBody(ctx, protector, body, modelprovider.MaxProviderDiagnosticBodyBytes) {
-					chunkCount++
-					if chunk.State != "captured" {
-						captureState = "unavailable"
-					}
-					logger.LogAttrs(observability.WithSinkSuppressed(ctx), slog.LevelDebug, "equivalence_semantic_assessment",
-						append(append([]slog.Attr{}, attrs...), slog.Any("payload_chunk", chunk))...)
+				// Use the common console boundary to check both the complete
+				// message and the serialized chunks before emitting any content.
+				proof := observability.LogDiagnosticBodyProof(ctx, logger, protector, "equivalence_semantic_assessment",
+					body, modelprovider.MaxProviderDiagnosticBodyBytes, attrs...)
+				chunkCount = proof.Chunks
+				if proof.SHA256 == "" {
+					captureState = "unavailable"
 				}
 			}
 			logger.LogAttrs(ctx, slog.LevelDebug, "equivalence_semantic_assessment", append(append([]slog.Attr{}, attrs...),

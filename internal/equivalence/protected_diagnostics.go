@@ -13,121 +13,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/observability"
 )
 
-func PublicationDiagnostics(logger *slog.Logger, protector observability.DiagnosticProtector) contract.PublicationObserver {
-	if logger == nil {
-		return nil
-	}
-	return func(ctx context.Context, diagnostic contract.PublicationDiagnostic) {
-		base := []slog.Attr{slog.String("team_id", diagnostic.TeamID), slog.String("operation_id", diagnostic.OperationID),
-			slog.String("action", diagnostic.Action),
-			slog.Float64("elapsed_ms", float64(diagnostic.Duration)/float64(time.Millisecond))}
-		if claim, ok := contract.MaintenanceClaimFromContext(ctx); ok {
-			base = append(base, slog.String("run_id", claim.RunID), slog.String("batch_id", claim.ID), slog.String("window_id", claim.WindowID),
-				slog.String("shared_space_id", claim.SpaceID), slog.Int64("space_generation", claim.Generation))
-		}
-		if errors.Is(diagnostic.Failure, contract.ErrUnauthorized) || errors.Is(diagnostic.Failure, contract.ErrNotFound) {
-			event, reason := "equivalence_semantic_publication_rejected", "unauthorized"
-			if errors.Is(diagnostic.Failure, contract.ErrNotFound) {
-				reason = "unavailable"
-			}
-			logger.LogAttrs(ctx, slog.LevelWarn, event, append(base, slog.String("reason", reason), slog.String("transaction_outcome", "not_committed"))...)
-			return
-		}
-		var input struct {
-			OperationKey     string `json:"operation_key"`
-			ExpectedRevision *int64 `json:"expected_revision"`
-			ExpectedVersion  *int64 `json:"expected_version"`
-		}
-		if diagnostic.InputState == "captured" && json.Unmarshal(diagnostic.Input, &input) == nil {
-			if input.OperationKey != "" {
-				base = append(base, slog.String("operation_key", input.OperationKey))
-			}
-			if input.ExpectedRevision != nil {
-				base = append(base, slog.Int64("expected_revision", *input.ExpectedRevision))
-			}
-			if input.ExpectedVersion != nil {
-				base = append(base, slog.Int64("expected_version", *input.ExpectedVersion))
-			}
-		}
-		if diagnostic.ObservedRevision != nil {
-			base = append(base, slog.Int64("observed_revision", *diagnostic.ObservedRevision))
-		}
-		if diagnostic.AssessmentID != "" {
-			base = append(base, slog.String("assessment_id", diagnostic.AssessmentID))
-		}
-		if diagnostic.ProviderIdentity != "" {
-			base = append(base, slog.String("provider_identity", diagnostic.ProviderIdentity))
-		}
-		reason := "accepted"
-		level, event := slog.LevelInfo, "equivalence_semantic_publication_committed"
-		if diagnostic.Failure != nil {
-			level, event, reason = slog.LevelError, "equivalence_semantic_publication_failed", "storage_failure"
-			if errors.Is(diagnostic.Failure, contract.ErrInvalid) || errors.Is(diagnostic.Failure, contract.ErrConflict) || errors.Is(diagnostic.Failure, contract.ErrSourceStale) {
-				level, event, reason = slog.LevelWarn, "equivalence_semantic_publication_rejected", "invalid_publication"
-			}
-			if diagnostic.Rejection != nil {
-				reason = diagnostic.Rejection.Reason
-			}
-		}
-		base = append(base, slog.String("reason", reason))
-		captureState := "disabled"
-		if logger.Enabled(ctx, slog.LevelDebug) {
-			captureState = "captured"
-			payloads, chunks := 0, 0
-			emit := func(kind, id string, body []byte) {
-				payloads++
-				for _, chunk := range observability.CaptureDiagnosticBody(ctx, protector, body, contract.MaxPublicationBytes) {
-					chunks++
-					if chunk.State != "captured" {
-						captureState = "unavailable"
-					}
-					attrs := append(append([]slog.Attr{}, base...), slog.String("payload_kind", kind), slog.String("record_id", id), slog.Any("payload_chunk", chunk))
-					logger.LogAttrs(observability.WithSinkSuppressed(ctx), slog.LevelDebug, "equivalence_semantic_publication", attrs...)
-				}
-			}
-			if diagnostic.InputState == "captured" {
-				emit("input", "", diagnostic.Input)
-			} else {
-				captureState = "unavailable"
-				logger.LogAttrs(ctx, slog.LevelWarn, "diagnostic_body_unavailable", append(append([]slog.Attr{}, base...),
-					slog.String("capture_event", "equivalence_semantic_publication"), slog.String("reason_code", diagnostic.InputReason),
-					slog.Int("original_bytes", diagnostic.InputBytes), slog.Int("limit", contract.MaxPublicationBytes), slog.String("limit_unit", "body_bytes"))...)
-			}
-			marshal := func(kind, id string, value any) {
-				body, err := json.Marshal(value)
-				if err != nil {
-					captureState = "unavailable"
-					logger.LogAttrs(ctx, slog.LevelWarn, "diagnostic_body_unavailable", append(append([]slog.Attr{}, base...), slog.String("reason_code", "formatting_failed"), slog.String("payload_kind", kind))...)
-					return
-				}
-				emit(kind, id, body)
-			}
-			if diagnostic.Publication != nil {
-				marshal("publication", "", diagnostic.Publication)
-			}
-			if diagnostic.Rejection != nil {
-				marshal("rejection", "", diagnostic.Rejection)
-			}
-			logger.LogAttrs(ctx, slog.LevelDebug, "equivalence_semantic_publication", append(append([]slog.Attr{}, base...),
-				slog.String("capture_state", captureState), slog.Int("payload_count", payloads), slog.Int("chunk_count", chunks))...)
-		}
-		if captureState != "captured" && captureState != "disabled" {
-			logger.LogAttrs(ctx, slog.LevelWarn, "equivalence_semantic_publication_capture_incomplete", append(append([]slog.Attr{}, base...), slog.String("capture_state", captureState))...)
-		}
-		base = append(base, slog.String("capture_state", captureState))
-		if diagnostic.Failure != nil {
-			logger.LogAttrs(ctx, level, event, append(base, slog.String("transaction_outcome", "not_committed"), slog.String("error", diagnostic.Failure.Error()))...)
-		} else {
-			if diagnostic.Result != nil && diagnostic.Result.ID != "" {
-				base = append(base, slog.String("publication_id", diagnostic.Result.ID), slog.Int64("revision", diagnostic.Result.Revision), slog.Bool("existing", diagnostic.Result.Existing), slog.Any("revisions", revisionRefsLogValue(diagnostic.Result.Records)))
-			} else {
-				return
-			}
-			logger.LogAttrs(ctx, level, event, append(base, slog.String("transaction_outcome", "committed"))...)
-		}
-	}
-}
-
 var errEquivalenceDiagnosticRecordBudget = errors.New("equivalence diagnostic metadata exceeds record budget")
 
 // packDiagnosticChunks merges consecutive captured chunks of one protected
@@ -212,11 +97,11 @@ func MaintenanceDiagnostics(sink observability.LogSink, protector *observability
 					return err
 				}
 				if logger != nil && logger.Enabled(ctx, slog.LevelDebug) {
-					fields := []slog.Attr{slog.String("team_id", claim.TeamID)}
-					for key, value := range protected {
-						fields = append(fields, slog.Any(key, value))
-					}
-					logger.LogAttrs(observability.WithSinkSuppressed(ctx), slog.LevelDebug, event, fields...)
+					// Bodies and provider metadata belong only in the private record.
+					// The console can correlate it without copying the payload again.
+					logger.LogAttrs(observability.WithSinkSuppressed(ctx), slog.LevelDebug, event,
+						slog.String("attempt_id", captureID), slog.String("team_id", claim.TeamID),
+						slog.String("run_id", claim.RunID), slog.String("batch_id", claim.ID))
 				}
 				if sinkErr == nil {
 					sinkErr = sink.WriteLog(ctx, observability.LogRecord{Timestamp: time.Now().UTC(), Severity: "DEBUG", Message: event, TeamID: claim.TeamID, Attrs: protected, Contextual: true})

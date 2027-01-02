@@ -282,15 +282,6 @@ func (s *Store) CommitOrganization(ctx context.Context, teamID string, receipt g
 	if err := requireAutomatic(ctx); err != nil {
 		return group.OrganizationResult{}, err
 	}
-	ctx, diagnostic, finish := group.ObservePublication(ctx, s.publicationObserver, teamID, "automatic", input)
-	defer func() {
-		if diagnostic != nil {
-			diagnostic.Result = result.Publication
-			diagnostic.AssessmentID = receipt.ID
-			diagnostic.ProviderIdentity = receipt.ProviderIdentity
-		}
-		finish(err)
-	}()
 	if err := group.ValidateOrganizationReceipt(receipt); err != nil {
 		return group.OrganizationResult{}, err
 	}

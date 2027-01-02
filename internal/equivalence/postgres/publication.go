@@ -17,13 +17,6 @@ func (s *Store) PublishAutomatic(ctx context.Context, teamID string, input group
 		return group.PublicationResult{}, err
 	}
 	const origin, actor = "automatic", ""
-	ctx, diagnostic, finish := group.ObservePublication(ctx, s.publicationObserver, teamID, origin, input)
-	defer func() {
-		if diagnostic != nil && result.ID != "" {
-			diagnostic.Result = &result
-		}
-		finish(err)
-	}()
 	if err := group.ValidatePublication(input); err != nil {
 		return group.PublicationResult{}, err
 	}
@@ -49,10 +42,6 @@ func (s *Store) PublishAutomatic(ctx context.Context, teamID string, input group
 }
 
 func (s *Store) writePublication(tx *gorm.DB, fence scope, input group.Publication, hash, assessmentID string, checkRevision bool) (group.PublicationResult, error) {
-	if diagnostic := group.PublicationDiagnosticFromContext(tx.Statement.Context); diagnostic != nil {
-		diagnostic.Publication = &input
-		diagnostic.AssessmentID = assessmentID
-	}
 	existing, found, err := replayPublication(tx, fence, input.OperationKey, hash)
 	if err != nil {
 		return group.PublicationResult{}, err

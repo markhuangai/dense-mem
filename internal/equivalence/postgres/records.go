@@ -57,9 +57,6 @@ func catalogRevision(tx *gorm.DB, fence scope) (int64, error) {
 	var revision int64
 	err := tx.Raw(`SELECT COALESCE(max(revision),0) FROM equivalence_publications WHERE team_id=?::uuid AND shared_space_id=?::uuid AND space_generation=?`,
 		fence.TeamID, fence.SpaceID, fence.Generation).Row().Scan(&revision)
-	if err == nil {
-		notePublicationRevision(tx, revision)
-	}
 	return revision, err
 }
 

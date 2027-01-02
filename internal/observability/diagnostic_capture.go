@@ -169,6 +169,7 @@ func LogDiagnosticBody(ctx context.Context, logger *slog.Logger, protector Diagn
 // DiagnosticBodyProof describes only what the protected console received, not
 // the original content or a provider charge. Exact is false on any replacement.
 type DiagnosticBodyProof struct {
+	Chunks         int
 	SHA256, Reason string
 	Exact          bool
 }
@@ -234,6 +235,7 @@ func writeDiagnosticBody(ctx context.Context, logger *slog.Logger, protector Dia
 				chunks = []DiagnosticBodyChunk{{Count: 1, OriginalBytes: len(body), State: "unavailable", Reason: int(why), ReasonCode: why.Code()}}
 			}
 		}
+		proof.Chunks = len(chunks)
 		proof.Reason = chunks[0].ReasonCode
 		if chunks[0].State == "captured" {
 			proof.SHA256 = chunks[0].SHA256
