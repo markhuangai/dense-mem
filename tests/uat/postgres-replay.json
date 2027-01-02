@@ -4,6 +4,7 @@
     "transfer/TestHeadingTransferConsent": "./internal/transfer/postgres"
   },
   "unobserved": [
+    "http/TestSettingsControlPortalEquivalenceMaintenance",
     "migration/TestPostgresSchemaEquivalence",
     "migration/TestV3Installer",
     "migration/TestV3RecallRetirement",

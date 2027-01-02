@@ -3,6 +3,15 @@
   "capability": "http",
   "cases": [
     {
+      "id": "http/TestSettingsControlPortalEquivalenceMaintenance",
+      "package": "./internal/http",
+      "run": "^TestSettingsControlPortalEquivalenceMaintenance$",
+      "phase": "precheck",
+      "area": "equivalence",
+      "purpose": "functional",
+      "source": "internal/http/control_portal_equivalence_integration_test.go"
+    },
+    {
       "id": "http/TestOnboardingIsolationIntegration",
       "package": "./internal/http",
       "run": "^TestOnboardingIsolationIntegration$",
