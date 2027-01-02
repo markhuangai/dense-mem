@@ -73,6 +73,12 @@ Direct supersession and previous-source-revision input cannot be combined on the
 
 Authentication determines the actual team, owner, allowed spaces, and generations. Read visibility does not grant another owner's lifecycle authority. An SSO user/team membership has its own private space; every API credential has a separate private space.
 
+On builds with the personal key upgrade, a private inventory page combines
+the key's own Evidence and any employee notes it can currently read. The
+cursor and limit apply across both sets. Only the original writer can
+correct or retract a note. A later membership cannot act as the previous
+writer, even if the person returns with the same email address.
+
 Authorization rules live in [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/#memory-space-authorization' | relative_url }}).
 
 ## Time Views And Provenance

@@ -139,7 +139,7 @@ flowchart TB
 | Trace | Read authorization for the Evidence target and exposed provenance. |
 | Evidence equivalence | Eligible shared sources in the current space generation. |
 
-Every API credential has its own private space through its API-client membership. SSO and employee-backed grants use the user's selected team membership private space; a built-in team-API-key grant uses that credential's private space. Credentials issued by one SSO user remain isolated from each other and from that user's membership-private space. A manager cannot read another user's private memory merely by being a manager.
+Each API key saves private notes under its own membership. On builds with the personal key upgrade, the owner can grant read-only access to their SSO notes in the selected team. The consent preview shows this additional permission. Review again if the key or its access changes before approval. Existing grants follow later changes to this permission. A manager role alone grants no access to another employee's private notes. See [personal keys]({{ '/Portals-And-API-Keys/#sso-owned-credentials' | relative_url }}).
 
 Payloads cannot provide actual team/owner/space IDs as authorization. A denied shared write is never redirected. Destination participates in replay identity. Scopes and feature visibility are rechecked for both `tools/list` and `tools/call`.
 

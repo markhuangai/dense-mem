@@ -22,7 +22,7 @@ frames:
   - id: preserve
     title: "Keep the original sources"
     behavior: "The rehearsal note and its source are still available after the upgrade."
-    mechanics: "The offline migration from v2.9.9 or a supported RC including v2.9.10-rc.18 preserves accepted Evidence, ownership, replay receipts and equivalence groups. Verify them after a cold restart. Restore the tested backup only before reopening writes. Repair forward afterward."
+    mechanics: "The offline migration from v2.9.9 or a supported RC including v2.9.10-rc.18 preserves accepted Evidence, ownership, replay receipts and equivalence groups. The private memory upgrade preserves team job permissions and removes private notes from permanently deleted teams. Verify the active team and its jobs after a cold restart. Restore the tested backup only before reopening writes. Repair forward afterward."
     story:
       - ["room", "Original Evidence", "$room", "result"]
       - ["groups", "Equivalence groups", "Preserve current history", "quiet"]
