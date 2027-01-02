@@ -20,8 +20,6 @@ flowchart TB
   Remember --> Store[("PostgreSQL + pgvector")]
   Store -->|"Eligible Evidence"| Recall["Recall"]
   Recall --> Client
-  Store -. "Derived organization" .-> Topics["Topics"]
-  Topics -. "Discovery and follow-up" .-> Recall
 ```
 
 The repository [README](https://github.com/markhuangai/dense-mem) is the short entry point. The documentation site owns detailed explanations; [deployment examples](https://github.com/markhuangai/dense-mem/blob/main/examples/README.md) and [development scripts](https://github.com/markhuangai/dense-mem/blob/main/scripts/README.md) keep file-specific instructions beside their sources.
@@ -33,7 +31,7 @@ The repository [README](https://github.com/markhuangai/dense-mem) is the short e
 | Set up a server | [Quick Start]({{ '/Quick-Start/' | relative_url }}) |
 | Use memory from an AI client | [Using Dense-Mem]({{ '/Using-Dense-Mem/' | relative_url }}), [MCP Clients]({{ '/MCP-Clients/' | relative_url }}) |
 | Integrate Python, Google ADK, or LangChain | [Framework Integrations]({{ '/Framework-Integrations/' | relative_url }}) |
-| Understand the current model | [Evidence Model And Lifecycle]({{ '/Evidence-Model-And-Lifecycle/' | relative_url }}), [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}) |
+| Understand the current model | [Evidence Model And Lifecycle]({{ '/Evidence-Model-And-Lifecycle/' | relative_url }}) |
 | Understand execution and storage | [Architecture]({{ '/Architecture/' | relative_url }}), [Memory Write Pipeline]({{ '/Write-Pipeline/' | relative_url }}), [Data Model And Storage]({{ '/Data-Model-And-Storage/' | relative_url }}) |
 | Inspect the tool contract | [Technical Reference]({{ '/Technical-Reference/' | relative_url }}) |
 | Understand search | [Recall Ranking]({{ '/Recall-Ranking/' | relative_url }}), [Vector Search And Ranking]({{ '/Vector-Search-And-Ranking/' | relative_url }}), [ANN, HNSW, And Halfvec]({{ '/ANN-HNSW-And-Halfvec/' | relative_url }}) |
@@ -48,8 +46,7 @@ The repository [README](https://github.com/markhuangai/dense-mem) is the short e
 | --- | --- |
 | Remember | Submit exact source text to an explicit private or team-shared destination. |
 | Ingest session | Submit exact user-authored events to private memory; the server selects verbatim excerpts. |
-| Recall | Retrieve authorized, eligible Evidence and useful current topic hints. |
+| Recall | Retrieve authorized, eligible Evidence. |
 | Trace | Inspect the provenance and lifecycle of a returned Evidence ID. |
-| Topics | Organize shared Evidence without creating new claims or submitted Evidence. |
 
 PostgreSQL is the durable authority. Redis or process memory coordinates requests and workers. Dense-Mem preserves sources and disagreement; a retrieved item is not a guarantee that its contents are true.

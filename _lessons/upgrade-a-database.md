@@ -22,13 +22,13 @@ frames:
   - id: preserve
     title: "Keep the original sources"
     behavior: "The rehearsal note and its source are still available after the upgrade."
-    mechanics: "The earlier v2.8.0 cutover resets derived organization. Entry from the v2.9.9 checkpoint preserves accepted Evidence, ownership, replay receipts and Topic history. Verify them after a cold restart. Restore the tested backup only before reopening writes. Repair forward afterward."
+    mechanics: "The offline migration from v2.9.9 or a supported RC including v2.9.10-rc.18 preserves accepted Evidence, ownership, replay receipts and equivalence groups. Verify them after a cold restart. Restore the tested backup only before reopening writes. Repair forward afterward."
     story:
       - ["room", "Original Evidence", "$room", "result"]
-      - ["topic", "Derived topics", "Preserve current history", "quiet"]
+      - ["groups", "Equivalence groups", "Preserve current history", "quiet"]
     flow:
       - ["room", "Protected canonical data", "Retain Evidence and provenance", ""]
-      - ["topic", "Derived organization", "Check existing Topic history", "gate"]
+      - ["groups", "Worker settings", "Verify enabled and paused states", "gate"]
       - ["one", "Operator", "Verify restart and readiness", "result"]
     fields: ["migration-id", "source-item"]
 sources: [["Historical SQL and recovery", "migrations/postgres/README.md"], ["Runtime lifecycle", "cmd/internal/serverapp/server.go"]]

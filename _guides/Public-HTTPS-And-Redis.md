@@ -65,7 +65,7 @@ Public edge controls include:
 - access-log redaction
 
 They are defense in depth; application authentication, scopes, RLS, and
-team-scoped full-text/vector/topic reads remain required.
+team-scoped full-text/vector reads remain required.
 
 ## Forwarded Client IP
 
@@ -131,7 +131,7 @@ Redis never owns:
 
 - evidence or ingests
 - occurrences, source revisions, and lifecycle records
-- Topics, memberships, equivalence, and publication history
+- Evidence equivalence groups and their history
 - verifier/submission assessment decisions
 - terminal write results and durable background operations
 - API keys/audit

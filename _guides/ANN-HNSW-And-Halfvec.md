@@ -8,7 +8,7 @@ workflows: ["storage","evidence"]
 # ANN, HNSW, And Halfvec
 
 PostgreSQL stores canonical float32 vectors and executes vector search.
-HNSW is an approximate index for Evidence candidate discovery. Its index structure is independent of topic organization.
+HNSW is an approximate index for Evidence candidate discovery.
 
 ## Outcome And Responsibility
 

@@ -263,7 +263,7 @@ def check_explorer(atlas, flows, guides, tools, app):
             fail(context, f"no reading references for {item['id']}")
 
     chapters = data["chapters"]
-    order = ["intake", "assessment", "storage", "topics", "recall", "trace"]
+    order = ["intake", "assessment", "storage", "equivalence", "recall", "trace"]
     if data["version"] != 1 or [ch["id"] for ch in chapters] != order:
         fail(context, "expected version 1 with the six Atlas chapters")
     covered, primary, failures = [], set(), set()
@@ -449,7 +449,7 @@ def main():
     )
     coverage = {item for lesson in lessons.values() for item in lesson.get("covers", [])}
     required = set(contracts["tools"]) | set("""
-        ui:sign-in ui:workspace-picker ui:connect ui:search ui:team ui:my-credentials ui:connected-apps ui:topics
+        ui:sign-in ui:workspace-picker ui:connect ui:search ui:team ui:my-credentials ui:connected-apps
         control:all-teams control:overview control:credentials control:remember-attempts
         control:evidence-conflicts control:settings control:search control:logs
         control:maintenance control:sso control:security control:config
@@ -459,7 +459,7 @@ def main():
         worker:operation-log worker:slow-query-summaries worker:credential-activity worker:oauth-grant-activity
         worker:oauth-retention worker:usage-metrics
         worker:private-memory worker:private-retention worker:telemetry-pricing-refresh
-        worker:search-reconciliation worker:remember-diagnostics worker:topic-maintenance
+        worker:search-reconciliation worker:remember-diagnostics worker:evidence-equivalence
         ops:deploy ops:migrations ops:backup ops:restore ops:monitoring ops:evaluation
         profile:production profile:evaluation
     """.split())

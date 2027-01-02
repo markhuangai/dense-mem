@@ -56,7 +56,7 @@ Before the public URL migration, verify a restore-tested backup and inspect both
 
 **Check the target image before stopping any services.** These steps cover
 the [v3 installer](https://github.com/markhuangai/dense-mem/pull/1178)
-with `20261231135819_retire_team_transfer.sql` in its
+with `20270102155427_separate_evidence_groups.sql` in its
 `migrations/postgres/v3.sha256` manifest. If that entry is missing, use
 the migration guide shipped with the target release. Older installers can
 require both hosts to resolve outstanding transfers and erasures first.
@@ -116,7 +116,7 @@ TO app_role;
 | --- | --- | --- |
 | Legacy v1 | Use the [v2.1.2 guided conversion](https://github.com/markhuangai/dense-mem/tree/9c155642b31fd6ceaeb6a8c83172b93bfcbdbac4). Preserve the source graph offline, verify the restored copy and complete preflight and cutover. | `e209c2d1781501f3141711c01c2bdf1b59f22e43cc3b1f2f67cc1e2a3e41031f` |
 | A database below the Evidence-only cutover | Run [released v2.8.0](https://github.com/markhuangai/dense-mem/tree/cf3b1f73cfc1db0d2733f63727d9a1da7284072f) through `20261110010000`. See [destructive migration boundary](#destructive-migration-boundary). | `7ece62ca19b44eebe888ad6a2505238ac03df1e2a55871c133e8fba73effeabf` |
-| Completed v2.8.0 or later supported v2 | Finish any interrupted private or Topic conversion with its matching installer, then run [v2.9.9](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51) through `20261223120001`. Verify its receipts and restore-tested backup. | `4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f` |
+| Completed v2.8.0 or later supported v2 | Finish any interrupted conversion with its matching installer, then run [v2.9.9](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51) through `20261223120001`. Verify its receipts and restore-tested backup. | `4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f` |
 
 Keep the [v2.9.9 SQL archive and release guides](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres) with the pinned installer and restore-tested backup. The archive holds all 174 historical scripts. Before the maintenance window, run `bash scripts/verify-v3-installer.sh archive` from the source revision containing #1153. This rehearses the upgrade and compares the SQL checksums with the pinned images. A v3 server never fetches these files. Preserve existing Goose records and completion receipts.
 
@@ -177,14 +177,10 @@ flowchart TB
   Migrate --> Receipt{"Committed receipt<br/>verified?"}
   Skip --> Receipt
   Receipt -->|"No"| Stop["Stop and inspect<br/>transaction outcome"]
-  Receipt -->|"Yes"| Start["Start compatible application"]
-  Start --> Enabled{"Maintenance enabled<br/>and unpaused?"}
-  Enabled -->|"No"| Wait["Wait for enable / resume"]
-  Enabled -->|"Yes"| Rebuild["Rediscover eligible shared Evidence<br/>Rebuild within model capacity"]
-  Wait -. "Enable / resume" .-> Rebuild
+  Receipt -->|"Yes"| Start["Continue the offline upgrade"]
 ~~~
 
-[Topics And Organization]({{ '/Topics-And-Organization/#evidence-only-cutover' | relative_url }}) defines the retained and reset state. The rebuild uses existing eligible Evidence without resubmission. It runs after startup under the saved maintenance settings and can produce different topics, IDs, and assignments. Migration completion does not establish rebuild completion.
+Verify retained Evidence and the conversion receipt before proceeding to the next pinned installer.
 
 Inspect the transaction outcome and retained receipt using [migration observations]({{ '/Telemetry/#migration-observations' | relative_url }}). After a committed destructive cutover, recovery of the previous organization requires the matching backup and the restore procedure below.
 
@@ -205,7 +201,7 @@ flowchart TB
 Install the host staging bundle (`setup-rehearsal-dir.sh`, `refresh-base.sh`, `rehearsal-db.sh`, `sync.sh`, `deploy-staging-copy.sh`, and the updated `pgvector-stage` Compose file) beside the staging Compose directory before dispatching **Deploy staging** or relying on ephemeral physical rehearsals. Source updates in the repository take effect on the staging host only after those host files are installed and the updated `pgvector-stage` mount is active. On `main` (since `fcefe8446661`), configure the staging server image in host Compose as `${DENSE_MEM_IMAGE_REPOSITORY:-ghcr.io/markhuangai/dense-mem}:${DENSE_MEM_IMAGE:?image required}`: release and prerelease tags stay on `dense-mem`, while `test-<PR>` preview tags export `DENSE_MEM_IMAGE_REPOSITORY=ghcr.io/markhuangai/dense-mem-preview` and fail closed if Compose does not honor it.
 
 - **Physical base storage (`pg-pool/`)**: `setup-rehearsal-dir.sh` creates plain `ext4` directories under `dense-mem-stage/pg-pool/{base,clones,stage}` (`999:999`) with zero fixed disk preallocation, plus host-only `dense-mem-stage/state/` (`0700`, never mounted into containers) for lock files and `0600` staging SCRAM/HBA fallbacks.
-- **Nightly sanitized base (`refresh-base.sh`)**: Captures a throttled `pg_basebackup` from production `pgvector` without altering production configuration, then runs one offline `--network none` container to strip production TLS keys, recovery signals, `postgresql.auto.conf`, and `pg_ident.conf`, exclude the unrelated trial database from the offline copy, close copied Topic maintenance work, scrub every password in `pg_authid`, verify a clean shutdown, and atomically publish `pg-pool/base/current` with `mv -T --exchange`. Schedule only `refresh-base.sh --scheduled` under `state/rehearsal.lock` in the nightly cron job.
+- **Nightly sanitized base (`refresh-base.sh`)**: Captures a throttled `pg_basebackup` from production `pgvector` without altering production configuration, then runs one offline `--network none` container to strip production TLS keys, recovery signals, `postgresql.auto.conf`, and `pg_ident.conf`, exclude the unrelated trial database from the offline copy, close copied background work, scrub every password in `pg_authid`, verify a clean shutdown, and atomically publish `pg-pool/base/current` with `mv -T --exchange`. Schedule only `refresh-base.sh --scheduled` under `state/rehearsal.lock` in the nightly cron job.
 - **Ephemeral CI rehearsals (`rehearsal-db.sh`)**: Copies `base/current/pgdata` with `ionice -c 2 -n 7 cp -a --reflink=auto` into an isolated ephemeral PostgreSQL 18 container on loopback `127.0.0.1:15434` (`--memory=2g --cpus=2 --shm-size=512m`), sets a per-run random SCRAM-SHA-256 password on `denseMemService` (leaving `mark` passwordless), validates `pg_hba.conf` before reloading and probing `127.0.0.1:15434`, and removes both container and clone on exit. CI rehearsals receive no `PGVECTOR_STAGE_DSN` secret and leave persistent `pgvector-stage` (`15433`) running and untouched.
 - **Persistent staging refresh (`sync.sh` and `deploy-staging-copy.sh`)**: `deploy-staging-copy.sh` runs through the protected `staging-migration` environment, acquires `state/stage.lock`, and invokes `sync.sh` (45-minute budget for cold-base refreshes). `sync.sh` preserves `pgvector-stage`'s SCRAM hashes and `pg_hba.conf` (falling back to the validated `0600` copies in `state/` if `pgvector-stage` is stopped), prepares a fresh physical copy offline, stops `pgvector-stage` (`shared_buffers=512MB`, mounted at `/var/lib/postgresql` with `PGDATA=/var/lib/postgresql/pgdata`), atomically exchanges `stage/pgdata`, verifies readiness, and clears old storage only after recovery succeeds.
 
@@ -265,95 +261,43 @@ Required foreground embeddings finish before Remember success. Later source or c
 | Observation | Investigate |
 | --- | --- |
 | Empty/degraded results | Public search states and degradations, then authorized source/lifecycle visibility. |
-| Missing topic follow-up | Organization enablement, current memberships, dependencies, and unseen eligible counts. |
+| Repeated passages | Check equivalence enablement, group eligibility and the worker pause state. |
 | Slow provider phase | Model, request/context size, concurrency, and provider diagnostics. |
 | Slow database phase | Scoped full-text/vector plans, active index definition, connection pressure, and slow-query logs. |
 | Quality changed | Compare remote live evaluation results with matched inputs under the [manual evaluation procedure]({{ '/Evaluation/#change-gate-and-artifacts' | relative_url }}). |
 
 Use trace for individual Evidence state. Metrics cannot establish the lifecycle or truth of a source.
 
-<span id="ontology-maintenance"></span>
+## Evidence equivalence
 
-## Topic Maintenance
+The optional worker compares eligible shared passages. Check the saved enablement and pause state before investigating a delay. A pause stops new admissions. Existing eligible groups remain readable while grouping is enabled. Ordinary search remains available with grouping disabled.
 
-```mermaid
-%%{init: {"flowchart": {"curve": "linear"}}}%%
-flowchart LR
-  Status["Inspect status"] --> Configure["Configure maintenance"]
-  Configure --> Enable["Enable"]
-  Enable --> Progress["Observe progress"]
-  Progress --> Pause["Pause admission"]
-  Pause --> Resume["Resume"]
-```
+Use the private Control API for these checks. Retain the same `operation_key` when retrying an unchanged command.
 
-| Private control route | Purpose |
+| Endpoint | Action |
 | --- | --- |
-| `GET/PATCH /control/api/config/topic-maintenance` | Read/update supported settings. |
-| `GET /control/api/topic-maintenance/status` | Current policy, pause state, usage, and progress. |
-| `GET /control/api/topic-maintenance/work` | Pending work, current failures and waiting merges. Optional filters are `stage`, `state`, `run`, `offset` and `limit` (1–50). |
-| `GET /control/api/topic-maintenance/runs` | Bounded run history. |
-| `POST /control/api/topic-maintenance/runs` | Explicit bounded run with retained `operation_key` and optional `max_batches`. |
-| `POST /control/api/topic-maintenance/runs/{runId}/retry` | Supported explicit retry of the selected run. |
-| `POST /control/api/teams/{teamId}/topic-maintenance/reassess` | Reassess 1–20 distinct, eligible, uncategorized shared Evidence IDs for this team. |
-| `POST /control/api/topic-maintenance/pause` or `/resume` | Idempotent admission control with retained operation key. |
+| `GET/PATCH /control/api/config/equivalence-maintenance` | Inspect or change the [worker settings]({{ '/Configuration/#evidence-equivalence' | relative_url }}). |
+| `GET /control/api/equivalence-maintenance/status` | Read `data.enabled`, `data.paused` and the `completed`, `failed` and `pending` counts under `data.equivalence`. |
+| `GET /control/api/equivalence-maintenance/work` | Select `stage=equivalence` and filter by state to inspect pending work or failures. |
+| `GET/POST /control/api/equivalence-maintenance/runs` | Inspect history or start a bounded run. |
+| `POST /control/api/equivalence-maintenance/runs/{runId}/retry` | Retry a failed run after correcting the cause. |
+| `POST /control/api/equivalence-maintenance/pause` or `/resume` | Change admission for new work. |
 
-The reassessment body contains `operation_key` and `evidence_ids`. The server resolves the team's current shared-space generation. An invalid, private, or out-of-team target rejects the whole request. Replaying the same operation key and input returns the first run; changing the input under that key conflicts. The action is audited. Ordinary run retry selects failed work from the selected run.
+### Offline upgrade for Evidence equivalence
 
-### Investigate unresolved work
+Check for `20270102155427_separate_evidence_groups.sql` in the target image’s
+manifest. Follow the [offline entry procedure](#v3-database-entry). A completed
+v2.9.9 installation can go directly to V3. A verified v2.9.10-rc.18 database
+already has the preceding migrations and applies only the remaining steps.
+A fresh installation reaches the same final schema. Keep writers offline
+and never mix server versions during the transition.
 
-Check your deployed revision for the incremental maintenance update.
+This migration permanently deletes the former catalog, its definitions,
+memberships, hierarchy, drafts and associated work. The installer validates
+shared-space links and rebuilds the space lookup index. Allow downtime for
+exclusive locks, index construction and cleanup of large work histories.
 
-The private control endpoint `GET /control/api/topic-maintenance/work` accepts optional `stage` (assignment, topic_embedding, consolidation, community or equivalence), `state` (pending, failed, ambiguous, waiting or blocked), `run` (UUID), `limit` (1–50) and `offset` (0–1,000,000). Blocked includes failed and waiting items. Pending work can still need a vector or an open window. Use `more` to page through results. Counts and pages can change between requests.
-
-In **Memory housekeeping**, open a failure count to see the current IDs, last known reason and suggested remedy. The list includes individual rejections in completed batches. Expired captures leave gaps. A missing vector by itself cannot show whether a request was sent.
-
-For assignment and Evidence equivalence, the count and filter follow the stored outcome. For example, while a failed assignment retries, open **Failed** or request `?stage=assignment&state=failed`. The same item appears under `blocked` and stays out of `pending`. Its row shows **In progress** (`state=active`, `stored_state=failed`, `blocker=active_batch`). The run filter now matches the retry’s `run_id`. Use its `batch_id` and `dispatch` to distinguish a claim awaiting dispatch from an attempted call. The row offers no second retry. A successful publication removes the failure. A new failure belongs to the retry run. A claimed pending source likewise remains under **Pending** until its outcome changes.
-
-| Stage | Automatic recovery for a new temporary provider failure |
-| --- | --- |
-| Assignment and Evidence equivalence | Explicit failed-run retry only |
-| Topic vectors and consolidation | Wait one minute, then four minutes |
-| Community placement | Wait one day before each of two retries |
-
-These waits start after the provider finishes its internal attempts. A provider delay or a closed window can extend them. Three assessments include the initial assessment. Unknown and permanent failures stop immediately. For a blocked merge, resolve its failed assignment first. Uncategorized Evidence remains searchable and requires a separate reassessment only if you want a new classification.
-
-Known failures from before upgrade stay stopped. Check protected diagnostics and correct the cause before selecting **Retry failed Topic work**. Start with one batch. A retry can incur provider charges and covers eligible failures from the selected run across stages. If a vector usage write fails after the provider responds, the exchange may already be billable. Check the batch and provider records before retrying. The accounting failure itself stops automatic resends.
-
-### Recover a placement without a local run
-
-Suppose **Seedlings** stays under **Garden** after a placement under **Orchard** fails. A live hierarchy conflict can record Orchard and its ancestry. An older record may identify only Seedlings and its installed parent, with no local run or rejected path to retry.
-
-1. Open **Failed Topic placement** and locate the child. If neither a local run nor a rejected parent is shown, there is no run to retry. Garden tells you where the child is today. Editing Orchard or its ancestors alone cannot clear this hold.
-2. Ask a team manager to review the child and its current parent in **Topics**. If the catalog is correct, leave the hold in place. Avoid cosmetic edits to force another attempt. A parent edit can affect other children.
-3. If a definition is wrong, use **Save** to correct the child or the installed parent. For a child without a parent, correct the child itself. A material change invalidates the old hold. Check pending placement and the next admitted batch. Normal eligibility, window and capacity rules still apply, and a new provider call can incur charges.
-
-For a reported Decision input overrun, compare the estimate, reported usage and effective limit in **Model decisions**. HTTP 200 can still fail complete-task validation. A sibling exchange may have stayed within the limit.
-
-**Recorded model usage** is cumulative. Compare two **Current window** snapshots in the same window and correlate stage, run, batch and source versions with provider admissions. A scan alone cannot establish repeated model use. Missing usage cannot establish zero cost.
-
-Inspect Topic assignment, Community placement, and Evidence-equivalence counts, failed or ambiguous outcomes, and unreconciled or unavailable usage. One-member automatic Topics do not block Community coverage. Filter structured logs by team, run, and batch to inspect candidate degradation, provider failures, stale inputs, and retry outcomes; protected payload chunks carry indexes and hashes for reconstruction. Pause stops background admission and lets dispatched work finish. Foreground assignment and Topic reads continue while enabled and paused. Disabling organization defers assignments and Topic reads. Ordinary Recall remains available.
-
-See [Configuration]({{ '/Configuration/#topic-maintenance' | relative_url }}) and [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}).
-
-## Topic Storage Upgrade
-
-This is the v2 stage of the [offline upgrade](#v3-database-entry). Use the pinned v2.9.9 installer to finish the relational Topics cutover and its later hybrid Topic migrations. See `20261125010002_relational_topics_cutover.sql` in the [v2.9.9 archive](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres/v2_8).
-
-1. Check the database version and source image. The v2.9.9 installer supports v2.8.0 through the final v2 checkpoint, including interrupted migrations within that range. For a database below the floor, use the released v2.8.0 upgrade procedure first.
-2. Close application ingress, pause the old worker, and drain active requests. Stop every application service and confirm that writers have disconnected. With a server image that includes migration `20261127010000`, startup discards stale in-flight Topic maintenance batches and releases maintenance leases before applying pending migrations. It records orphaned provider attempts as unavailable usage and retains their attempt history. See `20261127010000_cleanup_inflight_topic_maintenance.sql` in the [v2.9.9 archive](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres/v2_8).
-3. Verify a PostgreSQL backup by restoring it in isolation. Record the source version, scoped counts, canonical fingerprints, legal holds, and historical receipts.
-4. Start one compatible server with ingress held. Follow the protected stdout migration events for the version, phase, batch, row count, fingerprint, and outcome. The database fences writes until the migration reconciles the copy. Startup validates the completed migration before opening listeners.
-5. Check Topic history, direct Recall, and retained settings before reopening traffic. After interruption, resume with the same version and check the new receipts. Use the verified backup for recovery before reopening writes and forward repair afterward.
-
-After stopping the services in step 2, use a separate PostgreSQL operator session to identify any remaining application connections.
-
-```sql
-SELECT pid, usename, application_name, state
-FROM pg_stat_activity
-WHERE datname = current_database()
-  AND backend_type = 'client backend'
-  AND pid <> pg_backend_pid();
-```
+Before stopping the old image, record the enabled and paused states, Decision routing and existing group records. Keep ingress closed and every writer stopped while the installer runs. Verify that the settings and groups survived, then compare canonical Evidence, provenance, author permissions, Recall and Trace after a cold restart. New installations default to grouping off. Restore the tested backup only before reopening writes. Repair forward afterward.
 
 ## Evidence Conflicts
 
@@ -450,7 +394,7 @@ proposed offline copy utility. This upgrade provides no copy command.
 
 The upgrade converts existing data in place. It never copies a team to
 another installation or deletes one. A published team keeps its current
-IDs, credentials, ownership, Evidence, provenance, Topics, settings and
+IDs, credentials, ownership, Evidence, provenance, equivalence groups, settings and
 search data. Existing deletions and access restrictions still apply.
 
 ### Interrupted Transfer
@@ -575,7 +519,7 @@ Migrations `20261129020000` to `20261129020003` rewrite the memory-space row-lev
 
 ## Routine Maintenance And Shutdown
 
-Monitor locks, slow queries, connection budget, vacuum/analyze, disk/WAL, backups, provider failures, search/organization convergence, diagnostic retention, and coordination health. More application replicas increase database/provider pressure.
+Monitor locks, slow queries, connection budget, vacuum/analyze, disk/WAL, backups, provider failures, search convergence, diagnostic retention, and coordination health. More application replicas increase database/provider pressure.
 
 Graceful shutdown stops admission and cancels request/worker contexts before closing dependencies. A forced disconnect can leave a client uncertain about delivery; retain operation identity. Keep support bundles bounded and protect operational credentials and admitted text.
 

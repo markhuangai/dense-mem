@@ -1,7 +1,7 @@
 {
   "evidence": {
     "title": "The life of a memory",
-    "description": "Follow a note from the fictional Atlas team through intake, Topic assignment, Recall, and back to its source.",
+    "description": "Follow a note from the fictional Atlas team through intake, Evidence equivalence, Recall, and back to its source.",
     "url": "/walkthroughs/atlas/",
     "lesson": "/learn/rehearsal/"
   },
@@ -82,12 +82,6 @@
     "description": "Trace a guide edit from its source file to the published documentation.",
     "url": "/walkthroughs/docs/",
     "lesson": "/learn/verify-a-change/"
-  },
-  "manage-topics": {
-    "title": "Save Topic changes",
-    "description": "A team manager edits a Topic, saves the change, and checks its direct members.",
-    "url": "/walkthroughs/manage-topics/",
-    "lesson": "/learn/portal-topics/"
   },
   "credentials": {
     "title": "Create and rotate a credential",

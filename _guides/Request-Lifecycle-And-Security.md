@@ -137,7 +137,7 @@ flowchart TB
 | Remember shared | Explicit shared target and current write permission. |
 | Supersede/retract | Target ownership as well as destination permission. |
 | Trace | Read authorization for the Evidence target and exposed provenance. |
-| Topic assignment | Eligible shared sources in the current space generation. |
+| Evidence equivalence | Eligible shared sources in the current space generation. |
 
 Every API credential has its own private space through its API-client membership. SSO and employee-backed grants use the user's selected team membership private space; a built-in team-API-key grant uses that credential's private space. Credentials issued by one SSO user remain isolated from each other and from that user's membership-private space. A manager cannot read another user's private memory merely by being a manager.
 
@@ -147,7 +147,7 @@ Payloads cannot provide actual team/owner/space IDs as authorization. A denied s
 
 Normal storage work uses explicit transactions with transaction-local team/profile RLS context. System and migration modes are separate audited entrypoints, not request-selectable options.
 
-Scope full-text, vector, source, and topic-membership reads before IDs leave the adapter. Reauthorize during hydration and mutation. Use bound SQL values. Redis key namespacing prevents collisions; it is not an authorization boundary. See [PostgreSQL Cluster-Safe Schema]({{ '/PostgreSQL-Cluster-Safe-Schema/' | relative_url }}).
+Scope full-text, vector, and source reads before IDs leave the adapter. Reauthorize during hydration and mutation. Use bound SQL values. Redis key namespacing prevents collisions; it is not an authorization boundary. See [PostgreSQL Cluster-Safe Schema]({{ '/PostgreSQL-Cluster-Safe-Schema/' | relative_url }}).
 
 ## Write-Time Security
 

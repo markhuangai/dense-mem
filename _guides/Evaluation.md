@@ -23,9 +23,8 @@ For each explicitly requested run or retry, start a fresh [manual dispatch](http
 | `image` | Required | One compatible Linux amd64 production image with verified source metadata. See [supported references](#image-boundary-and-tool-surface). |
 | `mode` | `live` | Use `fixtures` for synthetic checks with both readers, hopping off and no live providers. |
 | `scoring_set` | `full` | Choose `quick-100` for repeatable comparisons or `smoke-10` for a preflight. Fixtures require `full`. |
-| `topic_baseline` | `false` | Enable the [Topic comparison](#compare-topic-automation) on supported workflow revisions. |
-| `reader_mode` | `single` | `single+multiple` adds a multi-turn reader. Live scoring rejects it when `multi_hop=true`, even with `decision_provider=absent`. |
-| `decision_provider` | `default` | Use the configured provider and saved reranking preference, require reranking with `configured`, or omit the Decision credential with `absent`. |
+| `reader_mode` | `single` | `single+multiple` adds a multi-turn reader. Live scoring rejects it when `multi_hop=true`, even with `enable_decision_api=false`. |
+| `enable_decision_api` | `false` | Use live Decisions for reranking and eligible hop assessments. |
 | `multi_hop` | `true` | Allow up to two additional server lookups per Recall. Choose `false` to disable them. |
 | `seed_version` | `latest` | One common suffix for the selected seeds. Use a compatible dated suffix to reproduce a run. |
 | `answer_workers` | Blank, meaning 4 | Use 4–10 per dataset. Values outside that range fail validation. |
@@ -45,16 +44,19 @@ Recall. With `single+multiple`, a second reader can ask for more Evidence.
 
 For example, to measure only HotpotQA, select an available preview such as `image=test-777`, set `mode=live` and `reader_mode=single`, leave `run_hotpotqa=true` and clear the other four dataset boxes. Choose **one** of the following input pairs. All four use managed embeddings.
 
-| Example | `decision_provider` | `multi_hop` | Initial Recall |
+| Example | `enable_decision_api` | `multi_hop` | Initial Recall |
 | --- | --- | --- | --- |
-| A | `absent` | `false` | Hybrid retrieval only |
-| B | `absent` | `true` | Hybrid retrieval and generative hop assessment |
-| C | `configured` | `false` | Hybrid retrieval and Decision reranking |
-| D | `configured` | `true` | Decision reranking and Decision hop assessment |
+| A | `false` | `false` | Hybrid retrieval only |
+| B | `false` | `true` | Hybrid retrieval and generative hop assessment |
+| C | `true` | `false` | Hybrid retrieval and Decision reranking |
+| D | `true` | `true` | Decision reranking and Decision hop assessment |
 
-For B, removing the Decision credential selects generative hop assessment. Simply switching off **Recall reranking** disables the ranking step only. With `default` and hopping enabled, the configured Decision provider can still assess whether another lookup would help. Explicit C and D fail if the saved preference disables reranking.
+With Decisions checked, the evaluator enables reranking on the disposable
+server and uses the live API for eligible ranking and hop assessments.
+Unchecked runs omit the Decision key and can still use generative hops.
+Saved production preferences have no effect on these runs.
 
-Choose an image exposing both Decision and multi-hop Recall controls. For `default` and `configured` live runs, set the `DENSE_MEM_EVAL_DECISION_API_KEY` Actions secret explicitly. A missing or invalid key fails with `decision_api_key`. The disposable server uses `gpt-6-luna` for Decisions. **Service settings → Model decisions → Recall reranking** defaults on with a configured provider. The runner checks the effective route and hop setting before preparation and again at scoring.
+Choose an image exposing both Decision and multi-hop Recall controls. When Decisions are checked, set the `DENSE_MEM_EVAL_DECISION_API_KEY` Actions secret explicitly. A missing or invalid key fails with `decision_api_key`. The disposable server uses `gpt-6-luna` for Decisions. **Service settings → Model decisions → Recall reranking** defaults on with a configured provider. The runner checks the effective route and hop setting before preparation and again at scoring.
 
 The runner saves `multi_hop` on each disposable live server and reads it back
 before scoring. With it on, even one client call can trigger extra server
@@ -62,33 +64,13 @@ lookups. With it off, a multi-turn reader can still make more client calls.
 Production defaults to off. Synthetic fixtures continue to exercise both readers.
 
 **中文说明** 选择一个兼容的镜像和数据集。默认使用单轮回答（`single`），评估服务器默认开启多跳召回。
-在 `scoring_set` 中选择每个数据集的题量。`full`（默认）使用全部 1,000 题，`quick-100` 每次使用固定打乱顺序后的前 100 题，便于比较不同版本。比较时请核对每个数据集的 `roster_sha256`。`smoke-10` 按文件顺序取前 10 题，仅用于预检，需使用单轮回答、已配置的 Decisions、多跳召回和已准备好标题的种子。旧命令中的 `smoke=true` 请改为 `scoring_set=smoke-10`。
-实时评估默认使用 Decisions。选择 `absent` 可停用决策模型，选择 `configured` 时必须已启用重排。只有关闭多跳召回才能选择 `single+multiple`。此时，两种回答共享首次召回结果，每个问题分别计分。关闭多跳不会禁止多轮回答继续检索。
+在 `scoring_set` 中选择每个数据集的题量。`full`（默认）使用全部 1,000 题，`quick-100` 每次使用固定打乱顺序后的前 100 题，便于比较不同版本。比较时请核对每个数据集的 `roster_sha256`。`smoke-10` 按文件顺序取前 10 题，仅用于预检，需使用单轮回答、多跳召回和已准备好标题的种子。旧命令中的 `smoke=true` 请改为 `scoring_set=smoke-10`。
+实时评估默认关闭决策 API。勾选决策 API 后强制启用实时重排，不受已保存设置的影响。只有关闭多跳召回才能选择 `single+multiple`。此时，两种回答共享首次召回结果，每个问题分别计分。关闭多跳不会禁止多轮回答继续检索。
 生产环境默认关闭多跳。历史报告单独比较。
 
-## Compare Topic automation
+## Compare Decision API settings
 
-For a separately authorized comparison, use a workflow revision that exposes
-`topic_baseline`. Select live Quick 100, a single reader, configured Decisions,
-multi-hop and four workers. Verify the selected production image and runner
-revisions independently. A source change alone does not establish release
-availability.
-
-Each selected dataset gets two fresh copies of the same verified seed.
-Both require prepared headings and reject new heading work. One
-stays off. The other organizes the complete corpus and pauses background work
-before scoring with Topic reads enabled. If organization cannot settle in
-time, the comparison stays incomplete. Open the dataset’s
-`evaluation-topics-<dataset>-enabled` artifact and check `progress.json`
-for the last recorded coverage and usage. The write and repair examples
-run on a separate disposable database.
-
-Use `evaluation-topics-comparison` to compare matched questions. Check
-the number of measured results, retries, token reports and missing values.
-Costs appear only when reported. With Topics off, the direct-filter probe
-records the search as unavailable and excludes it from scored misses.
-Repetition is scored on examples with known matching meanings. See the [evaluation guide](https://github.com/markhuangai/dense-mem/blob/main/tests/eval/README.md)
-for the reporting procedure and retention limits.
+**Enable Decision API** (`enable_decision_api`) defaults off. To compare the two routes, use separately authorized runs with identical image, seed digests, reader, hop setting, workers and question roster. Verify the effective route in each report. Scoring requires Evidence grouping to be disabled, paused and idle.
 
 ## Image Boundary And Tool Surface
 
@@ -98,7 +80,7 @@ resolve to `ghcr.io/markhuangai/dense-mem-preview`, while release and prerelease
 tags resolve to `ghcr.io/markhuangai/dense-mem`. A full GHCR reference can specify a tag or digest in either package. Each dataset
 job boots its own pinned PostgreSQL seed in fresh writable storage. The runner
 verifies authenticated scope, source mappings, canonical Evidence, and search
-state before and after scoring. Ordinary scoring keeps Topic organization disabled and drained. Use the local Docker builder for fresh corpus imports.
+state before and after scoring. Scoring keeps background maintenance paused. Use the local Docker builder for fresh corpus imports.
 
 The [stable seed refresh workflow](https://github.com/markhuangai/dense-mem/blob/main/.github/workflows/refresh-evaluation-seeds.yml)
 takes effect on the first qualifying release after it reaches main. After image
@@ -151,7 +133,7 @@ separate. Retrieval still uses `initial-recall-canonical-sources-v1`.
 
 For a same-policy review across runs, check saved `scores.json` files against
 each dataset’s locked question list. Match each entry by dataset, `question_id`,
-`condition` and `policy`. Expect a `single` row per question and a `multi_turn` row only for `single+multiple`. The `off` condition refers to Topic maintenance. Check the hop setting independently. Flag every
+and `policy`. Expect a `single` row per question and a `multi_turn` row only for `single+multiple`. Check the hop setting independently. Flag every
 missing, extra or duplicate row before interpreting score changes.
 
 | Compare | What a match establishes |
@@ -221,7 +203,7 @@ measure performance on the remaining questions too.
 
 For a separately requested preflight, replace `-f smoke=true` with
 `-f scoring_set=smoke-10`. Choose a heading-capable image, prepared seeds,
-`reader_mode=single`, `decision_provider=configured` and `multi_hop=true`.
+`reader_mode=single` and `multi_hop=true`. Ordinary smoke accepts either Decision setting.
 Only a matching five-pack Smoke report can support staged seed promotion.
 Both samples stay separate from the full benchmark.
 
@@ -230,13 +212,13 @@ datasets score concurrently. Each dataset preserves its own numeric report for t
 the full selected denominator when a seed, score, capture or cleanup is
 incomplete.
 
+The fixed `-off` suffix on dataset artifacts does not indicate the Decision API setting. Check `server_settings` in the report.
+
 | Report | What to read |
 | --- | --- |
 | `evaluation-<dataset>-off` and `evaluation-comparison` | Full per-reader scores, timing and usage, plus combined results and any missing datasets. |
 | `evaluation-quick-<dataset>-off` and `evaluation-quick-comparison` | Fixed sample scores and selected question counts. |
-| `evaluation-topics-<dataset>-<arm>` | Open `scores.json` for the `off` or `enabled` job. For write and repair probes, open `evaluation-topics-topic_probes-probes`. |
-| `evaluation-topics-comparison` | Compare matched questions across both jobs and check for incomplete results. |
-| `evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison` | Preflight answers and heading verification. |
+| `evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison` | Preflight answers and seed verification. |
 | Actions summary | Per-policy counts, metrics, timings, and reasons for incomplete results from the same run. |
 | Dataset job output | The scoring step streams progress, per-question timings, HTTP status, retries and capture failures. |
 
@@ -361,6 +343,6 @@ Heading-capable scoring jobs keep the historical worker blocked. They check
 all eligible decisions, skips and vector links against the pinned image record
 before scoring and recheck the digest afterward. Missing or stale coverage
 blocks scoring. Check the dated version and the worker and seed digests before
-requesting a rebuild. Ordinary scoring keeps Topic maintenance off.
+requesting a rebuild.
 
 Read verification time separately from Recall latency. Public documents usually carry titles. Check untitled notes separately before generalizing. Both readers share the first Recall, so their difference cannot measure the heading effect. A saved score without source membership cannot identify which passages moved into or out of the results.

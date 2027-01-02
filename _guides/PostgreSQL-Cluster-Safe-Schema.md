@@ -32,20 +32,20 @@ Startup rejects standby/read-only connections, detected Citus/pg_shard configura
 | System/migration modes | Separate audited infrastructure entrypoints; never selected by a request field. |
 | Space generation | Fences stale writes, jobs, retries, and projections after erasure or replacement. |
 
-Candidate full-text, vector, source, and topic-membership queries are scoped before returning IDs. Hydration and mutation reauthorize those IDs. Scope policy is owned by [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}).
+Candidate full-text, vector, and source queries are scoped before returning IDs. Hydration and mutation reauthorize those IDs. Scope policy is owned by [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}).
 
 ## Versioned Search And Organization
 
 Search writes retain source version/hash and embedding/index/projection identities. An older derived result cannot overwrite a newer source or generation. Physical index behavior is described in [ANN, HNSW, And Halfvec]({{ '/ANN-HNSW-And-Halfvec/' | relative_url }}).
 
-Topic publication rechecks shared-source dependencies, revisions, leases, and generations. Provider work runs outside the publication transaction. Only eligible shared Evidence enters Topic assignment.
+Equivalence publication rechecks shared-source dependencies, revisions, leases, and generations. Provider work runs outside the publication transaction. Only eligible shared Evidence enters equivalence groups.
 
 ## Durable Work
 
 | Work | Durable authority |
 | --- | --- |
 | Remember and session intake | Session intake stages exact events. Remember commits original items with its terminal receipt. Required semantic work completes synchronously. |
-| Topic maintenance | PostgreSQL runs, attempts, source progress, leases, and publication history. |
+| Evidence equivalence | PostgreSQL runs, attempts, source progress, leases, and publication history. |
 | Search reconciliation | Current source/contract fences and bounded recovery outcomes. |
 | Private erasure/retention | Sealed target, generation fences, local migration copies, operation progress and verification of the purge. |
 
@@ -58,7 +58,7 @@ For the installer merged in [#1178](https://github.com/markhuangai/dense-mem/pul
 | Starting state | History and authority after entry |
 | --- | --- |
 | Verified empty database | Goose records initialization and `20261226010001`. The same transaction creates the schema, defaults and `v3_fresh` authority. |
-| Completed v2.9.9 checkpoint or matching earlier RC | Every existing Goose row and the cutover, Evidence, private, feature, Topic and relational receipts remain in place. Entry appends `20261226010001` and `v3_upgrade` authority without copying user data. |
+| Completed v2.9.9 checkpoint or matching earlier RC | Every existing Goose row and the cutover, Evidence, private, feature and relational receipts remain in place. Entry appends `20261226010001` and `v3_upgrade` authority without copying user data. |
 | Valid v3 database | Startup verifies the recorded origin and applies later versions in order. On upgraded databases, the installer in #1178 verifies v2 conversion receipts on every startup. |
 
 Both origins require a single compatible `dense-mem.v3.entry.v1` marker. Startup rejects missing, partial, inconsistent and newer histories. The eight detached control tables remain unless a separately approved retirement removed them. Historical `20260917010001` and v3 `20261226010000` are maintenance receipts, excluded from ordinary pending work. Their presence must match the catalog.
@@ -86,7 +86,7 @@ released holds. Builds containing `20261230121500` automatically retire all
 private legal holds. Only protected identifiers and timestamps remain.
 Startup rejects missing original identities even when totals match.
 The migration takes exclusive locks on altered relations and validates
-Topic batch constraints. It neither erases teams nor rewrites their notes.
+batch constraints. It neither erases teams nor rewrites their notes.
 Deletion later stores separate ownership receipts under forced row-level
 security so a restart can distinguish intentional deletion from lost rows.
 An already absent search entry does not block deletion or receive a purge
@@ -97,8 +97,10 @@ Migration `20261231135819` removes the online transfer tables, triggers and obso
 
 New semantic assessments inherit the parent ingest's space and generation. An existing assessment can remain in a sealed archive while its ingest is active. Startup verifies placement and the trigger expected at each checkpoint. It rejects inconsistent history without rewriting it.
 
+The [offline forward migration]({{ '/Operations-Runbook/#offline-upgrade-for-evidence-equivalence' | relative_url }}) carries existing Evidence equivalence groups and enabled and paused states into the same schema used by fresh installations. It supports v2.9.9 and compatible RCs including v2.9.10-rc.18.
+
 Startup serializes ordered migrations under a PostgreSQL session lock. Deployed migrations remain immutable. Every schema change needs lock/rewrite analysis, RLS and constraint review, and an explicit recovery or irreversible boundary.
 
-Migration `20261110010000` resets organization with an explicit `TRUNCATE ... RESTRICT` inventory in the same transaction as its preservation checks and receipt. Unexpected retained dependencies or applicable holds block the transaction. The migration-history guard accepts only explicitly approved hash transitions for this cutover; other deployed migration files remain immutable. See [cutover semantics]({{ '/Topics-And-Organization/#evidence-only-cutover' | relative_url }}) and [operating procedure]({{ '/Operations-Runbook/#evidence-only-cutover' | relative_url }}).
+Migration `20261110010000` resets organization with an explicit `TRUNCATE ... RESTRICT` inventory in the same transaction as its preservation checks and receipt. Unexpected retained dependencies or applicable holds block the transaction. The migration-history guard accepts only explicitly approved hash transitions for this cutover; other deployed migration files remain immutable. See [operating procedure]({{ '/Operations-Runbook/#evidence-only-cutover' | relative_url }}).
 
 Real PostgreSQL integration tests must prove tenant joins, RLS, transaction atomicity, concurrency, idempotency, generation fencing, and migration preservation. Mocked repository calls do not establish those guarantees. Commands and deployment procedures belong to [Development And Testing]({{ '/Development-And-Testing/' | relative_url }}) and [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}).

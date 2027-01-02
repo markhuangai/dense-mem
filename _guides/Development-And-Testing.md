@@ -70,7 +70,6 @@ Register every Go test enabled only by the integration tag under `scripts/e2e-db
 ```bash
 scripts/e2e.sh synchronous_write_primitives
 scripts/e2e.sh session_ingest
-scripts/e2e.sh ontology_management
 ```
 
 The [scenario registry](https://github.com/markhuangai/dense-mem/blob/main/scripts/e2e-scenarios.json) owns selections. Remote proof must name source SHA, image digest, selected tests and scenarios, and run URL. A passing run proves its exact source, not later worktree edits.
@@ -129,7 +128,7 @@ CI job or merge gate.
 | --- | --- |
 | Remember | Retired/unknown fields, security rejection, invalid complete assessment, provider/embedding failure, unchanged replay, changed-key payload conflict, and bounded request-isolated progress before the terminal response. |
 | Session intake | Changed event, exact Unicode/whitespace offsets, prior-context exclusion, explicit empty extraction, and private erasure fences. |
-| Recall/topics | Private/team isolation, unavailable or stale topics, direct membership without descendant expansion, and visible optional degradation. |
+| Recall | Private/team isolation, equivalent passages, exclusions, and visible optional degradation. |
 | Lifecycle/conflicts | Different owners, stale versions/revisions, exact conflict positions, and rollback preserving source history. |
 | Trace | Unauthorized targets, bounded history/content, canonical hashes, and explicit omissions. |
 
@@ -146,7 +145,7 @@ Isolation-sensitive cross-profile behavior needs real A/B/C actors, including di
 | Repository checks | Exercise image/source/digest policy, `authorize` rejection/resolution rules, `HasPending` PostgreSQL integration coverage, and real PostgreSQL migration preservation. Live host-helper installation and execution require their own evidence; merged source changes take effect on the staging host only after the host scripts and updated `pgvector-stage` Compose layout are deployed there. |
 | Evidence-only cutover | Cover reset counts, retained Evidence, holds, unexpected dependencies, rollback, saved controls/accounting, enabled/paused rebuild, private/generation isolation, and skipping an already-applied migration. |
 
-Record exact source, image digest, scenario selections, and outcome. A successful rehearsal does not establish a running application or completed background organization rebuild.
+Record exact source, image digest, scenario selections, and outcome. A successful rehearsal does not establish a running application.
 
 ## Python Package And Frameworks
 
@@ -263,18 +262,8 @@ either input or both. Scenario-only requests do not require classification.
 Use `all` by itself in either input to run that entire group. The scenario
 `full` runs Evidence lifecycle, telemetry and portal coverage.
 
-For example, run only Topics concurrency and recovery checks on a pushed branch.
-
-```bash
-gh workflow run development-e2e.yml --ref main \
-  -f source_ref=issue/my-change \
-  -f integration=area:topics/recovery
-```
-
 | Integration selection | What runs |
 | --- | --- |
-| `area:topics` | Topics across packages, including server pacing |
-| `topics` | Only the original Topics capability fragment |
 | `purpose:load` | Measurements and load across areas |
 | `area:redis,area:memory/functional` | Redis coordination and functional memory writes and sessions |
 | `postgres/TestFixtureCloneIsolation` | One test including its required children |

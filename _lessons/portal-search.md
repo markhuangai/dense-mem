@@ -31,5 +31,5 @@ frames:
       - ["source", "Result inspector", "Source · destination · rank", ""]
     fields: ["selected-quote", "sample-space", "recall-id"]
 sources: [["Search form and result inspector", "web/src/user/SearchPanel.tsx#L11"], ["Portal Recall route", "internal/http/user_portal_routes.go#L83"]]
-related_lesson: {"label": "See when results get topics", "url": "/learn/rehearsal-topic/"}
+related_lesson: {"label": "See how equivalent notes appear in search", "url": "/learn/rehearsal-equivalence/"}
 ---

@@ -21,46 +21,8 @@
       "short": "Legal hold"
     }
   },
-  "topics": {
-    "operations": {
-      "id": "10000000-0000-4000-8000-000000000000",
-      "name": "Operations",
-      "members": [],
-      "key": "operations",
-      "description": "Operational practices for the Atlas team.",
-      "aliases": []
-    },
-    "retention": {
-      "id": "10000000-0000-4000-8000-000000000001",
-      "name": "Snapshot retention",
-      "members": [
-        "E1",
-        "E3"
-      ],
-      "key": "snapshot-retention",
-      "description": "How long snapshots are kept and when expiry is suspended.",
-      "aliases": [
-        "routine backup retention"
-      ],
-      "parent": "operations"
-    },
-    "hours": {
-      "id": "10000000-0000-4000-8000-000000000002",
-      "name": "Support hours",
-      "members": [
-        "E2"
-      ],
-      "key": "support-hours",
-      "description": "When the support desk is open.",
-      "aliases": [
-        "desk hours"
-      ],
-      "parent": "operations"
-    }
-  },
   "recall": {
-    "limit": 1,
-    "topic_limit": 2
+    "limit": 1
   },
   "exemplars": {
     "text_order": [
