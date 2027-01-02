@@ -285,7 +285,7 @@ func (r *credentialRepository) RevokeForTeam(ctx context.Context, teamID, id uui
 	var rowsAffected int64
 	var revokedGrants []domain.OAuthGrantRevocation
 	err := r.rls.WithTeamTx(ctx, r.db, teamID.String(), func(tx *gorm.DB) error {
-		if _, err := storagepostgres.LockCredentialRevocationTeamTx(ctx, tx, teamID); err != nil {
+		if err := ensureActiveTeamForMutation(ctx, tx, teamID.String()); err != nil {
 			return err
 		}
 		res := tx.Exec(`
@@ -332,9 +332,6 @@ func (r *credentialRepository) deactivateActorIfUnused(ctx context.Context, now 
 	return r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		teams, err := storagepostgres.LockSystemWriteTeams(tx, []string{teamID.String()}, storagepostgres.TeamWriteOptions{})
 		if err != nil || len(teams) == 0 {
-			return err
-		}
-		if err := tx.Exec("SELECT set_config('app.transfer_security_action','revoke_credential',true)").Error; err != nil {
 			return err
 		}
 		return tx.Exec(`
@@ -555,7 +552,6 @@ const credentialAuthenticationGrantsSelect = `ARRAY(
 
 	  AND (c.expires_at IS NULL OR c.expires_at > now())
 	  AND membership.status = 'active' AND scope = ANY(membership.maximum_grants)
-	  AND NOT membership.transfer_access_denied
 	  AND EXISTS (SELECT 1 FROM actor_identities WHERE id = c.actor_identity_id AND active)
 	  AND EXISTS (SELECT 1 FROM membership_grants WHERE membership_id = membership.id AND grant_name = scope)
 	ORDER BY scope

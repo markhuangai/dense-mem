@@ -1,3 +1,4 @@
+import { sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
 import { preparationLabel, preparationLabels, verifiedPreparation } from "./seed-headings.mjs";
 import { checkParentRelease } from "./heading-backfill.mjs";
 import { refreshLabels } from "./refresh-seeds.mjs";
@@ -9,9 +10,10 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import imagePolicy from "../../../.github/scripts/image-release-policy.cjs";
 import { RegistryClient } from "../../../.github/scripts/oci-registry-client.cjs";
+import { seedGitHubPages } from "../../../.github/scripts/seed-validation.mjs";
 import { requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { bootstrapMigration, location, setup } from "./workflow.mjs";
-import { findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
+import { checkpointAdvice, findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
@@ -131,13 +133,17 @@ test("resume restores the original seed build settings and locks its local direc
   assert.deepEqual(savedSeedRequest(receipt, id, registry, registryHash), {
     pr: 777, dataset: ["hotpotqa"], workers: 20, skipAISecurityReview: true,
   });
-  assert.throws(() => savedSeedRequest({ ...receipt, variant: "ontology-on" }, id, registry, registryHash), /retired ontology preparation/);
+  assert.throws(() => savedSeedRequest({ ...receipt, resume_version: 3 }, id, registry, registryHash), /incompatible/);
   assert.throws(() => savedSeedRequest(receipt, id, registry, "c".repeat(64)), /incompatible/);
   assert.throws(() => savedSeedRequest({ ...receipt, datasets: ["hotpotqa", "musique"] }, id, registry, registryHash), /selection is invalid/);
   const unlock = lockSeedBuild(directory);
   try { assert.throws(() => lockSeedBuild(directory), /already running/); }
   finally { unlock(); }
   lockSeedBuild(directory)();
+
+  const paths = { directory, checkpointFile: path.join(directory, "import-checkpoint.json"), dataset: "hotpotqa", seedBuildID: id };
+  fs.writeFileSync(paths.checkpointFile, '{"operation":"backfill-headings"}');
+  assert.ok(checkpointAdvice(paths).includes(`--resume ${id}`));
 });
 
 test("seed publication resume checks the verified image identity before updating latest", async (t) => {
@@ -278,7 +284,7 @@ function seedGitHubFixture({ legacyPreviewReceipt = false } = {}) {
   ];
   const latest = { id: 100, head_sha: source, run_attempt: 2, event: "pull_request_target", path: ".github/workflows/pr-test-image.yml", display_title: "PR test image: PR #42", status: "completed", conclusion: "success" };
   const published = { ...latest, run_attempt: 1, conclusion: "failure" };
-  const jobs = { jobs: [{ name: "Publish trusted preview", status: "completed", conclusion: "success", run_attempt: 1 }] };
+  const jobs = { jobs: [{ id: 1000, name: "Publish trusted preview", status: "completed", conclusion: "success", run_attempt: 1 }] };
   const previewRepo = legacyPreviewReceipt ? `ghcr.io/${repository}` : `ghcr.io/${repository}-preview`;
   const receipt = { version: 1, pr_number: 42, source_sha: source, image: `${previewRepo}:test-42@${digest}`, run_id: "100", run_attempt: "1", trusted_revision: main };
   const comments = [{ user: { login: "github-actions[bot]" }, body: imagePolicy.formatPreviewReceipt(receipt, target) }];
@@ -304,10 +310,17 @@ function seedGitHubFixture({ legacyPreviewReceipt = false } = {}) {
     ["actions/workflows/ci-push.yml/runs", { workflow_runs: [mainCI] }],
     ["actions/runs/300/attempts/1/jobs", { jobs: [] }],
   ]);
-  const github = { request: async (route) => {
+  const github = { request: async (route, { page, per_page } = {}) => {
     const endpoint = route.replace(new RegExp(`^GET /(?:repos/${repository}/)?`), "");
     assert.ok(routes.has(endpoint), `Unexpected API route ${route}`);
-    return { data: routes.get(endpoint) };
+    const data = routes.get(endpoint);
+    if (endpoint.endsWith("/jobs")) {
+      assert.equal(per_page, 25);
+      const start = (page - 1) * per_page;
+      return { data: { total_count: data.jobs.length, jobs: data.jobs.slice(start, start + per_page) } };
+    }
+    if (page !== undefined) assert.equal(per_page, 100);
+    return { data };
   } };
   return { github, routes, repository, source, main, digest, pull, statuses, latest, published, checks, permission, mainCI, jobs };
 }
@@ -447,6 +460,44 @@ test("only the queued publisher requires successful PR checks before alias promo
   await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source, f.pull.user.login), /status is missing, stale or failed/);
 });
 
+test("seed validation checks later pages of both the publisher and the successful retry", async () => {
+  const f = seedGitHubFixture();
+  const resolve = () => resolveSeedBuildSource(f.github, 42, f.source);
+  const passing = (length) => Array.from({ length }, (_, id) => ({ id: id + 1, name: "CI", status: "completed", conclusion: "success" }));
+  const published = f.jobs.jobs;
+  const publisher = published[0];
+  published.unshift(...passing(25));
+  const retry = passing(78);
+  f.routes.set("actions/runs/100/attempts/2/jobs", { jobs: retry });
+  assert.equal((await resolve()).validation.validation_attempt, 2);
+  retry[77].conclusion = "failure";
+  await assert.rejects(resolve(), /job failed or was cancelled/);
+  retry[77].conclusion = "success";
+  published[0] = { ...publisher, id: 1 };
+  await assert.rejects(resolve(), /trusted preview publication/);
+});
+
+test("seed job pagination rejects partial results and preserves exact page boundaries", async () => {
+  const jobs = Array.from({ length: 25 }, (_, i) => ({ id: i + 1 }));
+  const list = (total, last) => seedGitHubPages({ async request(_route, { per_page, page }) {
+    assert.equal(per_page, 25);
+    if (page === 1) return { data: { total_count: total, jobs } };
+    assert.equal(page, 2);
+    if (last instanceof Error) throw last;
+    return { data: last };
+  } }, "/attempts/2/jobs", "jobs");
+  assert.deepEqual(await list(25), jobs);
+  const final = { id: 26 };
+  assert.deepEqual(await list(26, { total_count: 26, jobs: [final] }), [...jobs, final]);
+  await assert.rejects(list(26, new Error("HTTP 502")), /HTTP 502/);
+  for (const last of [{ total_count: 26, jobs: [] }, { total_count: 25, jobs: [] }, { total_count: 26 }, { jobs: [final] }]) {
+    await assert.rejects(list(26, last), /Incomplete GitHub Actions job listing/);
+  }
+  for (const job of [jobs[0], {}]) {
+    await assert.rejects(list(26, { total_count: 26, jobs: [job] }), /Missing or duplicate GitHub Actions job ID/);
+  }
+});
+
 test("queued seed publication requires current-head checks and a verified publisher attempt", async () => {
   const f = seedGitHubFixture();
   const resolve = () => resolveSeedBuildSource(f.github, 42, f.source);
@@ -531,8 +582,9 @@ test("seed checks bind public source counts, scope and real file checksums", asy
   await assert.rejects(verifySeedFiles(directory, "hotpotqa", registryHash, 9811, { bootable: true, diagnostic }),
     (error) => seedVerificationReason(error) === "seed_identity_incompatible");
   assert.equal(diagnostic.observed_registry_sha256, otherRegistry);
-  fs.writeFileSync(path.join(directory, "seed.json"), JSON.stringify({ ...bootable, ontology_preparation: null }));
-  await assert.rejects(verifySeedFiles(directory, "hotpotqa", registryHash, 9811, { bootable: true }), { code: "ontology_preparation_present" });
+  fs.writeFileSync(path.join(directory, "seed.json"), JSON.stringify({ ...bootable, extra_preparation: null }));
+  await assert.rejects(verifySeedFiles(directory, "hotpotqa", registryHash, 9811, { bootable: true }), { code: "seed_admission_incompatible" });
+  await assert.rejects(publishSeed(null, directory, "hotpotqa", "latest", {}, () => {}), { code: "seed_admission_incompatible" });
   fs.writeFileSync(path.join(directory, "seed.json"), JSON.stringify(bootable));
   fs.appendFileSync(path.join(directory, "mapping.json"), "corrupted mapping");
   await assert.rejects(verifySeedFiles(directory, "hotpotqa", registryHash, 9811, { bootable: true, diagnostic }),
@@ -552,7 +604,7 @@ test("live evaluation pins every seed before allocating provider-backed jobs", a
 });
 
 test("staged seed restore consumes space rows once and preserves all other data and post-data entries", () => {
-  const entries = ["; Archive created by pg_dump", "42; 0 123 TABLE DATA public teams densemem", "43; 0 124 TABLE DATA public memory_spaces densemem", "44; 0 125 TABLE DATA public topic_maintenance_markers densemem", "45; 1259 126 INDEX public memory_spaces_team_shared_unique densemem", "46; 2606 127 FK CONSTRAINT public memory_spaces team_fk densemem", ""];
+  const entries = ["; Archive created by pg_dump", "42; 0 123 TABLE DATA public teams densemem", "43; 0 124 TABLE DATA public memory_spaces densemem", "44; 0 125 TABLE DATA public equivalence_maintenance_markers densemem", "45; 1259 126 INDEX public memory_spaces_team_shared_unique densemem", "46; 2606 127 FK CONSTRAINT public memory_spaces team_fk densemem", ""];
   const remaining = remainingSeedRestoreEntries(entries.join("\n")).split("\n");
   assert.equal(remaining[2], `;${entries[2]}`);
   assert.deepEqual(remaining.filter((_, index) => index !== 2), entries.filter((_, index) => index !== 2));
@@ -564,7 +616,7 @@ test('seed preview receipts accept the exact queued-workflow publisher and rejec
   f.jobs.jobs[0].name = 'Validate approved PR / Publish trusted preview';
   const source = await resolveSeedBuildSource(f.github, 42, f.source);
   assert.equal(source.sourceRevision, f.source);
-  f.jobs.jobs.push({ ...f.jobs.jobs[0], name: 'Publish trusted preview' });
+  f.jobs.jobs.push({ ...f.jobs.jobs[0], id: 1001, name: 'Publish trusted preview' });
   await assert.rejects(resolveSeedBuildSource(f.github, 42, f.source), /trusted preview publication/);
 });
 

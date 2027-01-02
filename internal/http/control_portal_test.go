@@ -426,8 +426,6 @@ func TestControlTeamDeletionResponses(t *testing.T) {
 	}
 	for code, cause := range map[string]error{
 		"directory_provisioned":    accesscontract.ErrTeamProvisioned,
-		"transfer_in_progress":     accesscontract.ErrTeamTransferBusy,
-		"transfer_copy_held":       accesscontract.ErrTeamCopyHeld,
 		"private_lineage_conflict": accesscontract.ErrTeamOwnership,
 	} {
 		boundary.failure = cause

@@ -54,9 +54,7 @@ func ActionableErrorData(ctx context.Context, tool string, err error) map[string
 	case errors.Is(err, requestctx.ErrRecallReadDenied), errors.Is(err, recallcontract.ErrInventoryAccessDenied):
 		code, reasonCode, message, nextAction, remediation = domain.ErrorUnauthorizedScope, "authorization_required", "The requested memory space is unavailable.", actionAuthorization, "Authenticate with read access to the requested memory space."
 	case errors.Is(err, recallcontract.ErrInvalidInput):
-		code, reasonCode, message, nextAction, remediation = domain.ErrorInvalidInput, "invalid_request", "The Recall request contains invalid query or topic parameters.", actionCorrectInput, "Use a query or 1 to 10 unique topic UUIDs and a topic_limit between 0 and 10."
-	case errors.Is(err, recallcontract.ErrTopicUnavailable):
-		code, reasonCode, message, nextAction, remediation = domain.ErrorInvalidInput, "topic_unavailable", "A requested topic is unavailable.", actionRefreshState, "Recall again to obtain current authorized topics, then retry with those topic IDs."
+		code, reasonCode, message, nextAction, remediation = domain.ErrorInvalidInput, "invalid_request", "The Recall request contains invalid parameters.", actionCorrectInput, "Supply a nonblank query and valid optional filters."
 	case errors.Is(err, domain.ErrMemoryTargetRequired), errors.Is(err, domain.ErrMemoryTargetInvalid):
 		code, reasonCode, message, nextAction, remediation = domain.ErrorInvalidInput, "memory_target_required", "Remember requires an explicit private or team_shared destination.", actionCorrectInput, "Set target_space to private or team_shared and resubmit the complete request."
 	case errors.Is(err, domain.ErrMemoryWriteDenied):

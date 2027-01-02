@@ -418,9 +418,7 @@ func (r *directoryIdentityRepository) writeDirectoryUser(ctx context.Context, us
 			// account may release a reversible suspension.
 			if err := tx.Exec(`UPDATE actor_identities a SET active=true,updated_at=$1 FROM sso_identities i
                WHERE a.id=$2 AND i.id=a.id AND a.kind='human' AND a.provider=$3 AND a.subject=$4
-                 AND i.active AND i.subject=$4 AND i.provider_id=$5 AND NOT EXISTS(
-                 SELECT FROM team_memberships m WHERE m.actor_identity_id=a.id AND m.ended_at IS NULL
-                     AND m.transfer_access_denied)`, now, identityID, providerID.String(), subject, providerID).Error; err != nil {
+                 AND i.active AND i.subject=$4 AND i.provider_id=$5`, now, identityID, providerID.String(), subject, providerID).Error; err != nil {
 				return err
 			}
 		}
@@ -818,7 +816,7 @@ func replaceDirectoryGroupMembersTx(tx *gorm.DB, connectorID, groupID uuid.UUID,
         WHERE e.connector_id=$1 AND e.group_id=$2 AND NOT (e.user_id=ANY(coalesce($3::uuid[],'{}')))
           AND m.sso_provider_id=c.provider_id AND m.actor_identity_id=u.identity_id
           AND m.sso_group_id=coalesce(nullif(g.external_id,''),g.id::text)
-          AND m.ended_at IS NULL AND NOT m.transfer_access_denied AND EXISTS(
+          AND m.ended_at IS NULL AND EXISTS(
               SELECT FROM teams t WHERE t.id=m.team_id AND `+directoryDepartureTeam+`)`,
 		connectorID, groupID, pq.Array(memberIDs)).Error; err != nil {
 		return err

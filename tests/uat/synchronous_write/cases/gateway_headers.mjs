@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { captureSemanticAssessmentWindow } from "../../topic_assessment_diagnostics.mjs";
+import { captureSemanticAssessmentWindow } from "../../assessment_diagnostics.mjs";
 
 export const name = "gateway_headers";
 

@@ -42,7 +42,6 @@ import { useConfirmation } from "../ui/confirmation";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "../ui/primitives/dialog";
 
 const TeamManagementPanel = lazy(() => import("./TeamManagementPanel").then((module) => ({ default: module.TeamManagementPanel })));
-const TopicsPanel = lazy(() => import("./TopicsPanel").then((module) => ({ default: module.TopicsPanel })));
 const ConnectedAppsPanel = lazy(() => import("./ConnectedAppsPanel").then((module) => ({ default: module.ConnectedAppsPanel })));
 const OAuthAuthorizePage = lazy(() => import("./OAuthAuthorizePage").then((module) => ({ default: module.OAuthAuthorizePage })));
 
@@ -51,7 +50,7 @@ const THEME_STORAGE_KEY = "denseMem.userTheme";
 
 type Theme = ThemeName;
 type AuthMode = "none" | "api_key" | "api_key_session" | "sso";
-type UserTab = "search" | "team" | "credential" | "topics" | "connected-apps";
+type UserTab = "search" | "team" | "credential" | "connected-apps";
 
 
 function sessionAuthMode(session: UserSession, token: string): AuthMode {
@@ -369,7 +368,7 @@ function UserPortal({
   const skipInitialLoad = useRef(initialSession !== null);
   const { parameters, navigate, transition } = usePortalNavigation();
   const requestedTab = parameters.get("section");
-  const allowedTabs: UserTab[] = ["search", ...(canManageTeam(session) ? ["topics", "team"] as const : []), ...(canShowMyCredential(session) ? ["credential"] as const : []), ...(session ? ["connected-apps"] as const : [])];
+  const allowedTabs: UserTab[] = ["search", ...(canManageTeam(session) ? ["team"] as const : []), ...(canShowMyCredential(session) ? ["credential"] as const : []), ...(session ? ["connected-apps"] as const : [])];
   const activeTab: UserTab = allowedTabs.includes(requestedTab as UserTab) ? requestedTab as UserTab : "search";
   function setActiveTab(section: UserTab) { return navigate({ section, tab: null, team_id: null, team_tab: null, remember_view: null, attempt_id: null, invocation_id: null }); }
   const [error, setError] = useState("");
@@ -446,7 +445,6 @@ function UserPortal({
     { id: "search", label: "Search memory", group: "Explore", icon: <Search size={17} aria-hidden="true" />, active: activeTab === "search", href: portalHref({ section: "search", tab: null }), disabled: !session || switchingTeam, onClick: () => setActiveTab("search") },
 
     ...(canManageTeam(session) ? [
-      { id: "topics", label: "Topics", group: "Manage", icon: <Network size={17} aria-hidden="true" />, active: activeTab === "topics", href: portalHref({ section: "topics", tab: null }), disabled: !session || switchingTeam, onClick: () => setActiveTab("topics") },
       { id: "team", label: "Team", group: "Manage", icon: <Users size={17} aria-hidden="true" />, active: activeTab === "team", href: portalHref({ section: "team", tab: null }), disabled: !session || switchingTeam, onClick: () => setActiveTab("team") },
     ] : []),
     ...(canShowMyCredential(session) ? [
@@ -489,7 +487,6 @@ function UserPortal({
         <Suspense fallback={<LazyPanelFallback />}>
           {activeTab === "search" && <SearchPanel api={api} />}
           {activeTab === "connected-apps" && <ConnectedAppsPanel api={api} />}
-          {activeTab === "topics" && session && canManageTeam(session) && <TopicsPanel key={session.team.id} api={api} session={session} />}
           {activeTab === "team" && session && canManageTeam(session) && (
             <TeamManagementPanel
               api={api}
@@ -655,7 +652,7 @@ function CredentialPanel({
   }
 
   async function revoke() {
-    if (!personalCredential || !await confirm({ title: `Permanently delete ${personalCredential.name}?`, description: "The key and its connections will stop working now. Its own private notes will be permanently erased. Transfer review or a copy hold may delay completion. The owner’s SSO notes, shared memory and other keys will remain.", confirmLabel: "Delete key and erase its notes", destructive: true })) {
+    if (!personalCredential || !await confirm({ title: `Permanently delete ${personalCredential.name}?`, description: "The key and its connections will stop working now. Its own private notes will be permanently erased. The owner’s SSO notes, shared memory and other keys will remain.", confirmLabel: "Delete key and erase its notes", destructive: true })) {
       return;
     }
     setBusy(true);

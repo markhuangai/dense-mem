@@ -12,34 +12,38 @@ import (
 
 // These relations are present at the final v2 checkpoint. Check the entire
 // cohort before changing any prefix, including old deletions without receipts.
-func checkCleanupAdmission(ctx context.Context, tx *sql.Tx, applied int) error {
+func checkCleanupAdmission(ctx context.Context, tx *sql.Tx, a admission) error {
 	var conflict bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM teams
-       WHERE (status='deleted')<>(deleted_at IS NOT NULL))
-    OR EXISTS(SELECT FROM teams t WHERE t.deleted_at IS NOT NULL AND (
+	// Local history drops the transfer tables after reconciling published
+	// teams. Check unresolved holds on deleted teams before that boundary.
+	if !a.localHistory() {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM teams t WHERE t.deleted_at IS NOT NULL AND (
         EXISTS(SELECT FROM team_transfer_fences f WHERE f.team_id=t.id AND f.state IN ('released','paused','staging'))
      OR EXISTS(SELECT FROM team_transfer_copies c WHERE c.team_id=t.id AND (c.local_hold OR c.state='held'))
      OR EXISTS(SELECT FROM team_transfer_privacy_operations p JOIN team_transfer_jobs j ON j.id=p.job_id
          WHERE j.team_id=t.id AND p.phase<>'completed' AND
             (p.phase IN ('prepared','purging','pending_peer') OR coalesce((p.body->>'local_copy_hold')::boolean,false)
               OR coalesce((p.body->>'local_approved')::boolean,false) OR coalesce(p.body->>'peer_prepared','')<>''
-              OR coalesce(p.body->>'local_prepared','')<>''))
-     OR EXISTS(SELECT FROM sso_directory_group_bindings b JOIN sso_directory_groups g ON g.id=b.group_id
-          AND g.connector_id=b.connector_id JOIN sso_directory_connectors dc ON dc.id=g.connector_id
-          WHERE b.team_id=t.id AND g.active AND dc.status='active')))
-    OR EXISTS(SELECT FROM team_transfer_jobs WHERE phase NOT IN ('completed','aborted'))`).Scan(&conflict); err != nil {
+              OR coalesce(p.body->>'local_prepared','')<>''))))`).Scan(&conflict); err != nil {
+			return err
+		}
+		if conflict {
+			return refused("private_cleanup_inventory", "resolve protected copies of deleted teams on the original version")
+		}
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM teams
+       WHERE (status='deleted')<>(deleted_at IS NOT NULL))
+    OR EXISTS(SELECT FROM teams t JOIN sso_directory_group_bindings b ON b.team_id=t.id
+          JOIN sso_directory_groups g ON g.id=b.group_id AND g.connector_id=b.connector_id
+          JOIN sso_directory_connectors dc ON dc.id=g.connector_id
+          WHERE t.deleted_at IS NOT NULL AND g.active AND dc.status='active')`).Scan(&conflict); err != nil {
 		return err
 	}
 	if conflict {
-		return refused("private_cleanup_inventory", "verify deletion state, finish transfers and resolve protected copies on the original version")
+		return refused("private_cleanup_inventory", "verify deletion state and resolve active directory bindings")
 	}
-	if applied >= 6 {
-		if err := VerifyDeletionReceipts(ctx, tx); err != nil {
-			return err
-		}
-	}
-	if applied >= 7 {
-		return verifyCleanupProgress(ctx, tx, applied >= 8)
+	if a.applied >= personalStep {
+		return verifyCleanupProgress(ctx, tx, a.applied >= cleanupStep)
 	}
 	return nil
 }

@@ -139,7 +139,7 @@ func TestGORMLoggerPersistsSlowQuerySummary(t *testing.T) {
 	slow := func(query string, duration time.Duration) {
 		logger.Trace(t.Context(), time.Now().Add(-duration), func() (string, int64) { return query, 1 }, nil)
 	}
-	const first, second = "SELECT * FROM evidence_fragments WHERE team_id = $1", "UPDATE topic_maintenance_runs SET status = $1"
+	const first, second = "SELECT * FROM evidence_fragments WHERE team_id = $1", "UPDATE equivalence_maintenance_runs SET status = $1"
 	slow(first, 20*time.Millisecond)
 	slow(first, 40*time.Millisecond)
 	slow(second, 30*time.Millisecond)

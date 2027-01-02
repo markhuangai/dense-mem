@@ -113,13 +113,13 @@ func (c *Cluster) start(ctx context.Context, migrate func(context.Context, *gorm
 	if err != nil {
 		return err
 	}
-	_, err = c.control.ExecContext(ctx, `ALTER DATABASE ontology_test ALLOW_CONNECTIONS false;
- REVOKE CONNECT ON DATABASE postgres,template1,ontology_test FROM PUBLIC`)
+	_, err = c.control.ExecContext(ctx, `ALTER DATABASE dense_mem_template ALLOW_CONNECTIONS false;
+ REVOKE CONNECT ON DATABASE postgres,template1,dense_mem_template FROM PUBLIC`)
 	return err
 }
 
 func startServer(ctx context.Context, alias string) (*postgrescontainer.PostgresContainer, string, error) {
-	options := []testcontainers.ContainerCustomizer{postgrescontainer.WithDatabase("ontology_test"), postgrescontainer.WithUsername("testuser"), postgrescontainer.WithPassword("testpass"),
+	options := []testcontainers.ContainerCustomizer{postgrescontainer.WithDatabase("dense_mem_template"), postgrescontainer.WithUsername("testuser"), postgrescontainer.WithPassword("testpass"),
 		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(time.Minute))}
 	if name := os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK"); name != "" {
 		options = append(options, network.WithNetworkName([]string{alias}, name))
@@ -140,7 +140,7 @@ func startServer(ctx context.Context, alias string) (*postgrescontainer.Postgres
 		return container, "", err
 	}
 	if os.Getenv("DENSE_MEM_CI_PRECHECK_NETWORK") != "" {
-		dsn = "postgres://testuser:testpass@" + alias + ":5432/ontology_test?sslmode=disable"
+		dsn = "postgres://testuser:testpass@" + alias + ":5432/dense_mem_template?sslmode=disable"
 	}
 	return container, dsn, nil
 }
@@ -171,7 +171,7 @@ func (c *Cluster) New(ctx context.Context, migrate func(context.Context, *gorm.D
 		FixtureDiagnostic(ctx, "clone", x.Database, started, err)
 	}()
 	statements := []string{
-		"CREATE DATABASE " + x.Database + " TEMPLATE ontology_test ALLOW_CONNECTIONS false",
+		"CREATE DATABASE " + x.Database + " TEMPLATE dense_mem_template ALLOW_CONNECTIONS false",
 		"REVOKE CONNECT ON DATABASE " + x.Database + " FROM PUBLIC",
 		"CREATE ROLE " + x.Role + " LOGIN PASSWORD '" + password + "' NOSUPERUSER NOBYPASSRLS",
 		"GRANT CONNECT ON DATABASE " + x.Database + " TO " + x.Role,

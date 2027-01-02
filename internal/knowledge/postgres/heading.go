@@ -76,8 +76,8 @@ func saveHeading(ctx context.Context, tx *gorm.DB, item knowledge.HeadingItem, v
 	}
 	if !repair {
 		if err := tx.WithContext(ctx).Exec(`INSERT INTO remember_headings
-  (team_id,source_item_id,owner_profile_id,space_id,space_generation,decision_id,original_hash,policy_version,model,kind,heading,status,vector_count,reason,local_heading_intake)
-  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,true)`, item.TeamID, item.ID, item.OwnerID, item.SpaceID, item.Generation, item.DecisionID, item.Hash, knowledge.HeadingPolicy, decision.Model, decision.Kind, decision.Text, status, count, reason).Error; err != nil {
+  (team_id,source_item_id,owner_profile_id,space_id,space_generation,decision_id,original_hash,policy_version,model,kind,heading,status,vector_count,reason)
+  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, item.TeamID, item.ID, item.OwnerID, item.SpaceID, item.Generation, item.DecisionID, item.Hash, knowledge.HeadingPolicy, decision.Model, decision.Kind, decision.Text, status, count, reason).Error; err != nil {
 			return err
 		}
 	} else {

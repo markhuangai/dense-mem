@@ -99,7 +99,6 @@ func seedSchemaData(t *testing.T, db *gorm.DB) schemaData {
  INSERT INTO evidence_lifecycle_events(team_id,lifecycle_operation_id,target_fragment_id,owner_profile_id,action,space_id,space_generation,target_occurrence_id)
  SELECT team_id,lifecycle_operation_id,?,owner_profile_id,action,space_id,space_generation,? FROM retired`, team, owner, owner, a.TeamSharedSpaceID, retired.Evidence[0].FragmentID, retired.Evidence[0].FragmentID).Error
 	}))
-	// Historical writers predate the transfer lock used by today's repository.
 	f.erasure = uuid.New()
 	require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 		if err := tx.Exec(`INSERT INTO private_memory_legal_holds(team_id,space_id,reason_code,actor_class) VALUES(?,?,'fixture-hold','control')`, team, a.MemorySpaceID).Error; err != nil {
@@ -130,7 +129,7 @@ func seedOriginalSpans(t *testing.T, db *gorm.DB) {
 }
 
 // Compare complete immutable rows. The added nullable replacement link is
-// absent in v2.8.0 and the transfer denial flag defaults to false later.
+// absent in v2.8.0. The historical denial field defaults to false.
 // Apply those expectations before merging the actual fields so drift fails.
 func preservedData(t *testing.T, db *gorm.DB, spans bool) map[string]string {
 	t.Helper()
@@ -173,8 +172,10 @@ func preservedData(t *testing.T, db *gorm.DB, spans bool) map[string]string {
 func assertDefaults(t *testing.T, db *gorm.DB, baseURL string, retired bool) string {
 	t.Helper()
 	feedbackKeys := 2
+	maintenanceKey, state := "TOPIC_MAINTENANCE_ENABLED", "topic_maintenance_state"
 	if retired {
 		feedbackKeys = 0
+		maintenanceKey, state = "EQUIVALENCE_MAINTENANCE_ENABLED", "equivalence_maintenance_state"
 	}
 	var settings string
 	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {
@@ -187,14 +188,14 @@ func assertDefaults(t *testing.T, db *gorm.DB, baseURL string, retired bool) str
    AND (SELECT value FROM app_config WHERE key='PUBLIC_BASE_URL')=?
    AND (SELECT value FROM app_config WHERE key='APP_TIMEZONE')='Local'
    AND (SELECT value FROM app_config WHERE key='OPERATION_LOG_MAX_MIB')='1024'
-   AND (SELECT value FROM app_config WHERE key='TOPIC_MAINTENANCE_ENABLED')='false'
+   AND (SELECT value FROM app_config WHERE key=?)='false'
    AND EXISTS(SELECT 1 FROM security_settings WHERE id AND NOT enabled AND failure_threshold=10 AND failure_window_seconds=600)
-   AND EXISTS(SELECT 1 FROM topic_maintenance_state WHERE singleton AND NOT paused)
+   AND EXISTS(SELECT 1 FROM `+state+` WHERE singleton AND NOT paused)
    AND EXISTS(SELECT 1 FROM heading_maintenance WHERE singleton AND NOT discovered AND scans=0)
    AND NOT EXISTS(SELECT 1 FROM remember_headings)
    AND NOT EXISTS(SELECT 1 FROM recall_heading_vectors)
    AND NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname IN ('offline_upgrade_fence','feature_storage_write_gate','operation_logs_partition_fence'))
-   AND EXISTS(SELECT 1 FROM private_memory_migration_state WHERE phase='complete')`, 18+feedbackKeys, feedbackKeys, baseURL).Row().Scan(&revision, &settings, &valid); err != nil {
+   AND EXISTS(SELECT 1 FROM private_memory_migration_state WHERE phase='complete')`, 18+feedbackKeys, feedbackKeys, baseURL, maintenanceKey).Row().Scan(&revision, &settings, &valid); err != nil {
 			return err
 		}
 		require.True(t, valid)
@@ -224,8 +225,11 @@ func (f schemaData) verifyStoredData(t *testing.T, db *gorm.DB, v3 bool) {
 	ctx, rls := t.Context(), storage.NewRLS()
 	require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
 		var valid bool
-		if err := tx.Raw(`SELECT (SELECT count(*)=2 FROM topics WHERE topic_key IN ('topic_0','topic_1') AND search_tsv IS NOT NULL)
-   AND (SELECT count(*)=2 FROM historical_topic_marker_dispositions)
+		markers := "historical_topic_marker_dispositions"
+		if v3 {
+			markers = "historical_migration_markers"
+		}
+		if err := tx.Raw(`SELECT (SELECT count(*)=2 FROM `+markers+`)
    AND EXISTS(SELECT 1 FROM memory_spaces WHERE id=? AND sealed_at IS NOT NULL)`, f.b.MemorySpaceID).Row().Scan(&valid); err != nil {
 			return err
 		}

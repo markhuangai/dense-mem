@@ -246,7 +246,7 @@ func lockKeyPreviewTx(tx *gorm.DB, hash, binding, csrf string, code *domain.OAut
         JOIN oauth_auth_requests r ON r.request_hash=? AND r.browser_binding_hash=? AND r.csrf_hash=?
         WHERE r.key_preview=?::jsonb AND c.team_id=? AND c.id=? AND c.key_revision=? AND c.read_revision=?
           AND c.management_class=? AND m.id=? AND m.status='active'
-          AND NOT m.transfer_access_denied AND c.status='active' AND c.revoked_at IS NULL
+          AND c.status='active' AND c.revoked_at IS NULL
           AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) AND c.read_owner_notes=?
           AND ?::text[] <@ c.scopes AND ?::text[] <@ m.maximum_grants
           AND ?::text[] <@ ARRAY(SELECT grant_name FROM membership_grants WHERE membership_id=m.id FOR SHARE)

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/markhuangai/dense-mem/internal/jsonstrict"
-	"github.com/markhuangai/dense-mem/internal/recall"
 	"maps"
 	"math"
 	"os"
@@ -16,6 +14,8 @@ import (
 	"strings"
 
 	h "github.com/markhuangai/dense-mem/internal/evalharness"
+	"github.com/markhuangai/dense-mem/internal/jsonstrict"
+	"github.com/markhuangai/dense-mem/internal/recall"
 	search "github.com/markhuangai/dense-mem/internal/search/contract"
 )
 
@@ -92,9 +92,6 @@ func (r *retrievalReplay) diagnose(score h.CaseScore, row *replayRow, counts map
 		if p.VectorRun {
 			channels["vector"] = hitIDs(p.Vector)
 		}
-		if p.OrganizationRun {
-			channels["organization"] = hitIDs(p.Organization)
-		}
 		if p.ExpansionRun {
 			channels["expansion"] = hitIDs(p.Expansion)
 		}
@@ -164,7 +161,7 @@ func (r *retrievalReplay) diagnose(score h.CaseScore, row *replayRow, counts map
 			if err := add(prefix+name, ids); err != nil {
 				return err
 			}
-			if !slices.Contains([]string{"vector", "strict", "relaxed", "organization", "expansion"}, name) {
+			if !slices.Contains([]string{"vector", "strict", "relaxed", "expansion"}, name) {
 				global[name] = append(global[name], ids...)
 			}
 		}

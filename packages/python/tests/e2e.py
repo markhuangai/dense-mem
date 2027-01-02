@@ -172,7 +172,7 @@ async def main():
         assert provenance["occurred_at"] == event["occurred_at"]
     for foreign in (token_b, token_c):
         other = DenseMemClient(USER_URL + "/mcp", token=foreign)
-        recall = await other.recall_memory({"query": "Ari Go", "limit": 20, "topic_limit": 0})
+        recall = await other.recall_memory({"query": "Ari Go", "limit": 20})
         assert not set(evidence_ids(session_result)) & {
             item["evidence_id"] for item in recall["results"]
         }
@@ -259,18 +259,16 @@ async def main():
         DenseMemClient(USER_URL + "/mcp", token=oauth + ".bad").initialize(),
         DenseMemAuthenticationError,
     )
-    for request in ({"query": "Ari Go", "limit": 5, "topic_limit": 1},):
-        mapped = await client.recall_memory(request)
-        raw = await raw_call("recall_memory", request, token_a)
-        for name in (
-            "results",
-            "related_topics",
-            "topics_truncated",
-            "conflicts",
-            "search_states",
-            "degradations",
-        ):
-            assert mapped[name] == raw[name], "client changed recall field " + name
+    request = {"query": "Ari Go", "limit": 5}
+    mapped = await client.recall_memory(request)
+    raw = await raw_call("recall_memory", request, token_a)
+    for name in (
+        "results",
+        "conflicts",
+        "search_states",
+        "degradations",
+    ):
+        assert mapped[name] == raw[name], "client changed recall field " + name
     sync = SyncDenseMemClient(USER_URL + "/mcp", token=token_a)
     assert (await asyncio.to_thread(sync.initialize)).serverInfo.name
     assert await asyncio.to_thread(
@@ -441,7 +439,7 @@ async def cancellation_and_timeout(client):
 
 async def retract_owned_evidence(client, sync, ids, token_b, token_c):
     assert ids
-    query = {"query": "Dense-Mem durable memory PostgreSQL", "limit": 50, "topic_limit": 0}
+    query = {"query": "Dense-Mem durable memory PostgreSQL", "limit": 50}
 
     def recalled_ids(result):
         return {evidence_id for item in result["results"]

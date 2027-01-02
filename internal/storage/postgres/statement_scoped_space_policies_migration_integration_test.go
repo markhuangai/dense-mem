@@ -5,16 +5,12 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
-	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 	gormpostgres "gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -24,42 +20,10 @@ import (
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 )
 
-const (
-	statementScopedSpacePoliciesPreviousVersion int64 = 20261129010000
-	statementScopedSpacePoliciesVersion         int64 = 20261129020000
-)
-
 var statementScopedSpaceHelpers = []string{
 	"dense_mem_team_shared_space(uuid)",
 	"dense_mem_active_space_generation(uuid,uuid)",
 	"dense_mem_team_shared_generation(uuid)",
-}
-
-type spacePolicyDefinition struct {
-	Table      string
-	Name       string
-	Command    string
-	Permissive string
-	Roles      string
-	Qual       sql.NullString
-	Check      sql.NullString
-}
-
-func loadSpacePolicyDefinitions(t *testing.T, ctx context.Context, db *sql.DB) map[string]spacePolicyDefinition {
-	t.Helper()
-	rows, err := db.QueryContext(ctx, `SELECT tablename, policyname, cmd, permissive, roles::text, qual, with_check
-		FROM pg_policies WHERE schemaname = 'public' ORDER BY tablename, policyname`)
-	require.NoError(t, err)
-	defer rows.Close()
-	definitions := map[string]spacePolicyDefinition{}
-	for rows.Next() {
-		var definition spacePolicyDefinition
-		require.NoError(t, rows.Scan(&definition.Table, &definition.Name, &definition.Command, &definition.Permissive,
-			&definition.Roles, &definition.Qual, &definition.Check))
-		definitions[definition.Table+"."+definition.Name] = definition
-	}
-	require.NoError(t, rows.Err())
-	return definitions
 }
 
 type spacePolicyFixture struct {
@@ -220,53 +184,6 @@ func (f spacePolicyFixture) grid(columns map[string]bool) []map[string]any {
 	return rows
 }
 
-// combinedSpacePolicyExpression mirrors PostgreSQL's policy combination for one
-// command component: permissive expressions are ORed, restrictive expressions
-// are ANDed, and a component without permissive policies denies every row.
-func combinedSpacePolicyExpression(policies []spacePolicyDefinition, command string, check bool) string {
-	var permissive, restrictive []string
-	for _, policy := range policies {
-		if policy.Command != command && policy.Command != "ALL" {
-			continue
-		}
-		expression := policy.Qual
-		if check && policy.Check.Valid {
-			expression = policy.Check
-		}
-		text := "true"
-		if expression.Valid {
-			text = expression.String
-		}
-		if policy.Permissive == "PERMISSIVE" {
-			permissive = append(permissive, "("+text+")")
-		} else {
-			restrictive = append(restrictive, "("+text+")")
-		}
-	}
-	if len(permissive) == 0 {
-		return "false"
-	}
-	combined := "(" + strings.Join(permissive, " OR ") + ")"
-	for _, expression := range restrictive {
-		combined += " AND " + expression
-	}
-	return combined
-}
-
-type spacePolicyComponent struct {
-	name    string
-	command string
-	check   bool
-}
-
-var spacePolicyComponents = []spacePolicyComponent{
-	{name: "select", command: "SELECT"},
-	{name: "insert check", command: "INSERT", check: true},
-	{name: "update using", command: "UPDATE"},
-	{name: "update check", command: "UPDATE", check: true},
-	{name: "delete using", command: "DELETE"},
-}
-
 func createSpacePolicyProbeRole(t *testing.T, ctx context.Context, db *sql.DB, prefix string) string {
 	t.Helper()
 	role := prefix + "_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
@@ -294,190 +211,38 @@ func applySpacePolicySession(ctx context.Context, tx *sql.Tx, role string, sessi
 	return err
 }
 
-func tableColumnSet(t *testing.T, ctx context.Context, db *sql.DB, table string) map[string]bool {
-	t.Helper()
-	rows, err := db.QueryContext(ctx, `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`, table)
-	require.NoError(t, err)
-	defer rows.Close()
-	columns := map[string]bool{}
-	for rows.Next() {
-		var column string
-		require.NoError(t, rows.Scan(&column))
-		columns[column] = true
-	}
-	require.NoError(t, rows.Err())
-	return columns
-}
-
-// TestStatementScopedSpacePoliciesPreserveVisibility is an exact oracle for
-// migration 20261129020000. For every table whose policies changed, it
-// evaluates the combined pre-migration and post-migration policy predicate for
-// SELECT, INSERT, UPDATE and DELETE over a grid of synthetic rows and session
-// contexts, as a NOBYPASSRLS role so the new memory_spaces subqueries run under
-// the caller's RLS. The two predicates must agree on every cell.
+// The database rejects writes outside the caller's allowed spaces even
+// when the shared SQL helpers belong to a role subject to RLS.
 func TestStatementScopedSpacePoliciesPreserveVisibility(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
-	defer cancel()
-	db, cleanup := openMigrationSQLDB(t, ctx)
+	ctx := t.Context()
+	db, dsn, cleanup := openMigrationTarget(t, ctx)
 	defer cleanup()
-	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesPreviousVersion))
-	before := loadSpacePolicyDefinitions(t, ctx, db)
+	require.NoError(t, RunV2SQLFixture(ctx, db, dsn, "checkpoint"))
+	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
 	fixture := seedSpacePolicyFixture(t, ctx, db)
-	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion))
-	after := loadSpacePolicyDefinitions(t, ctx, db)
-
-	require.Equal(t, len(before), len(after), "policy count must not change")
-	changedTables := map[string]bool{}
-	for key, old := range before {
-		updated, ok := after[key]
-		require.True(t, ok, "policy %s disappeared", key)
-		require.Equal(t, old.Command, updated.Command, key)
-		require.Equal(t, old.Permissive, updated.Permissive, key)
-		require.Equal(t, old.Roles, updated.Roles, key)
-		if old.Qual != updated.Qual || old.Check != updated.Check {
-			changedTables[old.Table] = true
-		}
-	}
-	require.Len(t, changedTables, 44, "every helper-based policy table must be rewritten")
-
-	tables := make([]string, 0, len(changedTables))
-	for table := range changedTables {
-		tables = append(tables, table)
-	}
-	sort.Strings(tables)
-	policiesFor := func(definitions map[string]spacePolicyDefinition, table string) []spacePolicyDefinition {
-		var result []spacePolicyDefinition
-		for _, definition := range definitions {
-			if definition.Table == table {
-				result = append(result, definition)
-			}
-		}
-		sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
-		return result
-	}
-
-	// allowHelperRaise accepts one known pre-migration difference: when the
-	// helpers are owned by a role subject to RLS, dense_mem_team_shared_space
-	// cannot see another team's shared space and raises. The operation is
-	// refused either way; the rewritten policy denies the same cell instead of
-	// raising (issue #874, approved behavior change).
-	run := func(t *testing.T, role string, allowHelperRaise bool) {
-		allowedCells, deniedCells, raisedCells := 0, 0, 0
-		for _, table := range tables {
-			cells := fixture.grid(tableColumnSet(t, ctx, db, table))
-			grid, err := json.Marshal(cells)
-			require.NoError(t, err)
-			oldPolicies, newPolicies := policiesFor(before, table), policiesFor(after, table)
-			from := fmt.Sprintf(`FROM (SELECT (jsonb_populate_record(NULL::public.%[1]s, cell.value)).* FROM jsonb_array_elements($1::jsonb) AS cell) AS %[1]s`,
-				pq.QuoteIdentifier(table))
-			for _, session := range fixture.sessions() {
-				tx, err := db.BeginTx(ctx, nil)
-				require.NoError(t, err)
-				require.NoError(t, applySpacePolicySession(ctx, tx, role, session))
-				for _, component := range spacePolicyComponents {
-					label := fmt.Sprintf("%s / %s / %s", table, session.name, component.name)
-					oldExpression := combinedSpacePolicyExpression(oldPolicies, component.command, component.check)
-					newExpression := combinedSpacePolicyExpression(newPolicies, component.command, component.check)
-					_, err := tx.ExecContext(ctx, `SAVEPOINT oracle_component`)
-					require.NoError(t, err)
-					var differing, allowed, total int
-					err = tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT count(*) FILTER (WHERE coalesce((%s), false) IS DISTINCT FROM coalesce((%s), false)),
-							count(*) FILTER (WHERE coalesce((%[2]s), false)), count(*) %s`, oldExpression, newExpression, from),
-						string(grid)).Scan(&differing, &allowed, &total)
-					if err != nil {
-						require.True(t, allowHelperRaise, "%s: %v", label, err)
-						require.ErrorContains(t, err, "team shared memory space is not initialized", label)
-						_, err = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT oracle_component`)
-						require.NoError(t, err)
-						differing, allowed, total = 0, 0, 0
-						for _, cell := range cells {
-							single, err := json.Marshal([]map[string]any{cell})
-							require.NoError(t, err)
-							var newAllowed bool
-							require.NoError(t, tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT coalesce((%s), false) %s`, newExpression, from),
-								string(single)).Scan(&newAllowed), label)
-							_, err = tx.ExecContext(ctx, `SAVEPOINT oracle_cell`)
-							require.NoError(t, err)
-							var oldAllowed bool
-							oldErr := tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT coalesce((%s), false) %s`, oldExpression, from),
-								string(single)).Scan(&oldAllowed)
-							if oldErr != nil {
-								require.ErrorContains(t, oldErr, "team shared memory space is not initialized", label)
-								_, err = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT oracle_cell`)
-								require.NoError(t, err)
-								require.False(t, newAllowed, "%s: a cell the old helper refused must stay denied: %v", label, cell)
-								raisedCells++
-							} else if oldAllowed != newAllowed {
-								differing++
-							}
-							if newAllowed {
-								allowed++
-							}
-							total++
-						}
-					}
-					require.Zero(t, differing, "%s: old and new policies disagree", label)
-					allowedCells += allowed
-					deniedCells += total - allowed
-				}
-				require.NoError(t, tx.Rollback())
-			}
-		}
-		require.Positive(t, allowedCells, "the grid must exercise allowed rows")
-		require.Positive(t, deniedCells, "the grid must exercise denied rows")
-		if allowHelperRaise {
-			t.Logf("cells refused by a raising pre-migration helper: %d", raisedCells)
-		}
-	}
-
 	t.Run("helpers owned by migration role", func(t *testing.T) {
-		run(t, createSpacePolicyProbeRole(t, ctx, db, "space_policy_probe"), false)
+		assertRLSDenialDiagnostics(t, ctx, db, createSpacePolicyProbeRole(t, ctx, db, "space_policy_probe"), fixture)
 	})
 	t.Run("helpers owned by NOSUPERUSER role", func(t *testing.T) {
 		owner := createSpacePolicyProbeRole(t, ctx, db, "space_policy_owner")
 		for _, helper := range statementScopedSpaceHelpers {
-			_, err := db.ExecContext(ctx, `ALTER FUNCTION `+helper+` OWNER TO `+owner)
+			_, err := db.ExecContext(ctx, "ALTER FUNCTION "+helper+" OWNER TO "+owner)
 			require.NoError(t, err)
 		}
-		run(t, createSpacePolicyProbeRole(t, ctx, db, "space_policy_probe"), true)
+		assertRLSDenialDiagnostics(t, ctx, db, createSpacePolicyProbeRole(t, ctx, db, "space_denial_probe"), fixture)
 	})
-	assertRLSDenialDiagnostics(t, ctx, db, createSpacePolicyProbeRole(t, ctx, db, "space_denial_probe"), fixture)
 }
 
-func TestStatementScopedSpacePoliciesDownRestoresCatalog(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
-	defer cancel()
-	db, cleanup := openMigrationSQLDB(t, ctx)
-	defer cleanup()
-	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesPreviousVersion))
-	before := loadSpacePolicyDefinitions(t, ctx, db)
-	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion))
-	var remaining int
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM pg_policies WHERE schemaname = 'public'
-		AND policyname <> 'private_memory_generation_rebase'
-		AND concat(qual, ' ', with_check) ~ 'dense_mem_(team_shared_space|active_space_generation|team_shared_generation)\('`).Scan(&remaining))
-	require.Zero(t, remaining)
-	require.NoError(t, runtimeMigrationDownTo(ctx, db, statementScopedSpacePoliciesPreviousVersion))
-	require.Equal(t, before, loadSpacePolicyDefinitions(t, ctx, db))
-
-	_, err := db.ExecContext(ctx, `ALTER POLICY topic_shared ON topic_maintenance_teams USING (false)`)
-	require.NoError(t, err)
-	require.ErrorContains(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion), "unexpected policy definitions")
-}
-
-// TestStatementScopedSpacePoliciesConcurrentGenerationBump verifies that the
-// once-per-statement space lookup follows statement snapshots: a READ COMMITTED
-// reader stops seeing a row as soon as a concurrent generation bump commits,
-// while a REPEATABLE READ reader keeps its snapshot.
+// A generation bump is visible to a new statement but not a prior snapshot.
 func TestStatementScopedSpacePoliciesConcurrentGenerationBump(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 	db, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
-	require.NoError(t, NewLegacyMigratorWithDB(db).RunUpTo(ctx, statementScopedSpacePoliciesVersion))
+	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
 	fixture := seedSpacePolicyFixture(t, ctx, db)
 	require.NoError(t, execMigrationFixtureTxMode(ctx, db, "system", func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO topic_maintenance_teams (team_id, shared_space_id, space_generation) VALUES ($1::uuid, $2::uuid, 2)`,
+		_, err := tx.ExecContext(ctx, `INSERT INTO equivalence_maintenance_teams (team_id, shared_space_id, space_generation) VALUES ($1::uuid, $2::uuid, 2)`,
 			fixture.teamA, fixture.sharedA)
 		return err
 	}))
@@ -485,7 +250,7 @@ func TestStatementScopedSpacePoliciesConcurrentGenerationBump(t *testing.T) {
 	session := spacePolicySession{name: "team A", mode: "team", team: fixture.teamA, allowed: fixture.sharedA}
 	visible := func(tx *sql.Tx) int {
 		var count int
-		require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM topic_maintenance_teams WHERE team_id = $1::uuid`, fixture.teamA).Scan(&count))
+		require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM equivalence_maintenance_teams WHERE team_id = $1::uuid`, fixture.teamA).Scan(&count))
 		return count
 	}
 	readCommitted, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})

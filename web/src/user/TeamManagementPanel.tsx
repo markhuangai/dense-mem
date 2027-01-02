@@ -183,7 +183,7 @@ function TeamManagementInventory({
     if (!credential || credential.role !== "member") {
       return;
     }
-    if (!await confirm({ title: `Permanently delete ${credential.name}?`, description: "The key and its connections will stop working now. Its own private notes will be permanently erased. Transfer review or a copy hold may delay completion. The owner’s SSO notes, shared memory and other keys will remain.", confirmLabel: "Delete key and erase its notes", destructive: true })) {
+    if (!await confirm({ title: `Permanently delete ${credential.name}?`, description: "The key and its connections will stop working now. Its own private notes will be permanently erased. The owner’s SSO notes, shared memory and other keys will remain.", confirmLabel: "Delete key and erase its notes", destructive: true })) {
       return;
     }
     setDeletingCredentialId(credentialId);

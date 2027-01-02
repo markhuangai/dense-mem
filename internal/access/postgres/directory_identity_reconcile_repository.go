@@ -546,17 +546,16 @@ func upsertDirectoryTeamProfileTx(ctx context.Context, tx *gorm.DB, providerID u
 		GroupID: grant.GroupExternalID, MembershipName: directoryMembershipName(grant.Email, grant.DisplayName, grant.IdentityID),
 		LastEntitlementCheckedAt: &now, Now: now,
 	})
-	if errors.Is(err, accesscontract.ErrImportedMembershipDenied) {
+	if errors.Is(err, accesscontract.ErrMembershipRevoked) {
 		return nil
 	}
 	return err
 }
 
 // An archive can outlast a paused grant. Only its own connector can finish
-// a confirmed departure, and a transfer keeps its existing write fence.
+// a confirmed departure.
 const directoryDepartureTeam = `t.deleted_at IS NULL AND (t.status='active' OR
- (t.status='archived' AND t.directory_managed AND t.directory_connector_id=c.id
-  AND dense_mem_team_transfer_available(t.id)))`
+ (t.status='archived' AND t.directory_managed AND t.directory_connector_id=c.id))`
 
 func lockDirectoryDepartureTeamTx(ctx context.Context, tx *gorm.DB, team, member uuid.UUID) error {
 	if err := tx.WithContext(ctx).Exec("SELECT set_config('app.current_team_id', ?, true)", team.String()).Error; err != nil {
@@ -589,7 +588,7 @@ func revokeMissingDirectoryProfilesTx(ctx context.Context, tx *gorm.DB, provider
 		JOIN sso_directory_connectors c ON c.provider_id=m.sso_provider_id AND c.status='active'
 		WHERE m.sso_provider_id = $1
 		  AND m.actor_identity_id = ANY($2::uuid[])
-		  AND m.status IN ('active','suspended') AND m.ended_at IS NULL AND NOT m.transfer_access_denied
+		  AND m.status IN ('active','suspended') AND m.ended_at IS NULL
 		  AND `+directoryDepartureTeam+`
 		ORDER BY m.team_id,m.id
 	`, providerID, pq.Array(directoryUUIDStrings(identityIDs))).Rows()
@@ -626,7 +625,7 @@ func revokeMissingDirectoryProfilesTx(ctx context.Context, tx *gorm.DB, provider
            JOIN sso_directory_users u ON u.connector_id=c.id AND u.identity_id=m.actor_identity_id
            LEFT JOIN sso_directory_groups prior ON prior.connector_id=c.id
              AND coalesce(nullif(prior.external_id,''),prior.id::text)=m.sso_group_id
-           WHERE m.id=$1 AND m.team_id=$2 AND NOT m.transfer_access_denied AND m.ended_at IS NULL
+           WHERE m.id=$1 AND m.team_id=$2 AND m.ended_at IS NULL
             AND (u.removed_at IS NOT NULL OR (
              (m.departure_evidence='directory_edge_removed' OR prior.removed_at IS NOT NULL OR EXISTS(
               SELECT FROM sso_group_mappings old WHERE old.team_id=m.team_id AND old.provider_id=p.id

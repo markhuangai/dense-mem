@@ -965,30 +965,6 @@ func TestPrivateMemoryErasureProgressLogFields(t *testing.T) {
 	require.Equal(t, 1500, purged[1].attrs["elapsed_ms"])
 }
 
-func TestTeamTransferPrivacyWorkerKeepsPeerPendingOutcomeUncompleted(t *testing.T) {
-	logger := &activityLogger{}
-	repo := &privateMemoryRepositoryStub{}
-	svc := newHeartbeatTestService(repo, logger, time.Hour)
-	repo.execute.Status = domain.PrivateMemoryErasureQueued
-	repo.execute.ReasonCode = "private-staging-content-canary"
-	claimed, completed := svc.processOne(t.Context())
-	require.True(t, claimed)
-	require.False(t, completed, "a local purge awaiting its peer is not complete")
-	require.Zero(t, repo.releases, "waiting for a peer does not spend a local retry")
-	require.Empty(t, logger.find("private memory erasure completed"))
-	require.Empty(t, logger.find("private memory erasure failed"))
-	pending := logger.find("private memory erasure awaiting peer verification")
-	require.Len(t, pending, 1)
-	require.Equal(t, repo.execute.ID.String(), pending[0].attrs["operation_id"])
-	require.Equal(t, "queued", pending[0].attrs["status"])
-	for _, event := range logger.events {
-		raw, err := json.Marshal(event.attrs)
-		require.NoError(t, err)
-		require.NotContains(t, string(raw), repo.execute.ReasonCode)
-		require.NotContains(t, event.message, repo.execute.ReasonCode)
-	}
-}
-
 func TestPrivateMemoryErasureLockTimeoutReleasesWithCode(t *testing.T) {
 	logger := &activityLogger{}
 	repo := &privateMemoryRepositoryStub{}

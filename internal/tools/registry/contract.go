@@ -166,22 +166,14 @@ func validateRecall(args map[string]any) error {
 		}
 	}
 
-	if strings.TrimSpace(stringInput(args["query"])) == "" && len(collectAnyArray(args["topic_ids"])) == 0 {
-		return fmt.Errorf("query or topic_ids is required")
+	if strings.TrimSpace(stringInput(args["query"])) == "" {
+		return fmt.Errorf("query is required")
 	}
 
-	for _, field := range []string{
-		"known_evidence_ids",
-		"topic_ids",
-	} {
-		if err := validateUniqueStringArray(args, field); err != nil {
-			return err
-		}
-		if err := validateUUIDStringArray(args, field); err != nil {
-			return err
-		}
+	if err := validateUniqueStringArray(args, "known_evidence_ids"); err != nil {
+		return err
 	}
-	return nil
+	return validateUUIDStringArray(args, "known_evidence_ids")
 }
 
 func validateUUIDStringArray(args map[string]any, field string) error {

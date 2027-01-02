@@ -4,13 +4,14 @@ package postgres
 
 import (
 	"context"
+	"testing"
+	"time"
+
 	"github.com/google/uuid"
 	access "github.com/markhuangai/dense-mem/internal/access/postgres"
 	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	tracecontract "github.com/markhuangai/dense-mem/internal/trace/contract"
 	trace "github.com/markhuangai/dense-mem/internal/trace/postgres"
-	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -168,7 +169,7 @@ func serverBoundary(t *testing.T, db *gorm.DB) time.Time {
 	return at
 }
 
-func historyReader(t *testing.T, f *recallOntologyFixture) (context.Context, string, string) {
+func historyReader(t *testing.T, f *recallEquivalenceFixture) (context.Context, string, string) {
 	team := createLedgerTeam(t, f.admin, f.rls, "history-outsider")
 	profile := createLedgerProfile(t, f.admin, f.rls, team, "history-foreign-reader")
 	credential, err := access.NewCredentialRepository(f.admin, f.rls, nil).GetByIDForTeam(t.Context(), uuid.MustParse(team), uuid.MustParse(profile))
@@ -177,7 +178,7 @@ func historyReader(t *testing.T, f *recallOntologyFixture) (context.Context, str
 }
 
 func measureRevisionHistory(t *testing.T) {
-	f := newRecallOntologyFixture(t)
+	f := newRecallEquivalenceFixture(t)
 	owner, reader := f.actor(0, "member"), f.actor(1, "member")
 	outsider, foreign, foreignSpace := historyReader(t, f)
 	contract, err := f.search.GetActiveSearchContract(reader)

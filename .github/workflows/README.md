@@ -45,14 +45,8 @@ GitHub requires write access to dispatch or rerun a workflow. A rerun uses the o
 
 The manual evaluator pins the requested image by digest and records its
 revision separately from the workflow source. It never waits for PR checks.
-The workflow verifies the source and both administrators. Live scoring defaults to OpenAI Decisions. Select `decision_provider=absent`
-to omit the Decision credential or `configured` to require effective reranking.
-See the [four input examples](../../tests/eval/README.md#run-an-evaluation).
-The optional [Topic comparison](../../tests/eval/README.md#compare-topic-automation)
-uses live Quick with one reader, configured Decisions, multi-hop and four
-workers. It adds a separately restored enabled job per dataset and an isolated
-write workload. The ordinary off path remains the default. Neither the
-comparison nor its partial results can produce a benchmark or promotion receipt.
+The workflow verifies the source and both administrators. **Enable Decision API** defaults to off.
+Enabling it forces live reranking and applicable hop decisions.
 Both numeric uploads request 90 days of retention. Each disposable server must confirm the requested
 `multi_hop` setting (default `true`). With multi-hop on, live runs require
 `reader_mode=single`. Choose `scoring_set=full` (default) for all 1,000 questions
@@ -186,13 +180,29 @@ including startup and unexecuted adapters. Each Python matrix case combines
 its installed suites by source path and counts unimported modules. A failure
 in one inventory blocks CI regardless of the results for the others.
 
-[Development](../../scripts/README.md) accepts names or `all`. The scheduler
-packs the longest cases first, accounts for 40-case package batches and fresh
-measurement stages, and targets 22 minutes including setup. Execution stops
-at 27 minutes from before setup, leaving cleanup within the 30-minute job.
-The planner budgets ten source jobs and ten instrumented PostgreSQL jobs
-plus core. Development and fork prechecks allow seven workers. Job counts can exceed concurrency. Compare queue
-waves and end-to-end wait as well as the slowest job.
+[Development](../../scripts/README.md#development-e2e-on-github-hosted-runners)
+selects source tests with `integration`. Each job runs one area and purpose.
+For example, `Development integration · Memory · Functional · 1/2` runs the
+first of two parts of that group. The trusted controller validates the entire
+tested registry before building, computes estimates across the selection once
+and packs the longest cases first within each group. It chooses the fewest
+parts that meet the 22-minute target including setup and 40-case package batches.
+The global limit is 255 parts. An unavoidable excess
+forecast produces a warning and retains every case.
+
+The 27-minute execution deadline starts before setup and leaves time for
+cleanup in the 30-minute job. Shared CI budgets ten source jobs and ten
+instrumented PostgreSQL jobs plus core. Development and fork prechecks
+allow seven workers at once. Compare queue waves, total runner minutes and
+end-to-end wait as well as the slowest job. Manual plans use pinned estimates
+and package fallbacks. The history below applies to automated plans.
+
+Development verifies each named job and its execution and cleanup step
+against the current run and attempt. The summary links groups to their jobs.
+Missing evidence blocks a pass. A fresh dispatch is required for Development
+retries. Keep the workflow name `Development E2E` synchronized with the
+image-cleanup trigger. The pinned Go image runs source tests. The candidate
+production image identifies the run and is used for the selected scenarios.
 
 Only successful main CI pushes train the source estimates.
 The planner takes up to three compatible samples
@@ -223,10 +233,9 @@ The production aggregate reads each attempt in pages of 30 jobs. A GitHub
 of one and two seconds. After three failed reads, use the reported run and
 attempt to investigate. Incomplete history cannot certify a shard or scenario.
 
-`ontology_upgrade` and `identity_cleanup` allow ten minutes for stack setup.
+`identity_cleanup` allows ten minutes for stack setup.
 Other scenarios allow seven. Setup still counts toward the 27-minute
-execution limit within the 30-minute job. The upgrade fixtures isolate
-the base schemas, interrupted maintenance and placement recovery.
+execution limit within the 30-minute job.
 
 ## Coverage retries
 
@@ -397,7 +406,7 @@ The local builder runs the historical worker. The stable refresh preserves
 the proof on both boots. Live jobs [verify frozen coverage](../../tests/eval/README.md#measuring-search-headings)
 without generating headings. For a separate manual preflight, replace
 `smoke=true` with `scoring_set=smoke-10`. It scores the first ten questions
-per selected dataset with one reader, configured Decisions and multi-hop
+per selected dataset with one reader and multi-hop
 enabled. It keeps its 30-minute model deadline and separate smoke artifacts.
 Only a completed Full run across all five datasets can update the baseline. Every run and
 retry needs an explicit request. PR validation never dispatches this workflow.

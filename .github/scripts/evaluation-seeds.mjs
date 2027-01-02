@@ -26,7 +26,7 @@ const seedVerificationError = (code, message) => Object.assign(new Error(message
 
 export function seedVerificationReason(error) {
   const code = error?.code;
-  if (code === "ontology_preparation_present" || (typeof code === "string" && code.startsWith("seed_"))) return code;
+  if (typeof code === "string" && code.startsWith("seed_")) return code;
   if (code === "ENOENT") return "seed_file_missing";
   return error instanceof SyntaxError ? "seed_metadata_invalid_json" : "seed_verification_failed";
 }
@@ -58,7 +58,8 @@ async function seedBuildIdentity(github, pullNumber, checkoutRevision, dispatchA
     if (pull.number !== pullNumber || pull.state !== "open" || pull.draft || pull.base.ref !== "main" || pull.head.sha !== checkoutRevision || pull.head.repo?.full_name !== repository || pull.user.login.toLowerCase() !== actor.login.toLowerCase()) throw new Error("Seed checkout must match the actor's own current open same-repository PR head");
     if (pull.base.sha !== main) throw new Error("Seed PR image must be based on current main");
   }
-  for (const candidate of (await seedGitHubPages(github, `${base}/releases`)).filter((item) => !item.draft && release.test(item.tag_name))) {
+  const candidates = (await seedGitHubPages(github, `${base}/releases`)).filter(item => !item.draft && release.test(item.tag_name));
+  for (const candidate of candidates) {
     let object = (await get(`git/ref/tags/${candidate.tag_name}`)).object;
     while (object.type === "tag") object = (await get(`git/tags/${object.sha}`)).object;
     const comparison = await get(`compare/${object.sha}...${main}`);
@@ -111,6 +112,15 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
     if (!selected.pull) throw new Error("Seed release has no unique tested merged PR");
     pull = await get(`pulls/${selected.pull.number}`);
   }
+  const preview = await validatedSeedPreview(github, pull, main, released ? releaseRevision : undefined);
+  const { sourceRevision, validation, image: pinned } = preview;
+  const image = released ? `${imagePolicy.productionImageName(repository)}:${baseRelease}` : pinned;
+  return { image, dispatcher: actor.login, sourceRevision: released ? releaseRevision : sourceRevision, checkoutRevision, baseRelease, validation };
+}
+
+export async function validatedSeedPreview(github, pull, main, releaseRevision) {
+  const released = Boolean(releaseRevision);
+  const get = async endpoint => (await github.request(`GET ${base}/${endpoint}`)).data;
   const sourceRevision = pull.head.sha;
   const statuses = await seedGitHubPages(github, `${base}/commits/${sourceRevision}/statuses`);
   const receipt = imagePolicy.parseSuccessfulPolicyStatus({ statuses, pullNumber: pull.number, serverUrl: "https://github.com", repository });
@@ -127,10 +137,7 @@ export async function resolveSeedBuildSource(github, pullNumber, checkoutRevisio
   await requireSeedBuildValidation(github, validation);
   const validatedPreview = imagePolicy.validatePinnedProductionImageReference(preview.image, repository);
   if (!validatedPreview.valid) throw new Error(validatedPreview.reason);
-  const image = released
-    ? `${imagePolicy.productionImageName(repository)}:${baseRelease}`
-    : `${validatedPreview.repository}@${preview.image.split("@")[1]}`;
-  return { image, dispatcher: actor.login, sourceRevision: released ? releaseRevision : sourceRevision, checkoutRevision, baseRelease, validation };
+  return { image: `${validatedPreview.repository}@${preview.image.split("@")[1]}`, validation, sourceRevision };
 }
 
 export async function requireSeedBuildValidation(github, validation) {
@@ -153,10 +160,15 @@ export function requireLocalVersion(version, release) {
   }
 }
 
-export function seedMetadata(metadata, dataset, registryHash, corpusRows, { bootable = false } = {}) {
-  if (Object.hasOwn(metadata, "ontology_preparation")) {
-    throw seedVerificationError("ontology_preparation_present", "Public seed contains retired ontology preparation metadata");
+// Preparation receipts belong in verified image labels, never in the import metadata.
+function verifyImportMetadata(metadata) {
+  if (Object.keys(metadata).some(key => key.endsWith("_preparation"))) {
+    throw seedVerificationError("seed_admission_incompatible", "Unsupported preparation metadata in public seed");
   }
+}
+
+export function seedMetadata(metadata, dataset, registryHash, corpusRows, { bootable = false } = {}) {
+  verifyImportMetadata(metadata);
   if (metadata.version !== (bootable ? bootableSeedVersion : 1)) {
     throw seedVerificationError("seed_format_incompatible", bootable ? "Evaluation requires a bootable PostgreSQL seed image; rebuild this dataset seed" : "Incompatible logical seed export version");
   }
@@ -411,8 +423,8 @@ export async function publishSeed(docker, directory, dataset, selected, env, bef
   publisherDirectory = path.join(userInfo().homedir, ".local", "state", "dense-mem", "seed-publisher"),
 } = {}) {
   const metadata = read(path.join(directory, "seed.json"));
+  verifyImportMetadata(metadata);
   if (metadata.intake_proof) throw new Error("Intake proof exports cannot be published");
-  if (Object.hasOwn(metadata, "ontology_preparation")) throw new Error("Only public ontology-off exports can be published");
   if (typeof beforePublication !== "function") throw new Error("Seed publication requires a fresh validation gate");
   const tagged = seedReference(dataset, selected);
   const alias = seedReference(dataset);

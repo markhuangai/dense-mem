@@ -161,14 +161,20 @@ function manualWorker(lane,root,selectors,shard,expected,env=process.env) {
   const {plan,hash}=require("./postgres-shards.cjs").manualPlan(root,lane,selectors);
   if (hash!==expected || !/^(0|[1-9]\d*)$/.test(shard)) throw Error("wrong manual PostgreSQL plan");
   const part="source-"+shard;
-  const {worker,rows}=selection(plan,part);
+  const {worker}=selection(plan,part);
+  if (lane==="development" && (worker.name!==env.INTEGRATION_NAME || env.PG_PART!==part))
+    throw Error("wrong Development integration job or part");
   const actual=execFileSync("git",["-C",root,"rev-parse","HEAD"],{encoding:"utf8"}).trim();
   if (actual!==env.SOURCE || !/@sha256:[0-9a-f]{64}$/.test(env.IMAGE)) throw Error("manual source or image mismatch");
   const frozen={...plan,image:env.IMAGE,source:actual,run:env.GITHUB_RUN_ID};
   fs.writeFileSync(env.PG_PLAN_FILE,JSON.stringify(frozen),{flag:"wx"});
+  const frozenHash=digest(frozen);
   console.error(JSON.stringify({event:"postgres_assignment",lane,hash,part,source:actual,image:env.IMAGE,selectors,
+    ...(lane==="development" ? {level:plan.cause?"WARN":"INFO",job:worker.name,plan:frozenHash,runner:plan.runner,
+      run_id:env.GITHUB_RUN_ID,attempt:env.GITHUB_RUN_ATTEMPT,workflow_sha:env.GITHUB_WORKFLOW_SHA,
+      peak_ms:plan.peak,finish_ms:plan.finish,runner_ms:plan.cost,setup_ms:worker.setup} : {}),
     jobs:plan.workers.length,waves:plan.waves,estimated:worker.predicted,count:worker.stages.flat().length,cause:plan.cause}));
-  return digest(frozen);
+  return frozenHash;
 }
 
 function profileSeal(dir, part, identity) {
@@ -269,17 +275,17 @@ async function collect(plan,part,lines,start=Date.now()) {
       continue;
     }
     if (event.Action==="run") first ??= Date.now()-start;
-    if (!coverage && event.Action==="fail") {
-      const failed=rows.find(r=>r.name===event.Test.split("/")[0] && event.Package.endsWith(r.package.slice(1)));
-      if (failed) console.error(JSON.stringify({event:"postgres_failure",level:"ERROR",reason:"Go test failed",
-        part,elapsed_ms:Date.now()-start,test:event.Test,action:"request postgres_shards="+failed.id+" on a fresh dispatch"}));
-    }
     if (!["pass","fail","skip"].includes(event.Action)) continue;
     const [name,...suffix] = event.Test.split("/");
     const matches = rows.filter(r=>r.name===name && (event.Package===r.package || event.Package.endsWith(r.package.slice(1))));
     if (matches.length!==1) throw Error("unexpected PostgreSQL root in Go results");
     const row=matches[0], id=key(row);
     if (!coverage && (!batch || batch.package!==row.package || !batch.cases.includes(row.id))) throw Error("Go result outside assigned batch");
+    if (!coverage && event.Action==="fail") {
+      console.error(JSON.stringify({event:"postgres_failure",level:"ERROR",reason:"Go test failed",
+        job:worker.name,part,stage:cleanup+1,elapsed_ms:Date.now()-start,package:row.package,case_id:row.id,
+        test:event.Test.slice(0,512),action:"request integration="+row.id+" on a fresh dispatch"}));
+    }
     if (suffix.length) {
       if (event.Action!=="pass") throw Error(`required subtest failed for ${id}`);
       const child=id+"/"+suffix.join("/");
@@ -392,7 +398,7 @@ async function main() {
   } else throw Error("unknown PostgreSQL proof action");
   const result=JSON.parse(fs.readFileSync(path.join(dir,"receipt.json")));
   validateReceipt(plan,part,attempt,result,env.PG_PLAN_HASH);
-  console.log(JSON.stringify({event:"postgres_producer",part,passed:Object.keys(result.times).length,
+  console.log(JSON.stringify({event:"postgres_producer",part,job:worker.name,passed:Object.keys(result.times).length,
     elapsed_ms:Date.now()-Number(env.PG_START_MS),cleanup:result.cleanup,plan:result.plan,source:result.source,runner:result.runner}));
 }
 
@@ -400,7 +406,9 @@ module.exports={environment,policyDigest,profileBlocks,compareProfiles,compactPr
 if(require.main===module) main().catch(error=>{
   console.error(JSON.stringify({event:"postgres_proof",level:"ERROR",part:process.env.PG_PART,hash:process.env.PG_PLAN_HASH,
     lane:process.env.PG_LANE,run_id:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,
-    stage:process.argv[2],action:process.argv[2]==="collect" ? "inspect the Go test diagnostics and rerun the failed producer" :
+    job:process.env.INTEGRATION_NAME,stage:process.argv[2],
+    action:process.env.PG_LANE==="development" ? "inspect the failed stage and cleanup before a fresh Development dispatch" :
+      process.argv[2]==="collect" ? "inspect the Go test diagnostics and rerun the failed producer" :
       "restore the frozen plan and rerun the failed producer",reason:error.message}));
   process.exitCode=1;
 });

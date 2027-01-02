@@ -144,7 +144,7 @@ without changing the key's private write target. The server never redirects a de
 shared write.
 
 Inspect Evidence outcomes, search states, and explicit warnings. Recall preserves
-server order, equivalent IDs, Evidence conflicts, topic hints, and degradations.
+server order, equivalent IDs, Evidence conflicts, and degradations.
 Trace takes an evidence_id.
 
 ## Recall metadata equality
@@ -156,10 +156,9 @@ before candidate limits; dots are ordinary characters. Case and whitespace stay
 exact. Missing, null and numeric values do not match strings. Supply 1–50 entries
 within 16,384 encoded JSON bytes. Internal keys `contract_authority`,
 `contract_source_group`, `supersedes_evidence_ids` and
-`conflict_resolution_deletion_only` are reserved. Query or Topic IDs remain
-required. This per-call field is supported by MCP and the typed Python request;
-the browser Recall query DTO does not accept it. Related Topic counts respect
-the filter; authorized conflict context remains complete.
+`conflict_resolution_deletion_only` are reserved. Recall always requires a
+query. MCP and the typed Python request accept this filter. Browser Recall
+does not. Authorized conflict context remains complete.
 
 ## Retract incorrect Evidence
 
@@ -441,18 +440,19 @@ at construction. Raw calls through the core client surface the server’s
 Omit it for current search. A cutoff between revisions can miss both versions.
 
 k defaults to 10 and accepts only integers from 1 through 50. recall_options
-accepts topic_ids, topic_limit, known_at, known_evidence_ids, and
-metadata_filter. Values pass to the server unchanged and are validated there. Query, limit, team and space overrides are
-rejected; invocation-time recall overrides are unsupported. Options are copied
+accepts known_at, known_evidence_ids, and metadata_filter. Values pass to the
+server unchanged and are validated there. Query, limit, team and space overrides
+are rejected. Invocation-time recall overrides are unsupported. Options are copied
 for each call. Server validation and authorization remain authoritative.
 
 Each returned evidence item becomes one Document in server order. Document.id
 is its evidence_id, and page_content is the exact server-bounded context without
 additional truncation. Document.metadata["densemem"] contains evidence_id,
 equivalent_evidence_ids, equivalents_truncated, space_kind, recall_id,
-related_topics, topics_truncated, conflicts, search_states and degradations. Upgrade the LangChain adapter before upgrading a server that removes Recall feedback. Earlier adapters require the retired `suggested_actions` field and reject results without it. Topic hints describe the query and support bounded
-follow-up through 1–10 unique topic_ids without descendant expansion. The current public
-response exposes no document scores, ranks or source URLs, so none are invented.
+conflicts, search_states and degradations. Upgrade the LangChain adapter before
+upgrading a server that removes Recall feedback. Earlier adapters require the
+retired `suggested_actions` field and reject results without it. The current
+public response exposes no document scores, ranks or source URLs.
 Identical private and shared text remains separate Documents.
 
 Optional degradation returns the available Documents and emits

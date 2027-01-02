@@ -86,11 +86,10 @@ offsets and accept excerpts only from current events. Earlier context is
 read-only. A different key cannot claim unfinished events. Reuse validated
 checkpoints only for an unchanged request and still-valid private context.
 
-Before committing, complete all required assessments, embeddings and
-applicable [Topic assignment](#topic-publication). A single semantic
-transaction writes accepted Evidence, occurrences, provenance, decisions,
-lifecycle, search state, memberships and the receipt. A required failure
-publishes none of these. Staged session input survives for authorized retry.
+Before committing, complete all required assessments and embeddings.
+A single semantic transaction writes accepted Evidence, occurrences,
+provenance, decisions, lifecycle, search state and the receipt. A required
+failure publishes none of these. Staged session input survives for authorized retry.
 
 Scope operation keys to the authenticated caller. Bind the full request
 including the destination. A matching retry replays a completed outcome or
@@ -160,8 +159,9 @@ grants. Reject issuer changes that would reactivate retired authorizations.
 ## Storage and retrieval
 
 Use PostgreSQL with pgvector for Evidence, provenance, workflows, security,
-audit, search and Topics. Redis or process memory coordinates work. Process
-memory suffices on one node. Multiple instances need distributed coordination.
+audit, search and Evidence equivalence. Redis or process memory coordinates
+work. Process memory suffices on one node. Multiple instances need distributed
+coordination.
 A namespaced key grants no access.
 
 Use bound parameters and explicit transactions with transaction-local team
@@ -177,7 +177,7 @@ without relaxing RLS or PostgreSQL operator protections.
 
 | Need | Contract |
 | --- | --- |
-| Find relevant memory | `recall_memory` ranks authorized Evidence, applies temporal and [direct Topic filters](domain-model.md#topics-and-equivalence), and can return related Topics. Candidate expansion is opt-in. Keep conflict context and provenance tied to the final selection. Return `recall_id` for correlation. |
+| Find relevant memory | `recall_memory` requires a nonblank `query`. Rank authorized Evidence with temporal and metadata filters and known-ID exclusions. Keep lexical term matching, vector retrieval and optional peer and multi-hop expansion. Return eligible alternate IDs in `equivalent_evidence_ids` and signal truncation with `equivalents_truncated`. Keep conflict context and provenance tied to the final selection. Return `recall_id` for correlation. |
 | Browse a space | `list_evidence` reads current canonical Evidence for one requested kind. Private pages combine the key and any authorized employee space in one UUID order. Recheck visibility before each limit. Return up to 50 IDs with creation times and exact previews of up to 256 code points. An exclusive UUID cursor confers no rights and creates no snapshot. Search projection health cannot hide eligible rows. |
 | Explain one result | `trace_memory` takes one authorized Evidence ID. Return exact content, canonical hashes, occurrences, source revisions, decisions, bounded lifecycle history and explicit omissions. |
 
@@ -185,88 +185,35 @@ A page of previews cannot supply batch provenance. Memory packs, import,
 export and the export prompt remain retired. See the [inventory contract](../internal/recall/README.md#mcp-inventory-contract)
 for continuation and truncation rules.
 
-## Control-authorized team transfer
+## Independent installations
 
-A complete team move preserves knowledge across installations without making
-private memory or operational credentials into a browser export. This separate
-operator-authorized operation does not restore MCP memory packs, import or
-export. The maintainer approved transfer plan revision 4, fingerprint
-`9d2bf3414e92855d2d83fffb55aa2128f3f2d526d1c55d0f37cee3ad5d8ce569`,
-for [the implementation](https://github.com/markhuangai/dense-mem/pull/1015).
-Deployment and actual data movement need their own operational authorization.
+An installation owns its local teams, credentials, settings and privacy
+decisions. A team already published here is an ordinary team, even if
+another host never acknowledged publication. Requiring the two installations
+to coordinate would make local writes, erasure and upgrades depend on a
+remote service that may no longer exist. The server offers no team movement
+protocol. [Issue #1235](https://github.com/markhuangai/dense-mem/issues/1235)
+tracks a separate offline utility.
 
-Move one complete team into a separate team on another installation through
-independently authenticated Control Portals. B pulls from a dedicated,
-authenticated transfer route on A's regular HTTPS service. Keep both control
-listeners private. Browsers carry a public pairing request, approvals and
-bounded summaries. Transfer payloads and credential verifiers travel directly
-between servers with recipient encryption and authenticated messages. Pin peer
-identities and enforce TLS and public-address checks on every connection.
-
-Settle moves on matching versions before schema changes. Before release,
-finish or abort on A, explicitly reopen and reconcile. After release, finish
-on B. Repeat stale previews. Upgrading cannot release a fence or discard
-staging safely because a peer may already hold a signed decision.
-
-A authorizes a limited set of teams for preview. B requires explicit selection,
-a current compatibility review, acknowledgement of warnings and confirmation
-of the complete scope before recording a job. Preview cannot pause a team,
-reserve a destination, stage or download business data, or invoke a provider.
-Bind confirmation to its operator, peers, selected team, inventory, mappings,
-effective settings, compatibility results and expiry. Revalidate on confirmation
-and after the separately approved source pause. Changed terms require renewed
-review. Consume an approval once and return the original job for a matching retry.
-
-Preserve canonical Evidence and exact provenance, lifecycle, history, private
-ownership, users, memberships, eligible API credentials, team settings and
-privacy obligations. Reject identifier and credential lookup collisions. Match
-people by verified provider and subject, with consistent external identity.
-Reuse only compatible providers. Add new provider configuration disabled and
-without secret bindings or administrative grants. Sessions, OAuth grants,
-upstream secrets, deployment policy and host authority remain local. Require
-separate informed consent before sending memory to B's embedding provider to
-rebuild search.
-
-PostgreSQL owns grants, immutable snapshots, staging, checkpoints, worker
-leases, reservations and receipts. Pause and drain all selected-team writers.
-Save each complete verified part with its checkpoint atomically. Retry bounded
-transient failures and resume from verified progress. Retry and resume cannot
-grant missing approval. Keep prepared data until A's durable decision is recovered.
-
-A records a single signed release and fences source access before B can
-activate. B publishes once after validating that release. Recover lost responses
-from durable receipts. Before release, A may cancel and reopen only after
-recording its abort. After release, recover forward on B. A retains the source
-inactive without automatic deletion.
-
-Track retained, staged and supporting copies under the [privacy rules](domain-model.md#lifecycle-and-privacy).
-Revocation, transfer copy hold and erasure changes invalidate an unreleased snapshot. Later
-privacy operations need separate authority for the affected lineage on both
-hosts. Keep erasure pending while any recoverable copy is unaccounted for.
-An offline peer cannot be treated as successful disposal.
+During the [offline upgrade](../migrations/postgres/README.md#independent-teams),
+preserve published identities, access restrictions, Evidence, search data
+and history. Reopen a temporarily paused original. Keep a released source
+archived and detach its automatic provisioning. A local deletion stays
+deleted. Discard unpublished staging and protocol state without consulting
+another host. Preserve only the protected lineage needed to validate
+existing ownership, erasure, audit and omission records.
 
 For [local team deletion](domain-model.md#local-team-deletion), Access locks
-provisioning, transfer, team, spaces and claims in that order. Privacy follows
+provisioning, privacy, team, spaces and claims in that order. Privacy follows
 the verified erasure inventory in the same forced-RLS transaction. Fence
-queued work, remove shared organization and recoverable local copies, scrub
+queued work, remove shared equivalence groups and recoverable local copies, scrub
 audit payloads and logs, and record the deletion audit before commit.
-Retain usage totals, signed decisions and non-content ownership receipts.
+Retain usage totals and non-content ownership receipts.
 Verify detached links against exact row and target IDs. Purge employee,
 credential and mixed records together. Keep historical counts and digests
 for earlier Control deletions, including when the original event has expired.
-Transfer management class, exact membership bindings and writer aliases.
-Local retirement work must be settled before a new handoff.
 A retired identity can verify historical lineage but grants no live access.
-Invalidate mutable transfer reviews. Never issue a peer receipt for local
-deletion. Report postcommit cache failures separately from the durable result.
-
-Require real policy and PostgreSQL regressions for preview isolation, consent,
-unchanged-count drift, replay, RLS, ownership, leases, checkpoints and handoff.
-A two-installation production-entry scenario verifies portal selection and
-review, credential continuity, SSO restrictions, rebuild consent, interruption
-and recovery, and later privacy handling. Retain hosted CI and production-image
-E2E gates. Follow the [manual evaluation policy](testing-principles.md#evaluation-and-release-evidence)
-for separate quality measurements.
+Report postcommit cache failures separately from the durable result.
 
 ## Decision providers
 
@@ -296,8 +243,7 @@ following rules apply when the corresponding task is enabled.
 | --- | --- |
 | [Intake security and duplicate reuse](../internal/remember/service/submission_decisions.go) | Keep deterministic screening. All hazard probabilities must be ≤ 0.01 to pass directly. Reuse one authorized match at ≥ 0.99 only if all alternatives are ≤ 0.01. All ≤ 0.01 means new Evidence. Route valid uncertainty to generation for the whole task. |
 | Conflict selection | Require both position and support probabilities ≥ 0.99 for a typed selection. Preserve the policy reason. Never infer ownership from a score. |
-| [Topic assignment and placement](../internal/topics/decision_policy.go) | Select each candidate at ≥ 0.80. An uncovered subject at ≥ 0.80 triggers generation for missing subjects. An empty selection can remain uncategorized. Place under the proposed parent at ≥ 0.80, otherwise leave the Topic standalone. |
-| Consolidation and Evidence equivalence | Require ≥ 0.95 for either. Use the assignment setting for both, with independent eligibility and freshness checks. |
+| Evidence equivalence | Route with the independent `EvidenceEquivalence` Decision setting. Require ≥ 0.95 and verify eligibility and source freshness before publication. |
 | [Recall reranking](../internal/recall/decisions.go) | Score only hydrated, authorized shortlists of up to 50 Evidence items per space. Preserve original order for ties. Optional failure preserves the original ranking with an explicit degradation. Cancellation still fails. |
 
 Disabling Decisions preserves the generative path for assessment tasks.
@@ -333,32 +279,20 @@ plus each question, independently of the aggregate request budget. A model's
 advertised window alone cannot establish an endpoint's limit. Reject an
 oversized group explicitly without truncating Evidence.
 
-## Topic publication
+## Evidence equivalence
 
-For eligible shared Evidence, prepare a bounded hybrid candidate set using
-current Topic vectors, indexed full-text matches and memberships needing
-repair. Reuse Evidence embeddings. Lexical retrieval remains available during
-Topic vector backfill. Publish foreground assignments with Remember.
-
-Keep current Topics, direct memberships and equivalences in relational
-tables scoped by team, shared space and generation. [Manager Save](../internal/topics/management.go)
-needs no provider. Require a reason, operation key and per-record versions
-for the bounded edit list. Commit edits, history, audit and replay together.
-Stale versions or changed requests under the same key conflict. Legacy drafts
-remain readable by their owners. Authorize matching historical replays and
-reject new legacy commands. Manager edits do not impose permanent overrides.
-
-Check relevant versions and fingerprints at publication. Lock Topic names
-and rows before affected Evidence. An unrelated catalog change alone cannot
-invalidate an assignment. Serialize hierarchy changes within scope, reject
-cycles and check both endpoint versions. Use a current settled placement,
-including an explicit standalone decision, or the declared parent when no
-such placement applies. Keep historical declarations and outcomes.
+Grouping is off by default. When enabled, background maintenance compares
+eligible shared Evidence and publishes [equivalence groups](domain-model.md#evidence-equivalence)
+scoped to the team, shared space and generation. Validate the complete
+assessment and recheck source versions and fingerprints before publishing.
+A stale source cannot justify grouping later results. Preserve the original
+Evidence and authorship even when Recall shows only one representative.
 
 ### Maintenance
 
-Pausing stops background admission while foreground assignment and reads
-continue. Disabling defers assignment and keeps ordinary Evidence searchable.
+Pausing stops new work and keeps valid groups available to Recall.
+Disabling stops new work and removes grouping from Recall. Ordinary search
+and intake duplicate checks continue in either state.
 Drain dispatched work in either case. Freeze operator limits at the next
 window. The per-team default is one, with limits of 1–8 bounded by global
 capacity. Rotate fairly and exclude overlapping live work.
@@ -376,37 +310,23 @@ allowances never gate future work. Preserve accounting, maintenance runs and
 replay receipts. Events in the local [audit log](#audit-retention) expire
 under the same policy as other administrative actions.
 
-Interleave assignment, vector backfill, consolidation, placement and
-equivalence. Validate a complete batch before independent per-Evidence
-maintenance commits. A new Topic does not requeue earlier assignments.
-Material edits and retirement requeue direct members. Preserve transitive
-source invalidation. Alias-only enrichment keeps current assignment
-fingerprints and placement.
-
-For consolidation prefer a manager-authored Topic, then earliest publication,
-then lowest ID. Move eligible memberships atomically and check hierarchy
-limits. Advance rejected pairs for their current revisions. Placement requires
-manager authorship or at least two active Evidence members. Track equivalence
-separately. Distinguish retry of failures from explicit bounded reassessment
-of eligible uncategorized Evidence. See [Topic verification](../internal/topics/postgres/README.md).
-
 ## Audit retention
 
 Keep audit history append-only for callers. Only scheduled system retention
 may delete expired local events, including maintenance commands and erasure
 events. An independent finite policy limits the lifetime of operational
 identifiers and payloads without deleting accounting, Evidence, erasure
-proof, transfer archives or replay receipts. Team deletion alone does not
+proof, historical audit projections or replay receipts. Team deletion alone does not
 remove audit events. When retention expires a team deletion event, the same
 transaction records the expiry time, sealed count and integrity digest on
 the protected team receipt. Startup rejects an unexplained missing event.
 
 Use the saved installation-wide window, default 30 elapsed days and range
 1–365. Recheck it under lock for every short batch. A missing setting uses
-the default. A corrupt or unreadable setting stops deletion. Respect holds
-on all affected copies, transfer fences and active erasure. A queued
-erasure alone cannot extend retention indefinitely. Revisit protected
-rows after release. Only committed deletion changes visibility. A resumed
+the default. A corrupt or unreadable setting stops deletion. Skip teams locked for
+local deletion and spaces affected by active erasure. A queued
+erasure alone cannot extend retention indefinitely. Revisit those rows
+after release. Only committed deletion changes visibility. A resumed
 export returns surviving events and cannot detect an expired gap.
 
 ## Operator diagnostics
@@ -449,8 +369,9 @@ copies for regression tests. Preserve all later migrations in place and
 continue checking both individual and cumulative changes.
 
 For v3, v2.9.9 is the last stable v2 checkpoint. Verify the live catalog,
-complete Goose history and completion receipts. A pre-change release candidate with the same database state also
-qualifies. Keep the historical installer available by source revision and
+complete Goose history and completion receipts. A compatible release candidate,
+including v2.9.10-rc.18, qualifies after verification of its installed
+migration prefix. Keep the historical installer available by source revision and
 image digest for earlier databases. Convert legacy Neo4j through v2.1.2.
 Databases below v2.8.0 must pass through released v2.8.0 before v2.9.9.
 This staged route keeps historical executors and recovery procedures available
@@ -466,6 +387,12 @@ installations to retain their v2 lineage. Reject unknown or incomplete states.
 Resume only a verified committed prefix. Keep separately approved control
 retirement outside the ordinary sequence.
 
+Apply the forward migration offline so fresh installations and both upgrade
+paths reach the same application schema. Preserve existing equivalence
+groups, source validation data and configured enablement and pause state.
+Migrate the Decision routing preference separately. Remove obsolete derived
+data and configuration without rewriting historical migrations.
+
 Verify historical conversion receipts through the v3 integrity migration.
 Preserve the complete Goose journal and prior lineage. After the migration,
 the installer continues to validate the journal and installed schema. Ordinary
@@ -478,12 +405,10 @@ Search documents are derived. A missing search entry does not block team
 deletion or count as a purge. Verify the original Evidence, ownership and
 audit history independently. Remove every targeted search entry still present.
 
-Both origins install the same assessment placement trigger at v3 entry.
-A legacy assessment can be sealed separately from its parent ingest. Only
-a fenced destination transfer may preserve that placement on insert. Other
-inserts inherit the ingest's space and generation. Verify the original
-trigger at the v2 checkpoint and the corrected trigger on v3. Refuse
-inconsistent placements without rewriting history.
+New assessments inherit the ingest's space and generation. A legacy
+assessment can be sealed separately from its parent ingest. Preserve
+that existing placement and verify the expected trigger at each historical
+checkpoint. Refuse inconsistent placements without rewriting history.
 
 Historical copies use bounded transactions and durable checkpoints. Verify
 the committed prefix and reconcile identities, counts and fingerprints
@@ -492,7 +417,7 @@ mappings, [erasure obligations](domain-model.md#lifecycle-and-privacy) and proof
 The offline deletion migration automatically retires private legal holds,
 including imported holds. It removes their enforcement and diagnostic
 exemptions without purging data. Queued erasures and expired data can be
-processed as soon as workers restart. Transfer copy holds remain effective.
+processed as soon as workers restart. The final step retires copy holds.
 Refuse incompatible writers or an incomplete cutover.
 
 Before reopening writes, recovery can use the verified backup. After writes

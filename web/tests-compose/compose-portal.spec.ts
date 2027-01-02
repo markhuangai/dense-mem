@@ -1,4 +1,4 @@
-import { navigate, openNavigation, confirmAction, expectPageContained } from "../tests-support/portal";
+import { trackRetiredTelemetry, navigate, openNavigation, confirmAction, expectPageContained } from "../tests-support/portal";
 import { expect, type APIRequestContext, type Locator, type Page, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -86,6 +86,24 @@ test("control overview keeps request metrics without a Metrics tab", async ({ pa
   await expect(page.getByLabel("Team activity")).toContainText("HTTP requests");
   await expect(page.getByLabel("Top signals")).toBeVisible();
   await expect(page.getByLabel("Recent alerts")).toBeVisible();
+});
+
+test("Control Overview keeps required metrics when telemetry is disabled", async ({ page }) => {
+  await page.goto(`${controlUrl}/`);
+  await page.getByLabel("Control token", { exact: true }).fill(controlToken);
+  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  const expectNoTelemetry = trackRetiredTelemetry(page);
+  const summary = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === "/control/api/metrics" && url.searchParams.get("team_id") === seedTeamId
+      && url.searchParams.get("window_minutes") === "60";
+  });
+  await page.locator(".team-directory-card").filter({ hasText: seedTeamName }).click();
+  expect((await summary).status()).toBe(200);
+  await expect(page.getByRole("region", { name: "Team telemetry" })).toHaveCount(0);
+  expectNoTelemetry();
+  await expect(page.getByRole("region", { name: "Top signals", exact: true }).locator(".metric-row")).toHaveCount(4);
+  await expect(page.getByRole("region", { name: "Team activity", exact: true })).not.toContainText("metrics unavailable");
 });
 
 test("control overview contains every Top Signals diagnostic", async ({ page }) => {

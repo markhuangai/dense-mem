@@ -2,7 +2,7 @@
 
 import { progressCall } from "./synchronous_write/cases/progress.mjs";
 import { spawnSync } from "node:child_process";
-import { reconstructDiagnosticBody } from "./topic_assessment_diagnostics.mjs";
+import { reconstructDiagnosticBody } from "./assessment_diagnostics.mjs";
 
 const userURL = requiredEnv("DENSE_MEM_USER_URL").replace(/\/$/, "");
 const controlURL = requiredEnv("DENSE_MEM_CONTROL_URL").replace(/\/$/, "");

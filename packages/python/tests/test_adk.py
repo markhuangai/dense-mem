@@ -504,8 +504,6 @@ async def test_evidence_only_search_retains_provenance_order_and_empty_degradati
     result = {
         "results": [] if empty else evidence,
         "recall_id": "recall",
-        "related_topics": [],
-        "topics_truncated": False,
         "search_states": {"evidence": "current"},
         "conflicts": [{"kind": "evidence_conflict"}],
         "degradations": [{"code": "optional_context_omitted"}],
@@ -548,8 +546,8 @@ async def test_cloudflare_access_forwards_with_static_and_user_credentials(
     state["access"] = (access.client_id, access.client_secret)
     state["bearers"] = {b"Bearer adk-user-token"}
     state["result"] = {
-        "recall_id": "edge-recall", "results": [], "related_topics": [],
-        "topics_truncated": False, "search_states": {"evidence": "current"},
+        "recall_id": "edge-recall", "results": [],
+        "search_states": {"evidence": "current"},
         "conflicts": [], "degradations": [],
     }
     users = []

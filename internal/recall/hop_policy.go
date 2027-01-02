@@ -24,7 +24,7 @@ func (s *recallService) hopPolicy(ctx context.Context, cache *modelprovider.Prom
 	cacheSource, hasCache := s.decisionSettings.(modelprovider.PromptCacheSource)
 	if (hasCache || s.hop.ReadEnabled != nil || want != nil) && !requestctx.AuthenticationVerifiedFromContext(ctx) {
 		reason, disposition := hopRequiredFailure(ctx, requestctx.ErrRecallReadDenied)
-		s.logTopics(ctx, slog.LevelWarn, "recall_hop_failed", []observability.LogAttr{observability.String("reason", reason), observability.String("disposition", disposition)})
+		s.logRecall(ctx, slog.LevelWarn, "recall_hop_failed", []observability.LogAttr{observability.String("reason", reason), observability.String("disposition", disposition)})
 		return false, nil, requestctx.ErrRecallReadDenied
 	}
 	if s.hop.ReadEnabled == nil {

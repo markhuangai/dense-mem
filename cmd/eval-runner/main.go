@@ -96,15 +96,6 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 	if err != nil {
 		return err
 	}
-	if manifest.TopicProbes() {
-		if args[0] == "validate" {
-			return nil
-		}
-		if args[0] != "run" {
-			return errors.New("invalid Topic probe operation")
-		}
-		return runTopicProbes(ctx, manifest, console, logger, protector)
-	}
 	dataset, err := registry.Dataset(manifest.Dataset)
 	if err != nil {
 		return err
@@ -191,7 +182,7 @@ func execute(ctx context.Context, args []string, logger *observability.Logger, p
 		capture.Replay = replay
 		defer func() { native.TakeRetrievalSeed(); replay.seed = nil; capture.Replay = nil }()
 	}
-	logs := &searchLogs{multiHop: needsHopControl(manifest) && manifest.MultiHopEnabled(), pass: manifest.Pass, replay: replay, collect: manifest.Phase == "retrieval", answers: manifest.Phase != "retrieval"}
+	logs := &searchLogs{decisionProvider: manifest.DecisionProvider, multiHop: needsHopControl(manifest) && manifest.MultiHopEnabled(), pass: manifest.Pass, replay: replay, collect: manifest.Phase == "retrieval", answers: manifest.Phase != "retrieval"}
 	native.RuntimeLogs = func(ctx context.Context) error {
 		requireUsage := manifest.ResumeScope == nil
 		if manifest.Operation == "run" {

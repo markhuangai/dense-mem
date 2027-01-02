@@ -7,6 +7,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDiagnosticRecovery$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/diagnostic_recovery_integration_test.go"
     },
     {
@@ -14,6 +16,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberPublicationRecovery$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/recovery_integration_test.go"
     },
     {
@@ -21,6 +25,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestHeadingLifecycleAndErasure$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/heading_integration_test.go",
       "required_subtests": [
         "quarantine",
@@ -36,6 +42,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestHeadingRecallAccessPaths$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "cmd/internal/serverapp/heading_integration_test.go",
       "required_subtests": [
         "isolated_owners",
@@ -55,6 +63,8 @@
       "package": "./cmd/internal/serverapp",
       "run": "^TestHeadingMaintenancePublication$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "cmd/internal/serverapp/heading_integration_test.go",
       "required_subtests": [
         "checkpoint_and_resume",
@@ -76,6 +86,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestEvidenceInsertPreservesDriverFailures$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/ledger_repository_integration_test.go"
     },
     {
@@ -91,6 +103,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestKnownEvidenceFenceAllowsVisibleCrossOwnerEvidenceUnderRLS$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/known_evidence_support_integration_test.go"
     },
     {
@@ -98,6 +112,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestKnownEvidenceFenceFailsClosedWhenPrivateSpaceSeals$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/known_evidence_support_integration_test.go"
     },
     {
@@ -105,6 +121,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestKnownEvidenceFenceFailsClosedWhenSourceRevisionIsLocked$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/known_evidence_support_integration_test.go"
     },
     {
@@ -112,6 +130,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestKnownEvidenceFenceRejectsSnapshotAfterSameTransactionSourceAdvance$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/known_evidence_support_integration_test.go"
     },
     {
@@ -119,6 +139,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestKnownEvidenceFenceSerializesConcurrentQuarantine$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/known_evidence_support_integration_test.go"
     },
     {
@@ -126,6 +148,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestLedgerAuthorityConstraintsUseCanonicalValues$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/ledger_repository_integration_test.go"
     },
     {
@@ -133,6 +157,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestLedgerCreateIngestAdvancesWholeSourceRevisionWithoutEvidenceTargetList$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/ledger_source_revision_supersedes_integration_test.go"
     },
     {
@@ -140,6 +166,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestLedgerSourceRevisionCompareAndSet$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/ledger_repository_integration_test.go"
     },
     {
@@ -147,6 +175,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptLockBoundsDifferentKeysByPoolAdmission$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_attempt_lock_integration_test.go"
     },
     {
@@ -154,6 +184,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptLockDifferentKeysUseIndependentCallbacks$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_attempt_lock_integration_test.go"
     },
     {
@@ -161,6 +193,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptLockDiscardsFailedCleanupConnection$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_attempt_lock_integration_test.go"
     },
     {
@@ -168,6 +202,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptLockRejectsPoolWithoutApplicationCapacity$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_attempt_lock_integration_test.go"
     },
     {
@@ -175,6 +211,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptLockReleasesAfterCallbackPanic$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_attempt_lock_integration_test.go"
     },
     {
@@ -182,6 +220,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptLockReleasesAfterContextCancellation$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_attempt_lock_integration_test.go"
     },
     {
@@ -189,6 +229,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptLockSerializesAcrossRepositoryInstances$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_attempt_lock_integration_test.go"
     },
     {
@@ -196,6 +238,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateBudgetAllocationUsesScopedPostgresCandidates$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_duplicate_budget_integration_test.go"
     },
     {
@@ -203,6 +247,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateCandidateIsolationAndBound$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -210,6 +256,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateConcurrentSameContentConverges$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -217,6 +265,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateCrossOwnerReusePreservesOccurrenceLineage$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -224,6 +274,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateEmbeddingPlanUsesCanonicalRenderedBytesAndRejectsContractChange$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -231,6 +283,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateExactMatchRequiresByteEqualityOnHashCollision$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -238,6 +292,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateExactReuseCreatesOneCanonicalAndTwoOccurrences$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -245,6 +301,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateExactReuseRejectsConcurrentPrivateSpaceSeal$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -252,6 +310,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateExactReuseRequiresCurrentSearchProjection$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_duplicate_search_projection_integration_test.go"
     },
     {
@@ -259,6 +319,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateExactReuseSerializesWithConcurrentQuarantine$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -266,6 +328,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateFinalReauthorizationRejectsQuarantinedCandidateAtomically$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -273,6 +337,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateForceAndLifecycleBearingEvidenceStayNew$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -280,6 +346,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateIdenticalItemsInOneBatchShareCanonical$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -287,6 +355,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateSemanticReuseSerializesWithConcurrentQuarantine$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -294,6 +364,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberDuplicateSourceLessCanonicalStaysIndependentFromSourceAdvance$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -301,6 +373,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberEvidenceOnlyCommitIsAtomicAndSearchable$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_primitives_integration_test.go"
     },
     {
@@ -308,6 +382,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptDiagnosticHoldAndPurgeSerializeOnPrivateSpace$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_primitives_integration_test.go"
     },
     {
@@ -315,6 +391,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberAttemptDiagnosticHoldSkipsNoopUpdates$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_primitives_integration_test.go"
     },
     {
@@ -322,6 +400,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberPolicyDiagnosticLegalHoldReleaseAndErasure$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_primitives_integration_test.go"
     },
     {
@@ -329,6 +409,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberPrimitivesPersistRetryabilityAndLegacyProjection$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_primitives_integration_test.go"
     },
     {
@@ -336,6 +418,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberRejectsMismatchedProvenanceWhenReusingSourceRevision$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/ledger_source_revision_supersedes_integration_test.go"
     },
     {
@@ -343,6 +427,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestDecisionRememberPostgresAtomicityReplayIsolationAndSettingsSnapshot$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/decision_workflows_integration_test.go"
     },
     {
@@ -350,6 +436,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestEvidenceOnlyPostgresRepeatedCanonicalKeepsExactOccurrences$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/evidence_duplicate_integration_test.go"
     },
     {
@@ -357,6 +445,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestKnownEvidenceFenceRejectsStaleAndRetiredGeneration$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/space_generation_fence_integration_test.go"
     },
     {
@@ -364,6 +454,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestDuplicateCheckSpaceFenceMatchesLegacy$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/space_generation_fence_integration_test.go"
     },
     {
@@ -371,6 +463,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberCommitWritesSearchDocumentOnceAsCurrent$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_primitives_integration_test.go"
     },
     {
@@ -378,6 +472,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberCommitMissingEmbeddingRollsBackAtomically$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/remember_primitives_integration_test.go"
     },
     {
@@ -385,6 +481,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestRememberExactAliasStaysNotRequired$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/remember_primitives_integration_test.go"
     }
   ]

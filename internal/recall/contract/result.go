@@ -5,12 +5,11 @@ import (
 	"errors"
 	"time"
 
+	equivalence "github.com/markhuangai/dense-mem/internal/equivalence/contract"
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
 	searchcontract "github.com/markhuangai/dense-mem/internal/search/contract"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 )
 
-var ErrTopicUnavailable = errors.New("topic_unavailable")
 var ErrInvalidInput = errors.New("recall: invalid input")
 
 const MaxRecallCandidateCount = 200
@@ -41,29 +40,9 @@ type EvidenceBridge struct {
 	SeedID      string
 	EvidenceID  string
 	Term        string
-	TopicID     string
-	TopicName   string
 	Fanout      int
 }
-type TopicDiscoveryRepository interface {
-	RelatedEvidenceTopics(context.Context, RecallEvidenceInput, []string, int) (RelatedTopicResult, error)
-}
 type RecallConflicts struct{ Evidence []EvidenceConflictCaseRecord }
-type RelatedTopic struct {
-	TopicID                 string `json:"topic_id"`
-	Name                    string `json:"name"`
-	Description             string `json:"description"`
-	EligibleEvidenceCount   int    `json:"eligible_evidence_count"`
-	Rank                    int    `json:"rank"`
-	MatchingResultCount     int    `json:"-"`
-	AdditionalEvidenceCount int    `json:"-"`
-}
-type RelatedTopicResult struct {
-	Topics      []RelatedTopic
-	Truncated   bool
-	Diagnostics map[string]any
-}
-
 type LexicalRepository interface {
 	ReadLexicalCandidates(context.Context, RecallEvidenceInput, *searchcontract.ActiveSearchContract, int) (*LexicalCandidates, error)
 }
@@ -84,19 +63,17 @@ type RecallChannelReads struct {
 
 type RecallCandidateBatch struct {
 	// A nil receipt means the repository cannot attest the channel reads.
-	ReadLimits              *RecallChannelReads `json:"-"`
-	StrictTextCount         int
-	TextHits                []searchcontract.SearchHit
-	VectorHits              []searchcontract.SearchHit
-	ExpansionHits           []searchcontract.SearchHit
-	OrganizationHits        []searchcontract.SearchHit
-	SearchState             string
-	OrganizationDegradation string
+	ReadLimits      *RecallChannelReads `json:"-"`
+	StrictTextCount int
+	TextHits        []searchcontract.SearchHit
+	VectorHits      []searchcontract.SearchHit
+	ExpansionHits   []searchcontract.SearchHit
+	SearchState     string
 }
 
 type EvidenceHydration struct {
 	Hits                    map[string]RecallEvidenceHit
-	Groups                  []topic.RecallEvidenceGroup
+	Groups                  []equivalence.RecallEvidenceGroup
 	OrganizationDegradation string
 }
 
@@ -114,10 +91,7 @@ type RecallEvidenceInput struct {
 	FullRelaxedVote     bool
 	MetadataFilter      map[string]string
 	ExpansionEnabled    bool
-	TopicIDs            []string
-	TopicEvidenceIDs    []string
 	OrganizationEnabled bool
-	OrganizationSources []topic.SourceHandle
 	TeamID              string
 	Query               string
 	QueryEmbedding      []float32
@@ -157,13 +131,11 @@ type RecallEvidenceHit struct {
 }
 
 type RecallResult struct {
-	RankingMethod   string                        `json:"-"`
-	DecisionStages  []modelprovider.DecisionStage `json:"-"`
-	RelatedTopics   []RelatedTopic                `json:"related_topics"`
-	TopicsTruncated bool                          `json:"topics_truncated"`
-	RecallID        string                        `json:"recall_id"`
-	Results         []RecallResultItem            `json:"results"`
-	Conflicts       []RecallConflictSummary       `json:"conflicts"`
+	RankingMethod  string                        `json:"-"`
+	DecisionStages []modelprovider.DecisionStage `json:"-"`
+	RecallID       string                        `json:"recall_id"`
+	Results        []RecallResultItem            `json:"results"`
+	Conflicts      []RecallConflictSummary       `json:"conflicts"`
 
 	SearchStates RecallSearchStates        `json:"search_states"`
 	Degradations []RecallDegradationResult `json:"degradations"`

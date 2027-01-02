@@ -152,7 +152,7 @@ func TestSSOCurrentSessionReconciliationBoundary(t *testing.T) {
 		{"database", databaseErr, databaseErr, 1, observability.LevelTrace, nil},
 		{"inactive", accesscontract.ErrTeamInactive, nil, 1, observability.LevelTrace, nil},
 		{"ended", accesscontract.ErrMembershipEndedAfterCheck, nil, 1, observability.LevelTrace, nil},
-		{"imported", accesscontract.ErrImportedMembershipDenied, nil, 1, observability.LevelTrace, nil},
+		{"revoked", accesscontract.ErrMembershipRevoked, nil, 1, observability.LevelTrace, nil},
 		{"cancel", stale, context.Canceled, 1, observability.LevelTrace, []string{"WARN superseded", "WARN cancelled"}},
 		{"replace", stale, nil, 2, observability.LevelTrace, []string{"WARN superseded", "INFO revalidated"}},
 		{"warn", stale, nil, 2, slog.LevelWarn, []string{"WARN superseded"}},

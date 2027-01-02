@@ -3,6 +3,7 @@ package serverapp
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,9 @@ import (
 	"github.com/markhuangai/dense-mem/internal/observability"
 	decisionprovider "github.com/markhuangai/dense-mem/internal/provider/decision"
 	"github.com/markhuangai/dense-mem/internal/provider/structured"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
+	"github.com/markhuangai/dense-mem/internal/service/generation"
+	"github.com/stretchr/testify/require"
 )
 
 func TestApplicationBundleBuildsEveryCapabilityService(t *testing.T) {
@@ -141,6 +145,133 @@ func TestConfiguredSessionProvidersShareConcurrencyGate(t *testing.T) {
 	}
 	if maximum.Load() != 1 {
 		t.Fatalf("maximum concurrent provider requests = %d, want 1", maximum.Load())
+	}
+}
+
+func TestProviderLimitsDuringRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		limit int
+	}{{"generation", 4}, {"generation", 16}, {"generation", 64}, {"embedding", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			entered, queued := make(chan struct{}, tc.limit+2), make(chan struct{}, tc.limit+2)
+			failFirst, finish := make(chan struct{}), make(chan struct{})
+			var active, attempts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				first := attempts.Add(1) == 1
+				current := active.Add(1)
+				defer active.Add(-1)
+				if int(current) > tc.limit {
+					t.Errorf("observed %d concurrent requests, limit %d", current, tc.limit)
+				}
+				release := finish
+				if first {
+					release = failFirst
+				}
+				select {
+				case entered <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return
+				}
+				if r.URL.Path == "/embeddings" {
+					if first {
+						http.Error(w, `{"error":{"message":"transient"}}`, http.StatusServiceUnavailable)
+						return
+					}
+					io.WriteString(w, `{"data":[{"embedding":[0.1,0.2]}]}`)
+					return
+				}
+				if first {
+					// An output overrun triggers the native complete regeneration.
+					io.WriteString(w, `{"choices":[{"message":{"content":"{}"}}],"usage":{"prompt_tokens":30,"completion_tokens":65,"total_tokens":95}}`)
+					return
+				}
+				io.WriteString(w, `{"choices":[{"message":{"content":"{}"}}]}`)
+			}))
+			defer srv.Close()
+			defer cancel()
+			cfg := config.Config{AIVerifierAPIURL: srv.URL, AIVerifierModel: "fixture", AIVerifierMaxConcurrency: tc.limit,
+				AIAPIURL: srv.URL, AIAPIKey: "fixture", AIEmbeddingModel: "fixture", AIEmbeddingDimensions: 2, AIEmbeddingMaxConcurrency: 2}
+			embed := buildSearchProviders(cfg, nil, nil, nil, nil, nil, observability.NewCredentialProtector()).RetryEmbedding
+			gen := generation.Service[string]{Transport: structured.NewOpenAI(&cfg, srv.Client())}
+			// A wait notification precedes the blocking select. Hold each provider's
+			// retry until the original waiting request reaches the HTTP handler.
+			retryReady := make(chan struct{})
+			waitForReplacement := func() {
+				select {
+				case <-retryReady:
+				case <-ctx.Done():
+				}
+			}
+			work := requestctx.WithProgressObserver(ctx, func(_ context.Context, update requestctx.ProgressUpdate) {
+				switch update.Stage {
+				case "provider_wait":
+					queued <- struct{}{}
+				case "provider_retry":
+					waitForReplacement()
+				}
+			})
+			done := make(chan error, tc.limit+1)
+			for range tc.limit + 1 {
+				go func() {
+					if tc.name == "embedding" {
+						_, _, err := embed.EmbedBatch(work, []string{"equivalence"})
+						done <- err
+						return
+					}
+					_, err := gen.Run(work, generation.Task[string]{ID: "equivalence", Capability: "evidence_equivalence", Tokenizer: "o200k_base",
+						BeforeAttempt: func(ctx context.Context, turn, _ int) (context.Context, error) {
+							if turn > 1 {
+								waitForReplacement()
+							}
+							return ctx, ctx.Err()
+						},
+						Request: modelprovider.StructuredRequest{Model: "fixture", SchemaName: "fixture", Schema: map[string]any{"type": "object"},
+							Messages: []modelprovider.Message{{Role: "user", Content: "Return an empty object."}}, MaxInputTokens: 16000, MaxOutputTokens: 64},
+						Correction: "Return only the object.", Validate: func(_ context.Context, raw []byte) (string, error) {
+							var obj struct{}
+							return string(raw), json.Unmarshal(raw, &obj)
+						}})
+					done <- err
+				}()
+			}
+			wait := func(event <-chan struct{}) {
+				t.Helper()
+				select {
+				case <-event:
+				case err := <-done:
+					t.Fatalf("unexpected completion before release: %v", err)
+				case <-ctx.Done():
+					t.Fatalf("waiting for capacity: %v (attempts %d)", ctx.Err(), attempts.Load())
+				}
+			}
+			for range tc.limit {
+				wait(entered)
+			}
+			wait(queued)
+			require.EqualValues(t, tc.limit, active.Load())
+			close(failFirst)
+			wait(entered)
+			close(retryReady)
+			wait(queued)
+			require.EqualValues(t, tc.limit, active.Load())
+			close(finish)
+			for range tc.limit + 1 {
+				select {
+				case err := <-done:
+					require.NoError(t, err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			require.EqualValues(t, tc.limit+2, attempts.Load())
+		})
 	}
 }
 

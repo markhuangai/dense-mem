@@ -94,7 +94,7 @@ function OnboardingContent({ api, teamID, onOpen }: OnboardingPanelProps) {
     </div>
     <details className="mt-4" onToggle={(event) => { if (!event.currentTarget.open) { cancel(); setResult(undefined); setTestFailed(false); } }}>
       <summary>Check provider compatibility</summary>
-      <p className="form-meta">This explicit test sends one fixed synthetic item to the configured providers. It can use provider quota. It stores no memory and does not affect readiness. Grafana shows trends; private Control logs, Remember attempts and Topic diagnostics explain individual failures.</p>
+      <p className="form-meta">This explicit test sends one fixed synthetic item to the configured providers. It can use provider quota. It stores no memory and does not affect readiness. Grafana shows trends; private Control logs, Remember attempts and Equivalence diagnostics explain individual failures.</p>
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="sm" disabled={busy} onClick={() => void testProvider()}>{result || testFailed ? "Retest providers" : "Test providers"}</Button>
         {busy && <Button type="button" variant="outline" size="sm" onClick={cancel}>Cancel provider test</Button>}

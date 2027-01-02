@@ -14,7 +14,8 @@ export function migrationHistory(postgres) {
     `SELECT json_build_object('rows', json_agg(g ORDER BY id), 'version',
        (SELECT max(version_id) FROM (SELECT DISTINCT ON (version_id) version_id,is_applied FROM goose_db_version ORDER BY version_id,id DESC) latest WHERE is_applied))
      FROM goose_db_version g`]);
-  return summarizeHistory(JSON.parse(result));
+  const journal = JSON.parse(result);
+  return summarizeHistory(journal);
 }
 
 export function summarizeHistory({ rows, version }) {
@@ -62,7 +63,7 @@ async function boot(env, image, apiKey, log, verify) {
     guardSeedVerification(docker, postgres, true);
     const after = migrationHistory(postgres);
     log("seed_verified", { image, before, after, timings_ms: { ...manifest.timings_ms, total: Date.now() - started } });
-    const preparation = JSON.parse(docker(["image", "inspect", image]))[0].Config.Labels[preparationLabel];
+    const { [preparationLabel]: preparation } = JSON.parse(docker(["image", "inspect", image]))[0].Config.Labels;
     return await verify({ postgres, state, before, after, preparation, metadata: read(path.join(seedDirectory, "seed.json")),
       notice: await hashFile(path.join(seedDirectory, "NOTICE.md")), seedDirectory });
   } catch (error) {

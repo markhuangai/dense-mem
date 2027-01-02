@@ -163,7 +163,7 @@ test("desktop first boot repairs its provider and connects real clients", async 
       const active = await getData(request, "/onboarding?team_id=" + team.id, managedHeaders);
       expect(step(active.steps,"credential").reason).toBe("active_key_present");
       const created = await request.post(base + "/ui/api/team/credentials", { headers: teamHeaders,
-        data: { name: "Onboarding ordinary member", role: "member", scopes: ["read"], rate_limit: 120 } });
+        data: { name: "Onboarding ordinary member", scopes: ["read"], rate_limit: 120 } });
       expect(created.status()).toBe(201);
       memberKey = (await created.json()).data.api_key;
       secrets.push(memberKey);

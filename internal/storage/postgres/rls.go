@@ -407,7 +407,7 @@ func WithEvidenceReadTx(ctx context.Context, rls RLSHelper, db *gorm.DB, teamID 
               AND m.actor_identity_id=c.owner_identity_id
            WHERE c.team_id=$1 AND c.id=$2 AND c.actor_identity_id=$3 AND c.key_revision=$4
              AND c.management_class='personal' AND c.read_owner_notes AND c.read_revision=$5
-             AND m.id=$6 AND m.status='active' AND m.ended_at IS NULL AND NOT m.transfer_access_denied
+             AND m.id=$6 AND m.status='active' AND m.ended_at IS NULL
              AND m.sso_entitlement_status='active' AND c.status='active' AND c.revoked_at IS NULL
              AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()))`,
 			actor.TeamID, *actor.CredentialID, actor.IdentityID, actor.KeyRevision, actor.ReadRevision, actor.OwnerRead.MembershipID).Row().Scan(&allowed); err != nil {
@@ -433,19 +433,4 @@ func WithEvidenceReadTx(ctx context.Context, rls RLSHelper, db *gorm.DB, teamID 
 		}
 		return fn(tx)
 	})
-}
-
-// LockCredentialRevocationTeamTx permits only security changes during a
-// source pause. The transfer guard invalidates the old snapshot on revoke.
-func LockCredentialRevocationTeamTx(ctx context.Context, tx *gorm.DB, team uuid.UUID) (bool, error) {
-	var paused bool
-	err := tx.WithContext(ctx).Raw(`SELECT status='archived' FROM teams WHERE id=? AND deleted_at IS NULL
- AND (status='active' OR (status='archived' AND dense_mem_team_transfer_revocation_allowed(id))) FOR SHARE`, team).Row().Scan(&paused)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, ErrTeamInactive
-	}
-	if err != nil {
-		return false, err
-	}
-	return paused, tx.Exec("SELECT set_config('app.transfer_security_action','revoke_credential',true)").Error
 }

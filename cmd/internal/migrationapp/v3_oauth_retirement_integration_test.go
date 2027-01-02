@@ -158,8 +158,8 @@ func (s schemaCluster) verifyOAuthRetirement(t *testing.T) {
 			require.NoError(t, db.Raw("SELECT count(*) FROM oauth_grants").Row().Scan(&visible))
 			require.Zero(t, visible)
 			if tc.name == "unbound" {
-				s.setup(t, name, "ALTER TABLE team_transfer_identity_mappings ADD COLUMN incoming_membership boolean DEFAULT false NOT NULL")
-				s.refuse(t, name, db, "team_transfer_identity_mappings")
+				s.setup(t, name, "ALTER TABLE sso_providers ADD COLUMN protected_resource_config jsonb")
+				s.refuse(t, name, db, "sso_providers")
 			}
 		})
 	}

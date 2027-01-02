@@ -1,6 +1,6 @@
 import { guardSeedVerification, reserveHeadingStartup, verifyHeadingRole } from "./heading-admission.mjs";
-import { postgresImage } from "../../../.github/scripts/evaluation-seeds.mjs";
-import { docker as workflowDocker, waitForServer } from "./workflow.mjs";
+import { buildBootableSeed, dumpSeed, postgresImage, sealSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
+import { docker as workflowDocker, seedSecrets, waitForServer } from "./workflow.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -117,7 +117,7 @@ test("hosted cutoff stops the owned server before capture and preserves verified
   const preparedEnv = fixtureEnv();
   const runEnvs = Array.from({ length: 3 }, () => ({ ...fixtureEnv(), EVAL_ANSWER_WORKERS: String(answerWorkers) }));
   const teardownEnvs = [preparedEnv, ...runEnvs];
-  let seed;
+  let seed, unsafeImage;
   t.after(async () => {
     const failures = [];
     for (const ownedEnv of teardownEnvs) {
@@ -130,11 +130,11 @@ test("hosted cutoff stops the owned server before capture and preserves verified
         failures.push(error);
       }
     }
-    if (seed) {
+    for (const id of [unsafeImage, seed?.seedImage].filter(Boolean)) {
       try {
-        const stored = JSON.parse(docker("image", "inspect", seed.seedImage))[0];
-        assert.equal(stored.Id, seed.seedImage);
-        docker("image", "rm", seed.seedImage);
+        const stored = JSON.parse(docker("image", "inspect", id))[0];
+        assert.equal(stored.Id, id);
+        docker("image", "rm", id);
       } catch (error) {
         failures.push(error);
       }
@@ -143,6 +143,65 @@ test("hosted cutoff stops the owned server before capture and preserves verified
     fs.rmSync(fixture, { recursive: true });
   });
   seed = await prepareFixtureSeed(preparedEnv);
+  // Simulate a stopped builder after an unclean shutdown with admission open.
+  // Reuse the real fixture server and its migrated volume without scoring.
+  const interrupted = fixtureEnv();
+  teardownEnvs.push(interrupted);
+  const restored = await setup(interrupted, seed);
+  const server = restored.state.environment.EVAL_SERVER_CONTAINER;
+  const pg = "densemem-eval-" + restored.paths.runID + "-postgres";
+  const query = (sql, container = pg) => workflowDocker(["exec", "-i", "--user", "postgres", container, "psql", "-XAtq",
+    "-v", "ON_ERROR_STOP=1", "-U", "densemem", "-d", "densemem"], { input: "SET app.tx_mode='system'; " + sql });
+  docker("stop", server);
+  query("UPDATE equivalence_maintenance_state SET paused=false; UPDATE app_config SET value='true' WHERE key='EQUIVALENCE_MAINTENANCE_ENABLED'");
+  docker("restart", pg);
+  const readyBy = Date.now() + 60000;
+  while (spawnSync("docker", ["exec", pg, "pg_isready", "-h", "127.0.0.1", "-U", "densemem", "-d", "densemem"], { stdio: "ignore" }).status !== 0) {
+    assert.ok(Date.now() < readyBy);
+    await delay(200);
+  }
+  const { migrationHistory, verifyHistory } = await import("./refresh-seeds.mjs");
+  const parent = migrationHistory(pg);
+  // Run the actual restore and prelaunch checks against fresh storage.
+  // A stopped server would still be visible here if either check ran too late.
+  const refused = async (seedImage, beforeStartup, expected) => {
+    const job = { ...fixtureEnv(), EVAL_REFRESH_IMAGE: seedImage };
+    const paths = location(job);
+    const prefix = "densemem-eval-" + paths.runID;
+    try {
+      await assert.rejects(setup(job, { operation: "verify-seed", seedImage, apiKey: seed.apiKey, beforeStartup }), expected);
+      assert.equal(exists("container", prefix + "-server"), false);
+      assert.equal(query("SELECT (SELECT count(*) FROM equivalence_maintenance_attempts), (SELECT count(*) FROM equivalence_maintenance_batches)", prefix + "-postgres"), "0|0");
+    } finally {
+      await cleanup(job);
+      fs.rmSync(paths.directory, { recursive: true, force: true });
+    }
+  };
+  const metadata = path.join(restored.seedDir, "seed.json");
+  saveRuntimeJSON(metadata, { ...JSON.parse(fs.readFileSync(metadata)), version: 1, schema_version: parent.version });
+  dumpSeed(workflowDocker, pg, restored.seedDir, { peer: true });
+  await sealSeed(restored.seedDir);
+  unsafeImage = await buildBootableSeed(workflowDocker, pg, restored.seedDir, seedSecrets(restored.state));
+  await refused(unsafeImage, () => assert.fail("admission was open at history verification"),
+    error => error.diagnostic?.includes("Seed must be disabled and paused before startup"));
+  await refused(seed.seedImage, container => verifyHistory({ ...parent, hash: "0".repeat(64) }, migrationHistory(container)),
+    /history changed/);
+
+  query("UPDATE equivalence_maintenance_state SET paused=true; UPDATE app_config SET value='false' WHERE key='EQUIVALENCE_MAINTENANCE_ENABLED'");
+  query("UPDATE goose_db_version SET is_applied=NOT is_applied WHERE id=(SELECT min(id) FROM goose_db_version)");
+  assert.throws(() => verifyHistory(parent, migrationHistory(pg)), /history changed/);
+  assert.equal(docker("inspect", "--format", "{{.State.Running}}", server), "false");
+  assert.equal(query("SELECT count(*) FROM equivalence_maintenance_attempts"), "0");
+  query("UPDATE goose_db_version SET is_applied=NOT is_applied WHERE id=(SELECT min(id) FROM goose_db_version)");
+  assert.deepEqual(migrationHistory(pg), parent);
+  docker("start", server);
+  await waitForServer("http://" + docker("port", server, "8080/tcp"), server, () => {});
+  assert.equal(query("SELECT paused, (SELECT count(*) FROM equivalence_maintenance_attempts), (SELECT count(*) FROM equivalence_maintenance_batches) FROM equivalence_maintenance_state"), "t|0|0");
+  const runtimeEnv = JSON.parse(docker("inspect", "--format", "{{json .Config.Env}}", server));
+  assert.ok(runtimeEnv.includes("AI_VERIFIER_MAX_CONCURRENCY=4"));
+  assert.ok(runtimeEnv.includes("AI_API_EMBEDDING_MAX_CONCURRENCY=2"));
+  assert.equal(runtimeEnv.some(key => key.startsWith("AI_DECISION_")), false);
+  await cleanup(interrupted, { scoring: true });
   if (env.EVAL_PR_NUMBER) {
     const job = { ...env, EVAL_PHASE: "retrieval", GITHUB_RUN_ID: `${env.GITHUB_RUN_ID}01` };
     const passes = ["b-live-1", "l-fixed-1", "default-fixed-1"].map(pass => ({ ...job, EVAL_RETRIEVAL_PASS: pass }));
@@ -181,7 +240,7 @@ test("hosted cutoff stops the owned server before capture and preserves verified
           assert.equal(fs.existsSync(vectors), true);
         }
         await cleanup(pass, { scoring: true });
-        assert.deepEqual(load(path.join(directory, "public", "cleanup.json")), { run_id: runID, complete: true });
+        assert.deepEqual(load(path.join(directory, "public", "cleanup.json")), { run_id: runID, complete: true, scores_sha256: createHash("sha256").update(fs.readFileSync(result)).digest("hex") });
         assert.equal(exists("volume", runtime.state.volume), false);
         assert.equal(load(path.join(first.directory, "public", "scores.json")).complete, true);
       }
@@ -224,7 +283,7 @@ wait "$pid"
     const question = JSON.parse(messages.findLast(({ role }) => role === "user").content).question;
     const coordination = question.includes("coordination");
     const respond = () => {
-      const answer = { action: "answer", query: "", topic_id: "", evidence_id: "", answer: coordination ? "Redis" : "PostgreSQL", citations: [] };
+      const answer = { action: "answer", query: "", evidence_id: "", answer: coordination ? "Redis" : "PostgreSQL", citations: [] };
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) }, finish_reason: "stop" }],
         usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
@@ -348,7 +407,7 @@ wait "$pid"
     assert.equal(report.model_verified_before_cutoff, verified);
     assert.equal(report.identity.answer_workers, answerWorkers);
     assert.equal(report.expected_answers, questionCount * 2);
-    const reachedPhases = ["seed_verification", "ontology_off_scoring", "runtime_shutdown", "runtime_log_capture"];
+    const reachedPhases = ["seed_verification", "scoring", "runtime_shutdown", "runtime_log_capture"];
     if (verified) reachedPhases.push("final_verification");
     else assert.equal(Object.hasOwn(report.timings_ms, "final_verification"), false);
     for (const phase of reachedPhases) {
@@ -362,7 +421,7 @@ wait "$pid"
       assert.ok(report.timings_ms.scoring_through_flush > 0);
       assert.ok(Date.now() > deadline * 1000, "completed model result finished capture in the preservation window");
     } else {
-      assert.equal(report.failure, "ontology off incomplete");
+      assert.equal(report.failure, "scoring incomplete");
       assert.equal(report.capture_complete, true);
       assert.equal(report.completed_answers, (questionCount - 1) * 2);
       const records = console.split("\n").filter((line) => line.startsWith("{")).map(JSON.parse);
@@ -403,7 +462,7 @@ wait "$pid"
     }
     await cleanup(runEnv, { scoring: true });
     const receipt = JSON.parse(fs.readFileSync(path.join(runtime.manifest.output_dir, "cleanup.json"), "utf8"));
-    assert.deepEqual(receipt, { run_id: report.identity.run_id, complete: true });
+    assert.deepEqual(receipt, { run_id: report.identity.run_id, complete: true, scores_sha256: createHash("sha256").update(fs.readFileSync(path.join(runtime.manifest.output_dir, "scores.json"))).digest("hex") });
   }
   assert.equal(docker("container", "inspect", "--format", "{{.State.Running}}", foreign.container), "true");
 });

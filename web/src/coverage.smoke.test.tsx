@@ -100,7 +100,7 @@ describe("coverage contracts", () => {
       const url = String(input);
       if (url === "/ui/api/session" && init?.method === "GET") return jsonResponse({ data: initial });
       if (url === "/ui/api/sso/team" && init?.method === "POST") return jsonResponse({ data: switched });
-      const data = url.includes("/recall?") ? { recall_id:"smoke", results: [], related_topics: [], topics_truncated:false, conflicts:[],degradations:[],search_states:{evidence:"current"} } : url.includes("/credentials?") ? [] : {};
+      const data = url.includes("/recall?") ? { recall_id:"smoke", results: [], conflicts:[],degradations:[],search_states:{evidence:"current"} } : url.includes("/credentials?") ? [] : {};
       return new Response(JSON.stringify({ data, pagination: { limit: 25, offset: 0, total: 0 } }), { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -402,7 +402,7 @@ describe("coverage contracts", () => {
     await user.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(api.createSSOGroupMapping).toHaveBeenCalled());
     await user.click(screen.getByRole("button", { name: "Delete group mapping" }));
-    await waitFor(() => expect(api.deleteSSOGroupMapping).toHaveBeenCalledWith(provider.id, mapping.id));
+    await waitFor(() => expect(api.deleteSSOGroupMapping).toHaveBeenCalledWith(provider.id, mapping.id, mapping));
     await user.click(screen.getByRole("tab", { name: "Providers" }));
     await user.click(screen.getByRole("button", { name: "Refresh SSO providers" }));
     await user.click(screen.getByRole("button", { name: "Delete Smoke OIDC" }));

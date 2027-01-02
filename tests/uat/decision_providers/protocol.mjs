@@ -11,7 +11,7 @@ let scoredBatches = null;
 const fingerprint = value => typeof value === "string" && value.length
   ? createHash("sha256").update(value).digest("hex") : null;
 
-export function handleDecisionFixture(request, response, payload, topicAssignment, communityParent) {
+export function handleDecisionFixture(request, response, payload) {
   if (request.url === "/decision-fixture") {
     if (request.method === "POST") {
       if (payload.mode === "release-owner-score") {
@@ -56,17 +56,12 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
     response.once("close", () => { clearTimeout(deadline); exchange.held = false; });
     return true;
   }
-  if (mode === "community-partial-outage" && Object.values(state).some((group) => group?.topic?.name === "memory-storage") && questions.some((question) => /^parent(?:_\d+)?$/.test(question.name))) {
-    send(response, 529, { error: { message: "community placement fixture outage", code: "fixture_community_unavailable" } });
-    return true;
-  }
   if (["401", "422", "429", "529"].includes(mode)) { send(response, Number(mode), { error: { message: "decision fixture rejection", code: `fixture_${mode}` } }); return true; }
   if (google && mode === "refusal") {
     send(response, 400, { error: { code: "safety", message: "Synthetic input blocked" } });
     return true;
   }
   if (mode === "malformed" || (mode === "regenerate" && attempts === 1)) { send(response, 200, google ? { answers: {} } : { model: payload.model, answers: vendor === "openai" ? [] : {} }); return true; }
-  const assignment = state.assignment && topicAssignment(state.assignment);
   const answers = questions.map((question) => {
     const base = { name: question.name, type: question.type };
     if (mode === "refusal") return { name: question.name, type: "refusal" };
@@ -77,17 +72,6 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
         const group = state[`evidence_${evidenceIndex}`];
         probability = normalize(group.submitted_content) === normalize(group.authorized_candidates[Number(candidateIndex)]?.content || "") ? 0.999 : 0.001;
         if (mode === "uncertain") probability = 0.5;
-      }
-      const assignmentQuestion = /^(?:item_(\d+)_)?(uncovered|match_(\d+))$/.exec(question.name);
-      const assignmentInput = assignmentQuestion?.[1] === undefined ? state.assignment : state[`assignment_${assignmentQuestion[1]}`];
-      const assignmentResult = assignmentInput ? topicAssignment(assignmentInput) : assignment;
-      if (assignmentResult && assignmentQuestion && mode !== "uncertain") {
-        if (assignmentQuestion[2] === "uncovered") probability = mode === "topic-uncategorized" ? 0.20 : mode === "topic-boundary" ? (assignmentResult.proposals.length ? 0.85 : 0.20) : (assignmentResult.proposals.length ? 0.999 : 0.001);
-        if (assignmentQuestion[3] !== undefined) {
-          const candidate = assignmentInput.topics[Number(assignmentQuestion[3])];
-          const matches = assignmentResult.matches.some((match) => match.id === candidate.id);
-          probability = mode === "topic-uncategorized" ? 0.20 : mode === "topic-boundary" ? (matches ? 0.85 : 0.20) : (matches ? 0.999 : 0.001);
-        }
       }
       const equivalence = /^e(\d+)_(.+)$/.exec(question.name);
       if (equivalence) {
@@ -103,9 +87,7 @@ export function handleDecisionFixture(request, response, payload, topicAssignmen
     }
     if (question.type === "choice") {
       const choices = vendor === "openai" ? question.choices : Object.entries(question.criteria).map(([value, description]) => ({ value, description }));
-      const communityQuestion = /^parent(?:_(\d+))?$/.exec(question.name);
-      const community = communityQuestion?.[1] === undefined ? state.community : state[`community_${communityQuestion[1]}`];
-      const selected = communityQuestion && community ? communityParent(community) || "standalone" : choices[0].value;
+      const selected = choices[0].value;
       const probabilities = choices.map((choice) => ({ value: choice.value, probability: choice.value === selected ? 1 : 0 }));
       return { ...base, choice: selected, confidence: 1, probabilities: vendor === "openai" ? probabilities : Object.fromEntries(probabilities.map((item) => [item.value, item.probability])) };
     }

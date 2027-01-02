@@ -40,7 +40,7 @@ func LockEmployeeTx(ctx context.Context, tx *gorm.DB, team uuid.UUID, manager bo
         JOIN team_memberships m ON m.id=s.membership_id AND m.team_id=s.team_id
           AND m.actor_identity_id=s.identity_id AND s.provider_id=m.sso_provider_id
         WHERE s.session_hash=$1 AND s.identity_id=$2 AND s.team_id=$3 AND s.membership_id=$4
-          AND s.expires_at>clock_timestamp() AND m.status='active' AND NOT m.transfer_access_denied
+          AND s.expires_at>clock_timestamp() AND m.status='active'
           AND (NOT $5 OR (m.team_admin AND EXISTS (
             SELECT FROM sso_group_mappings g
             JOIN sso_identities i ON i.id=m.actor_identity_id AND i.provider_id=g.provider_id
@@ -82,7 +82,7 @@ func LockCredentialManagerTx(ctx context.Context, tx *gorm.DB, actor requestctx.
         WHERE c.id=? AND c.team_id=? AND m.id=? AND c.key_revision=? AND c.status='active'
           AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp())
           AND c.management_class='team' AND m.status='active'
-          AND m.team_admin AND NOT m.transfer_access_denied AND ?::text[] <@ c.scopes
+          AND m.team_admin AND ?::text[] <@ c.scopes
           AND ?::text[] <@ m.maximum_grants AND ?::text[] <@ ARRAY(
               SELECT grant_name::text FROM membership_grants WHERE membership_id=m.id FOR SHARE)
           FOR SHARE OF c,m,a`, *actor.CredentialID, actor.TeamID, actor.MembershipID, actor.KeyRevision, requested, requested, requested).Row().Scan(&id)

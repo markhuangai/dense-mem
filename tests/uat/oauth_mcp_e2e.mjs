@@ -157,10 +157,6 @@ assertNoOAuthSecretsPersisted(phaseSecrets);
 assertNoOAuthSecretsInLogs(phaseSecrets);
 appendSecretHandoff("phase2", phaseSecrets);
 
-const topicsTeam = process.env.DENSE_MEM_E2E_RUN_PLAYWRIGHT === "1"
-  ? await seedTopicSourcesBrowserFixture(providers.entra.id)
-  : undefined;
-
 // Phase 3 (Playwright compose specs) runs from scripts/e2e-scenario.sh with this handoff.
 assert(typeof secondTeam.name === "string" && secondTeam.name.length > 0, "second team name missing for the Playwright handoff");
 writeFileSync(resultFile, JSON.stringify({
@@ -170,7 +166,6 @@ writeFileSync(resultFile, JSON.stringify({
   second_team_id: secondTeam.id,
   second_team_name: secondTeam.name,
   third_team_id: thirdTeam.id,
-  topic_sources_team_id: topicsTeam,
   provider_profiles: ["entra", "pingone", "generic"],
   metadata_and_challenges: true,
   team_selection_and_scope_intersection: true,
@@ -430,7 +425,8 @@ async function assertBuiltinAuthorizationServer() {
   await assertExpiryAndClientRevocation(client, keys.a);
   await assertKeyRotation(client, connections, keys.c);
   const grants = await assertConnectedApps(connections, keys);
-  await assertSSOEntitlementRevocation(client, connections);
+  await assertSSOMappingPause(client, connections);
+  await assertSSOEntitlementRevocation(client);
   await assertOperatorControls(connections.a, grants.a, keys.a);
   await assertNativeSSORenewal(client);
   await assertInteractiveCapAndRefreshExpiry(client);
@@ -699,14 +695,7 @@ async function assertBackgroundGroupRemoval(client) {
       UPDATE sso_entitlement_cache SET expires_at=now()-interval '1 second' WHERE provider_id=${sqlLiteral(providers.generic.id)}::uuid AND subject=${sqlLiteral(identities.generic.subject)}; COMMIT;`);
     assert(result.status === 0, "could not expire group lookup cache");
   };
-  const connect = async (teamID) => {
-    const flow = await startConsent(client, `${mcpPublicBaseURL}/mcp`);
-    flow.cookie = flow.cookie.replace(ssoSessionToken, session);
-    const approved = await consentRequest("POST", flow, "/approve", { method: "sso", team_id: teamID }, { "X-Dense-Mem-CSRF": ssoCSRFToken });
-    assert(approved.status === 200, "group-refresh SSO approval failed");
-    const tokens = issuedTokenPair(await exchangeCode(client, flow, authorizationCode(flow, approved.payload.data.redirect_url)), "group-refresh connection");
-    return { ...tokens, path: "/mcp" };
-  };
+  const connect = (teamID) => connectFixtureSSO(client, teamID, session, ssoCSRFToken);
   await setMockState("generic", { groups: ["generic-team", "generic-team-b"], groups_outage: false });
   expire();
   const first = await connect(seedTeamID);
@@ -720,7 +709,9 @@ async function assertBackgroundGroupRemoval(client) {
     expectOAuthLog(firstDenied, "mcp_oauth_auth", "sso_entitlement_lost", "removed team identity", "WARN", firstFields);
     const deniedRefresh = await refreshRequest(client, first.refresh);
     assertOAuthError(deniedRefresh, 400, "invalid_grant", "removed team refresh");
-    expectOAuthLog(deniedRefresh, "oauth_token_refresh", "sso_entitlement_lost", "removed team refresh", "WARN", firstFields);
+    // The preceding bearer check discovered the loss and revoked this family.
+    expectOAuthLog(deniedRefresh, "oauth_token_refresh", "grant_revoked", "removed team refresh", "WARN",
+      { ...firstFields, revocation_reason: "underlying_auth_revoked" });
     await assertOAuthMCP(second, "other team after group refresh");
     const secondRefreshed = await refreshRequest(client, second.refresh);
     second = { ...second, ...issuedTokenPair(secondRefreshed, "other team refresh") };
@@ -1109,20 +1100,71 @@ async function assertConnectedApps(connections, keys) {
   return { a: grantA, ssoA: grantSSO };
 }
 
-async function assertSSOEntitlementRevocation(client, { b, ssoA }) {
-  // Deleting the final mapping ends this membership. Recreating the mapping cannot restore old grants.
-  await controlJSON(`/sso/providers/${providers.entra.id}/mappings/${entraTeamAMapping.id}`, { method: "DELETE" });
+async function assertSSOMappingPause(client, { b, ssoA }) {
+  const enable = (enabled) => controlJSON(`/sso/providers/${providers.entra.id}/mappings/${entraTeamAMapping.id}`, {
+    method: "PATCH",
+    body: { team_id: seedTeamID, group_id: "oauth-team-a", group_name: "oauth-team-a", scopes: ["read", "write"], role: "member", enabled },
+  });
+  await enable(false);
   try {
-    await expectOAuthDenied(ssoA.access, ssoA.path, 403, "FORBIDDEN", "SSO grant after entitlement loss", "sso_entitlement_lost");
+    await expectOAuthDenied(ssoA.access, ssoA.path, 403, "FORBIDDEN", "SSO grant during pause", "sso_entitlement_lost");
     const refresh = await refreshRequest(client, ssoA.refresh);
-    assertOAuthError(refresh, 400, "invalid_grant", "SSO refresh after entitlement loss");
-    expectOAuthLog(refresh, "oauth_token_refresh", "sso_entitlement_lost", "SSO refresh after entitlement loss");
-    await assertOAuthMCP(b, "team-b after Team A entitlement loss");
+    assertOAuthError(refresh, 400, "invalid_grant", "SSO refresh during pause");
+    expectOAuthLog(refresh, "oauth_token_refresh", "sso_entitlement_lost", "SSO refresh during pause");
+    await assertOAuthMCP(b, "team-b during Team A pause");
   } finally {
-    await controlJSON(`/sso/providers/${providers.entra.id}/mappings`, {
-      method: "POST",
-      body: { team_id: seedTeamID, group_id: "oauth-team-a", group_name: "oauth-team-a", scopes: ["read", "write"], role: "member", enabled: true },
-    });
+    await enable(true);
+  }
+  await assertOAuthMCP(ssoA, "restored SSO mapping");
+}
+
+async function connectFixtureSSO(client, teamID, session, csrf) {
+  const cookie = `dense_mem_sso_session=${session}; dense_mem_sso_csrf=${csrf}`;
+  const flow = await startConsent(client, `${mcpPublicBaseURL}/mcp`, loopbackRedirect(47613), cookie);
+  const approved = await consentRequest("POST", flow, "/approve", { method: "sso", team_id: teamID }, { "X-Dense-Mem-CSRF": csrf });
+  assert(approved.status === 200, "fixture SSO approval failed");
+  const tokens = issuedTokenPair(await exchangeCode(client, flow, authorizationCode(flow, approved.payload.data.redirect_url)), "fixture SSO connection");
+  return { ...tokens, path: "/mcp" };
+}
+
+async function assertSSOEntitlementRevocation(client) {
+  // The browser scenarios still need the original employee's two memberships.
+  const provider = providers.entra.id;
+  const group = "oauth-departure";
+  const map = () => createMapping(provider, thirdTeam.id, group, ["read"]);
+  const remove = (mapping) => controlJSON(`/sso/providers/${provider}/mappings/${mapping.id}`, { method: "DELETE" });
+  const mapping = await map();
+  const identity = identityFixture(provider, "departing-user", true);
+  const leaving = membershipFixture(identity, thirdTeam.id, ["read"], group, "active");
+  const staying = membershipFixture(identity, secondTeam.id, ["read", "write"], "oauth-team-b", "active");
+  const session = randomSecret(), csrf = randomSecret();
+  issuedTokens.push(session, csrf);
+  seedOAuthPrincipals([identity], [leaving, staying], leaving, { session, csrf });
+  const departed = await connectFixtureSSO(client, thirdTeam.id, session, csrf);
+  const sibling = await connectFixtureSSO(client, secondTeam.id, session, csrf);
+  await assertOAuthMCP(departed, "before final mapping deletion");
+  await remove(mapping);
+  assertGrantFamilyRevoked(departed.access, "underlying_auth_revoked");
+  const fields = { team_id: thirdTeam.id, grant_id: connectionGrantID(departed), revocation_reason: "underlying_auth_revoked" };
+  const denied = await expectOAuthDenied(departed.access, departed.path, 401, "AUTH_INVALID", "deleted SSO mapping", "grant_revoked");
+  expectOAuthLog(denied, "mcp_oauth_auth", "grant_revoked", "deleted mapping identity", "WARN", fields);
+  const refresh = await refreshRequest(client, departed.refresh);
+  assertOAuthError(refresh, 400, "invalid_grant", "SSO refresh after deletion");
+  expectOAuthLog(refresh, "oauth_token_refresh", "grant_revoked", "SSO refresh after deletion", "WARN", fields);
+  const ended = postgresCommand(`SELECT count(*) FROM team_memberships WHERE id=${sqlLiteral(leaving.id)}::uuid
+    AND ended_at IS NOT NULL AND end_reason='mapping_deleted'`);
+  assert(ended.status === 0 && ended.stdout.trim() === "1", "last mapping deletion did not end membership");
+  const portal = await httpRaw("/ui/api/session", { headers: { Cookie: `dense_mem_sso_session=${session}; dense_mem_sso_csrf=${csrf}` } });
+  assert(portal.status === 401, "departed employee retained the selected team session");
+  await assertOAuthMCP(sibling, "same employee in another team after deletion");
+  const restored = await map();
+  try {
+    await expectOAuthDenied(departed.access, departed.path, 401, "AUTH_INVALID", "recreated mapping", "grant_revoked");
+    assertOAuthError(await refreshRequest(client, departed.refresh), 400, "invalid_grant", "SSO refresh after recreation");
+  } finally {
+    await remove(restored);
+    const revoked = await httpRaw("/oauth/revoke", { method: "POST", form: { token: sibling.refresh, client_id: client.client_id } });
+    assert(revoked.status === 200, "sibling grant cleanup failed");
   }
 }
 
@@ -1606,57 +1648,6 @@ function assertProfilePrivateSpaces(identityID, allowedTeamIDs, deniedTeamID) {
   assert(actual.size === allowedTeamIDs.length, "OAuth identity received an unexpected profile-private space");
 }
 
-async function seedTopicSourcesBrowserFixture(providerID) {
-  const team = await createTeam(`${runID} Topic Sources`);
-  const scopes = ["read", "write"];
-  const group = `topics-manager-${randomUUID()}`;
-  await createMapping(providerID, team.id, group, scopes, "manager");
-  const identity = identityFixture(providerID, `topic-sources-${randomUUID()}`, true);
-  const membership = { ...membershipFixture(identity, team.id, scopes, group, "active"), teamAdmin: true };
-  const otherTeam = await createTeam(`${runID} Topic History`);
-  const otherGroup = `topics-manager-${randomUUID()}`;
-  await createMapping(providerID, otherTeam.id, otherGroup, scopes, "manager");
-  const other = { ...membershipFixture(identity, otherTeam.id, scopes, otherGroup, "active"), teamAdmin: true };
-  const session = randomUUID();
-  const csrf = randomUUID();
-  seedOAuthPrincipals([identity], [membership, other], membership, { session, csrf });
-  const credential = (await controlJSON(`/teams/${team.id}/credentials`, {
-    method: "POST", body: { name: "Topic Sources manager", scopes, role: "manager", rate_limit: 300 },
-  })).data;
-  appendSecretHandoff("topics-session", [session]);
-  appendSecretHandoff("topics-csrf", [csrf]);
-  appendSecretHandoff("topics-api-key", [credential.api_key]);
-
-  const seed = await remember(userURL, credential.api_key, {
-    idempotency_key: randomUUID(), target_space: "team_shared",
-    evidence: [{ content: "Page fixture seed.", source_type: "manual", force_insert: true }],
-  });
-  assert(seed.processing_state === "completed" && seed.evidence.length === 1, "could not create Topic Sources fixture ingest");
-  const seedID = seed.evidence[0].evidence_id;
-  assertUUID(seedID, "Topic Sources fixture Evidence ID");
-
-  const inserted = postgresCommand(`
-    BEGIN;
-    SELECT set_config('app.tx_mode', 'system', true);
-    WITH records AS (
-      SELECT gen_random_uuid() AS id, ordinal,
-        'Pagination fixture row ' || lpad(ordinal::text, 2, '0') ||
-        CASE WHEN ordinal % 2 = 0 THEN ' filtered' ELSE '' END AS content
-      FROM generate_series(1, 52) AS series(ordinal)
-    )
-    INSERT INTO evidence_fragments (team_id, fragment_id, ingest_id, owner_profile_id,
-      space_id, space_generation, evidence_index, content, content_hash, source_type, authority, force_insert)
-    SELECT seed.team_id, records.id, seed.ingest_id, seed.owner_profile_id, seed.space_id, seed.space_generation,
-      records.ordinal, records.content, 'sha256:' || encode(sha256(convert_to(records.content, 'UTF8')), 'hex'),
-      'manual', 'primary', true
-    FROM evidence_fragments AS seed CROSS JOIN records
-    WHERE seed.team_id=${sqlLiteral(team.id)}::uuid AND seed.fragment_id=${sqlLiteral(seedID)}::uuid;
-    COMMIT;
-  `);
-  assert(inserted.status === 0 && inserted.stdout.includes("INSERT 0 52"), "could not seed all Topic Sources rows");
-  return team.id;
-}
-
 async function createTeam(name) {
   const response = await controlJSON("/teams", {
     method: "POST",
@@ -1891,7 +1882,7 @@ function assertNoOAuthSecretsInLogs(secrets) {
 
 function postgresCommand(sql) {
   return spawnSync("docker", [
-    "compose", "-p", composeProject, "-f", composeFile, "exec", "-T", "-e", "PGOPTIONS=-c app.storage_layout=feature-storage-v1 -c app.topic_layout=topic-storage-v1", "postgres", "sh", "-ec",
+    "compose", "-p", composeProject, "-f", composeFile, "exec", "-T", "-e", "PGOPTIONS=-c app.storage_layout=feature-storage-v1", "postgres", "sh", "-ec",
     'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c "$1"',
     "oauth-mcp-e2e", sql,
   ], { cwd: repositoryRoot(), encoding: "utf8", maxBuffer: 20 * 1024 * 1024 });

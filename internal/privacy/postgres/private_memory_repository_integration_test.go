@@ -5,13 +5,13 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
-	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
-	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
+	knowledgepostgres "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -22,6 +22,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 )
 
 func TestPrivateMemoryManifestMatchesCatalog(t *testing.T) {
@@ -35,7 +36,7 @@ func TestPrivateMemoryManifestMatchesCatalog(t *testing.T) {
 	require.Contains(t, PrivateMemoryErasureManifest(), "evidence_conflict_positions")
 	require.Contains(t, PrivateMemoryErasureManifest(), "evidence_conflict_events")
 	require.NotContains(t, PrivateMemoryErasureManifest(), "dream_path_evaluation_run_links")
-	for _, table := range []string{"community_topic_versions", "community_topic_dependencies", "community_topic_work"} {
+	for _, table := range []string{"evidence_equivalences", "equivalence_maintenance_teams", "equivalence_maintenance_sources"} {
 		require.NotContains(t, PrivateMemoryErasureManifest(), table)
 	}
 }
@@ -863,11 +864,10 @@ func TestPrivateMigrationSessionOnlyRetentionPreservesAge(t *testing.T) {
 	}))
 	report, err := f.repo.InspectPrivateMemoryMigration(ctx)
 	require.NoError(t, err)
-	migrator, err := storage.NewLegacyMigrator(f.db)
-	require.NoError(t, err)
-	require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
-	require.NoError(t, f.repo.MigratePrivateMemory(ctx, report.SourceFingerprint))
-	require.NoError(t, migrator.RunUp(ctx))
+	require.NoError(t, storage.RunV2Fixture(ctx, f.db, "prepare-private"))
+	require.NoError(t, storage.RunV2PrivateMove(ctx, f.db, report.SourceFingerprint))
+	require.NoError(t, storage.RunV2Checkpoint(ctx, f.db))
+	require.NoError(t, storage.RunUp(ctx, f.db))
 	repo := NewPrivateMemoryRepository(f.applicationDB(t), f.rls)
 	var destination uuid.UUID
 	require.NoError(t, f.rls.WithSystemTx(ctx, f.db, func(tx *gorm.DB) error {

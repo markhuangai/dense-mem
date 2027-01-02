@@ -22,7 +22,6 @@ func TestActionableErrorBoundaries(t *testing.T) {
 		{recall.ErrInventoryInvalidInput, "invalid_request", actionCorrectInput},
 		{recall.ErrInventoryAccessDenied, "authorization_required", actionAuthorization},
 		{recall.ErrInvalidInput, "invalid_request", actionCorrectInput},
-		{recall.ErrTopicUnavailable, "topic_unavailable", actionRefreshState},
 		{domain.ErrMemoryTargetInvalid, "memory_target_required", actionCorrectInput},
 		{domain.ErrMemoryWriteDenied, "memory_write_denied", actionAuthorization},
 		{domain.ErrMemoryOperationErased, "operation_erased", actionStop},

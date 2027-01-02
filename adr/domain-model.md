@@ -8,15 +8,14 @@ What counts as memory, who controls it and what can change over time?
 
 Exact Evidence is canonical memory. Keep the submitted words, every occurrence,
 source revision, authorship, provenance, conflicts and lifecycle. Apply access
-and ownership rules to each operation. Treat Topics, membership, hierarchy and
-equivalence as derived organization.
+and ownership rules to each operation. Equivalence is derived from Evidence.
 
 ## Rationale
 
 Two people can submit the same words for different reasons. Sharing a canonical
 passage can reduce repetition in Recall, but merging their authorship would
 make it impossible to explain where the words came from or who can correct
-them. Likewise, reorganizing a Topic must never change what a person said.
+them.
 
 ## Evidence and occurrences
 
@@ -28,7 +27,7 @@ migration does not count as independent corroboration.
 
 A client may interpret a passage as a decision, rationale or lesson. Those
 interpretations impose no required record types. Dense-Mem does not turn
-retrieved context, provider output or Topic definitions into submitted
+retrieved context or provider output into submitted
 Evidence. Factual Relationships, Entities, typed Values, predicates, graph
 support and Dream are retired. [Intake](architecture.md#intake-and-publication)
 preserves exact sources without reconstructing a factual graph.
@@ -71,12 +70,16 @@ current eligibility while retaining lineage. Keep competing Evidence and
 its conflict history, including which position was preferred and why.
 Recheck visibility and authority when hydrating or mutating an old handle.
 
-Retained history remains subject to privacy obligations. Erasure covers
-recoverable sources, session events, checkpoints and supporting copies,
-including copies made for another destination during migration. Invalidate
-dependent memory and fence stale retries and jobs. A transfer copy hold blocks purge of the protected copy.
-Private-memory legal holds are retired. Following lineage for erasure grants no ordinary
-access to another private space. Ambiguous legacy attribution stays sealed.
+Erasure covers recoverable local sources, session events, checkpoints
+and supporting copies, including those made for another space during
+migration. Invalidate dependent memory and fence stale retries and jobs.
+Private legal holds and cross-installation copy holds are retired.
+Following lineage for erasure grants no ordinary access to another
+private space. Ambiguous legacy attribution stays sealed.
+
+Each [installation](architecture.md#independent-installations) makes its
+own privacy decisions. An erasure result covers only that installation.
+A retained copy elsewhere requires its own local request.
 
 ### Leaving and rejoining a team
 
@@ -91,30 +94,22 @@ historical denials cannot establish departure.
 ### Local team deletion
 
 Only Control administrators may permanently delete a team. Remove all
-local shared and private content, including employee notes, job keys, Topics,
-assignments and sealed migration copies. Keeping unreachable private notes
-would contradict permanent removal of that team. Preserve the non-content
-ownership and deletion receipts needed to verify history. Release the name
-and prevent reuse of the old ID.
+local shared and private content, including employee notes, job keys,
+equivalence groups and sealed migration copies. Keeping unreachable private
+notes would contradict permanent removal of that team. Preserve the
+non-content ownership and deletion receipts needed to verify history.
+Release the name and prevent reuse of the old ID.
 
-Resolve active provisioning, incomplete handoffs, protected local copies
-and frozen decisions first. Local deletion makes no claim about peer data.
-Independent erasures still require the applicable two-host approval.
+Reject active directory provisioning. Local deletion makes no claim about
+another installation's data.
 
-## Topics and equivalence
+## Evidence equivalence
 
-Each Topic has a stable ID and immutable revisions. Editing a definition or
-restoring an earlier one appends a revision under the same ID. This keeps
-past references meaningful as the team's vocabulary changes.
+[Grouping](architecture.md#evidence-equivalence) is optional and applies only
+to eligible, current team-shared Evidence. Two colleagues can independently
+report the same decision. Recall can show one report and list the other in
+`equivalent_evidence_ids`. Each author retains control of their own report.
+Grouping creates no new Evidence, factual support or access rights.
 
-Only eligible, current team-shared Evidence enters shared organization.
-A Topic can have many members and one item can belong to several Topics or
-remain uncategorized. A filter selects the union of **current direct**
-memberships. Selecting a parent alone does not include its children's members.
-
-Community placement arranges Topics for browsing. Equivalence groups
-interchangeable Evidence in context, independently of assignment. Sharing a
-Topic establishes neither equivalence nor factual support. A change to the
-hierarchy cannot expand authorization, create Evidence or transfer ownership.
-[Publication rules](architecture.md#topic-publication) keep those derived
-views current.
+Intake checks for duplicates independently. Disabling grouping leaves both
+reports searchable and does not change intake or ownership rules.

@@ -5,11 +5,26 @@ const target = (id) => `https://github.com/${repository}/actions/runs/${id}`;
 
 export async function seedGitHubPages(github, endpoint, field) {
   const items = [];
+  // Large job listings can time out at GitHub, especially on reruns.
+  const pageSize = field === "jobs" ? 25 : 100;
+  const jobIDs = new Set();
+  let totalJobs;
   for (let page = 1; ; page++) {
-    const { data } = await github.request(`GET ${endpoint}`, { per_page: 100, page });
-    const batch = field ? data[field] : data;
+    const { data } = await github.request(`GET ${endpoint}`, { per_page: pageSize, page });
+    const batch = field ? data?.[field] : data;
+    if (field === "jobs") {
+      totalJobs ??= data?.total_count;
+      if (!Number.isSafeInteger(totalJobs) || data?.total_count !== totalJobs || !Array.isArray(batch) ||
+          batch.length !== Math.min(pageSize, totalJobs - items.length)) {
+        throw new Error("Incomplete GitHub Actions job listing");
+      }
+      for (const job of batch) {
+        if (!Number.isSafeInteger(job?.id) || job.id <= 0 || jobIDs.has(job.id)) throw new Error("Missing or duplicate GitHub Actions job ID");
+        jobIDs.add(job.id);
+      }
+    }
     items.push(...batch);
-    if (batch.length < 100) return items;
+    if (batch.length < pageSize || items.length === totalJobs) return items;
   }
 }
 

@@ -35,8 +35,8 @@ Keep those rows in order. The complete v2.9.9 history and receipts are
 required through integrity publication.
 
 - `20261226010001` is the transactional entry. On an empty database it creates
-  the verified schema and initializes settings, security, private state, Topic
-  and heading maintenance and the UTC operation-log partitions. It records
+  the verified schema and initializes settings, security, private state,
+  maintenance and the UTC operation-log partitions. It records
   `v3_fresh`. A completed checkpoint retains all history and receives
   `v3_upgrade`. Both paths publish the compatible marker under forced RLS in the
   Goose transaction. Neither repeats the Evidence reset.
@@ -48,8 +48,7 @@ required through integrity publication.
   It locks the marker and index targets exclusively with writers stopped.
   A failed transaction leaves the entry and original indexes available for retry.
 - `20261229031632` retires direct company tokens. Before stopping all
-  instances, [settle team transfers](../../internal/transfer/README.md),
-  check private Control `/control/api/oauth/status` and enabled providers
+  instances, check private Control `/control/api/oauth/status` and enabled providers
   for external authority, and verify a backup. Treat unreadable settings as
   potentially affected. Run the ordinary offline upgrade. Under system RLS
   and ordered locks (five-second wait), active external or unreadable
@@ -62,7 +61,7 @@ required through integrity publication.
   removal of `protected_resource_config`, its check and index, and
   `incoming_membership`. No heap rewrite or cascading drop is needed.
   Irreversible after commit. Restore the verified backup only before reopening
-  and reconcile peers. After reopening, repair forward. Verify discovery,
+  writes. After reopening, repair forward. Verify discovery,
   reconnect affected clients with fresh least-privilege consent or a team key,
   and confirm old tokens fail. Company scopes never carry over.
 - `20261229032116` retires Recall feedback. All serving processes require
@@ -70,32 +69,32 @@ required through integrity publication.
   before starting an upgrade, including a restart with a newer image.
 - `20261229180059` installs the [audit retention](../../adr/architecture.md#audit-retention)
   policy and trigger under a one-second lock timeout. No row rewrite or purge
-  occurs during migration. Settle transfers and preserve needed audit history
+  occurs during migration. Preserve needed audit history
   before upgrading. On **first server startup**, eligible events older than
   30 days can be deleted before an operator opens Control. The local Down
   step restores the preceding catalog only before the irreversible team
   deletion upgrade. It cannot restore deleted events. Restore only
   before reopening writes. Repair forward afterwards.
 - `20261230121500` is the irreversible local deletion boundary. Stop writers
-  and verify a restored backup. On the original version, complete or cancel
-  transfers and finish privacy operations with local approval, either host's
-  preparation, ongoing removal or a pending peer decision. Resolve unfinished
-  transfer erasures targeting an archive or a missing space, including those
-  on hold or awaiting approval. The installer rechecks under lock.
+  and verify a restored backup. The installer rechecks under lock.
   Allow for exclusive locks on altered tables, associated
-  indexes and log partitions, catalog scans and validation of Topic batches.
+  indexes and log partitions, catalog scans and validation of maintenance batches.
   Retiring holds drops live fields and adds a transaction-wide timestamp.
   No content backfill or sweep of previously deleted teams runs. Receipts
   remain under forced RLS. Audit expiry preserves the deletion proof on the
   team receipt without retaining the event payload. Existing private holds expire automatically,
   including imports. Queued erasure, retention and diagnostic expiry may run
-  immediately on restart. Local transfer copy holds survive. Restore only
+  immediately on restart. Restore only
   before reopening writes. Repair forward after reopening.
   If the runtime role differs from the migration owner, reapply its existing
   `SELECT, INSERT, UPDATE, DELETE` grants after the upgrade and before starting
   the service. The seven new tables are `team_deletions`, `retired_memory_spaces`,
   `retired_team_memberships`, `retired_ownership_aliases`, `retained_team_records`,
   `detached_memory_links` and `migration_record_omissions`. Keep forced RLS in place.
+- `20261231135819` converts [published teams to local ownership](#independent-teams)
+  and discards unfinished work from the retired protocol. It is irreversible.
+- `20270102155427` separates [Evidence grouping](#evidence-grouping) from
+  the retired catalog. This is the last required step before serving.
 - `20260917010001` and `20261226010000` are separate control-retirement
   versions. Ordinary startup leaves all eight detached tables in place unless
   the matching retirement is already recorded. The explicit
@@ -106,17 +105,64 @@ required through integrity publication.
 - Add future Goose SQL to the manifest in numeric order with SHA-256 hashes
   relative to this directory. Update the catalog checks for each affected
   prefix, including supported restore and index shapes. Exercise both origins,
-  interrupted startup, status and restart. Down cannot cross Recall retirement,
-  OAuth retirement, the integrity step or entry.
+  interrupted startup, status and restart. Down cannot cross the local history step.
 
-The shared Go entry replaces `semantic_assessments_inherited_scope` on both
-paths before publishing authority. The existing write fence covers this
-trigger change. It rewrites no rows and leaves RLS and constraints in force.
-A transfer staging the matching team and job keeps each assessment's source
-space and generation, including a sealed archive. All other inserts inherit
-the parent ingest's placement. The catalog check expects the original trigger
-before entry and the corrected trigger thereafter. A rollback restores the
-original definition on upgrade.
+### Evidence grouping
+
+Use the V3 installer on an empty database, a verified v2.9.9 checkpoint or
+a supported prerelease such as v2.9.10-rc.18. The installer applies only
+missing steps. A new database passes through the original entry schema
+before reaching the same final application schema. Keep the original
+journal for each installation.
+
+Close ingress and stop writers and DDL. Verify an offline backup by restoring
+it first. Run the upgrade with the migration owner. The transaction takes
+exclusive locks in catalog order, with a five-second lock wait. Budget time
+and WAL for scanning and deleting obsolete revisions and work, validating
+foreign keys and rebuilding the space lookup index. Forced row security
+stays enabled. Group revisions keep their IDs, source dependencies and
+provider decisions. Existing enablement, model, scheduling, pause and
+Decision preferences carry over. A fresh installation starts with grouping
+disabled.
+
+The migration permanently removes catalog definitions, membership data,
+drafts, hierarchy, their vectors and obsolete work. It never rewrites
+submitted Evidence. Verify the current schema, settings, group membership,
+caller access and a cold restart before opening ingress. Restore the
+tested backup only while writers remain stopped. Once writes resume,
+repair forward. A previous binary cannot serve the new journal.
+
+### Independent teams
+
+Stop ingress, workers, other writers and DDL. Verify a full offline restore
+before upgrading. Each installation upgrades on its own, including when a
+former peer is unavailable. The installer requires no handoff, cancellation
+or hold release. It never deletes a team as part of this conversion.
+
+| Local state | Result after upgrade |
+| --- | --- |
+| Published destination | Keep the team and its current local state, even without a final acknowledgement. Preserve IDs, credentials, exact Evidence, provenance, Evidence groups, search and settings. A denied membership stays revoked. Original text excluded from provider processing stays excluded. |
+| Temporarily paused source | Remove the pause and reopen the original team in the same transaction. |
+| Released source | Keep it archived, detach automatic directory provisioning and revoke its active SSO memberships. The same people retain their identities and grants on other teams. Existing deletions stay deleted. |
+| Unfinished upload or handoff | Discard unpublished rows, jobs, reservations, keys, approvals and signed protocol receipts. Copy holds expire automatically. |
+| Privacy work | Resume local orders for their sealed generation. Verify an already completed local purge before finalizing it once. Discard remote-only requests. An archive cannot be erased directly. |
+
+Earlier steps clear reservations as needed while preserving the original
+activation proof and released-source exclusions. The final step uses ordered
+exclusive locks with a five-second wait, verifies the original inventory,
+rebuilds the historical audit key and scans affected memberships, headings
+and private mappings. Allow for index construction, row updates and WAL.
+Dropping unused columns requires no table rewrite. New assessments inherit
+the parent ingest's placement. Existing sealed assessments retain theirs.
+
+The installer publishes a protected `v3_local_history` receipt in the same
+transaction as the catalog changes. If the runtime role differs from the
+migration owner, grant it `SELECT` on `historical_team_origins` and
+`historical_audit_events` before restart. Keep forced RLS enabled. Check
+`postgres_v3_migration_failed` for the last verified checkpoint on failure.
+Resume from the committed prefix. Restore the verified backup only before
+reopening writes. Repair forward afterwards. Erasure and retention apply
+locally, including after a restore. Account for other copies separately.
 
 ### Private access upgrade
 
@@ -126,15 +172,15 @@ teams on the previous build. Account for keys that currently write shared
 memory on behalf of an ordinary member. Replace those integrations with
 team-managed keys. Surviving keys keep their own notes. Confirmed departures and deleted teams follow the cleanup rules below.
 
-- `20261230194714` prepares the access and removal inventory. A confirmed
+- `20270102191700` prepares the access and removal inventory. A confirmed
   manager-issued job keeps its stored grants independently of its issuer.
   A missing or expired issuer cache never holds up the job. Ambiguous
   SSO-issued keys become personal. All existing keys start without SSO reads.
-- `20261230194715` completes cleanup of previously deleted teams. A failed
+- `20270102191701` completes cleanup of previously deleted teams. A failed
   run resumes at the first unverified team. The installer checks receipts,
   local custody and content absence before reopening. Historical mapping
   retirements alone cannot prove a departure in a surviving team.
-- `20261231121755` adds one SHA-256 checksum per deleted team. It covers
+- `20270102191702` adds one SHA-256 checksum per deleted team. It covers
   the actual space IDs, owners, generations and archive flags, including
   empty spaces. A membership that never had a space requires no space record.
   For past deletions the upgrade can verify only the records that survive
@@ -154,9 +200,7 @@ The upgrade permanently removes the contents of `recall_rerank_outcomes`,
 `recall_outcomes` and `recall_feedback_events`, including eligible records
 whose expiry date has not arrived. Each host drops its local tables in place.
 The migration never copies, archives or forwards queries, ratings, comments,
-result references or reranking payloads. Existing privacy receipts and copy
-identifiers remain available for audit. The same transaction marks only the
-retired records disposed, using each job's original section order. It removes
+result references or reranking payloads. The same transaction removes
 the collection and retention settings and withdraws `feedback:read`. Upgrade
 clients that require `suggested_actions` first.
 
@@ -165,28 +209,19 @@ If feedback retirement fails after the OAuth step commits, the issuer change
 and revocations remain in effect. Resolve the blocker and resume from the
 OAuth checkpoint.
 
-1. Keep both transfer peers on compatible binaries. Complete erasures that
-   affect feedback or its transferred copies. Finish transfers and dispose
-   of staging fragments and validated rows, even for teams with no feedback.
-   Section numbers change.
-   Use a signed abort only before release. After release, recover forward.
-2. Account for every affected space, generation, mapped owner, retained
-   transfer copy, inactive source and backup on both hosts. Confirm disposal
-   authority. This installer automatically retires private legal holds.
-   They do not delay feedback disposal. Transfer copy holds still apply.
-   Stop if any copy is held, missing from the inventory or unclear. A completed
-   transfer or an unreachable peer cannot establish clearance. Check both
-   installations before upgrading either one. The local installer checks the
-   staging disposal receipts and local copy holds. It cannot inspect remote holds.
-   Operators remain responsible for backup retention, erasure and any restored copies.
-3. Verify an offline restore. Stop ingress, workers, other writers and DDL.
+1. Account for affected local spaces, owners, generations and backups.
+   Complete unrelated pending erasures affecting feedback before disposal.
+   A sealed local order waiting on a former peer can continue locally.
+   Private and copy holds retire automatically. Operators remain responsible
+   for backup retention, erasure and restored copies.
+2. Verify an offline restore. Stop ingress, workers, other writers and DDL.
    Start the upgrade with the migration owner. The installer checks local
    clearance again under system RLS and ordered locks. It waits up to five
    seconds per lock and takes ACCESS EXCLUSIVE on the three tables and their
-   space parent. Matching settings, grants and copy dispositions generate row updates and WAL.
+   space parent. Matching settings and grants generate row updates and WAL.
    Child-first DROP RESTRICT performs no heap rewrite. A dependency blocks
    the transaction. Plan downtime for catalog verification and grant scans.
-4. On refusal, read `postgres_v3_migration_failed` for the execution ID,
+3. On refusal, read `postgres_v3_migration_failed` for the execution ID,
    version, checkpoint, stage, cause, transaction outcome and recovery action.
    Resolve the named condition before retrying. For uncertain commits verify
    the journal and catalog first. Resume the verified prefix. Restore the full
@@ -194,8 +229,7 @@ OAuth checkpoint.
 
 The installer retains historical ownership mappings and completed privacy
 receipts. Existing directory policies keep the original scope counts used
-to select overlapping groups, including inside encrypted transfers. The
-retired value contributes no usable permission. Released sources stay fenced.
+to select overlapping groups. The retired value contributes no usable permission.
 
 ### Integrity and recovery
 
@@ -207,13 +241,15 @@ private migration, rehearsal, control retirement and recovery. Keep the
 date-dependent partition checks and all existing migration files intact.
 
 The integrity record binds stable local mapping and writer identities and
-the original privacy and Topic counts and terminal keys. Generation changes,
-purges and transfers still require valid current placement and ownership.
+the original privacy and conversion counts and terminal keys. Generation changes
+and purges still require valid current placement and ownership.
 An upgraded host stores up to 1,000 local hold identities per protected
 `v3_hold_page` record. This detects an omitted hold after growth without
 freezing its release state. A fresh installation has no such historical
-inventory. Imports still require the activated transfer and destination
-fence. This proof cannot recover records lost before it was created.
+inventory. The local history receipt binds each inherited team to its
+original mapping count, immutable attribution and sanitized audit events,
+so the host's original proof remains intact. This proof cannot recover
+records lost before it was created.
 
 The deletion step retires active private holds automatically. Verify historical
 IDs against protected receipts after live spaces and memberships disappear.
@@ -238,14 +274,18 @@ public upstream into temporary storage. To use an offline mirror, set
 containing that commit. An incomplete mirror or checksum mismatch stops the
 test. The v3 server has no archive dependency.
 
-For committed intermediate states, integration tests build a test entry in
-a private export of the same release. It calls the released Go methods on
-a disposable database. The current installer then runs against that state.
-This helper cannot reproduce failures injected on a particular connection.
-Keep the in-process migrator for those tests, including interrupted recovery,
-lock and notice checks, role changes and rollback probes. Identity cleanup
-and interrupted Topic seeds in image tests also keep their existing setup
-so the worker needs neither a Docker socket nor another module build.
+Tests on main build a small driver inside the verified release. It accepts
+named preparation steps for disposable databases, including earlier stops,
+guarded private moves and rollback refusals. The release owns the conversion
+and captures notices on the connection that performs it. Main owns private
+preflight, checkpoint admission, recovery and post-upgrade assertions.
+
+The installer rehearsal upgrades both supported origins of the pinned
+v2.9.10-rc.18 image. A synthetic interrupted migration must leave the
+database unchanged. The retry and a separately restored copy must preserve
+the original Evidence, group membership and provider settings. See the
+[test guide](../../scripts/README.md#historical-postgresql-tests) for
+worker and offline requirements.
 
 Run the conversion checks in [#1154](https://github.com/markhuangai/dense-mem/issues/1154)
 and [#1188](https://github.com/markhuangai/dense-mem/issues/1188) from a complete
@@ -262,15 +302,16 @@ env -i HOME="$HOME" PATH="$PATH" DENSE_MEM_REPOSITORY_TESTCONTAINERS=1 \
 
 Keep tests of current behavior on both v3 origins. Some still need the archive
 to seed an intermediate state, such as control retirement before the feature
-snapshot or private copies under a transfer copy hold. The [test guide](../../scripts/README.md#historical-postgresql-tests)
+snapshot or private ownership conversion. The [test guide](../../scripts/README.md#historical-postgresql-tests)
 explains how to check the selection and replay the SQL assertions.
 
 ### Reference and recovery
 
 The [embedded SQL sections](../../internal/storage/postgres/v3schema/) form
-one ordered PostgreSQL 18.4, pgvector 0.8.2 schema snapshot. They follow the
-[partition executor](../../internal/storage/postgres/operation_log_partition_migration.go)
-pattern. The entry pins their combined SHA-256 in lexical filename order.
+one ordered PostgreSQL 18.4, pgvector 0.8.2 schema snapshot. The
+[partition initializer](../../internal/storage/postgres/operation_log_partition_migration.go)
+creates the default partition and daily partitions from today through day seven.
+The entry pins the combined schema SHA-256 in lexical filename order.
 The build and startup both verify it. Keep the sections immutable with the
 entry. The runtime image contains the sections in the server executable and
 only the manifest and its listed scripts in `/app/migrations/postgres`.

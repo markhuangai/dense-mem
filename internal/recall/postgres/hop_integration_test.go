@@ -26,7 +26,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/observability"
 	recall "github.com/markhuangai/dense-mem/internal/recall"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 )
 
 type hopPGSettings struct{ rerank bool }
@@ -115,7 +114,7 @@ func (p *hopPGProvider) Decide(ctx context.Context, req modelprovider.DecisionRe
 
 // Searchable decoys share the qualifying exact span, full-text terms, and
 // metadata. Only the authorized space differs, so leakage cannot hide behind lexical mismatch.
-func seedHopDecoys(t *testing.T, f *recallOntologyFixture) []string {
+func seedHopDecoys(t *testing.T, f *recallEquivalenceFixture) []string {
 	t.Helper()
 	foreign := createLedgerTeam(t, f.admin, f.rls, "other hop team")
 	owner := createLedgerProfile(t, f.admin, f.rls, foreign, "other reader")
@@ -195,7 +194,7 @@ func (p *heldInitialReranker) Decide(ctx context.Context, req modelprovider.Deci
 	return out, nil
 }
 
-func verifiedHopPostgresReader(t *testing.T, f *recallOntologyFixture) context.Context {
+func verifiedHopPostgresReader(t *testing.T, f *recallEquivalenceFixture) context.Context {
 	t.Helper()
 	ctx := requestctx.WithAuthenticationVerified(f.actor(2, "member"))
 	actor, ok := requestctx.ActorFromContext(ctx)
@@ -216,9 +215,9 @@ func verifiedHopPostgresReader(t *testing.T, f *recallOntologyFixture) context.C
 func TestRecallHopRevalidatesSkippedInitialRerank(t *testing.T) {
 	for _, mode := range []string{"limit_one", "initial_degraded", "historical_conflict"} {
 		t.Run(mode, func(t *testing.T) {
-			f := newRecallOntologyFixture(t)
-			zero := 0
-			req := recall.RecallRequest{Query: "citrine", Limit: 1, TopicLimit: &zero}
+			f := newRecallEquivalenceFixture(t)
+
+			req := recall.RecallRequest{Query: "citrine", Limit: 1}
 			var survivor, withdrawn, preference string
 			if mode == "historical_conflict" {
 				req.Query = "approved"
@@ -289,10 +288,9 @@ func TestRecallHopRevalidatesSkippedInitialRerank(t *testing.T) {
 }
 
 func TestRecallHopAuthorizationAndFreshness(t *testing.T) {
-	t.Run("direct_topic_membership_removed_during_assessment", testHopDirectTopicRemovalDuringAssessment)
 	for _, mode := range []string{"recover_in_full_ten", "two_completed_lookups", "known_and_filtered", "known_at_lookup", "known_at_revoked", "parent_retracted_during_second_assessment", "grant_revoked_during_assessment", "generation_changed_during_assessment"} {
 		t.Run(mode, func(t *testing.T) {
-			f := newRecallOntologyFixture(t)
+			f := newRecallEquivalenceFixture(t)
 			ctx := requestctx.WithAuthenticationVerified(f.actor(2, "member"))
 			actor, _ := requestctx.ActorFromContext(ctx)
 			repo := access.NewCredentialRepository(f.app, f.rls, nil)
@@ -321,8 +319,8 @@ func TestRecallHopAuthorizationAndFreshness(t *testing.T) {
 			for i := range 9 {
 				f.evidence(t, 0, fmt.Sprintf("citrine project note %d", i), m)
 			}
-			zero := 0
-			req := recall.RecallRequest{Query: "citrine project", Limit: 10, TopicLimit: &zero, MetadataFilter: map[string]string{"cohort": "hop"}}
+
+			req := recall.RecallRequest{Query: "citrine project", Limit: 10, MetadataFilter: map[string]string{"cohort": "hop"}}
 			if mode == "known_at_lookup" || mode == "known_at_revoked" {
 				cutoff := serverBoundary(t, f.admin)
 				req.KnownAt = &cutoff
@@ -458,99 +456,4 @@ func TestRecallHopAuthorizationAndFreshness(t *testing.T) {
 	}
 }
 
-func testHopDirectTopicRemovalDuringAssessment(t *testing.T) {
-	f := newRecallOntologyFixture(t)
-	const oldText, liveText = "North houses Citrine.", "South houses Citrine."
-	submitted := citedEvidenceRememberInput(f.team, f.owners[0], "held-topic-conflict", oldText, liveText, f.space, f.generation)
-	commitCitedEvidenceFixture(t, f.actor(0, "member"), f.knowledge, submitted)
-	removed, survivor := submitted.Evidence[0].FragmentID, submitted.Evidence[1].FragmentID
-	definition := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "office", Label: "Office"}}
-	assign := func(id string) topic.Record {
-		return f.assignment(t, definition.ID, topic.SourceHandle{Kind: topic.EvidenceSource, ID: id, Version: 1})
-	}
-	membership := assign(removed)
-	f.publication(t, definition, membership, assign(survivor))
-	current, err := f.topicStore.GetRecord(f.actor(0, "manager"), f.team, membership.ID, 0)
-	require.True(t, err == nil && current.Current, "fixture membership was not published")
-	ctx, cancel := context.WithTimeout(verifiedHopPostgresReader(t, f), 45*time.Second)
-	defer cancel()
-	zero := 0
-	req := recall.RecallRequest{Query: "citrine", Limit: 10, TopicLimit: &zero, TopicIDs: []string{definition.ID}}
-	deps := recall.RecallDependencies{Search: f.search.recall, DisableQueryEmbedding: true, TopicMaintenanceConfig: evidenceOnlyTopicConfig(true)}
-	off := recall.NewRecallService(deps)
-	ordinary := func(q recall.RecallRequest, want ...string) {
-		t.Helper()
-		r, err := off.Recall(ctx, q)
-		require.True(t, err == nil && r != nil && len(r.Results) == len(want), "ordinary selection did not reflect current qualification")
-		for _, id := range want {
-			require.True(t, slices.ContainsFunc(r.Results, func(hit recall.RecallResultItem) bool { return hit.EvidenceID == id }), "ordinary qualification control missing")
-		}
-		require.True(t, len(r.Conflicts) == 1 && len(r.Conflicts[0].Positions) == 2, "expected the complete authorized conflict")
-		for id, quote := range map[string]string{removed: "North", survivor: "South"} {
-			require.True(t, slices.ContainsFunc(r.Conflicts[0].Positions, func(p recall.RecallConflictPosition) bool {
-				return p.EvidenceID == id && p.Quote == quote
-			}), "expected authorized conflict position and quote")
-		}
-	}
-	ordinary(req, removed, survivor)
-	p := &hopPGProvider{name: "North", waitRound: 1, admitted: make(chan struct{}), release: make(chan struct{})}
-	deps.Hop, deps.Decisions, deps.DecisionSettings = recall.HopConfig{ReadEnabled: enabledHopFixture, Timeout: 30 * time.Second}, p, hopPGSettings{}
-	svc := recall.NewRecallService(deps)
-	type answer struct {
-		r   *recall.RecallResult
-		err error
-	}
-	done, stopped := make(chan answer, 1), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		r, e := svc.Recall(ctx, req)
-		done <- answer{r, e}
-	}()
-	defer func() { cancel(); <-stopped }()
-	select {
-	case <-p.admitted:
-	case <-done:
-		t.Fatal("did not reach the held assessment")
-	case <-ctx.Done():
-		t.Fatal("fixture assessment wait expired")
-	}
-	require.True(t, len(p.packets) == 1 && strings.Contains(p.packets[0], removed) && strings.Contains(p.packets[0], survivor), "both ranked occurrences must reach the held assessment")
-	pool, err := f.app.DB()
-	require.True(t, err == nil, "fixture pool unavailable")
-	require.Zero(t, pool.Stats().InUse, "the held assessor must not retain a PostgreSQL connection")
-	current.Retired = true
-	f.publication(t, current.Record)
-	close(p.release)
-	var got answer
-	select {
-	case got = <-done:
-	case <-ctx.Done():
-		t.Fatal("fixture Recall did not finish")
-	}
-	require.True(t, got.err == nil && got.r != nil, "retaining the read grant must preserve the qualified result")
-	require.True(t, len(got.r.Results) == 1 && got.r.Results[0].EvidenceID == survivor && got.r.Results[0].Context == liveText, "only the still-qualified occurrence should remain")
-	require.Zero(t, len(got.r.Results[0].EquivalentEvidenceIDs))
-	require.Zero(t, len(got.r.Conflicts), "a stale position must suppress its whole conflict even when the other side still ranks")
-	require.Zero(t, len(got.r.DecisionStages))
-	require.Zero(t, len(got.r.Degradations))
-	refs := recall.SelectionRefs(got.r)
-	require.True(t, len(refs) == 1 && refs[0].ID == survivor && refs[0].EquivalentTo == "", "diagnostic selection included nonfinal evidence")
-
-	unfiltered := req
-	unfiltered.TopicIDs = nil
-	ordinary(unfiltered, removed, survivor)
-	ordinary(req, survivor)
-	// In a fresh request the opponent was never used as qualified Evidence.
-	// Its authorized conflict context must remain available through the survivor.
-	freshReq := req
-	freshReq.Limit = 1
-	fresh, err := svc.Recall(ctx, freshReq)
-	require.True(t, err == nil && fresh != nil && len(fresh.Results) == 1 && fresh.Results[0].EvidenceID == survivor, "expected the qualified survivor on a fresh read")
-	require.True(t, len(fresh.Conflicts) == 1 && slices.ContainsFunc(fresh.Conflicts[0].Positions, func(pos recall.RecallConflictPosition) bool {
-		return pos.EvidenceID == removed && pos.Quote == "North"
-	}), "never-ranked authorized conflict context should not be blacklisted")
-	require.Equal(t, 1, p.calls)
-}
-
-// A synthetic settings reader, not a production startup flag.
 func enabledHopFixture(context.Context) (bool, error) { return true, nil }

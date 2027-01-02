@@ -48,7 +48,7 @@ func TestEvidenceOnlyCatalogHasOnlyCurrentMemoryContracts(t *testing.T) {
 	id := uuid.NewString()
 	for name, input := range map[string]map[string]any{
 		ToolRemember:     {"target_space": "team_shared", "idempotency_key": "one", "evidence": []any{map[string]any{"content": "Exact Evidence."}}},
-		ToolRecallMemory: {"topic_ids": []any{id}, "topic_limit": 0},
+		ToolRecallMemory: {"query": "Exact Evidence.", "known_evidence_ids": []any{id}},
 		ToolTraceMemory:  {"evidence_id": id},
 	} {
 		require.NoError(t, ValidateContractInput(names[name], input, []string{"read", "write"}))
@@ -57,7 +57,7 @@ func TestEvidenceOnlyCatalogHasOnlyCurrentMemoryContracts(t *testing.T) {
 		input := map[string]any{"target_space": "team_shared", "idempotency_key": "one", "evidence": []any{map[string]any{"content": "Exact Evidence."}}, field: []any{}}
 		require.Error(t, ValidateContractInput(names[ToolRemember], input, []string{"read", "write"}))
 	}
-	for _, input := range []map[string]any{{"topic_ids": []any{}}, {"topic_ids": []any{id, id}}, {"topic_ids": []any{"missing"}}, {"query": "question", "topic_limit": 11}, {"query": "question", "known_relationship_ids": []any{id}}} {
+	for _, input := range []map[string]any{{}, {"query": " "}, {"query": "question", "unknown_filter": []any{id}}, {"query": "question", "known_relationship_ids": []any{id}}} {
 		require.Error(t, ValidateContractInput(names[ToolRecallMemory], input, []string{"read"}))
 	}
 	require.Error(t, ValidateContractInput(names[ToolTraceMemory], map[string]any{"relationship_id": id}, []string{"read"}))

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
+	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 )
 
 const (
@@ -51,7 +51,7 @@ type hopSpan struct {
 }
 
 func hopClues(text string, original map[string]bool) []hopSpan {
-	stops := topic.VocabularyStopWords()
+	stops := recallcontract.VocabularyStopWords()
 	indices := numericTerms.FindAllStringIndex(text, -1)
 	// Regex offsets are bytes; the public binding uses zero-based Unicode code points.
 	offsets := make(map[int]int, 2*len(indices))

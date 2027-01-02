@@ -366,7 +366,7 @@ func newImportAdmissionService(t *testing.T, pool int, authenticated bool) *impo
 		defer h.activeRequests.Add(-1)
 		requestCtx := r.Context()
 		if !authenticated {
-			actor := requestctx.Actor{TeamID: teamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID, MembershipID: credential.MembershipID, CredentialID: &credential.ID, AuthMethod: "api_key", Role: credential.Role, Grants: credential.Scopes, AllowedSpaces: credential.MemorySpaces()}
+			actor := requestctx.Actor{TeamID: teamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID, MembershipID: credential.MembershipID, CredentialID: &credential.ID, KeyRevision: credential.KeyRevision, ReadRevision: credential.ReadRevision, AuthMethod: "api_key", Role: credential.Role, Grants: credential.Scopes, AllowedSpaces: credential.MemorySpaces()}
 			requestCtx = requestctx.WithActor(requestCtx, actor)
 			requestCtx = middleware.SetPrincipalForTest(requestCtx, &middleware.Principal{TeamID: teamID, OwnerID: actor.OwnerID, Grants: actor.Grants, AllowedSpaces: actor.AllowedSpaces})
 			requestCtx = middleware.SetResolvedTeamIDForTest(requestCtx, teamID)

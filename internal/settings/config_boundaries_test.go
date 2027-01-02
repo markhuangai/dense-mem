@@ -1,45 +1,14 @@
 package settings
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/markhuangai/dense-mem/internal/domain"
 )
-
-func TestIncomingTeamConcurrencyDoesNotReplaceHostPolicy(t *testing.T) {
-	service := NewAppConfigService(nil, nil)
-	const local, team = "10000000-0000-4000-8000-000000000001", "20000000-0000-4000-8000-000000000002"
-	capacity, overrides := domain.AppConfigTopicMaintenanceConcurrency, domain.AppConfigTopicMaintenanceTeamOverrides
-	entries := map[string]domain.AppConfigEntry{capacity: {Value: "3"}, overrides: {Value: fmt.Sprintf(`[{"team_id":%q,"max_concurrency":1}]`, local)}}
-	limit := 2
-	update, err := service.PrepareTeamTransferOverride(entries, team, &limit)
-	require.NoError(t, err)
-	require.Len(t, update, 1)
-	require.JSONEq(t, fmt.Sprintf(`[{"team_id":%q,"max_concurrency":1},{"team_id":%q,"max_concurrency":2}]`, local, team), update[overrides])
-	entries[overrides] = domain.AppConfigEntry{Value: update[overrides]}
-	for _, unchanged := range []*int{nil, &limit} {
-		same, err := service.PrepareTeamTransferOverride(entries, team, unchanged)
-		require.NoError(t, err)
-		require.Nil(t, same)
-	}
-	for _, input := range []struct {
-		id    string
-		limit int
-	}{{team, 3}, {uuid.NewString(), 4}, {uuid.NewString(), 0}, {uuid.Nil.String(), 1}, {"invalid", 1}} {
-		change, err := service.PrepareTeamTransferOverride(entries, input.id, &input.limit)
-		require.ErrorIs(t, err, ErrInvalidAppConfig)
-		require.Nil(t, change)
-	}
-	entries[overrides] = domain.AppConfigEntry{Value: "null"}
-	_, err = service.PrepareTeamTransferOverride(entries, team, &limit)
-	require.ErrorIs(t, err, ErrInvalidAppConfig)
-}
 
 func TestConfigurationRejectsInvalidStoredAndSubmittedValues(t *testing.T) {
 	now := time.Now().UTC()
@@ -61,16 +30,16 @@ func TestConfigurationRejectsInvalidStoredAndSubmittedValues(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidAppConfig)
 		}
 	}
-	for _, normalize := range []func(map[string]string) (map[string]string, error){normalizeOperationLogConfigValues, normalizePrivateMemoryConfigValues, normalizeTelemetryPricingConfigValues, normalizeTopicMaintenanceConfigValues} {
+	for _, normalize := range []func(map[string]string) (map[string]string, error){normalizeOperationLogConfigValues, normalizePrivateMemoryConfigValues, normalizeTelemetryPricingConfigValues, normalizeEquivalenceMaintenanceConfigValues} {
 		_, err := normalize(map[string]string{domain.AppConfigUpdateTimeKey: "replaced"})
 		require.ErrorIs(t, err, ErrInvalidAppConfig)
 	}
 	for key, value := range map[string]string{
-		domain.AppConfigTopicMaintenanceEnabled: "maybe", domain.AppConfigTopicMaintenanceModel: "line\nbreak",
-		domain.AppConfigTopicMaintenanceTeamOverrides: "[{}]", domain.AppConfigTopicMaintenanceCadenceHours: "3",
-		domain.AppConfigTopicMaintenanceContextWindow: "-1", domain.AppConfigTopicMaintenanceStartTime: "27:00",
+		domain.AppConfigEquivalenceMaintenanceEnabled: "maybe", domain.AppConfigEquivalenceMaintenanceModel: "line\nbreak",
+		domain.AppConfigEquivalenceMaintenanceTeamOverrides: "[{}]", domain.AppConfigEquivalenceMaintenanceCadenceHours: "3",
+		domain.AppConfigEquivalenceMaintenanceContextWindow: "-1", domain.AppConfigEquivalenceMaintenanceStartTime: "27:00",
 	} {
-		_, err := topicMaintenanceSettingsFromEntries(map[string]domain.AppConfigEntry{key: {Value: value}})
+		_, err := equivalenceMaintenanceSettingsFromEntries(map[string]domain.AppConfigEntry{key: {Value: value}})
 		require.ErrorIs(t, err, ErrInvalidAppConfig, key)
 	}
 }

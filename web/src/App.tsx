@@ -45,11 +45,10 @@ import { PanelErrorBoundary, FieldRow, AuthShell, LoadingState, PortalShell, Sec
 import { DenseMemMark } from "./ui/motion";
 
 const SecurityPanel = lazy(() => import("./control/SecurityPanel").then((module) => ({ default: module.SecurityPanel })));
-const TeamTransferPanel = lazy(() => import("./control/TeamTransferPanel").then((module) => ({ default: module.TeamTransferPanel })));
 const SSOPanel = lazy(() => import("./control/SSOPanel").then((module) => ({ default: module.SSOPanel })));
 const ConfigDrawer = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.ConfigDrawer })));
 const ConfigPanel = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.ConfigPanel })));
-const TopicMaintenanceConfigPanel = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.TopicMaintenanceConfigPanel })));
+const EquivalenceMaintenanceConfigPanel = lazy(() => import("./control/ConfigPanel").then((module) => ({ default: module.EquivalenceMaintenanceConfigPanel })));
 const LogsPanel = lazy(() => import("./control/LogsPanel").then((module) => ({ default: module.LogsPanel })));
 const SearchConvergencePanel = lazy(() => import("./control/SearchConvergencePanel").then((module) => ({ default: module.SearchConvergencePanel })));
 const ConflictQueuePanel = lazy(() => import("./control/ConflictQueuePanel").then(module => ({ default: module.ConflictQueuePanel })));
@@ -60,7 +59,7 @@ const THEME_STORAGE_KEY = "denseMem.controlTheme";
 
 type LoadState = "idle" | "loading" | "error";
 type Theme = ThemeName;
-type PortalTab = "all-teams" | "teams" | "transfers" | "search" | "logs" | "security" | "sso" | "config" | "maintenance";
+type PortalTab = "all-teams" | "teams" | "search" | "logs" | "security" | "sso" | "config" | "maintenance";
 type RememberLink = { teamID: string; view: "calls" | "attempts"; attemptID: string; invocationID: string };
 
 function normalizedTeamID(value: string | null) {
@@ -224,7 +223,7 @@ function ControlApp() {
 
 function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlApi; theme: Theme; themeMenu: ReactNode; authError: string; onSignOut: () => void }) {
   const { parameters, entryIndex, navigate: navigateTo, transition } = usePortalNavigation();
-  const sections: PortalTab[] = ["all-teams", "teams", "transfers", "search", "logs", "security", "sso", "config", "maintenance"];
+  const sections: PortalTab[] = ["all-teams", "teams", "search", "logs", "security", "sso", "config", "maintenance"];
   const requestedSection = parameters.get("section");
   const legacyRemember = parameters.has("remember_view") || parameters.has("attempt_id") || parameters.has("invocation_id");
   const activeTab: PortalTab = sections.includes(requestedSection as PortalTab) ? requestedSection as PortalTab : legacyRemember ? "teams" : "all-teams";
@@ -306,7 +305,7 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
     ["settings", "Team settings", Settings],
   ] as const;
   const navItems = ([
-    ["all-teams", "All teams", "Workspace", Users], ["transfers", "Team transfers", "Workspace", Users],
+    ["all-teams", "All teams", "Workspace", Users],
     ["logs", "Logs", "Operations", ListFilter], ["search", "Search readiness", "Operations", Search],
     ["maintenance", "Memory housekeeping", "Operations", Activity],
     ["sso", "Identity & access", "Administration", ShieldCheck], ["security", "IP bans", "Administration", Ban],
@@ -339,7 +338,6 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
     <Suspense fallback={<LazyPanelFallback />}>
       {(activeTab === "all-teams" || (activeTab === "teams" && selectedTeam)) && <OnboardingPanel key={activeTab + ":" + (selectedTeam?.id ?? "all")} api={api} teamID={activeTab === "teams" ? selectedTeam?.id : undefined} onOpen={(section) => void openSection(section)} />}
       {activeTab === "all-teams" && loadState === "error" ? <Button variant="outline" onClick={() => void loadTeams()}>Retry loading teams</Button> : activeTab === "all-teams" && <TeamDirectory teams={teams} loading={loadState === "loading"} total={totalTeams} onCreate={() => setCreatingTeam(true)} onSelect={(id) => void openTeamWorkspace("overview", id)} />}
-      {activeTab === "transfers" && <TeamTransferPanel api={api} teams={teams} />}
       {activeTab === "teams" && (selectedTeam ? <><nav aria-label="Team sections" className="team-pages">{teamPages.map(([id, name, Icon]) =>
         <a key={id} aria-current={teamWorkspaceTab === id ? "page" : undefined}
           href={portalHref({ section: "teams", team_id: selectedTeam.id, team_tab: id, tab: null, correlation_id: null, invocation_id: null, attempt_id: null, remember_view: id === "remember-attempts" ? "attempts" : null })}
@@ -358,7 +356,7 @@ function Portal({ api, theme, themeMenu, authError, onSignOut }: { api: ControlA
       {activeTab === "security" && <SecurityPanel api={api} />}
       {activeTab === "sso" && <><div className="section-tools"><Button variant="outline" onClick={() => setEditor("sso")}>Sign-in settings</Button></div><SSOPanel api={api} teams={teams} /></>}
       {activeTab === "config" && <ConfigPanel api={api} tab={parameters.get("tab") ?? undefined} onTabChange={(tab) => void navigate({ tab: tab ?? null }, !tab)} />}
-      {activeTab === "maintenance" && <TopicMaintenanceConfigPanel api={api} />}
+      {activeTab === "maintenance" && <EquivalenceMaintenanceConfigPanel api={api} />}
       {editor && <ConfigDrawer api={api} tab={editor} onClose={() => setEditor(undefined)} />}
     </Suspense>
     </PanelErrorBoundary>
@@ -520,7 +518,7 @@ function TeamEditor({
   }
 
   async function remove() {
-    if (!await confirm({ title: "Delete team?", confirmLabel: "Delete team", destructive: true, description: `Delete ${team.name}? This permanently erases all shared and private memory on this installation, including members’ SSO notes, topics and API keys. Other installations are unaffected. Audit retention still applies. You cannot undo this.` })) {
+    if (!await confirm({ title: "Delete team?", confirmLabel: "Delete team", destructive: true, description: `Delete ${team.name}? This permanently erases all shared and private memory on this installation, including members’ SSO notes, equivalence groups and API keys. Other installations are unaffected. Audit retention still applies. You cannot undo this.` })) {
       return;
     }
     setBusy(true);

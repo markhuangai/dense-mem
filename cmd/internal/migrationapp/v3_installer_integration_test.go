@@ -32,10 +32,11 @@ import (
 	searchpg "github.com/markhuangai/dense-mem/internal/search/postgres"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
-	transfer "github.com/markhuangai/dense-mem/internal/transfer/postgres"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+const v2CheckpointVersion int64 = 20261223120001
 
 func v3Startup(t *testing.T, db *gorm.DB, origin string) *strings.Replacer {
 	t.Helper()
@@ -83,9 +84,9 @@ func v3Checkpoint(t *testing.T, db *gorm.DB, spans bool) schemaData {
 func seedV2Schema(t *testing.T, db *gorm.DB, spans bool) schemaData {
 	t.Helper()
 	require.NoError(t, storage.RunV2Fixture(t.Context(), db, "before-evidence"))
-	seedProgressMigration(t, db, 2, 0)
+	seedProgressMigration(t, db)
 	require.NoError(t, storage.RunV2Fixture(t.Context(), db, "evidence"))
-	seedFeatureStorageProgress(t, db, 2)
+	seedFeatureStorageProgress(t, db)
 	fixture := seedSchemaData(t, db)
 	if spans {
 		require.NoError(t, storage.RunV2Fixture(t.Context(), db, "v2.8.1"))
@@ -190,7 +191,7 @@ func TestV3Installer(t *testing.T) {
 	t.Run("prior denial needs fresh independent group evidence", func(t *testing.T) {
 		ctx := t.Context()
 		db := s.open(t, "prior_denial", "")
-		storage.StopAtControlDeletionForTest(t, db)
+		storage.StopAtDeletionForTest(t, db)
 		rls := storage.NewRLS()
 		repo := accesspg.NewSSORepository(db, rls)
 		provider := &domain.SSOProvider{Name: "prior", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://prior.example.test", ClientID: "portal", Enabled: true, GroupsScopes: []string{}}
@@ -286,7 +287,7 @@ func TestV3Installer(t *testing.T) {
 	t.Run("control deletion preserves original proof across cleanup", func(t *testing.T) {
 		ctx := t.Context()
 		db := s.open(t, "control_survivor", "")
-		storage.StopAtControlDeletionForTest(t, db)
+		storage.StopAtDeletionForTest(t, db)
 		rls := storage.NewRLS()
 		team := &domain.Team{ID: uuid.New(), Name: "former team"}
 		require.NoError(t, accesspg.NewTeamRepository(db, rls).Create(ctx, team))
@@ -374,7 +375,7 @@ func TestV3Installer(t *testing.T) {
 	t.Run("offline cleanup resumes after preparation", func(t *testing.T) {
 		ctx := t.Context()
 		db := s.open(t, "prior_deletion", "")
-		require.NoError(t, storage.StopBeforeDeletionForTest(t)(ctx, db))
+		storage.StopBeforeDeletionForTest(t, db)
 		rls := storage.NewRLS()
 		team := &domain.Team{ID: uuid.New(), Name: "former department"}
 		require.NoError(t, accesspg.NewTeamRepository(db, rls).Create(ctx, team))
@@ -513,7 +514,7 @@ func TestV3Installer(t *testing.T) {
 	up, _, found = strings.Cut(string(ddl), "-- +goose Down")
 	require.True(t, found)
 	require.NoError(t, ref.Exec(up).Error)
-	for _, file := range []string{"20261230194714_prepare_personal_credentials.sql", "20261230194715_complete_private_cleanup.sql", "20261231121755_verify_deleted_spaces.sql"} {
+	for _, file := range []string{"20261231135819_retire_team_transfer.sql", "20270102155427_separate_evidence_groups.sql", "20270102191700_prepare_personal_credentials.sql", "20270102191701_complete_private_cleanup.sql", "20270102191702_verify_deleted_spaces.sql"} {
 		ddl, err = os.ReadFile(filepath.Join(storage.MigrationsDir(), "v2_9", file))
 		require.NoError(t, err)
 		up, _, found = strings.Cut(string(ddl), "-- +goose Down")
@@ -532,7 +533,11 @@ func TestV3Installer(t *testing.T) {
 			checkReceipts := func(installed bool) {
 				t.Helper()
 				if name == "checkpoint" {
-					for _, table := range []string{"private_memory_legal_holds", "private_memory_erasure_idempotency_keys", "historical_topic_marker_dispositions"} {
+					markers := "historical_topic_marker_dispositions"
+					if installed {
+						markers = "historical_migration_markers"
+					}
+					for _, table := range []string{"private_memory_legal_holds", "private_memory_erasure_idempotency_keys", markers} {
 						backup, _ := s.dump(t, name, "--exclude-table-data=public."+table)
 						missing := fmt.Sprintf("missing_%s_%t", table, installed)
 						s.refuseLineage(t, missing, s.open(t, missing, backup), installed, "v2.9.9")
@@ -581,7 +586,7 @@ func TestV3Installer(t *testing.T) {
 				require.JSONEq(t, assertDefaults(t, ref, "", true), assertDefaults(t, db, "", true))
 				var versions []int64
 				require.NoError(t, db.Raw("SELECT version_id FROM goose_db_version ORDER BY id").Scan(&versions).Error)
-				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3OAuthRetirementVersion, storage.V3RecallRetirementVersion, storage.V3AuditRetentionVersion, storage.V3DeletionVersion, storage.V3PersonalVersion, storage.V3CleanupVersion, storage.V3SpaceProofVersion}, versions)
+				require.Equal(t, []int64{0, storage.V3EntryVersion, storage.V3IntegrityVersion, storage.V3OAuthRetirementVersion, storage.V3RecallRetirementVersion, storage.V3AuditRetentionVersion, storage.V3DeletionVersion, storage.V3LocalHistoryVersion, storage.V3GroupingVersion, storage.V3PersonalVersion, storage.V3CleanupVersion, storage.V3SpaceProofVersion}, versions)
 			} else {
 				checkReceipts(true)
 				require.Equal(t, history, v3History(t, db, 20261223120001))
@@ -611,7 +616,7 @@ func TestV3Installer(t *testing.T) {
 				s.setup(t, name, "ALTER POLICY audit_log_retention ON audit_log USING(true)")
 				s.refuse(t, name, db, "audit_log")
 				s.setup(t, name, "ALTER POLICY audit_log_retention ON audit_log USING(current_setting('app.tx_mode',true)='system' AND current_setting('app.audit_retention',true)='on')")
-				s.setup(t, name, scope+inherit)
+				s.setup(t, name, scope+"WHEN (false) "+inherit)
 				s.refuse(t, name, db, "semantic_assessments")
 			} else {
 				require.Error(t, storage.NewRLS().WithSystemTx(t.Context(), db, func(tx *gorm.DB) error {
@@ -713,19 +718,13 @@ func TestV3Installer(t *testing.T) {
 				s.setup(t, tc.name, `UPDATE private_memory_migration_state SET report='{}' WHERE singleton`)
 			}
 		}
-		var hashes []string
 		for _, target := range []*gorm.DB{fresh, existing} {
-			fingerprint, err := transfer.NewStore(target, storage.NewRLS()).Schema(t.Context())
-			require.NoError(t, err)
-			require.NotEmpty(t, fingerprint)
-			hashes = append(hashes, fingerprint)
 			pool, err := target.DB()
 			require.NoError(t, err)
 			version, err := evalharness.SeedSchemaVersion(t.Context(), pool)
 			require.NoError(t, err)
 			require.Equal(t, storage.V3SpaceProofVersion, version)
 		}
-		require.Equal(t, hashes[0], hashes[1])
 		s.verifySeparateRoles(t)
 		for _, width := range []int{1536, 3072, 4096} {
 			db := s.open(t, fmt.Sprintf("ann_%d", width), "")
@@ -754,16 +753,16 @@ func TestV3Installer(t *testing.T) {
 		}}
 		require.NoError(t, RunUp(t.Context(), db, time.Minute, hook))
 		require.Equal(t, 1, loads)
-		before := v3History(t, db, storage.V3AuditRetentionVersion)
+		before := v3History(t, db, storage.V3GroupingVersion)
 		require.ErrorContains(t, RunUp(t.Context(), db, time.Minute, hook), "source")
 		require.Equal(t, 2, loads)
-		require.Equal(t, before, v3History(t, db, storage.V3AuditRetentionVersion))
+		require.Equal(t, before, v3History(t, db, storage.V3GroupingVersion))
 		assertV3Failure(t, logger, "source", "v3_entry", "unverified", "not_started")
 		require.NoError(t, os.WriteFile(filepath.Join(root, "v2_9", "20261226010000_v3_retirement.sql"), []byte("invalid"), 0600))
 		logs := newProgressLog(t)
 		require.ErrorContains(t, RunUp(t.Context(), db, time.Minute, logs.logger), "source")
 		assertV3Failure(t, logs, "source", "v3_retirement", "unverified", "not_started")
-		require.Equal(t, before, v3History(t, db, storage.V3AuditRetentionVersion))
+		require.Equal(t, before, v3History(t, db, storage.V3GroupingVersion))
 	})
 }
 
@@ -803,7 +802,8 @@ func (s schemaCluster) verifySeparateRoles(t *testing.T) {
 	require.NoError(t, db.Exec(`GRANT SELECT,INSERT,UPDATE,DELETE ON
  team_deletions,retired_memory_spaces,retired_team_memberships,retired_ownership_aliases,
  retained_team_records,detached_memory_links,migration_record_omissions,private_retirement_intents,private_cleanup_inventory
- TO "Schema_App",app_grants,direct_member`).Error)
+ TO "Schema_App",app_grants,direct_member;
+ GRANT SELECT ON historical_team_origins,historical_audit_events TO "Schema_App",app_grants,direct_member`).Error)
 	v3Startup(t, s.connect(t, "roles", "Schema_App"), domain.V3Upgrade)
 	v3Startup(t, member, domain.V3Upgrade)
 	require.NoError(t, db.Exec("REVOKE SELECT ON private_memory_migration_state,private_memory_migration_constraints,data_migration_runs,data_migration_checkpoints FROM app_grants").Error)
@@ -840,11 +840,11 @@ func (s schemaCluster) verifyDerivedIndexRecovery(t *testing.T, name string, inp
 	// Reproduce the pg_index flags left by an interrupted concurrent build
 	// on the disposable cluster, keeping the real definitions and generations.
 	s.setup(t, name, `UPDATE pg_index SET indisvalid=false, indisready=false
- WHERE indrelid IN ('topic_embeddings'::regclass,'recall_heading_vectors'::regclass)
+ WHERE indrelid = 'recall_heading_vectors'::regclass
  AND indexrelid IN (SELECT oid FROM pg_class WHERE relam=(SELECT oid FROM pg_am WHERE amname='hnsw'))`)
 	db := s.connect(t, name, "schema_owner")
 	const validDerived = `SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
- WHERE indrelid IN ('topic_embeddings'::regclass,'recall_heading_vectors'::regclass)
+ WHERE indrelid = 'recall_heading_vectors'::regclass
  AND indisvalid AND indisready AND indislive AND relam=(SELECT oid FROM pg_am WHERE amname='hnsw')`
 	var count int
 	require.NoError(t, db.Raw(validDerived).Row().Scan(&count))
@@ -853,7 +853,7 @@ func (s schemaCluster) verifyDerivedIndexRecovery(t *testing.T, name string, inp
 	_, err := searchpg.NewStore(db, storage.NewRLS()).EnsureActiveSearchContract(t.Context(), input)
 	require.NoError(t, err)
 	require.NoError(t, db.Raw(validDerived).Row().Scan(&count))
-	require.Equal(t, 2, count)
+	require.Equal(t, 1, count)
 	v3Startup(t, db, domain.V3Fresh)
 	s.setup(t, name, `UPDATE pg_index SET indisvalid=false WHERE indrelid='search_documents'::regclass
  AND indexrelid IN (SELECT oid FROM pg_class WHERE relam=(SELECT oid FROM pg_am WHERE amname='hnsw'))`)
@@ -882,15 +882,19 @@ func installerCopy(t *testing.T) string {
 
 func extraMigration(t *testing.T) {
 	t.Helper()
-	root := installerCopy(t)
-	name := fmt.Sprintf("v2_9/%d_test_next.sql", storage.V3SpaceProofVersion+1)
-	body := []byte(`-- +goose Up
+	appendNextMigration(t, `-- +goose Up
 SET LOCAL app.tx_mode='system';
 INSERT INTO app_config(key,value) VALUES ('fixture_next', 'applied');
 -- +goose Down
 SET LOCAL app.tx_mode='system';
 DELETE FROM app_config WHERE key='fixture_next';
 `)
+}
+func appendNextMigration(t *testing.T, sql string) {
+	t.Helper()
+	root := installerCopy(t)
+	name := fmt.Sprintf("v2_9/%d_test_next.sql", storage.V3SpaceProofVersion+1)
+	body := []byte(sql)
 	require.NoError(t, os.WriteFile(filepath.Join(root, name), body, 0600))
 	f, err := os.OpenFile(filepath.Join(root, "v3.sha256"), os.O_APPEND|os.O_WRONLY, 0600)
 	require.NoError(t, err)
@@ -949,12 +953,16 @@ func assertV3Failure(t *testing.T, logs *progressLog, stage, object, checkpoint,
 		require.Equal(t, checkpoint, event["checkpoint"])
 		require.Equal(t, object, event["object"])
 		version := storage.V3EntryVersion
-		if object == "v3_recall_retirement" || (stage == "fence" && strings.HasSuffix(checkpoint, "/20261229031632")) {
+		if object == "v3_grouping" {
+			version = storage.V3GroupingVersion
+		} else if object == "v3_recall_retirement" || (stage == "fence" && strings.HasSuffix(checkpoint, "/20261229031632")) {
 			version = storage.V3RecallRetirementVersion
 		} else if stage == "oauth_retirement" || (stage == "fence" && strings.HasSuffix(checkpoint, "/20261228010000")) {
 			version = storage.V3OAuthRetirementVersion
 		} else if object == "v3_integrity" || stage == "fence" {
 			version = storage.V3IntegrityVersion
+		} else if object == "v3_local_history" && checkpoint != "unverified" {
+			version = storage.V3LocalHistoryVersion
 		} else if object == "v3_retirement" {
 			version = storage.V3RetirementVersion
 		} else if object == "v3_migration" {
@@ -964,7 +972,7 @@ func assertV3Failure(t *testing.T, logs *progressLog, stage, object, checkpoint,
 		if stage == "fence" {
 			require.Equal(t, "lock timeout", event["cause"])
 		}
-		if stage == "integrity" || stage == "oauth_retirement" {
+		if stage == "integrity" || stage == "oauth_retirement" || stage == "separate_groups" {
 			require.Contains(t, event["cause"], "SQLSTATE P0001")
 		}
 		if stage == "apply_sql" {
@@ -981,7 +989,7 @@ func assertV3Failure(t *testing.T, logs *progressLog, stage, object, checkpoint,
 			require.Contains(t, event["recovery_action"], "restore the stopped-writer backup only before reopening")
 			require.Contains(t, event["recovery_action"], "repair forward after reopening")
 			require.NotContains(t, event["recovery_action"], "v2.9.9")
-			if stage != "retire_recall" && stage != "publish" && stage != "integrity" && stage != "oauth_retirement" && stage != "fence" {
+			if stage != "separate_groups" && stage != "retire_recall" && stage != "publish" && stage != "integrity" && stage != "oauth_retirement" && stage != "fence" {
 				require.Contains(t, event["cause"], "v3 "+object+": ")
 			}
 		}

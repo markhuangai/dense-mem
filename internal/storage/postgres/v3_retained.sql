@@ -3,7 +3,7 @@
 WITH units AS (
  SELECT * FROM jsonb_to_recordset($1::jsonb) u(work_unit text, rows bigint, last_key jsonb)
 ), imported AS (
- SELECT team_id FROM team_transfer_fences WHERE direction='destination' AND state='active'
+ SELECT team_id FROM historical_team_origins h
 ), retained(work_unit,team_id,row_key) AS (
     -- Releasing a hold or completing an erasure changes state in place.
     -- New operations may add records. Neither removes historical keys.

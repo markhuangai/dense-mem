@@ -32,11 +32,10 @@ func TestMigratorHasPending(t *testing.T) {
 	require.NoError(t, err)
 	defer sqlDB.Close()
 
-	migrator := NewLegacyMigratorWithDB(sqlDB)
 	current := NewMigratorWithDB(sqlDB)
 
 	t.Run("fresh database reports pending without creating goose_db_version", func(t *testing.T) {
-		hasPending, err := migrator.HasPending(ctx)
+		hasPending, err := current.HasPending(ctx)
 		require.NoError(t, err)
 		require.True(t, hasPending)
 
@@ -52,19 +51,16 @@ func TestMigratorHasPending(t *testing.T) {
 		require.False(t, versionTableExists, "HasPending must not create goose_db_version on a fresh database")
 	})
 
-	t.Run("partially migrated database reports pending", func(t *testing.T) {
-		require.NoError(t, migrator.PreparePrivateMemoryMigration(ctx))
+	t.Run("incomplete checkpoint is refused", func(t *testing.T) {
+		require.NoError(t, RunV2Fixture(ctx, db, "prepare-private"))
 
 		pending, err := current.HasPending(ctx)
 		require.False(t, pending)
 		require.ErrorIs(t, err, ErrInvalidMigrationState)
-		hasPending, err := migrator.HasPending(ctx)
-		require.NoError(t, err)
-		require.True(t, hasPending)
 	})
 
-	t.Run("fully migrated runtime database reports no pending while excluding retirement migration", func(t *testing.T) {
-		require.NoError(t, migrator.RunUp(ctx))
+	t.Run("verified checkpoint reports pending while excluding retirement migration", func(t *testing.T) {
+		require.NoError(t, RunV2Checkpoint(ctx, db))
 
 		var retirementApplied bool
 		require.NoError(t, sqlDB.QueryRowContext(ctx,
@@ -73,14 +69,10 @@ func TestMigratorHasPending(t *testing.T) {
 		).Scan(&retirementApplied))
 		require.False(t, retirementApplied)
 
-		hasPending, err := migrator.HasPending(ctx)
-		require.NoError(t, err)
-		require.False(t, hasPending)
-
 		// A complete v2 source has entry and integrity migrations pending.
 		// Rehearse incomplete restores without committing any catalog damage.
 		checkIncompleteCheckpoint(t, sqlDB)
-		hasPending, err = current.HasPending(ctx)
+		hasPending, err := current.HasPending(ctx)
 		require.NoError(t, err)
 		require.True(t, hasPending)
 		require.ErrorContains(t, ValidateStartupMigrationState(ctx, sqlDB, MigrationsDir()), "pending v3 migrations")
@@ -106,9 +98,9 @@ func TestMigratorHasPending(t *testing.T) {
 		require.NoError(t, err)
 		defer scopedSQLDB.Close()
 
-		hasPending, err := NewLegacyMigratorWithDB(scopedSQLDB).HasPending(ctx)
-		require.NoError(t, err)
-		require.True(t, hasPending)
+		hasPending, err := NewMigratorWithDB(scopedSQLDB).HasPending(ctx)
+		require.ErrorIs(t, err, ErrInvalidMigrationState)
+		require.False(t, hasPending)
 		require.ErrorContains(t, NewMigratorWithDB(scopedSQLDB).Status(ctx), "unshadowed public schema")
 
 		var createdInOther bool
@@ -126,25 +118,24 @@ func TestMigratorHasPending(t *testing.T) {
 		).Scan(&earliestNonZeroVersion))
 		require.Positive(t, earliestNonZeroVersion)
 
-		_, err := sqlDB.ExecContext(ctx, `DELETE FROM goose_db_version WHERE version_id = $1`, earliestNonZeroVersion)
-		require.NoError(t, err)
+		// Restore the same journal row in place. Appending it with a new ID
+		// would leave the next history probe testing a reordered checkpoint.
+		var id int64
+		var stamp time.Time
+		require.NoError(t, sqlDB.QueryRowContext(ctx, `DELETE FROM goose_db_version WHERE version_id=$1 RETURNING id,tstamp`, earliestNonZeroVersion).Scan(&id, &stamp))
 		t.Cleanup(func() {
-			_, _ = sqlDB.ExecContext(context.Background(),
-				`INSERT INTO goose_db_version(version_id, is_applied) VALUES($1, true)`,
-				earliestNonZeroVersion,
-			)
+			_, err := sqlDB.ExecContext(context.Background(),
+				`INSERT INTO goose_db_version(id,version_id,is_applied,tstamp) VALUES($1,$2,true,$3)`, id, earliestNonZeroVersion, stamp)
+			require.NoError(t, err)
 		})
 
-		hasPending, err := migrator.HasPending(ctx)
-		require.Error(t, err)
-		require.False(t, hasPending)
-		hasPending, err = current.HasPending(ctx)
+		hasPending, err := current.HasPending(ctx)
 		require.ErrorIs(t, err, ErrInvalidMigrationState)
 		require.ErrorContains(t, err, "complete the pinned v2.9.9 route")
 		require.False(t, hasPending)
 	})
 
-	t.Run("database newer than runtime sources reports false from HasPending and fails startup validation", func(t *testing.T) {
+	t.Run("unknown history blocks both pending checks and startup", func(t *testing.T) {
 		var maxVersion int64
 		require.NoError(t, sqlDB.QueryRowContext(ctx,
 			`SELECT max(version_id) FROM goose_db_version WHERE is_applied`,
@@ -160,10 +151,11 @@ func TestMigratorHasPending(t *testing.T) {
 			_, _ = sqlDB.ExecContext(context.Background(), `DELETE FROM goose_db_version WHERE version_id = $1`, futureVersion)
 		})
 
-		hasPending, err := migrator.HasPending(ctx)
-		require.NoError(t, err)
+		hasPending, err := current.HasPending(ctx)
+		require.ErrorIs(t, err, ErrInvalidMigrationState)
+		require.ErrorContains(t, err, "unknown, unordered or newer v3 version")
 		require.False(t, hasPending)
-		require.Error(t, ValidateLegacyStartupMigrationState(ctx, sqlDB, LegacyMigrationsDir()))
+		require.ErrorIs(t, ValidateStartupMigrationState(ctx, sqlDB, MigrationsDir()), ErrInvalidMigrationState)
 	})
 }
 

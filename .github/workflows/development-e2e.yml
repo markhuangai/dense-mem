@@ -13,8 +13,8 @@ on:
         required: false
         default: ""
         type: string
-      postgres_shards:
-        description: "PostgreSQL tests by capability or exact case ID, all, or blank"
+      integration:
+        description: "Integration groups (area:memory/functional, purpose:load), capabilities, case IDs, all, or blank"
         required: false
         default: ""
         type: string
@@ -79,13 +79,13 @@ jobs:
         uses: actions/github-script@v9
         env:
           SCENARIOS: ${{ inputs.scenarios }}
-          POSTGRES_SHARDS: ${{ inputs.postgres_shards }}
+          INTEGRATION: ${{ inputs.integration }}
         with:
           script: |
             const fs = require('node:fs');
             const policy = require('./.ci-policy/.github/scripts/development-e2e-policy.cjs');
             const registry = JSON.parse(fs.readFileSync('.ci-source/scripts/e2e-scenarios.json', 'utf8'));
-            const selected = await policy.selectDevelopmentTests(registry, process.env.SCENARIOS, process.env.POSTGRES_SHARDS, '.ci-source');
+            const selected = await policy.selectDevelopmentTests(registry, process.env.SCENARIOS, process.env.INTEGRATION, '.ci-source');
             for (const [key, value] of Object.entries(selected)) {
               core.setOutput(key, typeof value === 'boolean' ? String(value) : JSON.stringify(value));
             }
@@ -207,7 +207,7 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
   postgres:
-    name: Development PostgreSQL shard ${{ matrix.shard }}
+    name: ${{ matrix.name }}
     needs: [authorize, build]
     if: needs.authorize.outputs.has_postgres == 'true'
     runs-on: ubuntu-latest
@@ -219,7 +219,7 @@ jobs:
     env:
       DENSE_MEM_CI_REPOSITORY: ${{ github.repository }}
     steps:
-      - name: Set PostgreSQL execution deadline
+      - name: Set integration execution deadline
         shell: bash
         run: |
           printf 'PG_START_MS=%s\n' "$(date +%s%3N)" >> "$GITHUB_ENV"
@@ -233,7 +233,7 @@ jobs:
           sparse-checkout: |
             .github/scripts
             scripts
-      - name: Authorize current PostgreSQL execution
+      - name: Authorize current integration execution
         uses: actions/github-script@v9
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -261,7 +261,7 @@ jobs:
           set-host: true
           daemon-config: |
             {"exec-opts":["native.cgroupdriver=cgroupfs"]}
-      - name: Run selected PostgreSQL tests and cleanup
+      - name: Run integration tests and cleanup
         working-directory: .ci-source
         shell: bash
         env:
@@ -269,15 +269,26 @@ jobs:
           SOURCE: ${{ needs.authorize.outputs.source_revision }}
           SHARD: ${{ matrix.shard }}
           EXPECTED_PLAN: ${{ matrix.hash }}
+          INTEGRATION_NAME: ${{ matrix.name }}
           PG_SELECTORS: ${{ needs.authorize.outputs.selectors }}
           PG_LANE: development
         run: |
           set -euo pipefail
           export PG_PLAN_FILE="$RUNNER_TEMP/plan.json" PG_PART="source-$SHARD"
+          stage=setup
+          report_deadline() {
+            local status=$?
+            if ((status == 124 || status == 137)); then
+              printf '{"event":"postgres_proof","level":"ERROR","stage":"%s","part":"%s","job":"%s","exit":%d,"elapsed_ms":%d,"action":"Inspect the last batch and cleanup before a fresh dispatch"}\n' \
+                "$stage" "$PG_PART" "$INTEGRATION_NAME" "$status" "$(( $(date +%s%3N) - PG_START_MS ))" >&2
+            fi
+          }
+          trap report_deadline EXIT
           PG_PLAN_HASH="$(node ../.ci-policy/scripts/postgres-proof.cjs manual)"
           export PG_PLAN_HASH
           remaining="$((POSTGRES_DEADLINE - $(date +%s)))"
           ((remaining > 0)) || exit 124
+          stage=execution
           timeout --signal=TERM --kill-after=30s "${remaining}s" bash ../.ci-policy/scripts/postgres-source.sh
 
   report:
@@ -314,16 +325,20 @@ jobs:
         with:
           script: |
             const policy = require('./.github/scripts/development-e2e-policy.cjs');
-            await core.summary.addHeading('Development validation').addRaw(
+            const report = process.env.HAS_POSTGRES === 'true'
+              ? await policy.integrationReport(github, context, JSON.parse(process.env.POSTGRES_MATRIX).include)
+              : { rows: [] };
+            core.summary.addHeading('Development validation').addRaw(
               `Source: ${process.env.SOURCE_REVISION || 'unresolved'}\n\nImage: ${process.env.IMAGE || 'unpublished'}\n\n` +
-              `Scenarios: ${process.env.SCENARIO_MATRIX || 'unresolved'}\n\nPostgreSQL: ${process.env.SELECTORS} (${process.env.COUNT} tests) ${process.env.POSTGRES_MATRIX || 'unresolved'}\n\n`
+              `Scenarios: ${process.env.SCENARIO_MATRIX || 'unresolved'}\n\nIntegration: ${process.env.SELECTORS || 'unresolved'} (${process.env.COUNT || '0'} tests)\n\n`
             ).addTable([
               ['Group', 'Result'], ['Authorization', process.env.AUTHORIZE], ['Build', process.env.BUILD],
-              ['E2E', process.env.SCENARIOS], ['PostgreSQL', process.env.POSTGRES],
-            ]).write();
-            if (process.env.HAS_POSTGRES === 'true') {
-              await policy.verifyDevelopmentPostgres(github, context, JSON.parse(process.env.POSTGRES_MATRIX).include);
-            }
+              ['E2E', process.env.SCENARIOS], ['Integration', report.error ? 'unverified' : process.env.POSTGRES],
+            ]);
+            if (report.rows.length) core.summary.addTable([['Area · Purpose', 'Tests', 'Result', 'Jobs'], ...report.rows]);
+            if (report.error) core.summary.addRaw(report.error.message);
+            await core.summary.write();
+            if (report.error) throw report.error;
             policy.assertDevelopmentResults({ authorize: process.env.AUTHORIZE, build: process.env.BUILD,
               scenarios: process.env.SCENARIOS, postgres: process.env.POSTGRES,
               hasScenarios: process.env.HAS_SCENARIOS === 'true', hasPostgres: process.env.HAS_POSTGRES === 'true' });

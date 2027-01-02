@@ -83,7 +83,7 @@ func authorizeMemoryMutationTx(ctx context.Context, tx *gorm.DB, teamID, ownerID
 	err = tx.WithContext(ctx).Raw(`
 		SELECT maximum_grants FROM team_memberships
 		WHERE id = ? AND team_id = ? AND actor_identity_id = ? AND status = 'active'
-		  AND ended_at IS NULL AND NOT transfer_access_denied AND (sso_provider_id IS NULL OR sso_entitlement_status = 'active') FOR SHARE
+		  AND ended_at IS NULL AND (sso_provider_id IS NULL OR sso_entitlement_status = 'active') FOR SHARE
 	`, actor.MembershipID, actor.TeamID, actor.IdentityID).Row().Scan(&maximum)
 	if err != nil {
 		return memoryAuthorizationError(err)

@@ -13,10 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	oauthAuthorizationServerMigrationVersion int64 = 20261129010000
-)
-
 var oauthAuthorizationServerTables = []string{
 	"oauth_clients", "oauth_auth_requests", "oauth_grants",
 	"oauth_authorization_codes", "oauth_access_tokens", "oauth_refresh_tokens",
@@ -26,7 +22,7 @@ func TestOAuthAuthorizationServerMigrationCreatesSystemOnlyTables(t *testing.T) 
 	ctx := context.Background()
 	db, cleanup := openMigrationSQLDB(t, ctx)
 	defer cleanup()
-	require.NoError(t, runtimeMigrationUpTo(ctx, db, oauthAuthorizationServerMigrationVersion))
+	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
 
 	for _, table := range oauthAuthorizationServerTables {
 		var enabled, forced bool
@@ -118,6 +114,52 @@ func TestOAuthAuthorizationServerMigrationCreatesSystemOnlyTables(t *testing.T) 
 		require.NoError(t, err)
 		require.Equal(t, want, visible, mode)
 	}
+
+	t.Run("new issuer guards each live authorization stage", func(t *testing.T) {
+		team, identity := insertMigrationTeamProfile(t, ctx, db)
+		issuer := "https://memory.example.test/teams/" + team
+		require.NoError(t, execPostgresTxModeRollback(ctx, db, "system", func(tx *sql.Tx) error {
+			exec := func(query string, args ...any) {
+				t.Helper()
+				_, err := tx.ExecContext(ctx, query, args...)
+				require.NoError(t, err)
+			}
+			check := func(want bool) {
+				t.Helper()
+				live, err := PublicBaseURLHasLiveAuthorization(ctx, tx, issuer)
+				require.NoError(t, err)
+				require.Equal(t, want, live)
+			}
+
+			// The existing request targets the parent issuer. Move it to the
+			// destination, then leave just one live stage at a time.
+			check(false)
+			exec("UPDATE oauth_auth_requests SET resource=$1, requested_team_id=$2 WHERE client_id=$3", issuer+"/mcp", team, clientID)
+			var membership string
+			require.NoError(t, tx.QueryRowContext(ctx, "SELECT id FROM team_memberships WHERE team_id=$1 AND actor_identity_id=$2", team, identity).Scan(&membership))
+			id := uuid.NewString()
+			exec(`INSERT INTO oauth_authorization_codes(code_hash,client_id,redirect_uri,code_challenge,code_challenge_method,
+				auth_source,team_id,identity_id,membership_id,owner_id,credential_id,credential_key_fingerprint,resource,scopes,expires_at,used_at)
+				VALUES($1,$2,'http://127.0.0.1/callback','challenge','S256','team_key',$3,$4,$5,$4,$4,'fixture',$6,ARRAY['read'],now()+interval '1 minute',now())`,
+				id, clientID, team, identity, membership, issuer+"/mcp")
+			exec(`INSERT INTO oauth_grants(id,client_id,auth_source,team_id,identity_id,membership_id,owner_id,
+				credential_id,credential_key_fingerprint,resource,scopes,expires_at,revoked_at)
+				VALUES($1,$2,'team_key',$3,$4,$5,$4,$4,'fixture',$6,ARRAY['read'],now()+interval '1 hour',now())`,
+				id, clientID, team, identity, membership, issuer+"/mcp")
+			check(true)
+			exec("UPDATE oauth_auth_requests SET expires_at=now() WHERE client_id=$1", clientID)
+			check(false)
+			exec("UPDATE oauth_authorization_codes SET used_at=NULL WHERE code_hash=$1", id)
+			check(true)
+			exec("UPDATE oauth_authorization_codes SET expires_at=now() WHERE code_hash=$1", id)
+			check(false)
+			exec("UPDATE oauth_grants SET revoked_at=NULL WHERE id=$1", id)
+			check(true)
+			exec("UPDATE oauth_grants SET expires_at=now() WHERE id=$1", id)
+			check(false)
+			return nil
+		}))
+	})
 }
 
 // oauthMigrationStatementState runs one statement in a rolled-back system

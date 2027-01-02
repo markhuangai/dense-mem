@@ -1,0 +1,126 @@
+package contract
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+const (
+	MaxChanges                 = 64
+	MaxMembers                 = 128
+	MaxPageSize                = 200
+	MaxPublicationBytes        = 1 << 20
+	MaxPublicationDependencies = 512
+)
+
+type Kind string
+
+const (
+	EvidenceGroup Kind = "evidence_group"
+)
+
+type SourceKind string
+
+const (
+	EvidenceSource SourceKind = "evidence"
+)
+
+var (
+	ErrInvalid      = errors.New("invalid equivalence input")
+	ErrConflict     = errors.New("equivalence revision or operation conflict")
+	ErrSourceStale  = errors.New("equivalence source is unavailable or stale")
+	ErrNotFound     = errors.New("equivalence record not found")
+	ErrUnauthorized = errors.New("equivalence operation is not authorized")
+)
+
+type SourceHandle struct {
+	Kind    SourceKind `json:"kind"`
+	ID      string     `json:"id"`
+	Version int64      `json:"version"`
+}
+
+type SourceDependency struct {
+	SourceHandle
+	Fingerprint string `json:"fingerprint"`
+}
+
+type RevisionRef struct {
+	ID      string `json:"id"`
+	Version int64  `json:"version"`
+}
+
+type Group struct {
+	Members      []SourceHandle `json:"members"`
+	AssessmentID string         `json:"assessment_id,omitempty"`
+}
+
+type Record struct {
+	ID           string             `json:"id"`
+	Version      int64              `json:"version"`
+	Kind         Kind               `json:"kind"`
+	Retired      bool               `json:"retired"`
+	Group        *Group             `json:"group,omitempty"`
+	Sources      []SourceDependency `json:"sources,omitempty"`
+	Dependencies []RevisionRef      `json:"dependencies,omitempty"`
+	Fingerprint  string             `json:"fingerprint,omitempty"`
+}
+
+type Change struct {
+	ExpectedVersion int64  `json:"expected_version"`
+	Record          Record `json:"record"`
+}
+
+type Publication struct {
+	OperationKey     string   `json:"operation_key"`
+	ExpectedRevision int64    `json:"expected_revision"`
+	Reason           string   `json:"reason"`
+	Changes          []Change `json:"changes"`
+	RollbackOf       string   `json:"rollback_of,omitempty"`
+}
+
+type PublicationResult struct {
+	ID       string        `json:"id"`
+	Revision int64         `json:"revision"`
+	Existing bool          `json:"existing"`
+	Records  []RevisionRef `json:"records"`
+}
+
+type RecordView struct {
+	Record
+	Current     bool   `json:"current"`
+	StaleReason string `json:"stale_reason,omitempty"`
+}
+
+type Page struct {
+	Records  []RecordView
+	NextID   string
+	Revision int64
+}
+
+type SourceSnapshot struct {
+	SourceHandle
+	TeamID     string            `json:"team_id"`
+	SpaceID    string            `json:"space_id"`
+	Generation int64             `json:"generation"`
+	OwnerID    string            `json:"owner_id,omitempty"`
+	Eligible   bool              `json:"eligible"`
+	State      map[string]string `json:"state"`
+	MeaningKey string            `json:"meaning_key,omitempty"`
+}
+
+type PublicationHistory struct {
+	PublicationResult
+	Origin    string
+	ActorID   string
+	Reason    string
+	CreatedAt time.Time
+}
+
+type Repository interface {
+	PublishAutomatic(context.Context, string, Publication) (PublicationResult, error)
+	GetRecord(context.Context, string, string, int64) (RecordView, error)
+	ListRecords(context.Context, string, Kind, string, int) (Page, error)
+	ReadSources(context.Context, string, []SourceHandle) ([]SourceSnapshot, error)
+	History(context.Context, string, int64, int) ([]PublicationHistory, error)
+}

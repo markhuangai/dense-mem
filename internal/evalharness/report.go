@@ -112,7 +112,6 @@ type Reproducibility struct {
 }
 
 type Report struct {
-	Topics             *TopicReport           `json:"topic_baseline,omitempty"`
 	Initial            *InitialMeasurements   `json:"initial_recall,omitempty"`
 	Headings           *HeadingMeasurement    `json:"headings,omitempty"`
 	ServerSettings     *ServerSettings        `json:"server_settings,omitempty"`
@@ -259,7 +258,7 @@ func ScoreObservation(question Question, observation Observation, corpus map[str
 }
 
 func scoreInitial(question Question, observation Observation, corpus map[string]CorpusItem, mapping KnowledgeMapping, canonical map[string]CanonicalEvidence) (CaseScore, func([]MemoryCall) float64, error) {
-	if question.ID != observation.QuestionID || (observation.Condition != scoringCondition && observation.Condition != topicEnabled) {
+	if question.ID != observation.QuestionID || observation.Condition != scoringCondition {
 		return CaseScore{}, nil, errors.New("observation identity mismatch")
 	}
 	gold := map[string]bool{}
@@ -494,7 +493,7 @@ func FinalizeReport(report *Report) error {
 		return errors.New("invalid reader_mode")
 	}
 	questions := report.ExpectedAnswers / len(policies)
-	if report.Identity.Condition != scoringCondition && (report.Identity.Condition != topicEnabled || report.Topics == nil) {
+	if report.Identity.Condition != scoringCondition {
 		return errors.New("invalid scoring condition")
 	}
 	if questions <= 0 || report.ExpectedAnswers%len(policies) != 0 {

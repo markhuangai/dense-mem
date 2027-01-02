@@ -28,7 +28,7 @@ export function readerAction(messages) {
   const coordination = initial.question.includes("coordination");
   const answer = coordination ? "Redis" : "PostgreSQL";
   const hit = hits.find(item => item.context?.includes(answer)) ?? hits.find(item => item.context);
-  const action = { action: "answer", query: "", topic_id: "", evidence_id: "", answer, citations: hit ? [{ evidence_id: hit.evidence_id, quote: hit.context }] : [] };
+  const action = { action: "answer", query: "", evidence_id: "", answer, citations: hit ? [{ evidence_id: hit.evidence_id, quote: hit.context }] : [] };
   if (initial.policy === "multi_turn" && hit && history.length === 1) {
     return { ...action, action: coordination ? "recall" : "trace", query: coordination ? "Which store is durable?" : "", evidence_id: coordination ? "" : hit.evidence_id, answer: "", citations: [] };
   }

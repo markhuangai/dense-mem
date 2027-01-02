@@ -126,7 +126,7 @@ func authorizeRotationTx(ctx context.Context, tx *gorm.DB, team, id uuid.UUID, r
 		err := tx.Raw(`SELECT c.id FROM credentials c JOIN team_memberships m
             ON m.team_id=c.team_id AND m.actor_identity_id=c.actor_identity_id
             JOIN membership_grants g ON g.membership_id=m.id AND g.grant_name='write'
-            WHERE c.team_id=$1 AND c.id=$2 AND m.id=$3 AND m.status='active' AND NOT m.transfer_access_denied
+            WHERE c.team_id=$1 AND c.id=$2 AND m.id=$3 AND m.status='active'
               AND 'write'=ANY(c.scopes) AND 'write'=ANY(m.maximum_grants)
               AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) FOR UPDATE OF c FOR SHARE OF m,g`,
 			team, id, actor.MembershipID).Row().Scan(&current)

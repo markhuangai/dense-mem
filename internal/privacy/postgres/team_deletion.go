@@ -68,10 +68,6 @@ func (r *Store) PurgeTeamMemoryTx(ctx context.Context, tx *gorm.DB, team uuid.UU
 	if err != nil {
 		return err
 	}
-	if err = inventoryLocalTransferCopies(tx, team); err != nil {
-		return err
-	}
-	// No durable changes until all local overlap and ownership checks pass.
 	if err = beginDeletion(); err != nil {
 		return err
 	}
@@ -95,14 +91,8 @@ func (r *Store) PurgeTeamMemoryTx(ctx context.Context, tx *gorm.DB, team uuid.UU
 		}
 	}
 	for _, q := range []string{
-		// A previous coordinated erasure has no completion receipts. Fence
-		// its worker without reporting completion of that separate operation.
-		`UPDATE private_memory_erasure_operations SET
-      status=CASE WHEN id IN (SELECT local_operation_id FROM changed_reviews WHERE retired)
-       THEN 'failed' ELSE 'completed' END,completed_at=now(),updated_at=now(),
-      worker_id='',fence=fence+1,lease_until=NULL,next_attempt_at=NULL,
-      last_error_code=CASE WHEN id IN (SELECT local_operation_id FROM changed_reviews WHERE retired)
-       THEN 'superseded_by_team_deletion' ELSE '' END
+		`UPDATE private_memory_erasure_operations SET status='completed',completed_at=now(),updated_at=now(),
+      worker_id='',fence=fence+1,lease_until=NULL,next_attempt_at=NULL,last_error_code=''
       WHERE team_id=$1 AND status IN ('queued','processing') AND space_id IN
        (SELECT space_id FROM retired_memory_spaces WHERE team_id=$1)`,
 		`DELETE FROM search_projection_generations g WHERE team_id=$1 AND NOT EXISTS
@@ -151,9 +141,8 @@ func reconcilePriorAbsences(tx *gorm.DB, team uuid.UUID) error {
  WHERE m.team_id=$1 AND m.completed AND m.purged_at IS NULL AND (
   (m.source_table='audit_log' AND NOT EXISTS(SELECT FROM audit_log a WHERE a.id::text=m.destination_key->>0)
    AND (EXISTS(SELECT FROM migration_record_omissions b WHERE b.team_id=m.team_id AND b.record_id=m.record_id)
-    OR EXISTS(SELECT FROM team_transfer_history h JOIN team_transfer_fences f USING(job_id,team_id)
-    WHERE h.team_id=m.team_id AND h.source_event_id::text=m.destination_key->>0 AND h.memory_space_id=m.destination_space_id
-    AND f.direction='destination' AND f.state='active')))
+    OR EXISTS(SELECT FROM historical_audit_events h
+    WHERE h.team_id=m.team_id AND h.source_event_id::text=m.destination_key->>0 AND h.memory_space_id=m.destination_space_id)))
   OR (m.source_table='session_extraction_checkpoints' AND NOT EXISTS(SELECT FROM session_extraction_checkpoints c
    WHERE c.team_id=m.team_id AND c.space_id=m.destination_space_id AND c.submission_id::text=m.destination_key->>2 AND to_jsonb(c.window_index)=m.destination_key->3)
    AND (m.source_key->3='-1'::jsonb OR NOT EXISTS(SELECT FROM session_submissions p WHERE p.team_id=m.team_id
@@ -168,32 +157,18 @@ func reconcilePriorAbsences(tx *gorm.DB, team uuid.UUID) error {
 }
 
 func purgeOrganizationTx(tx *gorm.DB, team uuid.UUID) error {
-	// Vector exchanges are serial. Only the last admission can still report
-	// usage. Discard all participants and request identities immediately.
-	if err := tx.Exec(`UPDATE topic_maintenance_batches SET shared_space_id=NULL,sources='[]',revisions='{}',
-   status=CASE WHEN status='running' THEN 'lost' ELSE status END,completed_at=coalesce(completed_at,now()),
-   community_topic_id=NULL,limit_failure=NULL,equivalence_fingerprints=NULL,assignment_inputs=NULL,
-   vector_exchanges=CASE WHEN batch_kind='topic_embedding' AND status='running' AND lease_until>clock_timestamp()
-     AND vector_calls>vector_reports AND vector_exchanges->-1->>'exchange' IS NOT NULL
-     AND vector_exchanges->-1->'input' IS NULL AND dense_mem_team_transfer_available(team_id)
-     THEN '[{"pending":true}]'::jsonb ELSE '[]'::jsonb END
-   WHERE team_id=?`, team).Error; err != nil {
+	// Discard participants and request identities but retain accounting.
+	if err := tx.Exec(`UPDATE equivalence_maintenance_batches SET shared_space_id=NULL,sources='[]',revisions='{}',
+ status=CASE WHEN status='running' THEN 'lost' ELSE status END,completed_at=coalesce(completed_at,now()),
+ limit_failure=NULL,equivalence_fingerprints=NULL WHERE team_id=?`, team).Error; err != nil {
 		return err
 	}
-	if err := tx.Exec(`UPDATE historical_topic_marker_dispositions SET original_marker='{}' WHERE team_id=?`, team).Error; err != nil {
-		return err
-	}
-	// Restrictive dependencies precede their targets. Only the draft head's
-	// back-reference to its revision is deferred.
+	// Restrictive dependencies precede their targets.
 	for _, name := range []string{
-		"topic_maintenance_work", "topic_maintenance_sources", "topic_maintenance_teams", "topic_maintenance_community_work",
-		"topic_maintenance_markers", "topic_assignment_outcomes", "community_placement_outcomes", "evidence_equivalence_outcomes",
-		"topic_embeddings", "topic_consolidation_assessments", "topic_memberships", "evidence_equivalences", "topics",
-		"topic_source_dependencies", "topic_revision_dependencies", "topic_draft_envelopes",
-		"topic_draft_payloads", "topic_membership_draft_payloads", "evidence_equivalence_draft_payloads", "historical_topic_override_draft_payloads",
-		"topic_draft_revisions", "topic_draft_heads", "topic_record_heads", "topic_revision_payloads", "topic_membership_revision_payloads",
-		"evidence_equivalence_revision_payloads", "historical_topic_override_revision_payloads", "topic_record_revisions",
-		"topic_catalog_heads", "topic_publications", "historical_organization_assessments",
+		"equivalence_maintenance_sources", "equivalence_maintenance_teams", "equivalence_maintenance_markers",
+		"evidence_equivalence_outcomes", "evidence_equivalences", "equivalence_source_dependencies",
+		"equivalence_record_heads", "evidence_equivalence_revision_payloads", "equivalence_record_revisions",
+		"equivalence_catalog_heads", "equivalence_publications", "historical_group_assessments",
 	} {
 		table := pq.QuoteIdentifier(name)
 		if err := tx.Exec("DELETE FROM "+table+" WHERE team_id=?", team).Error; err != nil {

@@ -7,6 +7,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionReceiptFailureRollsBackKnowledgeAndRecoversOriginalIntake$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/session_commit_integration_test.go"
     },
     {
@@ -14,6 +16,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionCheckpointAndSuccessfulReceiptAreImmutable$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/session_commit_integration_test.go"
     },
     {
@@ -21,6 +25,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionPreparedCommitCannotReviveChangedOrErasedPrivateGeneration$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/session_commit_integration_test.go"
     },
     {
@@ -28,6 +34,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionCommitWritesCurrentDocumentsOnce$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/session_commit_integration_test.go"
     },
     {
@@ -35,6 +43,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionDiagnosticsRetentionHonorsLegalHold$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/session_diagnostics_integration_test.go"
     },
     {
@@ -42,6 +52,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionIntakeExactReplayAndMixedConflictAreAtomic$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/session_intake_integration_test.go"
     },
     {
@@ -49,6 +61,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionPrivateRLSAndGenerationFence$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/session_intake_integration_test.go"
     },
     {
@@ -56,6 +70,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionProfilePrivateOwnerAliasesAndIsolation$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/session_intake_integration_test.go"
     },
     {
@@ -63,6 +79,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionLockSerializesConcurrentSameKeyIntake$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/session_intake_integration_test.go"
     },
     {
@@ -70,6 +88,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionLockSerializesDifferentKeysAcrossStoreInstances$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/session_intake_integration_test.go"
     },
     {
@@ -77,6 +97,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionConcurrentMixedConflictsStageOnlyTheWinningBatch$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/session_intake_integration_test.go"
     },
     {
@@ -84,6 +106,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionDuplicatePreparationSupportsOneHundredPrivateExcerpts$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/session_intake_integration_test.go"
     },
     {
@@ -91,6 +115,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionServiceDurableFailureRecoveryNoFactsAndReplay$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/session_service_integration_test.go"
     },
     {
@@ -98,6 +124,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionServiceCancellationAndTimeoutRetainIntakeWithoutKnowledge$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/session_service_integration_test.go"
     },
     {
@@ -105,6 +133,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionServiceBudgetRejectionHasNoIntake$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/session_service_integration_test.go"
     },
     {
@@ -112,6 +142,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionServiceResumesValidatedExtractionCheckpoint$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/session_service_integration_test.go"
     },
     {
@@ -119,6 +151,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionHTTPProviderFailureReceiptsPreserveActualClassifications$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/session_service_integration_test.go"
     },
     {
@@ -126,13 +160,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionContextIndexBoundsPrivateLookupAcrossUnrelatedHistory$",
       "phase": "precheck",
-      "source": "internal/knowledge/postgres/session_context_index_integration_test.go"
-    },
-    {
-      "id": "repository/TestSessionContextIndexMigrationRetainsIntakeAndRepairsInterruptedBuild",
-      "package": "./internal/knowledge/postgres",
-      "run": "^TestSessionContextIndexMigrationRetainsIntakeAndRepairsInterruptedBuild$",
-      "phase": "precheck",
+      "area": "memory",
+      "purpose": "functional",
       "source": "internal/knowledge/postgres/session_context_index_integration_test.go"
     },
     {
@@ -140,6 +169,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestSessionCancelledDiagnosticsCannotReviveSealedOrErasedGeneration$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/session_diagnostics_cancellation_integration_test.go"
     },
     {
@@ -147,6 +178,8 @@
       "package": "./internal/knowledge/postgres",
       "run": "^TestEvidenceOnlyPostgresSessionExcerptsDiagnosticsAndCheckpointRecovery$",
       "phase": "precheck",
+      "area": "memory",
+      "purpose": "recovery",
       "source": "internal/knowledge/postgres/session_service_integration_test.go"
     },
     {
@@ -154,6 +187,8 @@
       "package": "./internal/trace/postgres",
       "run": "^TestEvidenceOnlyPostgresTraceSessionProvenanceRequiresAuthenticatedPrivateOwner$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/trace/postgres/session_provenance_integration_test.go"
     }
   ]

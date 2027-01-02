@@ -988,11 +988,7 @@ function privateMemoryManifestTables() {
         AND tables.table_type = 'BASE TABLE'
           AND columns.table_name NOT IN (
             'private_memory_erasure_operations', 'private_memory_legal_holds', 'retired_memory_spaces',
-            'private_retirement_intents',
-            'team_transfer_copies', 'team_transfer_privacy_operations',
-            'team_transfer_privacy_targets', 'team_transfer_privacy_hold_spaces',
-            'team_transfer_fragments', 'team_transfer_record_copies',
-            'team_transfer_rebuild_documents', 'team_transfer_rebuild_history'
+            'private_retirement_intents'
           )
         UNION
         SELECT table_name
@@ -1208,7 +1204,7 @@ function postgresErrorSummary(result) {
 
 function postgresCommand(sql) {
   return spawnSync("docker", [
-    "compose", "-p", composeProject, "-f", composeFile, "exec", "-T", "-e", "PGOPTIONS=-c app.storage_layout=feature-storage-v1 -c app.topic_layout=topic-storage-v1", "postgres", "sh", "-ec",
+    "compose", "-p", composeProject, "-f", composeFile, "exec", "-T", "-e", "PGOPTIONS=-c app.storage_layout=feature-storage-v1", "postgres", "sh", "-ec",
     'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -F "|" -c "$1"',
     "private-memory-erasure-e2e", sql,
   ], { cwd: repositoryRoot(), encoding: "utf8", maxBuffer: 20 * 1024 * 1024 });

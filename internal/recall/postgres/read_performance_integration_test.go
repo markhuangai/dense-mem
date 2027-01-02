@@ -287,9 +287,9 @@ func TestRecallReadPerformanceMetricsCountMultiSpaceStagesOnce(t *testing.T) {
 
 	metrics := observability.NewInMemoryDiscoverabilityMetrics()
 	service := recallservice.NewRecallService(recallservice.RecallDependencies{Search: searchRepo, Metrics: metrics})
-	relationshipLimit := 0
+
 	result, err := service.Recall(actorCtx, recallservice.RecallRequest{
-		Query: "multispace performance marker", Limit: 10, TopicLimit: &relationshipLimit,
+		Query: "multispace performance marker", Limit: 10,
 	})
 	require.NoError(t, err)
 	require.Len(t, result.Results, 2)

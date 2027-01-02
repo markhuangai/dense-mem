@@ -6,7 +6,7 @@ import "./resource-explorer.css";
 import "./knowledge-explorer.css";
 import "./observability.css";
 import "./control/ConflictQueuePanel.css";
-import "./styles/topic-maintenance.css";
+import "./styles/equivalence-maintenance.css";
 import "./styles/shell.css";
 
 createRoot(document.getElementById("root")!).render(

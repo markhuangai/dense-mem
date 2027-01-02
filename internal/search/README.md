@@ -1,8 +1,8 @@
 # Search maintenance
 
 **Memory housekeeping** reports counts for multi-part originals and saved
-passage vectors. A missing status means coverage is unknown. Topic controls
-manage only shared Topic work. Heading maintenance runs independently in both
+passage vectors. A missing status means coverage is unknown.
+Heading maintenance runs independently in both
 private and shared spaces.
 
 Each pass reserves one PostgreSQL session and selects up to 20 items.

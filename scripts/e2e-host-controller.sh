@@ -516,28 +516,6 @@ precheck_capability() {
   printf '%s\n' "precheck passed"
 }
 
-database_case_capabilities() {
-  local source_dir="$1" phase="$2" scenario="${3:-}"
-  node - "$source_dir/scripts/e2e-db-cases" "$phase" "$scenario" <<'NODE'
-const fs = require("node:fs");
-const path = require("node:path");
-const [directory, phase, scenario] = process.argv.slice(2);
-const capabilities = [];
-for (const entry of fs.readdirSync(directory).filter((item) => item.endsWith(".json")).sort()) {
-  const capability = path.basename(entry, ".json");
-  const fragment = JSON.parse(fs.readFileSync(path.join(directory, entry), "utf8"));
-  if (fragment.version !== 1 || fragment.capability !== capability) {
-    throw new Error(`invalid database case registry ${entry}`);
-  }
-  if (fragment.cases.some((item) => item.phase === phase && (!scenario || item.scenario === scenario))) {
-    capabilities.push(capability);
-  }
-}
-process.stdout.write(capabilities.join("\n"));
-if (capabilities.length > 0) process.stdout.write("\n");
-NODE
-}
-
 partition_precheck_capabilities() {
   local source_dir="$1" shard_count="${2:-3}"
   if [[ "$shard_count" == 7 ]]; then
@@ -566,66 +544,26 @@ for (const entry of fs.readdirSync(directory).filter((item) => item.endsWith(".j
     throw new Error(`invalid database case registry ${entry}`);
   }
   const packageCounts = new Map();
-  const selectedCases = [];
   for (const item of fragment.cases) {
     if (item.phase !== "precheck") continue;
-    selectedCases.push(item);
     packageCounts.set(item.package, (packageCounts.get(item.package) || 0) + 1);
   }
   if (packageCounts.size === 0) continue;
   const cases = [...packageCounts.values()].reduce((total, count) => total + count, 0);
   const weight = [...packageCounts.values()].reduce((total, count) => total + Math.ceil(count / batchSize), 0);
-  const caseIds = selectedCases.map((item) => item.id);
   // Evidence Recall hydration needs more room than its case count suggests in the bounded six-shard route.
   const load =
     shardCount === 6 ? cases * (capability === "recall" ? 2 : 1) : cases;
-  records.push({ capability, cases, load, packageCounts, weight, caseIds });
+  records.push({ capability, cases, load, packageCounts, weight });
 }
 
 if (records.length === 0) throw new Error("no populated precheck database capability fragments");
-
-const topicIndex = records.findIndex((record) => record.capability === "topics");
-const isolateTopics = topicIndex >= 0 && records.length >= 3;
-const caseSelections = [];
-if (shardCount >= 6) {
-  const topics = records[topicIndex];
-  const dedicated = [
-    "repository/TestOntologyMaintenanceCurrentReceiptCompletion",
-    "repository/TestOntologyMaintenanceFinalizationAdmissionAndIsolation",
-    "repository/TestOntologyMaintenanceLargeBacklogAndFairTurns",
-    "repository/TestOntologyMaintenanceReadMeasurement",
-    "repository/TestOntologyOrganizationVocabularyAndSourceFences",
-    "repository/TestOntologyOrganizationBatchedDependencyBounds",
-    "repository/TestOntologyOrganizationRejectsStaleAndMalformedPublication",
-    "repository/TestOntologyVocabularyUsesCurrentCandidateWindow",
-    ...[
-      "repository/TestOntologyUnavailableSnapshotRetainsScopedHandleForMaintenance",
-      "repository/TestOntologyOrganizationPreservesValidLargeSourceContext",
-      "repository/TestOntologyOrganizationPreservesPerRecordDependencyBounds",
-    ].filter((id) => topics?.caseIds.includes(id)),
-  ].sort();
-  const measurement = "repository/TestOntologyMaintenanceRevalidationDiscoveryMeasurement";
-  const coalescing = "repository/TestOntologyMaintenanceCoalescingMeasurement";
-  const measurements = [...(topics?.caseIds.includes(coalescing) ? [coalescing] : []), measurement];
-  const isolated = [...dedicated, ...measurements];
-  if (!topics || isolated.some((id) => !topics.caseIds.includes(id)) || topics.caseIds.length <= isolated.length || records.length < 5) {
-    throw new Error("six precheck shards require dedicated Topic cases, discovery measurement, remaining Topic cases, and four populated capability groups");
-  }
-  const remaining = topics.caseIds.filter((id) => !isolated.includes(id)).sort();
-  caseSelections.push(dedicated, measurements, remaining);
-  groups.splice(0, caseSelections.length);
-}
-if (isolateTopics) {
-  records.splice(topicIndex, 1);
-  if (shardCount === 3) groups.pop();
-}
 
 records.sort((left, right) =>
   (shardCount >= 6 ? right.load - left.load : right.weight - left.weight) ||
   right.cases - left.cases ||
   (left.capability < right.capability ? -1 : left.capability > right.capability ? 1 : 0),
 );
-const allocationGroups = groups;
 
 function batchWeight(packageCounts) {
   return [...packageCounts.values()].reduce((total, count) => total + Math.ceil(count / batchSize), 0);
@@ -633,21 +571,21 @@ function batchWeight(packageCounts) {
 
 for (const record of records) {
   let selected = null;
-  for (let index = 0; index < allocationGroups.length; index += 1) {
-    const projected = new Map(allocationGroups[index].packageCounts);
+  for (let index = 0; index < groups.length; index += 1) {
+    const projected = new Map(groups[index].packageCounts);
     for (const [packageName, count] of record.packageCounts) {
       projected.set(packageName, (projected.get(packageName) || 0) + count);
     }
     const projectedBatches = batchWeight(projected);
     const setupLoad = shardCount === 6 ? batchSize * projectedBatches : 0;
-    const candidate = [allocationGroups[index].load + record.load + setupLoad, projectedBatches, index];
+    const candidate = [groups[index].load + record.load + setupLoad, projectedBatches, index];
     if (!selected || candidate[0] < selected[0] ||
         (candidate[0] === selected[0] && candidate[1] < selected[1]) ||
         (candidate[0] === selected[0] && candidate[1] === selected[1] && candidate[2] < selected[2])) {
       selected = candidate;
     }
   }
-  const group = allocationGroups[selected[2]];
+  const group = groups[selected[2]];
   group.capabilities.push(record.capability);
   group.load += record.load;
   for (const [packageName, count] of record.packageCounts) {
@@ -658,8 +596,6 @@ for (const record of records) {
 if (shardCount >= 6 && groups.some((group) => group.capabilities.length === 0)) {
   throw new Error(`${shardCount} precheck shards require ${shardCount} populated selections`);
 }
-for (const selection of caseSelections) process.stdout.write(`cases:${selection.join(",")}\n`);
-if (isolateTopics && shardCount === 3) process.stdout.write("topics\n");
 for (const group of groups) {
   if (group.capabilities.length > 0) {
     process.stdout.write(`${group.capabilities.join(",")}\n`);

@@ -156,7 +156,7 @@ func (p *rememberSynchronousProcessor) prepareRemember(ctx context.Context, inpu
 		return fail(&rememberEmbeddingPlanFailure{cause: err}, "embedding")
 	}
 	// The duplicate pass has already paid for these exact bytes within this
-	// request. Keep both logical associations for Topic and commit processing.
+	// request. Reuse them only under the same search contract and generation.
 	remaining := plan.Documents
 	if len(duplicateDocuments) > 0 && duplicatePlan.EmbeddingContractID == plan.EmbeddingContractID &&
 		duplicatePlan.EmbeddingDimensions == plan.EmbeddingDimensions && duplicatePlan.EmbeddingModel == plan.EmbeddingModel &&
@@ -186,10 +186,6 @@ func (p *rememberSynchronousProcessor) prepareRemember(ctx context.Context, inpu
 	}
 	inlineEmbeddings := inlineEmbeddingResultsFromDocuments(plannedEmbeddings, plan)
 	inlineEmbeddings = mergeInlineEmbeddingResults(duplicateEmbeddings, inlineEmbeddings)
-	documents := append(append([]repository.SearchDocumentForEmbedding{}, duplicatePlan.Documents...), plan.Documents...)
-	if err := p.prepareTopics(ctx, input.SpaceKind, &commitInput, snapshot.DuplicateCandidates, documents, inlineEmbeddings, plan, decisionSnapshot); err != nil {
-		return fail(err, "assessment")
-	}
 	return &preparedRemember{Commit: commitInput, Embeddings: inlineEmbeddings, AssessorTurns: assessorTurns}, nil
 }
 

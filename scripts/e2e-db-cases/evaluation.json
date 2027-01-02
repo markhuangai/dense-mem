@@ -7,6 +7,8 @@
       "package": "./cmd/eval-runner",
       "run": "^TestBootstrapSeedIdentityAndCredentialRejection$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "functional",
       "source": "cmd/eval-runner/bootstrap_integration_test.go"
     }
   ]

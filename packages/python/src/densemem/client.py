@@ -43,7 +43,6 @@ from .results import (
     PublicError,
     RecallEvidence,
     RecallResult,
-    RelatedTopic,
     RememberResult,
     RetractEvidenceResult,
     SessionEventResult,
@@ -98,7 +97,7 @@ _PROTOCOL_FIELD_NAMES: frozenset[str] = frozenset({
     name
     for result in (
         PublicError, EvidenceResult, RememberResult, SessionEventResult, SessionResult,
-        RecallEvidence, RelatedTopic, RecallResult, TraceResult, RetractEvidenceResult,
+        RecallEvidence, RecallResult, TraceResult, RetractEvidenceResult,
     )
     for name in result.__annotations__
 })

@@ -136,7 +136,7 @@ function TeamCredentialsInventory({ api, team, embedded = false }: { api: Contro
   async function deleteCredential(credentialId: string) {
     const credential = credentials.find((item) => item.id === credentialId);
     const label = credential ? credential.name : "this credential";
-    if (!await confirm({ title: `Permanently delete ${label}?`, description: "The key and its connections will stop working now. Its own private notes will be permanently erased. Transfer review or a copy hold may delay completion. The owner’s SSO notes, shared memory and other keys will remain.", confirmLabel: "Delete key and erase its notes", destructive: true })) {
+    if (!await confirm({ title: `Permanently delete ${label}?`, description: "The key and its connections will stop working now. Its own private notes will be permanently erased. The owner’s SSO notes, shared memory and other keys will remain.", confirmLabel: "Delete key and erase its notes", destructive: true })) {
       return;
     }
     setDeletingCredentialId(credentialId);

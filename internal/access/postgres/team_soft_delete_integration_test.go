@@ -697,8 +697,7 @@ func TestTeamHardDeleteRemovesEmptyTeamMemorySpaceCatalog(t *testing.T) {
 		op, created, err := owner.RequestControlErasure(ctx, space, strings.Repeat("1", 64), strings.Repeat("2", 64), "stale_worker")
 		require.NoError(t, err)
 		require.True(t, created)
-		// A claim must skip the team before touching the operation. The
-		// deletion transaction takes the same lock as the transfer trigger.
+		// A claim must skip a locked team before touching the operation.
 		require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
 			if err := lockDeletionTx(tx, id, false); err != nil {
 				return err

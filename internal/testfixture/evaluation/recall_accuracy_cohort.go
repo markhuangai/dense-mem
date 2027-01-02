@@ -33,19 +33,11 @@ type RecallAccuracyJudgment struct {
 	Quote       string `json:"quote"`
 }
 
-type RecallAccuracyConcept struct {
-	Kind      string   `json:"kind"`
-	Key       string   `json:"key"`
-	Aliases   []string `json:"aliases,omitempty"`
-	SourceIDs []string `json:"source_ids"`
-}
-
 type RecallAccuracyCase struct {
 	Case      Case                     `json:"case"`
 	Sources   []RecallAccuracySource   `json:"sources"`
 	QRel      QRel                     `json:"qrel"`
 	Judgments []RecallAccuracyJudgment `json:"judgments"`
-	Concept   RecallAccuracyConcept    `json:"concept"`
 }
 
 func accuracySource(subject, predicate, object, text string) RecallAccuracySource {
@@ -89,13 +81,11 @@ func accuracyCase(id, family, query, reason string, relevant, irrelevant []Recal
 		}
 		c.Judgments = append(c.Judgments, RecallAccuracyJudgment{CaseID: id, SourceDocID: source.ID,
 			Relevant: good, Reason: why, SpanEnd: utf8.RuneCountInString(source.Text), Quote: source.Text})
-		c.Concept.SourceIDs = append(c.Concept.SourceIDs, source.ID)
 	}
-	c.Concept.Kind, c.Concept.Key = "topic", relevant[0].Subject
 	return c
 }
 
-// RecallAccuracyCohort keeps fixed judgments separate from corpus and ontology fixture inputs.
+// RecallAccuracyCohort keeps fixed judgments separate from corpus inputs.
 func RecallAccuracyCohort() []RecallAccuracyCase {
 	cohort := accuracyPredicateCases()
 	cohort = append(cohort, accuracyNameCases()...)
@@ -106,11 +96,11 @@ func RecallAccuracyCohort() []RecallAccuracyCase {
 }
 
 func accuracyPredicateCases() []RecallAccuracyCase {
-	rows := []struct{ id, subject, predicate, alias, object, other, query string }{
-		{"uses", "Atlas", "uses", "use", "PostgreSQL", "Lyra", "What database does Atlas use?"},
-		{"works_on", "person:Amara", "works_on", "work on", "project:Beacon", "person:Borin", "Which project does Amara work on?"},
-		{"located_in", "Cedar", "located_in", "located", "place:Oslo", "Cypress", "Where is Cedar located?"},
-		{"meaningful_predicate", "Dahlia", "encrypts", "encrypt", "Backups", "Dogwood", "Which projects encrypt Backups?"},
+	rows := []struct{ id, subject, predicate, object, other, query string }{
+		{"uses", "Atlas", "uses", "PostgreSQL", "Lyra", "What database does Atlas use?"},
+		{"works_on", "person:Amara", "works_on", "project:Beacon", "person:Borin", "Which project does Amara work on?"},
+		{"located_in", "Cedar", "located_in", "place:Oslo", "Cypress", "Where is Cedar located?"},
+		{"meaningful_predicate", "Dahlia", "encrypts", "Backups", "Dogwood", "Which projects encrypt Backups?"},
 	}
 	var result []RecallAccuracyCase
 	for _, row := range rows {
@@ -120,8 +110,6 @@ func accuracyPredicateCases() []RecallAccuracyCase {
 		bad.Text = fmt.Sprintf("%s %s Logs.", bad.Subject, strings.ReplaceAll(row.predicate, "_", " "))
 		c := accuracyCase("predicate_"+row.id, "generic_predicates", row.query,
 			"The shared predicate does not make this different subject or object relevant.", []RecallAccuracySource{good}, []RecallAccuracySource{bad})
-		c.Concept.Kind, c.Concept.Key = "predicate_concept", row.predicate
-		c.Concept.Aliases = []string{row.alias}
 		result = append(result, c)
 	}
 	return result
@@ -142,9 +130,6 @@ func accuracyNameCases() []RecallAccuracyCase {
 		bad.Text = "The " + bad.SubjectKind + " " + bad.Subject + " uses MongoDB for its database."
 		c := accuracyCase("name_"+row.id, "ambiguous_names", row.query,
 			"A common token or identical name with a different entity kind identifies a different subject.", []RecallAccuracySource{good}, []RecallAccuracySource{bad})
-		if alias := strings.Fields(good.Subject)[0]; alias != c.Concept.Key {
-			c.Concept.Aliases = []string{alias}
-		}
 		result = append(result, c)
 	}
 	return result
@@ -161,8 +146,6 @@ func accuracyHubCases() []RecallAccuracyCase {
 		}
 		c := accuracyCase("hub_"+strings.ToLower(name), "graph_hubs", "What cache does "+name+" use?",
 			"Billing edges and other projects attached to the shared hub do not answer this cache query.", []RecallAccuracySource{good}, bad)
-		c.Concept.Key = name + " platform"
-		c.Concept.Aliases = []string{name, "HubPlatform"}
 		result = append(result, c)
 	}
 	return result
@@ -188,9 +171,6 @@ func accuracySynonymCases() []RecallAccuracyCase {
 		bad := accuracySource(row.name+" Archive", "uses", "Tape", row.name+" Archive uses Tape for offline backups.")
 		c := accuracyCase("synonym_"+row.id, "synonyms", row.alias,
 			"The archive's backup medium is unrelated to the requested service alias.", []RecallAccuracySource{good, alias}, []RecallAccuracySource{bad})
-		c.Concept.Key = row.name + " service"
-		c.Concept.Aliases = []string{row.alias}
-		c.Concept.SourceIDs = c.Concept.SourceIDs[:2]
 		result = append(result, c)
 	}
 	return result
@@ -241,7 +221,6 @@ func accuracyMultihopCases() []RecallAccuracyCase {
 		}
 		c := accuracyCase("multihop_"+strings.ToLower(row.person), "multihop", "What storage does the project that "+row.person+" works on use?",
 			"The namesake's disconnected project chain does not answer the requested person's query.", good, bad)
-		c.Concept.Key, c.Concept.Aliases = row.project+" storage", []string{row.person, row.project}
 		result = append(result, c)
 	}
 	return result

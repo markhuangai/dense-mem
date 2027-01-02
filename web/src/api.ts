@@ -1,12 +1,10 @@
 import type { ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, GeneralConfig, GeneralConfigInput, OAuthGrantRevocation, OAuthStatus, PromptCacheConfig, RecallConfig, SSOConfigInput } from "./configuration-api-types";
 import type { ControlOnboarding, ProviderTestResult } from "./onboarding-types";
 import type { MemoryAccess } from "./credentialPermissions";
-import type { TransferConfirmation, TransferHistoryEntry, TransferHostCheck, TransferIdentity, TransferJob, TransferPairing, TransferPairingRequest, TransferPrivacyOperation, TransferReview } from "./team-transfer-api-types";
-export type { TransferChoice, TransferConfirmation, TransferFinding, TransferHistoryEntry, TransferHostCheck, TransferIdentity, TransferJob, TransferPairing, TransferPairingRequest, TransferPrivacyOperation, TransferReview, TransferSearch } from "./team-transfer-api-types";
 export type { MemoryAccess, MemoryPermission } from "./credentialPermissions";
 export type { ControlOAuthGrant, ControlOAuthGrantPage, ControlOAuthGrantQuery, DecisionConfig, DecisionTasks, GeneralConfig, GeneralConfigInput, GeneralConfigItem, OAuthAuthorityMode, OAuthGrantRevocation, OAuthStatus, PromptCacheConfig, RecallConfig, SSOConfigInput } from "./configuration-api-types";
-import type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
-export type { TopicMaintenanceConfig, TopicMaintenanceRun, TopicMaintenanceStatus, TopicMaintenanceRunPage } from "./topic-maintenance-api-types";
+import type { EquivalenceMaintenanceConfig, EquivalenceMaintenanceRun, EquivalenceMaintenanceStatus, EquivalenceMaintenanceRunPage } from "./equivalence-maintenance-api-types";
+export type { EquivalenceMaintenanceConfig, EquivalenceMaintenanceRun, EquivalenceMaintenanceStatus, EquivalenceMaintenanceRunPage } from "./equivalence-maintenance-api-types";
 import type { SearchConvergence } from "./search-convergence-types";
 import type { EvidenceConflictDetail, EvidenceConflictListPage, EvidenceConflictListQuery, EvidenceConflict } from "./evidence-conflict-api-types";
 import { getEvidenceConflict as getEvidenceConflictRequest, listEvidenceConflicts as listEvidenceConflictsRequest, resolveEvidenceConflict as resolveEvidenceConflictRequest } from "./evidence-conflict-api";
@@ -443,86 +441,6 @@ export class ControlApi {
     return this.requestEnvelope<ProviderTestResult>("/onboarding/provider-test", { method: "POST", body: {}, signal });
   }
 
-  connectTeamTransfer(sourceBase: string, signal?: AbortSignal): Promise<TransferPairing> {
-    return this.transferRequest("connect", { source_base: sourceBase }, signal);
-  }
-
-  allowTeamTransferPreview(request: TransferPairingRequest, teamIDs: string[], signal?: AbortSignal): Promise<TransferPairing> {
-    return this.transferRequest("allow-preview", { request, team_ids: teamIDs }, signal);
-  }
-
-  checkTeamTransferHost(pairingID: string, signal?: AbortSignal): Promise<TransferHostCheck> {
-    return this.transferRequest("check-host", { pairing_id: pairingID }, signal);
-  }
-
-  pinTeamTransferSource(pairingID: string, source: TransferIdentity, signal?: AbortSignal): Promise<TransferHostCheck> {
-    return this.transferRequest("pin-source", { pairing_id: pairingID, source }, signal);
-  }
-
-  previewTeamTransfer(pairingID: string, choice: string, destinationName: string, signal?: AbortSignal): Promise<TransferReview> {
-    return this.transferRequest("preview", { pairing_id: pairingID, choice, destination_name: destinationName }, signal);
-  }
-
-  confirmTeamTransfer(input: TransferConfirmation, signal?: AbortSignal): Promise<TransferJob> {
-    return this.transferRequest("confirm", input, signal);
-  }
-
-  getTeamTransferReview(reviewID: string, signal?: AbortSignal): Promise<TransferReview> {
-    return this.transferRequest("review", { review_id: reviewID }, signal);
-  }
-
-  refreshTeamTransferReview(jobID: string, signal?: AbortSignal): Promise<TransferReview> {
-    return this.transferRequest("refresh-review", { job_id: jobID }, signal);
-  }
-
-  revokeTeamTransferPairing(pairingID: string, signal?: AbortSignal): Promise<{ revoked: boolean }> {
-    return this.transferRequest("revoke-pairing", { pairing_id: pairingID }, signal);
-  }
-
-  listTeamTransfers(limit: number, offset: number, signal?: AbortSignal): Promise<TransferJob[]> {
-    return this.transferRequest("list", { limit, offset }, signal);
-  }
-
-  getTeamTransfer(jobID: string, signal?: AbortSignal): Promise<TransferJob> {
-    return this.transferRequest("job", { job_id: jobID }, signal);
-  }
-
-  getTeamTransferHistory(jobID: string, limit: number, offset: number, signal?: AbortSignal): Promise<TransferHistoryEntry[]> {
-    return this.transferRequest("history", { job_id: jobID, limit, offset }, signal);
-  }
-
-  listTeamTransferPrivacy(jobID: string, limit: number, offset: number, signal?: AbortSignal): Promise<TransferPrivacyOperation[]> {
-    return this.transferRequest("privacy-list", { job_id: jobID, limit, offset }, signal);
-  }
-
-  reviewTeamTransferPrivacy(privacyID: string, signal?: AbortSignal): Promise<TransferPrivacyOperation> {
-    return this.transferRequest("privacy-review", { privacy_id: privacyID }, signal);
-  }
-
-  approveTeamTransferPrivacy(privacyID: string, version: string, signal?: AbortSignal): Promise<TransferPrivacyOperation> {
-    return this.transferRequest("privacy-approve", { privacy_id: privacyID, version }, signal);
-  }
-
-  setTeamTransferPrivacyHold(privacyID: string, place: boolean, version: string, signal?: AbortSignal): Promise<TransferPrivacyOperation> {
-    return this.transferRequest("privacy-hold", { privacy_id: privacyID, place, version }, signal);
-  }
-
-  refreshTeamTransferRebuildReview(jobID: string, signal?: AbortSignal): Promise<TransferJob> {
-    return this.transferRequest("refresh-rebuild-review", { job_id: jobID }, signal);
-  }
-
-  teamTransferAction(action: "pause" | "rebuild" | "release" | "resume" | "renew" | "cancel", jobID: string, version?: string, signal?: AbortSignal): Promise<TransferJob> {
-    return this.transferRequest(action, { job_id: jobID, ...(version ? { version } : {}) }, signal);
-  }
-
-  private async transferRequest<T>(action: string, body: unknown, signal?: AbortSignal): Promise<T> {
-    const result = await requestJson<{ data: T }>(`${this.baseUrl}/team-transfers/${action}`, {
-      method: "POST", body, signal, credentials: "include", cache: "no-store",
-      csrf: { cookieName: "dense_mem_control_csrf", headerName: "X-Dense-Mem-Control-CSRF" },
-    });
-    return result.data;
-  }
-
   listTeams(limit?: number, offset = 0, signal?: AbortSignal): Promise<Page<Team>> {
     return this.request<Page<Team>>(`/teams${limit ? `?limit=${limit}&offset=${offset}` : ""}`, { signal });
   }
@@ -696,34 +614,25 @@ export class ControlApi {
     return this.requestEnvelope<GeneralConfig>("/config/general");
   }
 
-  getTopicMaintenanceConfig(): Promise<TopicMaintenanceConfig> { return this.requestEnvelope<TopicMaintenanceConfig>("/config/topic-maintenance"); }
+  getEquivalenceMaintenanceConfig(): Promise<EquivalenceMaintenanceConfig> { return this.requestEnvelope<EquivalenceMaintenanceConfig>("/config/equivalence-maintenance"); }
 
-  updateTopicMaintenanceConfig(input: GeneralConfigInput): Promise<TopicMaintenanceConfig> { return this.requestEnvelope<TopicMaintenanceConfig>("/config/topic-maintenance", { method: "PATCH", body: input }); }
+  updateEquivalenceMaintenanceConfig(input: GeneralConfigInput): Promise<EquivalenceMaintenanceConfig> { return this.requestEnvelope<EquivalenceMaintenanceConfig>("/config/equivalence-maintenance", { method: "PATCH", body: input }); }
 
-  getTopicMaintenanceStatus(): Promise<TopicMaintenanceStatus> { return this.requestEnvelope<TopicMaintenanceStatus>("/topic-maintenance/status"); }
+  getEquivalenceMaintenanceStatus(): Promise<EquivalenceMaintenanceStatus> { return this.requestEnvelope<EquivalenceMaintenanceStatus>("/equivalence-maintenance/status"); }
 
-  listTopicWork(stage: string, offset: number, state: string, run = "") {
-    const query = new URLSearchParams({ limit: "25", offset: String(offset) });
-    if (stage) query.set("stage", stage);
-    if (state) query.set("state", state);
-    if (run) query.set("run", run);
-    return this.requestEnvelope<import("./topic-maintenance-api-types").TopicWorkPage>(`/topic-maintenance/work?${query}`);
+  listEquivalenceWork(offset: number, state: string) {
+    const query = new URLSearchParams({ limit: "25", offset: String(offset), stage: "equivalence", state });
+    return this.requestEnvelope<import("./equivalence-maintenance-api-types").EquivalenceWorkPage>(`/equivalence-maintenance/work?${query}`);
   }
 
-  listTopicMaintenanceRuns(cursor = ""): Promise<TopicMaintenanceRunPage> { return this.requestEnvelope<TopicMaintenanceRunPage>(`/topic-maintenance/runs?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`); }
+  listEquivalenceMaintenanceRuns(cursor = ""): Promise<EquivalenceMaintenanceRunPage> { return this.requestEnvelope<EquivalenceMaintenanceRunPage>(`/equivalence-maintenance/runs?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`); }
 
-  runTopicMaintenance(operationKey: string, maxBatches: number, retryRunId?: string): Promise<TopicMaintenanceRun> {
-    const path = retryRunId ? `/topic-maintenance/runs/${encodeURIComponent(retryRunId)}/retry` : "/topic-maintenance/runs";
-    return this.requestEnvelope<TopicMaintenanceRun>(path, { method: "POST", body: { operation_key: operationKey, max_batches: maxBatches } });
+  runEquivalenceMaintenance(operationKey: string, maxBatches: number, retryRunId?: string): Promise<EquivalenceMaintenanceRun> {
+    const path = retryRunId ? `/equivalence-maintenance/runs/${encodeURIComponent(retryRunId)}/retry` : "/equivalence-maintenance/runs";
+    return this.requestEnvelope<EquivalenceMaintenanceRun>(path, { method: "POST", body: { operation_key: operationKey, max_batches: maxBatches } });
   }
 
-  reassessUncategorizedEvidence(teamId: string, operationKey: string, evidenceIds: string[]): Promise<TopicMaintenanceRun> {
-    return this.requestEnvelope<TopicMaintenanceRun>(`/teams/${encodeURIComponent(teamId)}/topic-maintenance/reassess`, {
-      method: "POST", body: { operation_key: operationKey, evidence_ids: evidenceIds },
-    });
-  }
-
-  pauseTopicMaintenance(operationKey: string, paused: boolean): Promise<TopicMaintenanceRun> { return this.requestEnvelope<TopicMaintenanceRun>(`/topic-maintenance/${paused ? "pause" : "resume"}`, { method: "POST", body: { operation_key: operationKey } }); }
+  pauseEquivalenceMaintenance(operationKey: string, paused: boolean): Promise<EquivalenceMaintenanceRun> { return this.requestEnvelope<EquivalenceMaintenanceRun>(`/equivalence-maintenance/${paused ? "pause" : "resume"}`, { method: "POST", body: { operation_key: operationKey } }); }
 
 
 

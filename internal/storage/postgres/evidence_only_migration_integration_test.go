@@ -9,24 +9,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/markhuangai/dense-mem/internal/modelprovider"
-	topiccontract "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 )
-
-const evidenceOnlyMigrationBase int64 = 20261108010000
 
 var evidenceOnlyRetainedTables = []string{"evidence_sources", "evidence_source_revisions", "evidence_exact_aliases", "evidence_occurrences", "evidence_fragments", "evidence_security_events", "evidence_security_signals", "evidence_quarantines", "evidence_lifecycle_operations", "evidence_lifecycle_events", "evidence_conflict_cases", "evidence_conflict_positions", "evidence_conflict_events"}
 
 var evidenceOnlyResetTables = []string{"ontology_catalog_heads", "ontology_publications", "ontology_record_heads", "ontology_record_revisions", "ontology_source_dependencies", "ontology_revision_dependencies", "ontology_assessments", "ontology_draft_heads", "ontology_draft_revisions", "ontology_maintenance_sources", "ontology_maintenance_markers"}
 
-func assertEvidenceOnlyOntologyReset(t *testing.T, ctx context.Context, db *sql.DB) {
+func assertEvidenceOnlyReset(t *testing.T, ctx context.Context, db *sql.DB) {
 	t.Helper()
 	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
 		for _, table := range evidenceOnlyResetTables {
@@ -43,6 +36,7 @@ func assertEvidenceOnlyOntologyReset(t *testing.T, ctx context.Context, db *sql.
 		var counts map[string]int64
 		require.NoError(t, json.Unmarshal(receipt, &counts))
 		require.Len(t, counts, len(evidenceOnlyResetTables))
+		require.EqualValues(t, 1, counts["ontology_catalog_heads"])
 		for _, table := range evidenceOnlyResetTables {
 			require.Contains(t, counts, table)
 		}
@@ -144,130 +138,21 @@ func assertEvidenceOnlyCatalog(t *testing.T, ctx context.Context, db *sql.DB) {
 	require.False(t, initiallyDeferred)
 }
 
-func evidenceOnlyMigrationUpTo(ctx context.Context, db *sql.DB, version int64) error {
-	provider, err := newRuntimeMigrationProvider(LegacyMigrationsDir(), db, false)
-	if err != nil {
-		return err
-	}
-	_, err = provider.UpTo(ctx, version)
-	return err
-}
-
-func TestEvidenceOnlyPostgresFreshInstall(t *testing.T) {
-	ctx := context.Background()
-	db, cleanup := openMigrationSQLDB(t, ctx)
-	defer cleanup()
-	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
-	assertEvidenceOnlyCatalog(t, ctx, db)
-	require.NoError(t, ValidateLegacyStartupMigrationState(ctx, db, LegacyMigrationsDir()))
-	blocker, err := db.BeginTx(ctx, nil)
-	require.NoError(t, err)
-	defer blocker.Rollback()
-	_, err = blocker.ExecContext(ctx, `LOCK TABLE private_memory_legal_holds IN SHARE MODE`)
-	require.NoError(t, err)
-	replayCtx, cancelReplay := context.WithTimeout(ctx, time.Second)
-	defer cancelReplay()
-	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(replayCtx), "an applied migration must not analyze the holds table again")
-	require.NoError(t, blocker.Rollback())
-
-	require.ErrorContains(t, migrationDownTo(ctx, db, topicStorageCutoverVersion), "requires forward recovery")
-	_, err = db.ExecContext(ctx, `CREATE ROLE evidence_only_marker_writer NOSUPERUSER NOBYPASSRLS;
- GRANT USAGE ON SCHEMA public TO evidence_only_marker_writer;
- GRANT INSERT ON v2_compatibility_markers TO evidence_only_marker_writer;
- GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO evidence_only_marker_writer`)
-	require.NoError(t, err)
-	err = execPostgresTxMode(ctx, db, "migration", func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SET LOCAL ROLE evidence_only_marker_writer`); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO v2_compatibility_markers(marker_kind,version,status) VALUES('evidence_only','dense-mem.v2.8.0','compatible')`)
-		return err
-	})
-	var databaseError *pgconn.PgError
-	require.ErrorAs(t, err, &databaseError)
-	require.Equal(t, "42501", databaseError.Code)
-}
-
-func seedEvidenceOnlyOntology(t *testing.T, ctx context.Context, db *sql.DB, fixture evidenceOnlyMigrationFixture) {
-	t.Helper()
-	topic := topiccontract.Record{ID: uuid.NewString(), Version: 1, Kind: topiccontract.Topic,
-		Definition: &topiccontract.Definition{Key: "retained-topic", Label: "Retained topic", Description: "Evidence organization survives graph removal"}}
-	fingerprint, err := topiccontract.RecordFingerprintWithAcceptedSources(topic, nil)
-	require.NoError(t, err)
-	topic.Fingerprint = fingerprint
-	source := topiccontract.SourceHandle{Kind: topiccontract.EvidenceSource, ID: fixture.evidence, Version: 1}
-	assignment := topiccontract.Record{ID: uuid.NewString(), Version: 1, Kind: topiccontract.AssignmentKind,
-		Assignment:   &topiccontract.Assignment{Source: source, DefinitionID: topic.ID},
-		Sources:      []topiccontract.SourceDependency{{SourceHandle: source, Fingerprint: "sha256:" + strings.Repeat("a", 64)}},
-		Dependencies: []topiccontract.RevisionRef{{ID: topic.ID, Version: 1}}}
-	assignment.Fingerprint, err = topiccontract.RecordFingerprintWithAcceptedSources(assignment, map[string]topiccontract.Record{topic.ID: topic})
-	require.NoError(t, err)
-	publicationID := uuid.NewString()
-	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_catalog_heads(team_id,shared_space_id,space_generation,revision) VALUES($1::uuid,$2::uuid,$3,1)`, fixture.team, fixture.space, fixture.generation); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_publications(team_id,shared_space_id,space_generation,publication_id,revision,operation_key,request_hash,origin,reason,result) VALUES($1::uuid,$2::uuid,$3,$4::uuid,1,'retained-topic-publication',$5,'automatic','Retained Evidence topic','{}')`, fixture.team, fixture.space, fixture.generation, publicationID, topic.Fingerprint); err != nil {
-			return err
-		}
-		for _, record := range []topiccontract.Record{topic, assignment} {
-			require.NoError(t, topiccontract.ValidateRecord(record))
-			body, err := json.Marshal(record)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_record_revisions(team_id,shared_space_id,space_generation,record_id,version,kind,publication_id,retired,body,fingerprint) VALUES($1::uuid,$2::uuid,$3,$4::uuid,1,$5,$6::uuid,false,$7::jsonb,$8)`, fixture.team, fixture.space, fixture.generation, record.ID, string(record.Kind), publicationID, string(body), record.Fingerprint); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_record_heads(team_id,shared_space_id,space_generation,record_id,version,kind,retired) VALUES($1::uuid,$2::uuid,$3,$4::uuid,1,$5,false)`, fixture.team, fixture.space, fixture.generation, record.ID, string(record.Kind)); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_source_dependencies(team_id,shared_space_id,space_generation,record_id,record_version,source_kind,source_id,source_version,fingerprint) VALUES($1::uuid,$2::uuid,$3,$4::uuid,1,'evidence',$5,1,$6)`, fixture.team, fixture.space, fixture.generation, assignment.ID, source.ID, assignment.Sources[0].Fingerprint); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO ontology_revision_dependencies(team_id,shared_space_id,space_generation,record_id,record_version,dependency_id,dependency_version) VALUES($1::uuid,$2::uuid,$3,$4::uuid,1,$5::uuid,1)`, fixture.team, fixture.space, fixture.generation, assignment.ID, topic.ID)
-		return err
-	}))
-}
-
-func evidenceOnlyOntologySnapshot(t *testing.T, ctx context.Context, db *sql.DB) map[string]string {
-	t.Helper()
-	result := map[string]string{}
-	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
-		for _, table := range evidenceOnlyResetTables {
-			var body string
-			relation := table
-			if view := map[string]string{"ontology_record_revisions": "ontology_revision_records", "ontology_draft_heads": "ontology_draft_head_records", "ontology_draft_revisions": "ontology_draft_revision_records"}[table]; view != "" {
-				var available sql.NullString
-				if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1)::text`, view).Scan(&available); err != nil {
-					return err
-				}
-				if available.Valid {
-					relation = view
-				}
-			}
-			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(row_value) ORDER BY to_jsonb(row_value)::text),'[]'::jsonb)::text FROM `+quoteMigrationIdentifier(relation)+` row_value`).Scan(&body); err != nil {
-				return err
-			}
-			result[table] = body
-		}
-		return nil
-	}))
-	return result
-}
-
 func TestEvidenceOnlyPostgresPopulatedUpgradePreservesEvidenceAndLegacyIdentity(t *testing.T) {
 	ctx := context.Background()
-	db, cleanup := openMigrationSQLDB(t, ctx)
+	db, dsn, cleanup := openMigrationTarget(t, ctx)
 	defer cleanup()
-	require.NoError(t, evidenceOnlyMigrationUpTo(ctx, db, evidenceOnlyMigrationBase))
+	require.NoError(t, RunV2SQLFixture(ctx, db, dsn, "raw-before-evidence"))
 	fixture := insertEvidenceOnlyMigrationFixture(t, ctx, db, false)
-	seedEvidenceOnlyOntology(t, ctx, db, fixture)
+	// Populate the historical catalog so a no-op reset cannot pass.
+	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO ontology_catalog_heads(team_id,shared_space_id,space_generation,revision) VALUES($1::uuid,$2::uuid,$3,1)`, fixture.team, fixture.space, fixture.generation)
+		return err
+	}))
 	before := evidenceOnlyFingerprints(t, ctx, db)
-	require.NoError(t, evidenceOnlyMigrationUpTo(ctx, db, evidenceOnlyMigrationVersion))
+	require.NoError(t, RunV2SQLFixture(ctx, db, dsn, "raw-evidence"))
 	require.Equal(t, before, evidenceOnlyFingerprints(t, ctx, db))
-	assertEvidenceOnlyOntologyReset(t, ctx, db)
+	assertEvidenceOnlyReset(t, ctx, db)
 	assertEvidenceOnlyCatalog(t, ctx, db)
 	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
 		var legacyKeys int
@@ -285,208 +170,13 @@ func TestEvidenceOnlyPostgresPopulatedUpgradePreservesEvidenceAndLegacyIdentity(
 		require.Equal(t, "true", retired)
 		return nil
 	}))
-	seedEvidenceOnlyOntology(t, ctx, db, fixture)
-	rebuilt := evidenceOnlyOntologySnapshot(t, ctx, db)
-	require.NoError(t, evidenceOnlyMigrationUpTo(ctx, db, 20261114010000))
-	require.Equal(t, rebuilt, evidenceOnlyOntologySnapshot(t, ctx, db), "an applied cutover must preserve new organization")
-	beforeTopicStorage := evidenceOnlyFingerprints(t, ctx, db)
-	require.NoError(t, NewLegacyMigratorWithDB(db).RunUp(ctx))
-	require.Equal(t, beforeTopicStorage, evidenceOnlyFingerprints(t, ctx, db))
+	require.NoError(t, RunV2SQLFixture(ctx, db, dsn, "raw-v2.8.1"))
+	require.Equal(t, before, evidenceOnlyFingerprints(t, ctx, db))
+	require.NoError(t, RunV2SQLFixture(ctx, db, dsn, "checkpoint"))
+	require.NoError(t, NewMigratorWithDB(db).RunUp(ctx))
+	require.Equal(t, before, evidenceOnlyFingerprints(t, ctx, db))
 	require.Error(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE evidence_fragments SET content='forbidden rewrite' WHERE team_id=$1::uuid AND fragment_id=$2::uuid`, fixture.team, fixture.evidence)
 		return err
-	}))
-}
-
-func TestEvidenceOnlyPostgresSessionMigrationPreservesRawIdentityAndTerminalOutcomes(t *testing.T) {
-	ctx := context.Background()
-	db, cleanup := openMigrationSQLDB(t, ctx)
-	defer cleanup()
-	require.NoError(t, evidenceOnlyMigrationUpTo(ctx, db, evidenceOnlyMigrationBase))
-	fixture := insertEvidenceOnlyMigrationFixture(t, ctx, db, true)
-	hashes := map[string]string{}
-	for index, result := range []any{nil, `{"contract_version":"dense-mem.v2.7.0","processing_state":"failed","errors":[{"code":"provider_unavailable","retryable":true}]}`, `{"contract_version":"dense-mem.v2.7.0","processing_state":"completed","events":[],"errors":[]}`, `{"contract_version":"dense-mem.v2.7.0","processing_state":"failed","errors":[{"code":"submission_policy_rejected","retryable":false}]}`} {
-		id := uuid.NewString()
-		hash := "sha256:" + strings.Repeat(fmt.Sprint(index), 64)
-		hashes[id] = hash
-		intake, err := json.Marshal(map[string]any{"ExtractionVersion": "session_factual_extraction_v1", "RequestHash": hash, "Request": map[string]any{"framework": "adk", "app_name": "migration", "user_id": "u", "session_id": id, "events": []any{map[string]any{"event_id": "event", "text": "Exact raw current event."}}}})
-		require.NoError(t, err)
-		diagnostic, err := json.Marshal(map[string]any{"payload": map[string]any{"exchanges": []modelprovider.ProviderExchange(nil)}})
-		require.NoError(t, err)
-		require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO session_submissions(team_id,owner_profile_id,space_id,space_generation,submission_id,idempotency_key,request_hash,intake,prior_context,new_event_indices,accepted_event_count,duplicate_event_count,result) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5::uuid,$5::text,$6,$7::jsonb,'[]','[0]',1,0,$8::jsonb)`, fixture.team, fixture.owner, fixture.space, fixture.generation, id, hash, string(intake), result); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO session_submission_diagnostics(team_id,owner_profile_id,space_id,space_generation,submission_id,body) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5::uuid,$6::jsonb)`, fixture.team, fixture.owner, fixture.space, fixture.generation, id, string(diagnostic)); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, `INSERT INTO session_extraction_checkpoints(team_id,owner_profile_id,space_id,space_generation,submission_id,window_index,body) VALUES($1::uuid,$2::uuid,$3::uuid,$4,$5::uuid,-1,'{"groups":[],"entities":[],"relationships":[]}'),($1::uuid,$2::uuid,$3::uuid,$4,$5::uuid,0,'{"entities":[],"relationships":[],"coverage":[]}')`, fixture.team, fixture.owner, fixture.space, fixture.generation, id)
-			return err
-		}))
-	}
-	require.NoError(t, evidenceOnlyMigrationUpTo(ctx, db, evidenceOnlyMigrationVersion))
-	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT submission_id::text,request_hash,intake->>'ExtractionVersion',result IS NULL,intake->'Request'->'events'->0->>'text',COALESCE(result->>'processing_state',''),COALESCE(result->>'retired_payload','') FROM session_submissions WHERE team_id=$1::uuid`, fixture.team)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		resumable, terminal := 0, 0
-		for rows.Next() {
-			var id, hash, version, text, state, retired string
-			var resume bool
-			if err := rows.Scan(&id, &hash, &version, &resume, &text, &state, &retired); err != nil {
-				return err
-			}
-			require.Equal(t, hashes[id], hash)
-			require.Equal(t, "Exact raw current event.", text)
-			if resume {
-				resumable++
-				require.Equal(t, "session_evidence_excerpts_v2", version)
-			} else {
-				terminal++
-				require.Contains(t, []string{"completed", "failed"}, state)
-				require.Equal(t, "true", retired)
-				require.Equal(t, "session_factual_extraction_v1", version)
-			}
-		}
-		require.Equal(t, 2, resumable)
-		require.Equal(t, 2, terminal)
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		var diagnostics int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM session_submission_diagnostics WHERE team_id=$1::uuid AND body->'payload'->'exchanges'='[]'::jsonb`, fixture.team).Scan(&diagnostics); err != nil {
-			return err
-		}
-		require.Equal(t, len(hashes), diagnostics)
-		return nil
-	}))
-}
-
-func TestEvidenceOnlyPostgresMixedOntologyReceiptsAndDrafts(t *testing.T) {
-	ctx := context.Background()
-	db, cleanup := openMigrationSQLDB(t, ctx)
-	defer cleanup()
-	require.NoError(t, evidenceOnlyMigrationUpTo(ctx, db, evidenceOnlyMigrationBase))
-	fixture := insertEvidenceOnlyMigrationFixture(t, ctx, db, false)
-	assessmentID, publicationID, groupID, retiredID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-	overrideID, oldOverridePublication, newOverridePublication := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	digest := "sha256:" + strings.Repeat("a", 64)
-	evidence := topiccontract.SourceHandle{Kind: topiccontract.EvidenceSource, ID: fixture.evidence, Version: 1}
-	other := topiccontract.SourceHandle{Kind: topiccontract.EvidenceSource, ID: uuid.NewString(), Version: 1}
-	group := topiccontract.Record{ID: groupID, Version: 1, Kind: topiccontract.EvidenceGroup, Group: &topiccontract.Group{Members: []topiccontract.SourceHandle{evidence, other}, AssessmentID: assessmentID},
-		Sources:      []topiccontract.SourceDependency{{SourceHandle: evidence, Fingerprint: digest}, {SourceHandle: other, Fingerprint: digest}, {SourceHandle: topiccontract.SourceHandle{Kind: "entity", ID: retiredID, Version: 1}, Fingerprint: digest}},
-		Dependencies: []topiccontract.RevisionRef{{ID: retiredID, Version: 1}, {ID: overrideID, Version: 1}}, Fingerprint: digest}
-	legacyOverride := topiccontract.Record{ID: overrideID, Version: 1, Kind: topiccontract.OverrideKind,
-		Override: &topiccontract.Override{Action: topiccontract.SetClassification, DefinitionID: retiredID, Members: []topiccontract.SourceHandle{{Kind: "entity", ID: retiredID, Version: 1}}},
-		Sources:  []topiccontract.SourceDependency{{SourceHandle: topiccontract.SourceHandle{Kind: "entity", ID: retiredID, Version: 1}, Fingerprint: digest}}, Dependencies: []topiccontract.RevisionRef{{ID: retiredID, Version: 1}}, Fingerprint: digest}
-	retainedOverride := topiccontract.Record{ID: overrideID, Version: 2, Kind: topiccontract.OverrideKind,
-		Override: &topiccontract.Override{Action: topiccontract.GroupTogether, Members: []topiccontract.SourceHandle{evidence, other}},
-		Sources:  group.Sources[:2]}
-	fingerprint, err := topiccontract.RecordFingerprintWithAcceptedSources(retainedOverride, map[string]topiccontract.Record{overrideID: retainedOverride})
-	require.NoError(t, err)
-	retainedOverride.Fingerprint = fingerprint
-	receipt := topiccontract.OrganizationReceipt{ID: assessmentID, OperationKey: "mixed-receipt", InputHash: digest, BatchHash: digest, ContextHash: digest, ProviderIdentity: "original-provider",
-		Sources: group.Sources, Dependencies: group.Dependencies, Result: topiccontract.OrganizationResult{AssessmentID: assessmentID, Current: true,
-			Outcomes:    []topiccontract.OrganizationOutcome{{Source: evidence, Status: "organized", RecordIDs: []string{groupID, retiredID}}, {Source: other, Status: "organized", RecordIDs: []string{groupID}}, {Source: group.Sources[2].SourceHandle, Status: "organized", RecordIDs: []string{retiredID}}},
-			Attempts:    []topiccontract.AssessmentAttempt{{Number: 1, ReportedUsageAvailable: true, ReportedInputTokens: 123, ReportedOutputTokens: 17, ReportedTotalTokens: 140}},
-			Publication: &topiccontract.PublicationResult{ID: publicationID, Revision: 1, Records: []topiccontract.RevisionRef{{ID: groupID, Version: 1}, {ID: retiredID, Version: 1}}}}}
-	draftIDs := []string{uuid.NewString(), uuid.NewString()}
-	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_catalog_heads(team_id,shared_space_id,space_generation,revision) VALUES($1::uuid,$2::uuid,$3,3)`, fixture.team, fixture.space, fixture.generation); err != nil {
-			return err
-		}
-		result, _ := json.Marshal(receipt.Result.Publication)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_publications(team_id,shared_space_id,space_generation,publication_id,revision,operation_key,request_hash,origin,reason,result) VALUES($1::uuid,$2::uuid,$3,$4::uuid,1,'mixed-publication',$5,'automatic','original mixed publication',$6::jsonb)`, fixture.team, fixture.space, fixture.generation, publicationID, digest, string(result)); err != nil {
-			return err
-		}
-		for _, record := range []topiccontract.Record{group, {ID: retiredID, Version: 1, Kind: "entity_class", Definition: &topiccontract.Definition{Key: "retired", Label: "Retired", Description: "Factual class"}, Fingerprint: digest}} {
-			body, err := json.Marshal(record)
-			if err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO ontology_record_revisions(team_id,shared_space_id,space_generation,record_id,version,kind,publication_id,retired,body,fingerprint) VALUES($1::uuid,$2::uuid,$3,$4::uuid,1,$5,$6::uuid,false,$7::jsonb,$8)`, fixture.team, fixture.space, fixture.generation, record.ID, string(record.Kind), publicationID, string(body), digest); err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO ontology_record_heads(team_id,shared_space_id,space_generation,record_id,version,kind,retired) VALUES($1::uuid,$2::uuid,$3,$4::uuid,1,$5,false)`, fixture.team, fixture.space, fixture.generation, record.ID, string(record.Kind)); err != nil {
-				return err
-			}
-		}
-		for index, record := range []topiccontract.Record{legacyOverride, retainedOverride} {
-			id := []string{oldOverridePublication, newOverridePublication}[index]
-			body, err := json.Marshal(record)
-			if err != nil {
-				return err
-			}
-			result, err := json.Marshal(topiccontract.PublicationResult{ID: id, Revision: int64(index + 2), Records: []topiccontract.RevisionRef{{ID: overrideID, Version: record.Version}}})
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_publications(team_id,shared_space_id,space_generation,publication_id,revision,operation_key,request_hash,origin,actor_id,reason,result) VALUES($1::uuid,$2::uuid,$3,$4::uuid,$5,$4::text,$6,'manager',$7::uuid,'Manager revised override',$8::jsonb)`, fixture.team, fixture.space, fixture.generation, id, index+2, digest, fixture.owner, string(result)); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_record_revisions(team_id,shared_space_id,space_generation,record_id,version,kind,publication_id,retired,body,fingerprint) VALUES($1::uuid,$2::uuid,$3,$4::uuid,$5,'override',$6::uuid,false,$7::jsonb,$8)`, fixture.team, fixture.space, fixture.generation, overrideID, record.Version, id, string(body), record.Fingerprint); err != nil {
-				return err
-			}
-			for _, source := range record.Sources {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_source_dependencies(team_id,shared_space_id,space_generation,record_id,record_version,source_kind,source_id,source_version,fingerprint) VALUES($1::uuid,$2::uuid,$3,$4::uuid,$5,$6,$7,$8,$9)`, fixture.team, fixture.space, fixture.generation, overrideID, record.Version, string(source.Kind), source.ID, source.Version, source.Fingerprint); err != nil {
-					return err
-				}
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_record_heads(team_id,shared_space_id,space_generation,record_id,version,kind,retired) VALUES($1::uuid,$2::uuid,$3,$4::uuid,2,'override',false)`, fixture.team, fixture.space, fixture.generation, overrideID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO ontology_revision_dependencies(team_id,shared_space_id,space_generation,record_id,record_version,dependency_id,dependency_version) VALUES($1::uuid,$2::uuid,$3,$4::uuid,1,$5::uuid,1)`, fixture.team, fixture.space, fixture.generation, groupID, overrideID); err != nil {
-			return err
-		}
-		body, err := json.Marshal(receipt)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO ontology_assessments(team_id,shared_space_id,space_generation,operation_key,assessment_id,input_hash,batch_hash,body) VALUES($1::uuid,$2::uuid,$3,'mixed-receipt',$4::uuid,$5,$5,$6::jsonb)`, fixture.team, fixture.space, fixture.generation, assessmentID, digest, string(body)); err != nil {
-			return err
-		}
-		for index, id := range draftIDs {
-			kind := "topic"
-			if index == 1 {
-				kind = "entity_class"
-			}
-			body, err := json.Marshal(map[string]any{"draft": map[string]any{"id": id, "version": 1, "state": "open", "edits": []any{map[string]any{"action": "define", "kind": kind, "definition": map[string]any{"key": "draft", "label": "Draft", "description": "Draft definition"}}}}, "prepared": map[string]any{"changes": []any{map[string]any{"record": map[string]any{"id": uuid.NewString(), "kind": kind}}}}})
-			if err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO ontology_draft_heads(team_id,shared_space_id,space_generation,owner_profile_id,draft_id,version,state,body) VALUES($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,1,'open',$6::jsonb)`, fixture.team, fixture.space, fixture.generation, fixture.owner, id, string(body)); err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO ontology_draft_revisions(team_id,shared_space_id,space_generation,owner_profile_id,draft_id,version,operation_key,request_hash,body) VALUES($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,1,$5::text,$6,$7::jsonb)`, fixture.team, fixture.space, fixture.generation, fixture.owner, id, digest, string(body)); err != nil {
-				return err
-			}
-		}
-		return nil
-	}))
-	before := evidenceOnlyFingerprints(t, ctx, db)
-	require.NoError(t, evidenceOnlyMigrationUpTo(ctx, db, evidenceOnlyMigrationVersion))
-	require.Equal(t, before, evidenceOnlyFingerprints(t, ctx, db))
-	assertEvidenceOnlyCatalog(t, ctx, db)
-	assertEvidenceOnlyOntologyReset(t, ctx, db)
-	require.NoError(t, execPostgresTxMode(ctx, db, "system", func(tx *sql.Tx) error {
-		var revisions, publications, drafts, assessments int
-		if err := tx.QueryRowContext(ctx, `SELECT (metadata->'reset_ontology_counts'->>'ontology_record_revisions')::int,
- (metadata->'reset_ontology_counts'->>'ontology_publications')::int,
- (metadata->'reset_ontology_counts'->>'ontology_draft_revisions')::int,
- (metadata->'reset_ontology_counts'->>'ontology_assessments')::int
- FROM v2_compatibility_markers WHERE marker_kind='evidence_only'`).Scan(&revisions, &publications, &drafts, &assessments); err != nil {
-			return err
-		}
-		require.Equal(t, 4, revisions)
-		require.Equal(t, 3, publications)
-		require.Equal(t, 2, drafts)
-		require.Equal(t, 1, assessments)
-		return nil
 	}))
 }

@@ -167,7 +167,7 @@ func TestCanceledHostStartsNoFurtherProviderAttempts(t *testing.T) {
 	require.Contains(t, result.Error, "canceled")
 }
 
-const completeFixtureAnswer = `{"choices":[{"message":{"content":"{\"action\":\"answer\",\"query\":\"\",\"topic_id\":\"\",\"evidence_id\":\"\",\"answer\":\"Postgres\",\"citations\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`
+const completeFixtureAnswer = `{"choices":[{"message":{"content":"{\"action\":\"answer\",\"query\":\"\",\"evidence_id\":\"\",\"answer\":\"Postgres\",\"citations\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`
 
 func TestAnswerTransportRetriesKeepOneTurnAndOneBudget(t *testing.T) {
 	for _, scenario := range []string{"interrupted body and gateway timeout", "budget across regeneration", "invalid fifth response", "permanent status"} {

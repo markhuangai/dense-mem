@@ -15,9 +15,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	knowledgepg "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
+	"github.com/markhuangai/dense-mem/internal/observability"
 	"github.com/markhuangai/dense-mem/internal/operations"
 	operationspg "github.com/markhuangai/dense-mem/internal/operations/postgres"
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/contract"
+	privacypg "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
@@ -212,9 +214,9 @@ func TestV3Recovery(t *testing.T) {
 				restored := s.open(t, name, backup)
 				s.refuseLineage(t, name, restored, installed, "private_memory_migration_records")
 				if table == "semantic_assessments" {
-					// Outside a fenced transfer the trigger must inherit the active
+					// The trigger must inherit the active
 					// ingest's space, even if an insert supplies a sealed placement.
-					// Reproduce the v2 transfer defect before and after entry.
+					// Exercise this both before entry and after the upgrade.
 					s.setup(t, "damaged", `COPY semantic_assessments TO '/tmp/assessment'`)
 					s.setup(t, name, `COPY semantic_assessments FROM '/tmp/assessment'`)
 					var inherited bool
@@ -356,7 +358,7 @@ func TestV3Recovery(t *testing.T) {
 			log.SetFlags(0)
 			log.SetPrefix("")
 			require.NoError(t, m.Status(ctx))
-			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n20261229031632 pending\n20261229032116 pending\n20261229180059 pending\n20261230121500 pending\n20261230194714 pending\n20261230194715 pending\n20261231121755 pending\n", output.String())
+			require.Equal(t, "20261226010001 pending\n20261228010000 pending\n20261229031632 pending\n20261229032116 pending\n20261229180059 pending\n20261230121500 pending\n20261231135819 pending\n20270102155427 pending\n20270102191700 pending\n20270102191701 pending\n20270102191702 pending\n", output.String())
 		}()
 		_, afterStatus := s.dump(t, "zero_state", "--format=plain")
 		require.Empty(t, schemaDiff(t, original, afterStatus))
@@ -373,16 +375,18 @@ func TestV3Recovery(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, tx.Rollback())
 		noPublication(t, db)
+		storage.StopAtIntegrityForTest(t, db)
+		traceImport := s.addImportedMapping(t, "zero_state", db)
+		verifyOrders := s.interruptedOrders(t, "zero_state", db)
 		v3Startup(t, db, domain.V3Fresh)
+		verifyOrders()
 		var ids []int64
 		require.NoError(t, db.Raw("SELECT id FROM goose_db_version ORDER BY id").Scan(&ids).Error)
-		require.Equal(t, []int64{1, 3, 4, 5, 6, 7, 8, 9, 10, 11}, ids)
-		traceImport := s.addImportedMapping(t, "zero_state", db)
-		v3Startup(t, db, domain.V3Fresh)
+		require.Equal(t, []int64{1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}, ids)
 		traceImport()
-		// A fresh installation can only acquire historical mappings through a transfer.
-		backup, _ := s.dump(t, "zero_state", "--exclude-table-data=public.team_transfer_*")
-		s.refuseLineage(t, "missing_transfer", s.open(t, "missing_transfer", backup), true, "private_memory_migration_records")
+		// A restore without the historical origin would misattribute these mappings.
+		backup, _ := s.dump(t, "zero_state", "--exclude-table-data=public.historical_team_origins")
+		s.refuseLineage(t, "missing_origin", s.open(t, "missing_origin", backup), true, "v3_local_history")
 		s.verifyImportedHandles(t, "zero_state", db, true)
 		v3Startup(t, db, domain.V3Fresh)
 		traceImport()
@@ -618,9 +622,27 @@ func TestV3Recovery(t *testing.T) {
 		AdvanceToV3OAuthRetirement(t, db)
 		file, _ = s.dump(t, "stopped", "--format=plain")
 		oauth := s.open(t, "restored_oauth", file)
+		AdvanceToV3Deletion(t, db)
+		stopAfterNextCommit(t, db, storage.V3LocalHistoryVersion)
+		file, prefix := s.dump(t, "stopped", "--format=plain")
+		localHistory := s.open(t, "restored_local_history", file)
+		// Interrupt after the marker rename and catalog drop. Both schema and
+		// data must match the stopped backup before a retry can proceed.
+		s.setup(t, "stopped", `CREATE SCHEMA interrupt;
+ CREATE FUNCTION interrupt.stop() RETURNS event_trigger LANGUAGE plpgsql AS $$
+ BEGIN RAISE EXCEPTION 'grouping interruption canary'; END $$;
+ CREATE EVENT TRIGGER interrupt_drop ON ddl_command_end WHEN TAG IN ('DROP TABLE') EXECUTE FUNCTION interrupt.stop()`)
+		logs := newProgressLog(t)
+		err = RunUp(ctx, db, time.Minute, logs.logger)
+		require.ErrorContains(t, err, "SQLSTATE P0001")
+		require.NotContains(t, err.Error(), "grouping interruption canary")
+		assertV3Failure(t, logs, "separate_groups", "v3_grouping", "v3_upgrade/20261231135819", "rolled_back")
+		s.setup(t, "stopped", "DROP EVENT TRIGGER interrupt_drop; DROP FUNCTION interrupt.stop(); DROP SCHEMA interrupt")
+		_, after := s.dump(t, "stopped", "--format=plain")
+		require.Empty(t, schemaDiff(t, prefix, after))
 		v3Startup(t, db, domain.V3Upgrade)
 		require.Equal(t, history, v3History(t, db, 20261223120001))
-		for _, copyDB := range []*gorm.DB{restored, integrity, oauth} {
+		for _, copyDB := range []*gorm.DB{restored, integrity, oauth, localHistory} {
 			v3Startup(t, copyDB, domain.V3Upgrade)
 			require.Equal(t, history, v3History(t, copyDB, 20261223120001))
 			require.Equal(t, before, preservedData(t, copyDB, true))
@@ -693,7 +715,17 @@ func (s schemaCluster) checkRetirementGuards(t *testing.T, name string, admin *g
 	}
 	s.setup(t, name, "ALTER TABLE knowledge_ingests ADD COLUMN migration_run_id uuid")
 	refuse("knowledge_ingests: catalog differs from checkpoint")
-	s.setup(t, name, "ALTER TABLE knowledge_ingests DROP COLUMN migration_run_id")
+	// A restricted schema owner must still refuse a lineage column when
+	// another role owns that relation and can hide it from ordinary views.
+	s.setup(t, name, "ALTER TABLE knowledge_ingests OWNER TO testuser")
+	var hidden bool
+	require.NoError(t, admin.Raw("SELECT NOT has_column_privilege('schema_owner','knowledge_ingests','migration_run_id','SELECT')").Row().Scan(&hidden))
+	require.True(t, hidden)
+	refuse("knowledge_ingests: catalog differs from checkpoint")
+	s.setup(t, name, "ALTER TABLE knowledge_ingests OWNER TO schema_owner; ALTER TABLE knowledge_ingests DROP COLUMN migration_run_id")
+	s.setup(t, name, `ALTER TABLE knowledge_ingests ADD CONSTRAINT retained_fk FOREIGN KEY(team_id) REFERENCES v2_migration_runs(run_id) NOT VALID`)
+	refuse("knowledge_ingests: catalog differs from checkpoint")
+	s.setup(t, name, "ALTER TABLE knowledge_ingests DROP CONSTRAINT retained_fk")
 	s.setup(t, name, "ALTER TABLE v2_migration_runs ADD COLUMN unexpected text")
 	refuse("v2_migration_runs: catalog differs from checkpoint")
 	s.setup(t, name, "ALTER TABLE v2_migration_runs DROP COLUMN unexpected")
@@ -717,7 +749,17 @@ func (s schemaCluster) checkRetirementGuards(t *testing.T, name string, admin *g
 	s.setup(t, name, `DROP VIEW rehearsal.jobs;
  CREATE FUNCTION rehearsal.jobs() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FROM public.v2_migration_runs'`)
 	refuse("unexpected retained definition references")
-	s.setup(t, name, "DROP FUNCTION rehearsal.jobs(); DROP SCHEMA rehearsal")
+	// Check both trigger directions. An owned trigger changes the admitted
+	// catalog. A retained trigger can reference a control only in its arguments.
+	s.setup(t, name, `DROP FUNCTION rehearsal.jobs();
+ CREATE FUNCTION rehearsal.guard() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+ CREATE TRIGGER added AFTER INSERT ON v2_migration_runs FOR EACH ROW EXECUTE FUNCTION rehearsal.guard()`)
+	refuse("v2_migration_runs: catalog differs from checkpoint")
+	s.setup(t, name, `DROP TRIGGER added ON v2_migration_runs;
+ CREATE TABLE rehearsal.retained(id int);
+ CREATE TRIGGER retained AFTER INSERT ON rehearsal.retained FOR EACH ROW EXECUTE FUNCTION rehearsal.guard('v2_migration_runs')`)
+	refuse("unexpected retained definition references")
+	s.setup(t, name, "DROP TABLE rehearsal.retained; DROP FUNCTION rehearsal.guard(); DROP SCHEMA rehearsal")
 
 	// ACCESS SHARE blocks the exclusive retirement fence on the control tables.
 	blocker := admin.Begin()
@@ -757,7 +799,11 @@ func (s schemaCluster) verifyImportedHandles(t *testing.T, name string, db *gorm
 	t.Helper()
 	const imported = ` WHERE source_table='evidence_fragments' AND NOT projection_rebuilt AND purged_at IS NULL`
 	s.setup(t, name, "DELETE FROM private_memory_migration_records"+imported)
-	s.refuseLineage(t, name, db, installed, "private_memory_migration_records")
+	object := "private_memory_migration_records"
+	if installed {
+		object = "v3_local_history"
+	}
+	s.refuseLineage(t, name, db, installed, object)
 	s.setup(t, name, restoreMappingFixture(installed))
 	s.verifyCopyHandles(t, name, db, installed, imported)
 }
@@ -793,6 +839,128 @@ func (s schemaCluster) verifyCopyHandles(t *testing.T, name string, db *gorm.DB,
 		}
 		s.refuseLineage(t, name, db, installed, object)
 		s.setup(t, name, restoreMappingFixture(installed))
+	}
+}
+
+// Exercise access and recovery before the first irreversible retirement.
+// A finished purge has no rows left. An interrupted claim must be reclaimable
+// even if the old worker stopped on its last attempt.
+func (s schemaCluster) interruptedOrders(t *testing.T, name string, db *gorm.DB) func() {
+	t.Helper()
+	ctx := t.Context()
+	rls := storage.NewRLS()
+	s.setup(t, name, `SET LOCAL app.tx_mode='system';
+ DO $$
+ DECLARE team uuid; job uuid; actor uuid; member uuid; space uuid; op uuid; mode text;
+ BEGIN
+  SELECT team_id,job_id INTO STRICT team,job FROM team_transfer_fences WHERE state='active';
+  UPDATE team_transfer_jobs SET phase='released' WHERE id=job;
+  FOREACH mode IN ARRAY ARRAY['pending_peer','retirement','purging'] LOOP
+   actor:=gen_random_uuid(); member:=gen_random_uuid(); op:=gen_random_uuid();
+   INSERT INTO actor_identities(id,kind,team_id) VALUES(actor,'api_client',team);
+   INSERT INTO team_memberships(id,team_id,actor_identity_id,maximum_grants)
+    VALUES(member,team,actor,ARRAY['read']);
+   INSERT INTO membership_grants(membership_id,grant_name) VALUES(member,'read');
+   UPDATE memory_spaces SET lifecycle_state='sealed',generation=3,sealed_at=now()
+    WHERE owner_membership_id=member RETURNING id INTO STRICT space;
+   IF mode<>'purging' THEN
+    INSERT INTO credentials(id,actor_identity_id,team_id,key_hash,key_prefix,name,scopes)
+     VALUES(actor,actor,team,'fixture',left(actor::text,24),mode,ARRAY['read']);
+    INSERT INTO audit_log(team_id,operation,entity_type,entity_id,after_payload,memory_space_id)
+     VALUES(team,'UPDATE','api_key',actor::text,'{"name":"renamed"}',space),
+           (team,'ROTATE_KEY','api_key',actor::text,'{"changed":true}',space);
+   END IF;
+   IF mode='pending_peer' THEN
+    UPDATE team_memberships SET transfer_access_denied=true WHERE id=member;
+   END IF;
+   INSERT INTO private_memory_erasure_operations(id,team_id,space_id,space_kind,action,actor_class,reason_code,
+    idempotency_scope_hash,request_hash,target_generation,status,last_error_code,manifest_position,attempt_count,worker_id,fence)
+   VALUES(op,team,space,'private','erase_private','control',mode,encode(sha256(op::text::bytea),'hex'),repeat('a',64),2,
+    CASE WHEN mode='purging' THEN 'processing' ELSE 'queued' END,
+    CASE WHEN mode='purging' THEN '' ELSE 'transfer_peer_pending' END,
+    CASE WHEN mode='purging' THEN 0 ELSE 30 END,5,CASE WHEN mode='purging' THEN 'stopped' ELSE '' END,5);
+   INSERT INTO team_transfer_privacy_operations(id,job_id,local_operation_id,owner_membership_id,
+    space_id,generation,request_hash,phase,body)
+   VALUES(gen_random_uuid(),job,op,member,space,1,repeat('a',64),
+    CASE WHEN mode='purging' THEN mode ELSE 'pending_peer' END,
+    CASE WHEN mode<>'purging' THEN '{"local_purged":true,"local_inventory":{"canonical_rows":0,"generation":2},
+     "local_result":{"canonical_rows":0,"fragments":0,"rebuild_documents":0,"verification":"private-canary"}}'::jsonb ELSE '{"local_inventory":{"generation":2}}'::jsonb END);
+  END LOOP;
+ END $$`)
+	// Use the ordinary writer to upgrade one sealed erase in place after
+	// the local purge. There is no further signed decision from another host.
+	var team, credential uuid.UUID
+	require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
+		return tx.Raw("SELECT team_id,id FROM credentials WHERE name='retirement'").Row().Scan(&team, &credential)
+	}))
+	changed, err := privacypg.NewCredentialDeletionRepository(db, rls).RetireCredential(ctx, team, credential, time.Now().UTC(), &privacypg.CredentialDeletionAuditInput{ActorRole: "control", CorrelationID: uuid.NewString()})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, changed)
+	level, err := observability.ParseLevel("")
+	require.NoError(t, err)
+	require.Equal(t, observability.LevelTrace, level)
+	failure := newProgressLogAt(t, level)
+	_, before := s.dump(t, name, "--format=plain")
+	require.ErrorContains(t, RunUp(ctx, db, time.Minute, failure.logger), "invalid local purge result")
+	assertV3Failure(t, failure, "preflight", "v3_local_history", "v3_fresh/20261228010000", "not_started")
+	require.NotContains(t, fmt.Sprint(failure.records(t)), "private-canary")
+	_, after := s.dump(t, name, "--format=plain")
+	require.Empty(t, schemaDiff(t, before, after))
+	require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+		var results []struct{ ID, JobID string }
+		if err := tx.Raw("SELECT id,job_id FROM team_transfer_privacy_operations WHERE phase='pending_peer'").Scan(&results).Error; err != nil {
+			return err
+		}
+		require.Len(t, results, 2)
+		for _, r := range results {
+			if err := tx.Exec(`UPDATE team_transfer_privacy_operations SET body=jsonb_set(body,'{local_result,verification}',to_jsonb(?::text)) WHERE id=?`,
+				privacy.Hash("dense-mem.transfer-copy-purged.v1", r.ID, r.JobID, "0 0 0"), r.ID).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	// An event for a different key cannot be scrubbed on this order.
+	backup, _ := s.dump(t, name, "--format=plain")
+	const damaged = "wrong_key_audit"
+	copyDB := s.open(t, damaged, backup)
+	s.setup(t, damaged, `INSERT INTO audit_log(team_id,operation,entity_type,entity_id,after_payload,memory_space_id)
+ SELECT team_id,'UPDATE','api_key',gen_random_uuid()::text,'{"name":"foreign"}',space_id
+ FROM private_memory_erasure_operations WHERE reason_code='pending_peer'`)
+	_, before = s.dump(t, damaged, "--format=plain")
+	require.ErrorContains(t, storage.RunUp(ctx, copyDB), "invalid local purge result")
+	_, after = s.dump(t, damaged, "--format=plain")
+	require.Empty(t, schemaDiff(t, before, after))
+	return func() {
+		t.Helper()
+		require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
+			var valid bool
+			err := tx.Raw(`SELECT o.status='completed' AND o.completed_at IS NOT NULL AND s.generation=3 AND s.lifecycle_state='active'
+    AND m.status='revoked' AND cardinality(m.maximum_grants)=0 AND NOT EXISTS(SELECT FROM membership_grants WHERE membership_id=m.id)
+    FROM private_memory_erasure_operations o JOIN memory_spaces s ON s.id=o.space_id
+    JOIN team_memberships m ON m.id=s.owner_membership_id WHERE o.reason_code='pending_peer'`).Row().Scan(&valid)
+			require.NoError(t, err)
+			require.True(t, valid)
+			err = tx.Raw(`SELECT count(*)=5 AND count(*) FILTER(WHERE a.operation='DELETE')=1
+    AND bool_and(a.before_payload IS NULL AND a.after_payload IS NULL AND a.metadata='{"private_content_erased":true}'::jsonb
+     AND o.status='completed' AND s.generation=3 AND s.lifecycle_state=CASE WHEN o.retire_space THEN 'retired' ELSE 'active' END
+     AND (a.operation<>'DELETE' OR (o.retire_space AND o.target_credential_id=?)))
+    FROM audit_log a JOIN private_memory_erasure_operations o ON o.team_id=a.team_id AND o.space_id=a.memory_space_id
+    JOIN memory_spaces s ON s.id=o.space_id WHERE a.entity_type='api_key'`, credential).Row().Scan(&valid)
+			require.NoError(t, err)
+			require.True(t, valid)
+			return nil
+		}))
+		owner := privacypg.NewPrivateMemoryRepository(db, rls)
+		require.NoError(t, owner.Prepare(ctx))
+		claim, err := owner.ClaimNext(ctx, "restart", time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, claim)
+		require.Equal(t, "purging", claim.ReasonCode)
+		require.Greater(t, claim.Fence, int64(5))
+		completed, err := owner.ExecuteClaim(ctx, claim.ID, claim.WorkerID, claim.Fence, nil)
+		require.NoError(t, err)
+		require.Equal(t, domain.PrivateMemoryErasureCompleted, completed.Status)
 	}
 }
 

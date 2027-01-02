@@ -109,43 +109,45 @@ test("an interrupted nested fault identifies its active step before completion",
   }
 });
 
-test("provider fixture answers unresolved topic and equivalence questions", () => {
-  const request = structuredRequest("ontology_evidence_organization_v4", {
-    request_id: "organization-fixture", definitions: [{ ref: "locked-topic", kind: "topic" }],
-    items: [{ ref: "evidence-a", kind: "evidence", locked_definition_ref: "locked-topic" }, { ref: "evidence-b", kind: "evidence", text: "Atlas uses Redis." }],
-    pairs: [{ ref: "separated", required_relation: "distinct" }, { ref: "joined", required_relation: "equivalent" }, { ref: "unconstrained", required_relation: "" }],
+test("Evidence equivalence answers only unresolved pairs and distinguishes unrelated content", async (t) => {
+  const request = structuredRequest("evidence_equivalence_v1", {
+    request_id: "equivalence",
+    items: [
+      { ref: "a", text: "Atlas stores PostgreSQL data." },
+      { ref: "b", text: "Atlas uses PostgreSQL for data storage." },
+      { ref: "c", text: "Atlas uses Redis." },
+    ],
+    pairs: [
+      { ref: "fixed", left_ref: "a", right_ref: "c", required_relation: "distinct" },
+      { ref: "same", left_ref: "a", right_ref: "b" },
+      { ref: "different", left_ref: "b", right_ref: "c" },
+    ],
   });
-  const response = fixtureChatResponse(request);
-  assert.equal(response.request_id, "organization-fixture");
-  assert.deepEqual(Object.keys(response).sort(), ["definitions", "equivalence", "items", "request_id"]);
-  assert.deepEqual(response.items.map((item) => item.ref), ["evidence-b"]);
-  assert.equal(response.definitions[0].kind, "topic");
-  assert.deepEqual(response.equivalence, [{ ref: "unconstrained", relation: "distinct" }]);
-});
+  assert.deepEqual(fixtureChatResponse(request), {
+    request_id: "equivalence", definitions: [], items: [],
+    equivalence: [{ ref: "same", relation: "equivalent" }, { ref: "different", relation: "distinct" }],
+  });
 
-test("targeted Topic fixture failures leave unrelated assessments intact", async (t) => {
   providerFixtureServer.listen(0, "127.0.0.1");
   await once(providerFixtureServer, "listening");
-  t.after(async () => { providerFixtureServer.closeAllConnections(); await new Promise((resolve) => providerFixtureServer.close(resolve)); });
-  const base = `http://127.0.0.1:${providerFixtureServer.address().port}`;
-  const post = async (path, body) => {
-    const response = await fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    assert.equal(response.status, 200);
-    return response.json();
-  };
-  const target = "Atlas uses PostgreSQL for a selected retry.";
-  const assignment = (evidence) => structuredRequest("topic_assignment_v1", { request_id: "requested", evidence, topics: [] });
-  const complete = async (request) => JSON.parse((await post("/chat/completions", request)).choices[0].message.content);
-  try {
-    await post("/ontology-fixture", { mode: "fail-three-then-success", evidence: target });
-    assert.equal((await complete(assignment("Another PostgreSQL item."))).request_id, "requested");
-    const equivalence = structuredRequest("evidence_equivalence_v1", { request_id: "equivalence", definitions: [], items: [], pairs: [], equivalence_only: true });
-    assert.equal((await complete(equivalence)).request_id, "equivalence");
-    for (let attempt = 0; attempt < 3; attempt++) assert.equal((await complete(assignment(target))).request_id, "wrong-request");
-    assert.equal((await complete(assignment(target))).request_id, "requested");
-  } finally {
-    await post("/ontology-fixture", { mode: "normal" });
-  }
+  t.after(async () => {
+    providerFixtureServer.closeAllConnections();
+    await new Promise(resolve => providerFixtureServer.close(resolve));
+  });
+  const response = await fetch(`http://127.0.0.1:${providerFixtureServer.address().port}/v1/decisions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer dense-mem-e2e-decision-key" },
+    body: JSON.stringify({
+      model: "gpt-6-luna",
+      input: JSON.stringify({ evidence_0: JSON.parse(request.messages[0].content) }),
+      questions: ["e0_same", "e0_different"].map(name => ({ name, type: "predicate" })),
+    }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).answers, [
+    { name: "e0_same", type: "predicate", probability: 0.999 },
+    { name: "e0_different", type: "predicate", probability: 0.001 },
+  ]);
 });
 
 test("synchronous-write cases are sorted and filterable", async () => {
@@ -228,13 +230,13 @@ test("partition fixture faults survive boundary annotations and exercise complet
   }
 });
 
-test("provider fixture scopes faults to the active Evidence, topic or session input", () => {
+test("provider fixture scopes faults to the active Evidence or session input", () => {
   const staleContext = structuredRequest("dense_mem_evidence_assessment_response", { evidence: [{ content: "[fixture-fault:security] stale" }] });
   staleContext.messages.push({ role: "user", content: JSON.stringify({ evidence: [{ content: "Current evidence." }], known_evidence: [{ content: "[fixture-fault:security] recalled evidence" }] }) });
   assert.equal(fixtureFault(staleContext, "assessment"), "");
   for (const [schema, input] of [
     ["dense_mem_evidence_assessment_response", { evidence: [{ content: "Current [fixture-fault:timeout]." }] }],
-    ["ontology_evidence_organization_v4", { items: [{ text: "Current [fixture-fault:timeout]." }] }],
+    ["evidence_equivalence_v1", { items: [{ text: "Current [fixture-fault:timeout]." }] }],
     ["session_evidence_excerpts_v2", { window: { core: [{ text: "Current [fixture-fault:timeout]." }] } }],
   ]) assert.equal(fixtureFault(structuredRequest(schema, input), "assessment"), "timeout");
   assert.equal(fixtureFault({ input: ["Current embedding input [fixture-fault:embedding-count]."] }, "embedding"), "embedding-count");

@@ -280,7 +280,6 @@ func (s schemaCluster) verifyIndexes(t *testing.T, name string, db *gorm.DB) {
 		{"idx_sso_identities_provider_subject", "sso_identities_provider_id_subject_key"},
 		{"remember_attempt_diagnostics_attempt_idx", "remember_attempt_diagnostics_team_id_attempt_id_sequence_no_key"},
 		{"remember_attempt_events_attempt_idx", "remember_attempt_events_team_id_attempt_id_sequence_no_key"},
-		{"topic_drafts_page_idx", "topic_draft_heads_pkey"},
 		{"private_memory_migration_remaining", "private_memory_migration_records_pkey"},
 	} {
 		var ok bool
@@ -288,9 +287,9 @@ func (s schemaCluster) verifyIndexes(t *testing.T, name string, db *gorm.DB) {
  WHERE indexrelid=to_regclass(?) AND indisunique AND indisvalid AND indisready)`, pair[0], pair[1]).Row().Scan(&ok))
 		require.True(t, ok, pair[0])
 	}
-	require.NoError(t, db.Exec("CREATE INDEX topic_drafts_page_idx ON topic_draft_heads(draft_id)").Error)
-	s.refuse(t, name, db, "topic_draft_heads")
-	require.NoError(t, db.Exec("DROP INDEX topic_drafts_page_idx").Error)
+	require.NoError(t, db.Exec("CREATE INDEX evidence_fragments_ingest_idx ON evidence_fragments(team_id, ingest_id, evidence_index)").Error)
+	s.refuse(t, name, db, "evidence_fragments")
+	require.NoError(t, db.Exec("DROP INDEX evidence_fragments_ingest_idx").Error)
 	s.setup(t, name, `INSERT INTO v2_compatibility_markers(marker_kind,version,status)
  SELECT 'fixture_'||i,i::text,'compatible' FROM generate_series(1,5000) i; ANALYZE v2_compatibility_markers`)
 	require.NoError(t, storage.NewRLS().WithSystemReadOnlyRepeatableTx(t.Context(), db, func(tx *gorm.DB) error {

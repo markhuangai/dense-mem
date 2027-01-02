@@ -11,6 +11,12 @@ import (
 	"unicode/utf8"
 )
 
+type InitialSources struct {
+	Recall5  float64 `json:"recall_at_5"`
+	Recall10 float64 `json:"recall_at_10"`
+	All      bool    `json:"all_support_at_10"`
+}
+
 // InitialOutcome contains only roster IDs, opaque references and measurements.
 // A missing result has no latency. An empty validated result has a latency.
 type InitialOutcome struct {
@@ -103,7 +109,8 @@ func initialAssignment(r *Report, roster string) func(int) string {
 	if r.Headings != nil {
 		prepared = r.Headings.Digest
 	}
-	b, _ := json.Marshal([]any{id.WorkflowRunID, id.RunID, id.Job, id.RunAttempt, id.SourceRevision, id.Image, id.RegistryHash, id.Dataset, id.SeedImage, id.CanonicalHash, id.HeadingPolicy, prepared, id.ReaderMode, id.DecisionProvider, id.MultiHop, s.DecisionRoute, s.DecisionConfigured, s.RecallReranking, s.MultiHop, id.Model, id.EmbeddingModel, id.EmbeddingDimensions, id.PromptHash, roster})
+	projection := []any{id.WorkflowRunID, id.RunID, id.Job, id.RunAttempt, id.SourceRevision, id.Image, id.RegistryHash, id.Dataset, id.SeedImage, id.CanonicalHash, id.HeadingPolicy, prepared, id.ReaderMode, id.DecisionProvider, id.MultiHop, s.DecisionRoute, s.DecisionConfigured, s.RecallReranking, s.MultiHop, id.Model, id.EmbeddingModel, id.EmbeddingDimensions, id.PromptHash, roster}
+	b, _ := json.Marshal(projection)
 	header := bytesHash(b)
 	return func(i int) string { return bytesHash(fmt.Appendf(nil, "%s:%d", header, i)) }
 }
@@ -273,7 +280,6 @@ func (m *InitialMeasurements) restore(dir, name, seed string) error {
 }
 
 type TransportAttempt struct {
-	Timeout     bool          `json:"timeout,omitempty"`
 	Evidence    *CallEvidence `json:"evidence"`
 	Server      *CallTiming   `json:"server_timing"`
 	Number      int           `json:"attempt"`

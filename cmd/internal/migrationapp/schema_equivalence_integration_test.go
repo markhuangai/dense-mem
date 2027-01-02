@@ -233,7 +233,8 @@ func TestPostgresSchemaEquivalence(t *testing.T) {
 				return
 			case "schema_only":
 				_, before := s.dump(t, name, "--data-only")
-				require.ErrorIs(t, runLegacyUp(t.Context(), restored, time.Minute, newProgressLog(t).logger), storage.ErrInvalidMigrationState)
+				require.ErrorIs(t, storage.RunV2Fixture(t.Context(), restored, "startup"), storage.ErrInvalidMigrationState)
+				require.ErrorIs(t, storage.RunUp(t.Context(), restored), storage.ErrInvalidMigrationState)
 				pool, err := restored.DB()
 				require.NoError(t, err)
 				require.ErrorIs(t, storage.ValidateLegacyStartupMigrationState(t.Context(), pool, storage.LegacyMigrationsDir()), storage.ErrInvalidMigrationState)

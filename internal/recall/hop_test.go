@@ -114,8 +114,8 @@ func TestRecallHopDeduplicatesNormalizedCluesAcrossLookups(t *testing.T) {
 	})
 	s := NewRecallService(RecallDependencies{Search: store, DisableQueryEmbedding: true, Decisions: assess,
 		DecisionSettings: hopPolicySettings{}, Hop: HopConfig{ReadEnabled: readHopFixture(true)}})
-	zero := 0
-	out, err := s.Recall(hopFixtureContext(t.Context(), hopFixtureActor(space), nil), RecallRequest{Query: query, Limit: 10, TopicLimit: &zero})
+
+	out, err := s.Recall(hopFixtureContext(t.Context(), hopFixtureActor(space), nil), RecallRequest{Query: query, Limit: 10})
 	require.NoError(t, err)
 	require.Empty(t, out.Degradations)
 	require.Len(t, packets, 2)
@@ -227,8 +227,8 @@ func TestRecallHopOffOrLimitOneDoesNotCallAssessor(t *testing.T) {
 			ctx := requestctx.WithAuthenticationVerified(requestctx.WithActor(t.Context(), actor))
 			ctx = requestctx.WithRecallReadAuthority(ctx, func(context.Context) (requestctx.Actor, error) { return actor, nil })
 			s := NewRecallService(RecallDependencies{Hop: HopConfig{ReadEnabled: readHopFixture(tc.enabled)}, Search: f, DisableQueryEmbedding: true})
-			zero := 0
-			r, err := s.Recall(ctx, RecallRequest{Query: "some", Limit: tc.limit, TopicLimit: &zero})
+
+			r, err := s.Recall(ctx, RecallRequest{Query: "some", Limit: tc.limit})
 			require.NoError(t, err)
 			require.Len(t, r.Results, 1)
 			require.Equal(t, id, r.Results[0].EvidenceID)
@@ -244,7 +244,6 @@ func TestRecallHopSkipAndCallerBoundaries(t *testing.T) {
 		reason string
 	}{
 		{RecallRequest{Limit: 1, Query: "q"}, RecallResult{}, "limit_one"},
-		{RecallRequest{Limit: 10, TopicIDs: []string{uuid.NewString()}}, RecallResult{}, "topic_only"},
 		{RecallRequest{Limit: 10, Query: "q"}, RecallResult{}, "empty"},
 		{RecallRequest{Limit: 10, Query: "q"}, RecallResult{Degradations: []RecallDegradationResult{{Code: "provider_unavailable"}}}, "initial_degraded"},
 	} {
@@ -324,8 +323,8 @@ func TestRecallHopRequestMetricsUseFinalOutcome(t *testing.T) {
 				})
 				svc := NewRecallService(RecallDependencies{Search: store, DisableQueryEmbedding: true, Metrics: metrics,
 					Decisions: decision, DecisionSettings: hopPolicySettings{}, Hop: HopConfig{ReadEnabled: readHopFixture(tc.enabled)}})
-				zero := 0
-				out, err := svc.Recall(ctx, RecallRequest{Query: query, Limit: tc.limit, TopicLimit: &zero})
+
+				out, err := svc.Recall(ctx, RecallRequest{Query: query, Limit: tc.limit})
 				require.Equal(t, tc.calls, calls)
 				require.Equal(t, tc.enabled, finalChecked)
 				if tc.denied {
@@ -565,8 +564,8 @@ func TestRecallHopBoundsApplyBeforeTheActualProvider(t *testing.T) {
 				return hopFixtureChoice(r, "")
 			})
 			s := NewRecallService(RecallDependencies{Search: f, DisableQueryEmbedding: true, Decisions: p, DecisionSettings: hopPolicySettings{}, Hop: HopConfig{ReadEnabled: readHopFixture(true)}})
-			zero := 0
-			in := RecallRequest{Query: q, Limit: 10, TopicLimit: &zero}
+
+			in := RecallRequest{Query: q, Limit: 10}
 			for range tc.known {
 				in.KnownEvidenceIDs = append(in.KnownEvidenceIDs, uuid.NewString())
 			}
@@ -624,8 +623,8 @@ func TestRecallHopNoClueCommitsTheRefreshedBasisWithoutAnAssessor(t *testing.T) 
 		Search: store, DisableQueryEmbedding: true, Decisions: assessor, DecisionSettings: hopPolicySettings{},
 		Hop: HopConfig{ReadEnabled: readHopFixture(true), Timeout: 2 * time.Second}, Logger: observability.NewConsoleWithProtector(slog.LevelDebug, protector, &console), DiagnosticProtector: protector,
 	})
-	zero := 0
-	out, err := s.Recall(ctx, RecallRequest{Query: query, Limit: 10, TopicLimit: &zero})
+
+	out, err := s.Recall(ctx, RecallRequest{Query: query, Limit: 10})
 	require.NoError(t, err)
 	require.Equal(t, []string{retained.EvidenceID}, recallResultEvidenceIDs(out.Results))
 	require.Empty(t, out.Degradations)
@@ -697,9 +696,9 @@ func TestRecallHopExpiredChildRefreshRechecksOnOuterContext(t *testing.T) {
 				return a, nil
 			})
 			f := &hopPolicyStore{q: "where", base: map[string][]rc.RecallEvidenceHit{sp.ID.String(): {hopFixtureHit("Raven Peak")}}}
-			zero := 0
+
 			s := NewRecallService(RecallDependencies{Search: f, DisableQueryEmbedding: true, Hop: HopConfig{ReadEnabled: readHopFixture(true), Timeout: 350 * time.Millisecond}})
-			r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 10, TopicLimit: &zero})
+			r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 10})
 			require.True(t, entered)
 			require.Equal(t, !tc.confirmed, outerChecked)
 			if tc.revoke || tc.confirmed {
@@ -750,8 +749,8 @@ func TestRecallHopDiagnosticsDoNotRehydrateUnselectedCandidates(t *testing.T) {
 		return []float32{1}, "fixture", nil
 	})
 	s := NewRecallService(RecallDependencies{Search: f, Provider: embedding, Decisions: p, DecisionSettings: hopPolicySettings{}, Hop: HopConfig{ReadEnabled: readHopFixture(true), Timeout: 350 * time.Millisecond}, Logger: logger, DiagnosticProtector: protector})
-	zero := 0
-	r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 2, TopicLimit: &zero})
+
+	r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 2})
 	require.NoError(t, e)
 	require.Len(t, r.Results, 2)
 	require.Equal(t, 1, candidateReads, "only the ordinary initial read should hydrate the extra candidate")
@@ -847,9 +846,9 @@ func TestRecallHopOuterCancellationStopsHeldProviderRetry(t *testing.T) {
 		err error
 	}
 	done := make(chan answer, 1)
-	zero := 0
+
 	go func() {
-		r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 10, TopicLimit: &zero})
+		r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 10})
 		done <- answer{r, e}
 	}()
 	var deadlines []time.Time
@@ -921,8 +920,7 @@ func TestDelegatedRecallPreservesRequiredAdmissionFailure(t *testing.T) {
 				var console bytes.Buffer
 				protector := observability.NewCredentialProtector()
 				svc := NewRecallService(RecallDependencies{Search: f, Provider: embedding, DisableQueryEmbedding: stage == "reranking", Decisions: decisions, DecisionSettings: hopPolicySettings{rerank: stage == "reranking"}, Hop: HopConfig{ReadEnabled: readHopFixture(stage == "hop embedding")}, Logger: observability.NewConsoleWithProtector(slog.LevelDebug, protector, &console), DiagnosticProtector: protector})
-				zero := 0
-				result, err := svc.Recall(ctx, RecallRequest{Query: "where", Limit: 1, TopicLimit: &zero})
+				result, err := svc.Recall(ctx, RecallRequest{Query: "where", Limit: 1})
 				require.True(t, unavailable.Load())
 				require.Nil(t, result)
 				require.ErrorIs(t, err, requestctx.ErrRecallReadRecheck)
@@ -999,9 +997,9 @@ func TestRecallHopPostEmbeddingFencePrecedesTargetSearch(t *testing.T) {
 				err    error
 			}
 			done := make(chan answer, 1)
-			zero := 0
+
 			go func() {
-				r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 10, TopicLimit: &zero})
+				r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 10})
 				done <- answer{r, e}
 			}()
 			select {
@@ -1102,8 +1100,8 @@ func TestRecallHopReselectsStaleOriginalRerankAdmission(t *testing.T) {
 				return modelprovider.DecisionResult{}, modelprovider.NotifyAdmission(c)
 			})
 			s := NewRecallService(RecallDependencies{Search: f, DisableQueryEmbedding: true, Decisions: p, DecisionSettings: hopPolicySettings{rerank: true}, Hop: HopConfig{ReadEnabled: readHopFixture(true)}})
-			zero := 0
-			r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 1, TopicLimit: &zero})
+
+			r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 1})
 			require.Equal(t, 1, calls)
 			if denied {
 				require.True(t, errors.Is(e, requestctx.ErrRecallReadDenied) && r == nil, "a current rejection must remain required")
@@ -1176,8 +1174,8 @@ func TestRecallHopDropsExpandedPeerButRetainsIndependentDiscovery(t *testing.T) 
 		return hopFixtureChoice(r, "")
 	})
 	s := NewRecallService(RecallDependencies{Search: f, DisableQueryEmbedding: true, ExpansionEnabled: true, Decisions: p, DecisionSettings: hopPolicySettings{}, Hop: HopConfig{ReadEnabled: readHopFixture(true)}})
-	zero := 0
-	r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 10, TopicLimit: &zero})
+
+	r, e := s.Recall(ctx, RecallRequest{Query: "where", Limit: 10})
 	require.True(t, e == nil && r != nil, "lineage fixture did not complete")
 	require.Equal(t, 2, calls)
 	require.True(t, foundPeer, "the live private seed must first admit its peer")
@@ -1261,8 +1259,8 @@ func TestRecallHopLoggingPreservesLookupAndRequiredHydration(t *testing.T) {
 			protector := observability.NewCredentialProtector()
 			logger := observability.NewConsoleWithProtector(level, protector, &output)
 			service := NewRecallService(RecallDependencies{Search: store, DisableQueryEmbedding: true, Decisions: assess, DecisionSettings: hopPolicySettings{}, Hop: HopConfig{ReadEnabled: readHopFixture(true), Timeout: time.Second}, Logger: logger, DiagnosticProtector: protector})
-			zero := 0
-			result, err := service.Recall(hopFixtureContext(outer, actor, nil), RecallRequest{Query: "where", Limit: 2, TopicLimit: &zero})
+
+			result, err := service.Recall(hopFixtureContext(outer, actor, nil), RecallRequest{Query: "where", Limit: 2})
 			cancel()
 			require.Len(t, store.reads, 2)
 			require.Equal(t, "where Citrine", store.reads[1].Query)

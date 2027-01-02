@@ -52,10 +52,10 @@ func insertMigrationTeamProfile(t *testing.T, ctx context.Context, db *sql.DB) (
 				{
 					query: `
 						INSERT INTO credentials (
-							id, actor_identity_id, owner_identity_id, team_id, kind, key_hash,
+							id, actor_identity_id, team_id, kind, key_hash,
 							key_prefix, key_suffix, name, scopes, rate_limit, status
 						) VALUES (
-							$1::uuid, $1::uuid, $1::uuid, $2::uuid, 'api_key', $3,
+							$1::uuid, $1::uuid, $2::uuid, 'api_key', $3,
 							$4, $5, $6, ARRAY['read', 'write']::text[], 100, 'active'
 						)
 					`,
@@ -92,7 +92,7 @@ func execMigrationFixtureTxMode(ctx context.Context, db *sql.DB, txMode string, 
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.tx_mode', $1, true),set_config('app.storage_layout','feature-storage-v1',true),set_config('app.topic_layout','topic-storage-v1',true)`, txMode); err != nil {
+	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.tx_mode', $1, true),set_config('app.storage_layout','feature-storage-v1',true)`, txMode); err != nil {
 		_ = tx.Rollback()
 		return err
 	}

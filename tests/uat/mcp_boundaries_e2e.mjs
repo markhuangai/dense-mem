@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { captureSemanticAssessmentWindow, structuredLogRecords } from "./topic_assessment_diagnostics.mjs";
+import { captureSemanticAssessmentWindow, structuredLogRecords } from "./assessment_diagnostics.mjs";
 
 const userURL = requiredEnv("DENSE_MEM_USER_URL").replace(/\/$/, "");
 const controlURL = requiredEnv("DENSE_MEM_CONTROL_URL").replace(/\/$/, "");

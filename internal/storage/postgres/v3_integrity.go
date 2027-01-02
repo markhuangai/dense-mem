@@ -17,7 +17,7 @@ import (
 const integrityVersion = "dense-mem.v3.integrity.v1"
 
 // This is a host-local receipt. Only immutable attribution goes into it.
-// Placement, transfers, erasure and live access still use the current rows.
+// Placement, erasure and live access still use the current rows.
 type integrityProof struct {
 	Origin    string                               `json:"origin"`
 	Step      int64                                `json:"step"`
@@ -45,10 +45,10 @@ func VerifyV3Authority(ctx context.Context, tx gorm.ConnPool, origin string) err
 	if err != nil {
 		return err
 	}
-	if a.origin != origin || len(versions) < 9 || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3AuditRetentionVersion || versions[5] != V3DeletionVersion || versions[6] != V3PersonalVersion || versions[7] != V3CleanupVersion || versions[8] != V3SpaceProofVersion {
+	if a.origin != origin || len(versions) < spaceProofStep || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3AuditRetentionVersion || versions[5] != V3DeletionVersion || versions[6] != V3LocalHistoryVersion || versions[7] != V3GroupingVersion || versions[8] != V3PersonalVersion || versions[9] != V3CleanupVersion || versions[10] != V3SpaceProofVersion {
 		return refused("v3 authority", "missing integrity history or incompatible origin")
 	}
-	for i := 9; i < len(versions); i++ {
+	for i := spaceProofStep; i < len(versions); i++ {
 		if versions[i] <= versions[i-1] {
 			return refused("v3 authority", "invalid subsequent history")
 		}
@@ -61,7 +61,7 @@ func VerifyV3Authority(ctx context.Context, tx gorm.ConnPool, origin string) err
 	if !retiredOK {
 		return refused("retirement", "detached tables and receipt disagree")
 	}
-	return verifyIntegrity(ctx, tx, origin, true, true)
+	return verifyIntegrity(ctx, tx, a)
 }
 
 var controlTables = func() []string {
@@ -98,7 +98,7 @@ func publishIntegrity(ctx context.Context, tx *sql.Tx, origin, ddl string) error
 		proof.Retained = keys
 	}
 	var err error
-	proof.Mappings, err = mappingDigest(ctx, tx)
+	proof.Mappings, err = mappingDigest(ctx, tx, false)
 	if err != nil {
 		return err
 	}
@@ -131,14 +131,20 @@ func publishIntegrity(ctx context.Context, tx *sql.Tx, origin, ddl string) error
 
 // Do not bind the destination generation or the time of a purge. Both change
 // during legitimate erasure. The placement query checks them against live data.
-func mappingDigest(ctx context.Context, tx gorm.ConnPool) (inventoryDigest, error) {
-	var result inventoryDigest
-	rows, err := tx.QueryContext(ctx, `SELECT sha256(convert_to(jsonb_build_array(m.record_id,m.team_id,m.source_table,m.source_key,
+const mappingFingerprint = `sha256(convert_to(jsonb_build_array(m.record_id,m.team_id,m.source_table,m.source_key,
    m.source_space_id,m.source_generation,m.original_membership_ids,m.destination_space_id,m.destination_key,
-   m.destination_membership_id,m.supporting_copy,m.sealed,m.projection_rebuilt)::text,'UTF8'))
+   m.destination_membership_id,m.supporting_copy,m.sealed,m.projection_rebuilt)::text,'UTF8'))`
+
+func mappingDigest(ctx context.Context, tx gorm.ConnPool, local bool) (inventoryDigest, error) {
+	return digestRows(ctx, tx, originSQL(`SELECT `+mappingFingerprint+`
  FROM private_memory_migration_records m
- WHERE NOT EXISTS(SELECT FROM team_transfer_fences f WHERE f.team_id=m.team_id AND f.direction='destination' AND f.state='active')
- ORDER BY m.record_id`)
+ WHERE NOT EXISTS(SELECT FROM historical_team_origins f WHERE f.team_id=m.team_id)
+ ORDER BY m.record_id`, local))
+}
+
+func digestRows(ctx context.Context, tx gorm.ConnPool, query string) (inventoryDigest, error) {
+	var result inventoryDigest
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return result, err
 	}
@@ -156,7 +162,12 @@ func mappingDigest(ctx context.Context, tx gorm.ConnPool) (inventoryDigest, erro
 	return result, rows.Err()
 }
 
-func verifyIntegrity(ctx context.Context, tx gorm.ConnPool, origin string, retired, deleted bool) error {
+func verifyIntegrity(ctx context.Context, tx gorm.ConnPool, a admission) error {
+	origin := a.origin
+	markers := 2
+	if a.localHistory() {
+		markers++
+	}
 	var body []byte
 	var valid bool
 	err := tx.QueryRowContext(ctx, `SELECT
@@ -164,8 +175,8 @@ func verifyIntegrity(ctx context.Context, tx gorm.ConnPool, origin string, retir
    count(*) FILTER(WHERE marker_kind=$1 AND version=$2 AND status='compatible' AND metadata->>'entry'='20261226010001')=1
    AND count(*) FILTER(WHERE marker_kind='v3_integrity' AND version=$3 AND status='compatible'
       AND gate_report_hash=encode(sha256(convert_to(metadata::text,'UTF8')),'hex'))=1
-   AND count(*) FILTER(WHERE marker_kind<>'v3_hold_page')=2
- FROM v2_compatibility_markers WHERE marker_kind LIKE 'v3%'`, origin, domain.V3AuthorityVersion, integrityVersion).Scan(&body, &valid)
+   AND count(*) FILTER(WHERE marker_kind<>'v3_hold_page')=$4
+ FROM v2_compatibility_markers WHERE marker_kind LIKE 'v3%'`, origin, domain.V3AuthorityVersion, integrityVersion, markers).Scan(&body, &valid)
 	if err != nil {
 		return err
 	}
@@ -173,18 +184,23 @@ func verifyIntegrity(ctx context.Context, tx gorm.ConnPool, origin string, retir
 	if !valid || json.Unmarshal(body, &proof) != nil || proof.Origin != origin || proof.Step != V3IntegrityVersion {
 		return refused("v3 authority", "invalid origin or integrity receipt")
 	}
-	if deleted {
-		if err := VerifyDeletionReceipts(ctx, tx); err != nil {
+	if a.applied >= 6 {
+		if err := verifyDeletionReceipts(ctx, tx, a); err != nil {
 			return err
 		}
 	}
-	if err := verifyWriterInventory(ctx, tx, proof, body, deleted); err != nil {
+	if err := verifyWriterInventory(ctx, tx, proof, body, a); err != nil {
 		return err
 	}
-	if err := verifyPrivateMappings(ctx, tx, origin, body, retired, deleted); err != nil {
+	if err := verifyPrivateMappings(ctx, tx, a, body); err != nil {
 		return err
 	}
-	mappings, err := mappingDigest(ctx, tx)
+	if a.localHistory() {
+		if err := verifyLocalHistory(ctx, tx); err != nil {
+			return err
+		}
+	}
+	mappings, err := mappingDigest(ctx, tx, a.localHistory())
 	if err != nil {
 		return err
 	}
@@ -192,16 +208,16 @@ func verifyIntegrity(ctx context.Context, tx gorm.ConnPool, origin string, retir
 		return refused("private_memory_migration_records", "local mapping identity or ownership changed")
 	}
 	if origin == domain.V3Upgrade {
-		if err := verifyRetained(ctx, tx, proof.Retained); err != nil {
+		if err := verifyRetained(ctx, tx, proof.Retained, a); err != nil {
 			return err
 		}
 	} else if proof.Total != 0 || string(proof.Retained) != "[]" || proof.Holds != (inventoryDigest{}) || mappings.Count != 0 {
 		return refused("v3 authority", "unexpected local history on fresh installation")
 	}
-	return verifyHolds(ctx, tx, proof.Holds, origin)
+	return verifyHolds(ctx, tx, proof.Holds, a)
 }
 
-func verifyWriterInventory(ctx context.Context, tx gorm.ConnPool, p integrityProof, body []byte, deleted bool) error {
+func verifyWriterInventory(ctx context.Context, tx gorm.ConnPool, p integrityProof, body []byte, a admission) error {
 	n := int64(len(p.Writers))
 	if p.Writers == nil || n > 1000 || n > p.Total || p.Truncated != (p.Total > n) {
 		return refused("private_memory_migration_records", "invalid writer inventory")
@@ -210,15 +226,15 @@ func verifyWriterInventory(ctx context.Context, tx gorm.ConnPool, p integrityPro
 		return nil
 	}
 	var ok bool
-	if err := tx.QueryRowContext(ctx, historicalIdentityQuery(`WITH writers AS (
+	if err := tx.QueryRowContext(ctx, a.historicalIdentityQuery(`WITH writers AS (
  SELECT * FROM jsonb_to_recordset($1::jsonb->'ownership_mappings')
  AS w(team_id uuid,source_space_id uuid,source_generation bigint,original_owner_id uuid,owner_membership_id uuid))
  SELECT count(*)=$2 AND count(DISTINCT (w.team_id,w.source_space_id,w.owner_membership_id))=$2 FROM writers w
  JOIN ownership_aliases a ON a.team_id=w.team_id AND a.legacy_owner_id=w.original_owner_id
  JOIN team_memberships u ON u.team_id=w.team_id AND u.actor_identity_id=a.canonical_identity_id AND u.id=w.owner_membership_id
  JOIN memory_spaces s ON s.team_id=w.team_id AND s.id=w.source_space_id AND s.kind='private' AND s.generation>=w.source_generation
- WHERE w.source_generation>0 AND NOT EXISTS (SELECT FROM team_transfer_fences f
- WHERE f.team_id=w.team_id AND f.direction='destination' AND f.state='active')`, deleted), string(body), n).Scan(&ok); err != nil {
+ WHERE w.source_generation>0 AND NOT EXISTS (SELECT FROM historical_team_origins f
+ WHERE f.team_id=w.team_id)`), string(body), n).Scan(&ok); err != nil {
 		return err
 	}
 	if !ok {
@@ -237,9 +253,13 @@ func retainedKeys(ctx context.Context, tx gorm.ConnPool) (json.RawMessage, error
 	return keys, err
 }
 
-func verifyRetained(ctx context.Context, tx gorm.ConnPool, keys json.RawMessage) error {
+func verifyRetained(ctx context.Context, tx gorm.ConnPool, keys json.RawMessage, a admission) error {
+	query := originSQL(referenceText("v3_retained.sql"), a.localHistory())
+	if a.grouping() {
+		query = strings.NewReplacer("historical_topic_marker_dispositions", "historical_migration_markers", "'translated_active_topic'", "'translated'").Replace(query)
+	}
 	var ok bool
-	if err := tx.QueryRowContext(ctx, referenceText("v3_retained.sql"), string(keys)).Scan(&ok); err != nil {
+	if err := tx.QueryRowContext(ctx, query, string(keys)).Scan(&ok); err != nil {
 		return err
 	}
 	if !ok {
@@ -256,10 +276,11 @@ func VerifyDeletionIntegrity(ctx context.Context, tx gorm.ConnPool) error {
  WHERE marker_kind='v3_integrity' AND version=$1`, integrityVersion).Scan(&origin); err != nil {
 		return err
 	}
+	a := admission{origin: origin, applied: groupingStep}
 	if origin != domain.V3Upgrade && origin != domain.V3Fresh {
 		return refused("v3 authority", "invalid origin")
 	}
-	return verifyIntegrity(ctx, tx, origin, true, true)
+	return verifyIntegrity(ctx, tx, a)
 }
 
 // Bind the non-content receipts to the immutable audit record. These
@@ -297,10 +318,59 @@ func DeletionSpaceChecksum(ctx context.Context, tx gorm.ConnPool, teamID string)
 	return checksum, err
 }
 
-// VerifyDeletionReceipts checks the same proof before commit and at startup.
+// The deletion prefix checks the original projection and disposal receipts.
+// After conversion, a protected team/event key and the same space or a prior
+// omission must account for every inherited audit mapping.
+const legacyOmissions = ` OR EXISTS(SELECT FROM private_memory_migration_records m LEFT JOIN migration_record_omissions b USING(record_id)
+ LEFT JOIN team_transfer_fences f ON f.team_id=m.team_id AND f.direction='destination' AND f.state='active'
+ LEFT JOIN team_transfer_history h ON h.job_id=f.job_id AND h.source_event_id::text=m.destination_key->>0
+ WHERE m.completed AND m.source_table IN ('audit_log','search_documents') AND (
+  (b.record_id IS NOT NULL AND (b.team_id<>m.team_id OR b.source_table<>m.source_table OR b.destination_key<>m.destination_key
+   OR b.destination_space_id<>m.destination_space_id OR (b.transfer_job_id IS NOT NULL AND b.transfer_job_id IS DISTINCT FROM f.job_id)))
+  -- A search omission is an observation, not a claim about why a row is gone.
+  -- Only audit events require proof against the local transfer history.
+  OR (m.source_table='audit_log' AND (
+    (h.source_event_id IS NOT NULL AND (h.team_id<>m.team_id OR h.memory_space_id IS DISTINCT FROM m.destination_space_id OR b.record_id IS NOT NULL
+     OR NOT EXISTS(SELECT FROM team_transfer_jobs j WHERE j.id=h.job_id AND j.team_id=h.team_id AND j.direction='destination' AND j.body->'activated'='true'::jsonb)))
+    -- A projected event existed after conversion, even if its copy was later disposed.
+    OR (b.record_id IS NOT NULL AND EXISTS(
+      SELECT FROM team_transfer_jobs j JOIN team_transfer_record_copies c ON c.job_id=j.id
+      WHERE j.id=f.job_id AND j.team_id=m.team_id AND j.direction='destination' AND j.body->'activated'='true'::jsonb
+       AND j.body#>'{review,inventory,categories}'->c.section->>'name'='audit_log'
+       AND c.copy_id=dense_mem_transfer_copy_key('audit_log',m.destination_key)))
+    OR (f.job_id IS NOT NULL AND h.source_event_id IS NULL AND b.record_id IS NULL)
+    OR (h.source_event_id IS NULL AND b.record_id IS NULL
+      AND NOT EXISTS(SELECT FROM audit_log a WHERE a.team_id=m.team_id AND a.id::text=m.destination_key->>0))))))
+ OR EXISTS (SELECT FROM team_transfer_copies c WHERE c.disposal_receipt LIKE 'local-deletion:%'
+   AND NOT EXISTS(SELECT FROM team_deletions d JOIN retired_memory_spaces r USING(team_id)
+    WHERE d.team_id=c.team_id AND c.disposal_receipt='local-deletion:'||d.deletion_id::text
+    AND r.space_id=c.space_id AND r.owner_membership_id IS NOT DISTINCT FROM c.owner_membership_id))
+`
+const localOmissions = ` OR EXISTS (
+ SELECT FROM private_memory_migration_records m
+ LEFT JOIN migration_record_omissions b USING(record_id)
+ LEFT JOIN historical_team_origins f ON f.team_id=m.team_id
+ LEFT JOIN historical_audit_events h ON h.team_id=m.team_id AND h.source_event_id::text=m.destination_key->>0
+ WHERE m.completed AND m.source_table IN ('audit_log','search_documents') AND (
+  (b.record_id IS NOT NULL AND (b.team_id<>m.team_id OR b.source_table<>m.source_table
+   OR b.destination_key<>m.destination_key OR b.destination_space_id<>m.destination_space_id))
+  OR (m.source_table='audit_log' AND (
+    (h.source_event_id IS NOT NULL AND (f.team_id IS NULL OR h.memory_space_id IS DISTINCT FROM m.destination_space_id OR b.record_id IS NOT NULL))
+    OR (h.source_event_id IS NULL AND b.record_id IS NULL AND (f.team_id IS NOT NULL OR
+     NOT EXISTS(SELECT FROM audit_log a WHERE a.team_id=m.team_id AND a.id::text=m.destination_key->>0)))))))`
+
+// verifyDeletionReceipts checks the same proof before commit and at startup.
 // A detached space must have a deletion audit or proof of its expiry.
 // The one shared-space receipt distinguishes team deletion from individual erasure.
-func VerifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool) error {
+func verifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool, a admission) error {
+	batches := "topic_maintenance_batches"
+	if a.grouping() {
+		batches = "equivalence_maintenance_batches"
+	}
+	history, omissions := "historical_audit_events", localOmissions
+	if !a.localHistory() {
+		history, omissions = "team_transfer_history", legacyOmissions
+	}
 	var invalid bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT FROM team_deletions d LEFT JOIN audit_log a ON a.id=d.deletion_id
@@ -344,33 +414,14 @@ func VerifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool) error {
  OR EXISTS(SELECT FROM private_memory_migration_records m CROSS JOIN LATERAL unnest(m.original_membership_ids) writer(id)
  WHERE NOT EXISTS(SELECT FROM team_memberships tm WHERE tm.id=writer.id AND tm.team_id=m.team_id)
  AND NOT EXISTS(SELECT FROM retired_team_memberships tm WHERE tm.id=writer.id AND tm.team_id=m.team_id))
- OR EXISTS(SELECT FROM private_memory_migration_records m LEFT JOIN migration_record_omissions b USING(record_id)
- LEFT JOIN team_transfer_fences f ON f.team_id=m.team_id AND f.direction='destination' AND f.state='active'
- LEFT JOIN team_transfer_history h ON h.job_id=f.job_id AND h.source_event_id::text=m.destination_key->>0
- WHERE m.completed AND m.source_table IN ('audit_log','search_documents') AND (
-  (b.record_id IS NOT NULL AND (b.team_id<>m.team_id OR b.source_table<>m.source_table OR b.destination_key<>m.destination_key
-   OR b.destination_space_id<>m.destination_space_id OR (b.transfer_job_id IS NOT NULL AND b.transfer_job_id IS DISTINCT FROM f.job_id)))
-  -- A search omission is an observation, not a claim about why a row is gone.
-  -- Only audit events require proof against the local transfer history.
-  OR (m.source_table='audit_log' AND (
-    (h.source_event_id IS NOT NULL AND (h.team_id<>m.team_id OR h.memory_space_id IS DISTINCT FROM m.destination_space_id OR b.record_id IS NOT NULL
-     OR NOT EXISTS(SELECT FROM team_transfer_jobs j WHERE j.id=h.job_id AND j.team_id=h.team_id AND j.direction='destination' AND j.body->'activated'='true'::jsonb)))
-    -- A projected event existed after conversion, even if its copy was later disposed.
-    OR (b.record_id IS NOT NULL AND EXISTS(
-      SELECT FROM team_transfer_jobs j JOIN team_transfer_record_copies c ON c.job_id=j.id
-      WHERE j.id=f.job_id AND j.team_id=m.team_id AND j.direction='destination' AND j.body->'activated'='true'::jsonb
-       AND j.body#>'{review,inventory,categories}'->c.section->>'name'='audit_log'
-       AND c.copy_id=dense_mem_transfer_copy_key('audit_log',m.destination_key)))
-    OR (f.job_id IS NOT NULL AND h.source_event_id IS NULL AND b.record_id IS NULL)
-    OR (h.source_event_id IS NULL AND b.record_id IS NULL
-      AND NOT EXISTS(SELECT FROM audit_log a WHERE a.team_id=m.team_id AND a.id::text=m.destination_key->>0))))))
+ `+omissions+`
  OR EXISTS (SELECT FROM retired_ownership_aliases a JOIN ownership_aliases b USING(team_id,legacy_owner_id))
  OR EXISTS (
   SELECT FROM (
    SELECT team_id FROM private_memory_erased_operations
    UNION ALL SELECT team_id FROM private_memory_erasure_operations
    UNION ALL SELECT team_id FROM private_memory_migration_records
-   UNION ALL SELECT team_id FROM team_transfer_history
+   UNION ALL SELECT team_id FROM `+history+`
    UNION ALL SELECT team_id FROM usage_credential_buckets
    UNION ALL SELECT team_id FROM usage_metric_buckets
   ) ledger WHERE NOT EXISTS(SELECT FROM teams t WHERE t.id=ledger.team_id)
@@ -385,13 +436,9 @@ func VerifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool) error {
   ) ledger WHERE ledger.space_id IS NOT NULL
     AND NOT EXISTS(SELECT FROM memory_spaces s WHERE s.team_id=ledger.team_id AND s.id=ledger.space_id)
     AND NOT EXISTS(SELECT FROM retired_memory_spaces r WHERE r.team_id=ledger.team_id AND r.space_id=ledger.space_id))
- OR EXISTS (SELECT FROM topic_maintenance_batches b WHERE b.shared_space_id IS NULL
+ OR EXISTS (SELECT FROM `+batches+` b WHERE b.shared_space_id IS NULL
    AND NOT EXISTS(SELECT FROM team_deletions d JOIN retired_memory_spaces r USING(team_id)
     WHERE d.team_id=b.team_id AND r.owner_membership_id IS NULL))
- OR EXISTS (SELECT FROM team_transfer_copies c WHERE c.disposal_receipt LIKE 'local-deletion:%'
-   AND NOT EXISTS(SELECT FROM team_deletions d JOIN retired_memory_spaces r USING(team_id)
-    WHERE d.team_id=c.team_id AND c.disposal_receipt='local-deletion:'||d.deletion_id::text
-    AND r.space_id=c.space_id AND r.owner_membership_id IS NOT DISTINCT FROM c.owner_membership_id))
  OR EXISTS (SELECT FROM private_memory_migration_records p WHERE p.destination_membership_id IS NOT NULL
    AND NOT EXISTS(SELECT FROM team_memberships m WHERE m.team_id=p.team_id AND m.id=p.destination_membership_id)
    AND NOT EXISTS(SELECT FROM retired_team_memberships r WHERE r.team_id=p.team_id AND r.id=p.destination_membership_id))
@@ -445,8 +492,9 @@ func verifyDetachedLinks(ctx context.Context, tx gorm.ConnPool) error {
 // historicalIdentityQuery supplies the original ownership graph only to the
 // two integrity readers. No authorization or application query sees these IDs.
 // A removed destination can satisfy a mapping only after verified erasure.
-func historicalIdentityQuery(query string, retired bool) string {
-	if !retired {
+func (a admission) historicalIdentityQuery(query string) string {
+	query = originSQL(query, a.localHistory())
+	if a.applied < 6 {
 		return query
 	}
 	const identities = `WITH memory_spaces AS NOT MATERIALIZED (

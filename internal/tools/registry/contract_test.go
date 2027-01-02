@@ -244,7 +244,16 @@ func TestDefaultRecallDoesNotPermitCandidatesOrHypotheses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	require.ElementsMatch(t, []string{"query"}, schemaRequiredFields(recall.InputSchema))
+	inputs := schemaProperties(recall.InputSchema)
+	require.Len(t, inputs, 5)
+	for _, key := range []string{"query", "limit", "known_at", "known_evidence_ids", "metadata_filter"} {
+		require.Contains(t, inputs, key)
+	}
 	props := schemaProperties(recall.OutputSchema)
+	success := recallMemoryOutputSchema()
+	require.ElementsMatch(t, []string{"recall_id", "results", "conflicts", "search_states", "degradations"}, schemaRequiredFields(success))
+	require.Len(t, schemaProperties(success), 5)
 	if _, ok := props["hypotheses"]; ok {
 		t.Fatal("recall_memory output exposes hypotheses in default recall")
 	}
@@ -261,7 +270,7 @@ func TestDefaultRecallDoesNotPermitCandidatesOrHypotheses(t *testing.T) {
 			t.Fatalf("recall result exposes %s", forbidden)
 		}
 	}
-	for _, required := range []string{"related_topics", "topics_truncated", "search_states", "degradations"} {
+	for _, required := range []string{"search_states", "degradations"} {
 		if _, ok := props[required]; !ok {
 			t.Fatalf("recall output missing %s", required)
 		}
@@ -287,7 +296,7 @@ func TestCanonicalInputFieldNames(t *testing.T) {
 		forbidden      []string
 	}{
 		{ToolRemember, []string{"evidence"}, nil, []string{"contract_version", "entities", "relationships", "entity_hints", "relationship_hints", "proposal"}},
-		{ToolRecallMemory, []string{"known_evidence_ids", "topic_ids", "topic_limit"}, nil, []string{"include_evidence", "use_communities"}},
+		{ToolRecallMemory, []string{"query", "known_evidence_ids"}, []string{"query"}, []string{"include_evidence", "use_communities"}},
 		{ToolTraceMemory, []string{"evidence_id", "include_transitions", "include_evidence_content", "max_events", "max_fragment_content_runes"}, nil, []string{"max_chars"}},
 	}
 	for _, tc := range cases {

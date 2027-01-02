@@ -1,0 +1,49 @@
+// Included only inside a private export of the pinned release.
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+)
+
+// Use the original Goose provider for historical prefixes. These calls do
+// not run the startup cleanup, pool reservation or lock/retry protocol.
+func RunFixtureStop(ctx context.Context, db *sql.DB, step string) error {
+	switch step {
+	case "ledger":
+		return migrationUpTo(ctx, db, 2026071703)
+	case "ledger-marker":
+		return migrationUpTo(ctx, db, 2026071909)
+	case "before-bridge":
+		return migrationUpTo(ctx, db, 2026080905)
+	case "bridge":
+		return migrationUpTo(ctx, db, 2026081001)
+	case "before-embedding-repair":
+		return migrationUpTo(ctx, db, 2026080803)
+	case "embedding-repair":
+		return migrationUpTo(ctx, db, 20260829030001)
+	case "before-support":
+		return migrationUpTo(ctx, db, 20260901020001)
+	case "detached":
+		return migrationUpTo(ctx, db, 20260913010001)
+	case "retirement-ready":
+		return migrationUpTo(ctx, db, 20260913020001)
+	case "raw-before-evidence", "raw-evidence", "raw-v2.8.1":
+		provider, err := newRuntimeMigrationProvider(MigrationsDir(), db, false)
+		if err != nil {
+			return err
+		}
+		version := int64(20261108010000)
+		if step == "raw-evidence" {
+			version = evidenceOnlyMigrationVersion
+		}
+		if step == "raw-v2.8.1" {
+			version = 20261114010000
+		}
+		_, err = provider.UpTo(ctx, version)
+		return err
+	default:
+		return errors.New("unsupported fixture step")
+	}
+}

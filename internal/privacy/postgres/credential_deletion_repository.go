@@ -48,20 +48,14 @@ func (r *CredentialDeletionRepository) RetireCredential(ctx context.Context, tea
 		if err := lockPrivacyTeam(tx, teamID); err != nil {
 			return err
 		}
-		var paused bool
 		var err error
-		if auditInput != nil && auditInput.ActorRole == "control" {
-			paused, err = storagepostgres.LockCredentialRevocationTeamTx(ctx, tx, teamID)
-			if err != nil {
-				return err
-			}
-		} else if err := storagepostgres.EnsureActiveTeamForMutation(ctx, tx, teamID.String()); err != nil {
+		if err := storagepostgres.EnsureActiveTeamForMutation(ctx, tx, teamID.String()); err != nil {
 			return err
 		}
 		if err := storagepostgres.LockManagedCredentialTx(ctx, tx, teamID, id, []string{"read"}); err != nil {
 			return err
 		}
-		rowsAffected, revokedGrants, err = retireCredentialTx(ctx, tx, teamID, id, now, auditInput, paused)
+		rowsAffected, revokedGrants, err = retireCredentialTx(ctx, tx, teamID, id, now, auditInput)
 		return err
 	})
 	if err != nil {
@@ -71,7 +65,7 @@ func (r *CredentialDeletionRepository) RetireCredential(ctx context.Context, tea
 	return rowsAffected, nil
 }
 
-func retireCredentialTx(ctx context.Context, tx *gorm.DB, teamID, id uuid.UUID, now time.Time, auditInput *privacycontract.CredentialDeletionAuditInput, deferPurge bool) (int64, []domain.OAuthGrantRevocation, error) {
+func retireCredentialTx(ctx context.Context, tx *gorm.DB, teamID, id uuid.UUID, now time.Time, auditInput *privacycontract.CredentialDeletionAuditInput) (int64, []domain.OAuthGrantRevocation, error) {
 	var actorIdentityID uuid.UUID
 	var rateLimit int
 	var lastUsedAt, expiresAt, revokedAt sql.NullTime
@@ -94,11 +88,6 @@ func retireCredentialTx(ctx context.Context, tx *gorm.DB, teamID, id uuid.UUID, 
 			return 0, nil, nil
 		}
 		return 0, nil, err
-	}
-	if memorySpaceID.Valid && memorySpaceID.String != "" {
-		if err := tx.Exec("SELECT set_config('app.private_memory_requested_space_id',?,true),set_config('app.private_memory_action','request',true)", memorySpaceID.String).Error; err != nil {
-			return 0, nil, err
-		}
 	}
 
 	res := tx.WithContext(ctx).Exec(`
@@ -130,24 +119,6 @@ func retireCredentialTx(ctx context.Context, tx *gorm.DB, teamID, id uuid.UUID, 
 		if err := AppendCredentialDeletionAuditTx(ctx, tx, teamID, id, memorySpaceID, now, rateLimit, lastUsedAt, expiresAt, createdAt, revokedAt, *auditInput); err != nil {
 			return 0, nil, err
 		}
-	}
-	if deferPurge {
-		// The source snapshot remains frozen. Persist the exact generation locally
-		// and let the normal retirement worker claim it after an explicit reopen.
-		err := storagepostgres.WithSystemModeInTx(ctx, tx, teamID.String(), teamID.String(), func(system *gorm.DB) error {
-			result := system.Exec(`INSERT INTO private_retirement_intents(team_id,space_id,membership_id,credential_id,generation,reason)
- SELECT team_id,id,owner_membership_id,private_key_id,
-        generation-CASE WHEN lifecycle_state='sealed' THEN 1 ELSE 0 END,'credential_deleted'
- FROM memory_spaces WHERE team_id=? AND private_key_id=? AND lifecycle_state<>'retired'`, teamID, id)
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected != 1 {
-				return ErrPrivateMemoryManifest
-			}
-			return nil
-		})
-		return rowsAffected, revokedGrants, err
 	}
 	if err := QueueCredentialPrivateErasureTx(ctx, tx, teamID, id); err != nil {
 		return 0, nil, err

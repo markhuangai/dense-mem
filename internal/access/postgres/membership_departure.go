@@ -30,7 +30,7 @@ func reconcileObservedLossTx(ctx context.Context, tx *gorm.DB, cache domain.SSOE
  FROM sso_identities i
  WHERE i.provider_id=$1 AND i.subject=$2 AND i.active AND m.actor_identity_id=i.id
  AND m.sso_provider_id=i.provider_id AND m.status='active' AND m.ended_at IS NULL
- AND NOT m.transfer_access_denied AND m.created_at<=$4
+ AND m.created_at<=$4
  AND (m.departure_evidence='legacy_uncertain' OR m.departure_evidence LIKE 'mapping_moved:%')
  AND EXISTS(SELECT FROM teams t WHERE t.id=m.team_id AND t.status='active' AND t.deleted_at IS NULL)
  AND EXISTS(SELECT FROM sso_group_mappings g WHERE g.team_id=m.team_id AND g.provider_id=i.provider_id
@@ -42,7 +42,7 @@ func reconcileObservedLossTx(ctx context.Context, tx *gorm.DB, cache domain.SSOE
 	err := tx.Raw(`SELECT m.team_id,m.id FROM team_memberships m
         JOIN teams t ON t.id=m.team_id AND t.status='active' AND t.deleted_at IS NULL
         JOIN sso_identities i ON i.id=m.actor_identity_id AND i.provider_id=m.sso_provider_id AND i.active
-        WHERE m.sso_provider_id=$1 AND i.subject=$2 AND NOT m.transfer_access_denied AND m.ended_at IS NULL
+        WHERE m.sso_provider_id=$1 AND i.subject=$2 AND m.ended_at IS NULL
           AND m.departure_evidence IS DISTINCT FROM 'legacy_uncertain'
           AND NOT coalesce(m.departure_evidence=ANY(ARRAY(SELECT 'mapping_moved:' || entry FROM unnest($3::text[]) entry)),false)
           AND m.created_at<=$4 AND NOT EXISTS(SELECT FROM sso_directory_connectors c WHERE c.provider_id=$1 AND c.status='active')
@@ -71,7 +71,7 @@ func reconcileRemovedGrantTx(ctx context.Context, tx *gorm.DB, provider, team, m
           AND (c.checked_at>=m.created_at OR c.checked_at=m.sso_last_entitlement_checked_at)
           AND c.expires_at>clock_timestamp() AND c.authority_revision=p.authority_revision
        WHERE m.team_id=$1 AND m.sso_provider_id=$2
-          AND m.departure_evidence IS DISTINCT FROM 'legacy_uncertain'  AND m.ended_at IS NULL AND NOT m.transfer_access_denied
+          AND m.departure_evidence IS DISTINCT FROM 'legacy_uncertain'  AND m.ended_at IS NULL
           AND (coalesce(m.departure_evidence,'') NOT LIKE 'mapping_moved:%' OR EXISTS(
               SELECT FROM sso_group_mappings restored WHERE restored.id=$3 AND restored.team_id=m.team_id
                 AND 'mapping_moved:' || restored.group_id=m.departure_evidence))
@@ -105,7 +105,7 @@ func reconcileRemovedGrantTx(ctx context.Context, tx *gorm.DB, provider, team, m
 
 // Revoke in the same transaction as the terminal decision. The existing
 // erasure worker converts these generation-bound obligations to claims so a
-// delayed transfer review or restart cannot leave a usable credential.
+// delayed cleanup or restart cannot leave a usable credential.
 func endMembershipTx(ctx context.Context, tx *gorm.DB, team, member uuid.UUID, reason string) error {
 	if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?::text,573))", team.String()).Error; err != nil {
 		return err
@@ -122,7 +122,7 @@ func endMembershipTx(ctx context.Context, tx *gorm.DB, team, member uuid.UUID, r
 	err := tx.Raw(`UPDATE team_memberships SET ended_at=$1,end_reason=$2,status='revoked',
        team_admin=false,maximum_grants='{}',sso_entitlement_status='denied',updated_at=$1
        WHERE team_id=$3 AND id=$4 AND sso_provider_id IS NOT NULL AND ended_at IS NULL
-         AND NOT transfer_access_denied RETURNING actor_identity_id`, now, reason, team, member).Row().Scan(&identity)
+         RETURNING actor_identity_id`, now, reason, team, member).Row().Scan(&identity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -160,7 +160,7 @@ func endMembershipTx(ctx context.Context, tx *gorm.DB, team, member uuid.UUID, r
 	}
 	if err := tx.Exec(`UPDATE team_memberships m SET status='revoked',team_admin=false,maximum_grants='{}',updated_at=$1
        FROM memory_spaces s WHERE s.team_id=$2 AND s.private_employee_membership_id=$3
-        AND m.id=s.owner_membership_id AND m.team_id=s.team_id AND NOT m.transfer_access_denied`, now, team, member).Error; err != nil {
+        AND m.id=s.owner_membership_id AND m.team_id=s.team_id`, now, team, member).Error; err != nil {
 		return err
 	}
 	return tx.Exec(`INSERT INTO private_retirement_intents(team_id,space_id,membership_id,credential_id,generation,reason)

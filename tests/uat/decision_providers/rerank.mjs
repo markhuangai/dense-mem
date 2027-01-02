@@ -35,7 +35,7 @@ function ordered(groups) {
     new Set(indexed.map(g=>g.id_hash)).size===indexed.length, "scoring task lost, repeated or renumbered a candidate");
   return indexed.map(g=>g.id_hash);
 }
-// Evidence rank is its public array position; topics carry an explicit rank.
+// Evidence rank is its public array position.
 // A duplicate equivalent uses the best public rank, not an extra row.
 function finalRefs(result) {
   const refs = new Map();
@@ -45,9 +45,9 @@ function finalRefs(result) {
     refs.set(key,Math.min(refs.get(key)??Infinity,rank));
   };
   result.results.forEach((row,i)=>{
-    for (const id of [row.evidence_id,...(row.equivalent_evidence_ids??[])]) add("evidence",id,i+1);
+    assert(Array.isArray(row.equivalent_evidence_ids) && typeof row.equivalents_truncated === "boolean", "missing Evidence equivalence fields");
+    for (const id of [row.evidence_id,...row.equivalent_evidence_ids]) add("evidence",id,i+1);
   });
-  for (const row of result.related_topics??[]) add("topic",row.topic_id,row.rank);
   return refs;
 }
 
@@ -79,7 +79,7 @@ export async function verifyRerankedPolicyPair({control,controlToken,fixtureURL,
       assert(decision.selected_results.length===refs.size && decision.selected_results.every(r=>{
         const key=r.type+":"+r.id, equal=refs.get(key)===r.rank;
         return equal && refs.delete(key);
-      }) && refs.size===0,"protected selection was not exactly the final public Evidence and Topics at their returned ranks");
+      }) && refs.size===0,"protected selection was not exactly the final public Evidence at its returned ranks");
     }
     const receipt=await scoreState();
     return {...out,batches:scoringBatches(receipt),receipt};

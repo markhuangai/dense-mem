@@ -49,8 +49,8 @@ requires Redis or equivalent distributed coordination.
   shared visibility does not grant permission to change another owner's Evidence.
 - **Follow the history.** Recall returns eligible Evidence; Trace explains its
   provenance, and corrections or retractions preserve lineage.
-- **Organize without inventing facts.** Derived topics help discovery while
-  Evidence remains canonical memory.
+- **Reduce repetition.** Optional Evidence grouping lets Recall show one
+  result with the IDs of equivalent reports while preserving each author's rights.
 
 See [Using Dense-Mem](https://markhuang.ai/docs/dense-mem/guides/using-dense-mem)
 for the memory workflow and

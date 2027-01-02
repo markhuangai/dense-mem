@@ -28,18 +28,14 @@ const (
 var _ recallcontract.Repository = (*Store)(nil)
 
 func (r *Store) ReadEvidenceCandidates(ctx context.Context, input RecallEvidenceInput, contract *ActiveSearchContract, candidateLimit int) (*recallcontract.RecallCandidateBatch, error) {
-	var textHits, vectorHits, organizationHits []SearchHit
+	var textHits, vectorHits []SearchHit
 	strict := 0
 	var reads recallcontract.RecallChannelReads
 	searchState := string(domain.SearchProjectionCurrent)
-	organizationCode := ""
 	err := r.withRecallTx(ctx, input.TeamID, input.OrganizationEnabled, func(tx *gorm.DB) error {
 		var err error
 		input.KnownEvidenceIDs, err = storagepostgres.ResolveMemoryHandlesTx(ctx, tx, input.TeamID, "evidence_fragments", input.KnownEvidenceIDs, input.SpaceID)
 		if err != nil {
-			return err
-		}
-		if err = r.resolveTopicFilter(ctx, tx, &input); err != nil {
 			return err
 		}
 		if input.Query != "" {
@@ -73,65 +69,17 @@ func (r *Store) ReadEvidenceCandidates(ctx context.Context, input RecallEvidence
 				return err
 			}
 		}
-		if input.Query == "" && input.TopicIDs != nil {
-			organizationHits, err = r.topicEvidenceCandidates(ctx, tx, input, contract, candidateLimit)
-			if err != nil {
-				return err
-			}
-		}
 		stateCtx, stateStage := observability.StartReadStage(ctx, observability.ReadOperationEvidenceRecall, observability.ReadStageSearchState)
 		searchState, err = recallEvidenceSearchState(stateCtx, tx, input, contract)
 		stateStage.Finish(err, 1)
-		if err != nil {
-			return err
-		}
-		var organizationIDs []string
-		if input.OrganizationEnabled {
-			organizationIDs = append(organizationIDs, input.KnownEvidenceIDs...)
-			for _, hits := range [][]SearchHit{textHits, vectorHits} {
-				for _, hit := range hits {
-					organizationIDs = append(organizationIDs, hit.SourceID)
-				}
-			}
-			organizationIDs = domain.NormalizeReadIDList(organizationIDs)
-		}
-		organization, err := r.readOrganization(ctx, tx, input, nil, organizationIDs, candidateLimit)
-		if err != nil {
-			return err
-		}
-		organizationCode = organization.Degradation
-		discovered, discoverErr := r.organizationEvidenceCandidates(ctx, tx, input, contract, organization, candidateLimit)
-		if discoverErr != nil {
-			return &organizationReadError{cause: discoverErr}
-		}
-		organizationHits = mergeRecallExpansion(organizationHits, discovered, candidateLimit)
-		// Exhaustive text and exact-vector searches already rank the full eligible pool in this snapshot.
-		if len(input.QueryEmbedding) > 0 && contract.IndexStrategy != string(domain.VectorIndexExact) {
-			vectorHits, err = augmentRecallVectorChannel(vectorHits, organizationHits, candidateLimit, func(ids []string) ([]SearchHit, error) {
-				return searchRecallExactVectorSources(ctx, tx, input, contract, candidateLimit, ids)
-			})
-			if err != nil {
-				return &organizationReadError{cause: err}
-			}
-		}
-		return nil
+		return err
 	})
-	var optional *organizationReadError
-	if errors.As(err, &optional) && r.snapshot == nil {
-		input.OrganizationEnabled = false
-		batch, requiredErr := r.ReadEvidenceCandidates(ctx, input, contract, candidateLimit)
-		if batch != nil {
-			batch.OrganizationDegradation = organizationReadFailureCode(optional.cause)
-		}
-		return batch, requiredErr
-	}
 	if err != nil {
 		return nil, err
 	}
 	return &recallcontract.RecallCandidateBatch{
-		ReadLimits:              &reads,
-		OrganizationDegradation: organizationCode,
-		StrictTextCount:         strict, TextHits: textHits, VectorHits: vectorHits, OrganizationHits: organizationHits, SearchState: searchState,
+		ReadLimits:      &reads,
+		StrictTextCount: strict, TextHits: textHits, VectorHits: vectorHits, SearchState: searchState,
 	}, nil
 }
 
@@ -141,9 +89,6 @@ func (r *Store) HydrateEvidence(ctx context.Context, input RecallEvidenceInput, 
 		var err error
 		input.KnownEvidenceIDs, err = storagepostgres.ResolveMemoryHandlesTx(ctx, tx, input.TeamID, "evidence_fragments", input.KnownEvidenceIDs, input.SpaceID)
 		if err != nil {
-			return err
-		}
-		if err = r.resolveTopicFilter(ctx, tx, &input); err != nil {
 			return err
 		}
 		hydrated, err = hydrateRecallEvidence(ctx, tx, input, contract, candidateIDs)
@@ -456,7 +401,7 @@ func setRecallANNQueryEFSearch(
 }
 
 func hydrateRecallEvidence(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract, evidenceIDs []string) (map[string]RecallEvidenceHit, error) {
-	rows, err := readEligibleEvidenceRows(ctx, tx, input, contract, evidenceIDs, true)
+	rows, err := readEligibleEvidenceRows(ctx, tx, input, contract, evidenceIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -475,31 +420,10 @@ func hydrateRecallEvidence(ctx context.Context, tx *gorm.DB, input RecallEvidenc
 	return out, rows.Err()
 }
 
-func eligibleRecallEvidenceIDs(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract, ids []string) (map[string]struct{}, error) {
-	rows, err := readEligibleEvidenceRows(ctx, tx, input, contract, ids, false)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	eligible := make(map[string]struct{})
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		eligible[id] = struct{}{}
-	}
-	return eligible, rows.Err()
-}
-
-func readEligibleEvidenceRows(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract, evidenceIDs []string, hydrate bool) (*sql.Rows, error) {
-	columns := "fragment.fragment_id::text"
-	sourceJoin := ""
-	if hydrate {
-		columns += `,fragment.content,COALESCE(NULLIF(fragment.source_ref,''),NULLIF(source.source_key,''),''),
+func readEligibleEvidenceRows(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, contract *ActiveSearchContract, evidenceIDs []string) (*sql.Rows, error) {
+	const columns = `fragment.fragment_id::text,fragment.content,COALESCE(NULLIF(fragment.source_ref,''),NULLIF(source.source_key,''),''),
             fragment.source_type,fragment.created_at,document.search_state`
-		sourceJoin = `LEFT JOIN evidence_sources AS source ON source.team_id=fragment.team_id AND source.source_id=fragment.source_id`
-	}
+	const sourceJoin = `LEFT JOIN evidence_sources AS source ON source.team_id=fragment.team_id AND source.source_id=fragment.source_id`
 	filter, args := recallEvidenceEligibility(input, "fragment", false)
 	parameters := []any{pq.Array(evidenceIDs), input.TeamID, contract.EmbeddingContractID, input.KnownAt}
 	parameters = append(parameters, args...)
@@ -528,14 +452,6 @@ func recallEvidenceEligibility(input RecallEvidenceInput, alias string, excludeK
 	metadataSQL, metadataArgs := storagepostgres.RecallMetadataPredicate(alias, input.MetadataFilter, input.KnownAt)
 	filter += metadataSQL
 	args = append(args, metadataArgs...)
-	if input.TopicIDs != nil {
-		if input.TopicEvidenceIDs == nil {
-			filter += " AND FALSE"
-		} else {
-			filter += " AND " + alias + ".fragment_id=ANY(?::uuid[])"
-			args = append(args, pq.Array(input.TopicEvidenceIDs))
-		}
-	}
 	if excludeKnown && len(input.KnownEvidenceIDs) > 0 {
 		filter += " AND " + alias + ".fragment_id<>ALL(?::uuid[])"
 		args = append(args, pq.Array(input.KnownEvidenceIDs))

@@ -67,7 +67,7 @@ func checkCleanupOwnerTx(ctx context.Context, tx *gorm.DB, team, identity uuid.U
 	err := tx.Raw(`SELECT h.id FROM team_memberships h JOIN sso_sessions session
           ON session.team_id=h.team_id AND session.membership_id=h.id AND session.identity_id=h.actor_identity_id
         WHERE h.team_id=$1 AND h.id=$2 AND h.actor_identity_id=$3 AND h.status='active'
-          AND h.ended_at IS NULL AND NOT h.transfer_access_denied AND session.session_hash=$4
+          AND h.ended_at IS NULL AND session.session_hash=$4
           AND session.expires_at>clock_timestamp() AND 'read'=ANY(dense_mem_sso_memory_grants(h.team_id,h.actor_identity_id))
         FOR SHARE OF h,session`, team, actor.MembershipID, identity, accesscontract.EmployeeSession(ctx)).Row().Scan(&current)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -104,8 +104,7 @@ func recoverMissingKeyTx(ctx context.Context, tx *gorm.DB, input PrivateMemoryEr
 	})
 }
 
-// Move one durable intent into the existing queue. A paused transfer keeps
-// its intent local until the source can lawfully process it again.
+// Move one durable intent into the local erasure queue.
 func (r *Store) admitRetirement(ctx context.Context) error {
 	return r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		var team, member, id uuid.UUID
@@ -114,7 +113,6 @@ func (r *Store) admitRetirement(ctx context.Context) error {
 		err := tx.Raw(`SELECT i.team_id,i.membership_id,i.space_id,i.credential_id,i.generation
           FROM private_retirement_intents i JOIN teams t ON t.id=i.team_id AND t.deleted_at IS NULL
           AND (t.status='active' OR (t.status='archived' AND t.directory_managed AND i.reason='directory_removal'))
-          WHERE NOT EXISTS(SELECT FROM team_transfer_fences f WHERE f.team_id=i.team_id AND f.state IN ('paused','staging','released'))
           ORDER BY i.requested_at,i.team_id,i.space_id LIMIT 1 FOR UPDATE OF i SKIP LOCKED`).Row().Scan(&team, &member, &id, &key, &generation)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -137,8 +135,7 @@ func (r *Store) admitRetirement(ctx context.Context) error {
 		var eligible bool
 		if err := tx.Raw(`SELECT EXISTS(SELECT FROM teams t JOIN private_retirement_intents i ON i.team_id=t.id
  WHERE t.id=$1 AND i.space_id=$2 AND t.deleted_at IS NULL
- AND (t.status='active' OR (t.status='archived' AND t.directory_managed AND i.reason='directory_removal'))
- AND NOT EXISTS(SELECT FROM team_transfer_fences f WHERE f.team_id=t.id AND f.state IN ('paused','staging','released')))`, team, id).Row().Scan(&eligible); err != nil || !eligible {
+ AND (t.status='active' OR (t.status='archived' AND t.directory_managed AND i.reason='directory_removal')))`, team, id).Row().Scan(&eligible); err != nil || !eligible {
 			return err
 		}
 		space, err := privateMemorySpaceByIDTx(ctx, tx, id)
@@ -181,17 +178,12 @@ func (r *Store) ListPersonalCleanup(ctx context.Context, team, identity uuid.UUI
 		}
 		actor, _ := requestctx.ActorFromContext(ctx)
 		return tx.Raw(`SELECT s.private_key_id AS credential_id,o.id AS operation_id,
-            CASE WHEN o.id IS NULL THEN 'missing_key'
-                 WHEN p.id IS NOT NULL AND coalesce((p.body->>'local_copy_hold')::boolean,false) THEN 'held'
-                 WHEN p.id IS NOT NULL THEN 'peer_pending' ELSE o.status END AS status,
-            coalesce(o.status='failed' AND s.lifecycle_state='sealed' AND s.generation=o.target_generation+1
-                AND p.id IS NULL,false) AS can_retry
+            coalesce(o.status,'missing_key') AS status,
+            coalesce(o.status='failed' AND s.lifecycle_state='sealed' AND s.generation=o.target_generation+1,false) AS can_retry
             FROM memory_spaces s LEFT JOIN credentials k ON k.id=s.private_key_id
             LEFT JOIN LATERAL (SELECT op.* FROM private_memory_erasure_operations op
                 WHERE op.team_id=s.team_id AND op.space_id=s.id AND op.target_credential_id=s.private_key_id
                   AND op.retire_space ORDER BY op.requested_at DESC,op.id DESC LIMIT 1) o ON true
-            LEFT JOIN LATERAL (SELECT id,body FROM team_transfer_privacy_operations
-                WHERE local_operation_id=o.id AND phase<>'completed' ORDER BY id LIMIT 1) p ON true
             WHERE s.team_id=$1 AND s.private_employee_membership_id=$2 AND s.private_key_id IS NOT NULL
               AND (k.id IS NULL OR k.status='disabled' AND k.team_id=s.team_id AND k.owner_membership_id=$2)
               AND (o.id IS NOT NULL OR k.id IS NULL AND s.lifecycle_state<>'retired')
@@ -224,7 +216,6 @@ func (r *Store) RetryPersonalCleanup(ctx context.Context, team, identity, operat
              ON s.team_id=o.team_id AND s.id=o.space_id AND s.private_key_id=o.target_credential_id
             WHERE o.team_id=$1 AND o.id=$2 AND o.retire_space AND o.status='failed'
               AND o.action='retire_credential' AND s.private_employee_membership_id=$3
-              AND NOT EXISTS(SELECT FROM team_transfer_privacy_operations p WHERE p.local_operation_id=o.id AND p.phase<>'completed')
             FOR UPDATE OF s,o`, team, operation, actor.MembershipID).Row().Scan(&id, &key, &generation)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrPrivateMemoryNotFound
@@ -259,7 +250,7 @@ func (r *Store) RetryPersonalCleanup(ctx context.Context, team, identity, operat
 
 // finishRetirementTx runs while the worker owns the team and sealed space.
 // A departure during an ordinary claim uses that same completed purge.
-// The original operation and any signed transfer scope remain immutable.
+// The original operation remains immutable.
 func finishRetirementTx(tx *gorm.DB, op *domain.PrivateMemoryErasureOperation) (bool, error) {
 	if op.SpaceID == nil || op.TargetGeneration == nil {
 		return false, ErrPrivateMemoryManifest

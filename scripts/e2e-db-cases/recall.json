@@ -7,6 +7,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallBridgeRecovery$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "recovery",
       "source": "internal/recall/postgres/recovery_integration_test.go"
     },
     {
@@ -14,6 +16,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestCitedConflictRecovery$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "recovery",
       "source": "internal/recall/postgres/recovery_integration_test.go"
     },
     {
@@ -21,22 +25,28 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallRerankDepthAndIsolation$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/rerank_depth_integration_test.go",
-      "required_subtests": ["actual_channel_reads", "authorized_shortlist_promotes_position_21", "final_conflicts_topics_and_selection"]
+      "required_subtests": ["actual_channel_reads", "authorized_shortlist_promotes_position_21", "final_conflicts_and_selection"]
     },
     {
       "id": "recall/TestRecallHopAuthorizationAndFreshness",
       "package": "./internal/recall/postgres",
       "run": "^TestRecallHopAuthorizationAndFreshness$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/hop_integration_test.go",
-      "required_subtests": ["recover_in_full_ten", "two_completed_lookups", "known_and_filtered", "parent_retracted_during_second_assessment", "grant_revoked_during_assessment", "generation_changed_during_assessment", "direct_topic_membership_removed_during_assessment"]
+      "required_subtests": ["recover_in_full_ten", "two_completed_lookups", "known_and_filtered", "parent_retracted_during_second_assessment", "grant_revoked_during_assessment", "generation_changed_during_assessment"]
     },
     {
       "id": "recall/TestRecallHopRevalidatesSkippedInitialRerank",
       "package": "./internal/recall/postgres",
       "run": "^TestRecallHopRevalidatesSkippedInitialRerank$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "recovery",
       "source": "internal/recall/postgres/hop_integration_test.go",
       "required_subtests": ["limit_one", "initial_degraded", "historical_conflict"]
     },
@@ -45,6 +55,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallHopRequiresPresentTemporalProjection$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/hop_temporal_integration_test.go",
       "required_subtests": ["known_at_assessment", "known_at_rerank"]
     },
@@ -53,6 +65,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallHopProjectionAndTargetRerank$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/hop_projection_integration_test.go",
       "required_subtests": ["pending_target", "failed_target", "retained_projection_changed", "stale_target_rerank", "revoked_target_rerank"]
     },
@@ -61,6 +75,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallHopPrivateShortlistStatementFailure$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/hop_private_shortlist_integration_test.go",
       "required_subtests": ["optional_private_keeps_shared", "private_only_is_required", "shared_target_is_required", "live_grant_is_required"]
     },
@@ -69,6 +85,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallPG18AccessPaths$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/pg18_access_paths_integration_test.go"
     },
     {
@@ -76,13 +94,17 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallEquivalenceMaintenanceFailureRetryAndCoverage$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_integration_test.go"
+      "area": "recall",
+      "purpose": "recovery",
+      "source": "internal/recall/postgres/recall_equivalence_integration_test.go"
     },
     {
       "id": "repository/TestRecallAccuracyCohort",
       "package": "./internal/recall/postgres",
       "run": "^TestRecallAccuracyCohort$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_accuracy_integration_test.go"
     },
     {
@@ -90,6 +112,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallAccuracyVariations$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_accuracy_integration_test.go"
     },
     {
@@ -97,6 +121,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallAccuracyIsolation$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_accuracy_integration_test.go"
     },
     {
@@ -104,6 +130,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestEvidenceConflictHistoricalEventHydrationIsBounded$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/evidence_conflict_recall_integration_test.go"
     },
     {
@@ -111,6 +139,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestEvidenceConflictRecallBoundsCaseHydration$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/evidence_conflict_recall_integration_test.go"
     },
     {
@@ -118,6 +148,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestEvidenceConflictRecallFiltersHistoricalIneligibleBeforeCandidateLimit$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/evidence_conflict_recall_integration_test.go"
     },
     {
@@ -125,6 +157,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestEvidenceConflictRecallHistoricalOrderPrecedesCandidateLimit$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/evidence_conflict_recall_integration_test.go"
     },
     {
@@ -132,6 +166,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestEvidenceConflictRecallRequiresEveryPositionToRemainEligible$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/evidence_conflict_recall_integration_test.go"
     },
     {
@@ -139,6 +175,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallAndFullTextSuppressExactAliasesButKeepCanonicalEvidence$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_repository_integration_test.go"
     },
     {
@@ -146,6 +184,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallEvidenceHistoricalExcludesEvidenceRetractedAtKnownAt$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_evidence_history_integration_test.go"
     },
     {
@@ -153,6 +193,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallEvidenceHistoricalIncludesNonCurrentSearchDocuments$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_evidence_history_integration_test.go"
     },
     {
@@ -160,6 +202,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallEvidenceHydratesEvidenceProvenance$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_repository_integration_test.go"
     },
     {
@@ -167,6 +211,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallEvidenceIsolatesCredentialPrivateSpacesWithinTeam$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_space_isolation_integration_test.go"
     },
     {
@@ -174,6 +220,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallExcludesConflictResolutionDeletionOnlyEvidence$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_failed_document_integration_test.go"
     },
     {
@@ -181,6 +229,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallFailedDocumentsRemainLexicalAndTeamScopedWhileVectorsAreExcluded$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_failed_document_integration_test.go"
     },
     {
@@ -188,6 +238,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallReadBenchmarkCountsTransactionStatements$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/read_performance_integration_test.go"
     },
     {
@@ -195,6 +247,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallReadPerformanceMetricsCountMultiSpaceStagesOnce$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/read_performance_integration_test.go"
     },
     {
@@ -202,6 +256,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallReadPerformanceMetricsMatchDisabledResults$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/read_performance_integration_test.go"
     },
     {
@@ -209,6 +265,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallReadPerformanceMetricsRemainRequestScoped$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "recovery",
       "source": "internal/recall/postgres/read_performance_integration_test.go"
     },
     {
@@ -216,160 +274,125 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallRetrievalCancellationAfterCandidates$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "recovery",
       "source": "internal/recall/postgres/read_performance_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologyGroupingKnownIDsAndStaleSources",
+      "id": "repository/TestRecallEquivalenceGroupingKnownIDsAndStaleSources",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyGroupingKnownIDsAndStaleSources$",
+      "run": "^TestRecallEquivalenceGroupingKnownIDsAndStaleSources$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_integration_test.go"
+      "area": "recall",
+      "purpose": "functional",
+      "source": "internal/recall/postgres/recall_equivalence_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologyDiscoveryAliasesAndTemporalFallback",
+      "id": "repository/TestRecallEquivalenceOptionalFailureAndRequiredFailureRemainDistinct",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyDiscoveryAliasesAndTemporalFallback$",
+      "run": "^TestRecallEquivalenceOptionalFailureAndRequiredFailureRemainDistinct$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_integration_test.go"
+      "area": "recall",
+      "purpose": "functional",
+      "source": "internal/recall/postgres/recall_equivalence_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologyOptionalFailureAndRequiredFailureRemainDistinct",
+      "id": "repository/TestRecallEquivalencePrivateForeignAndOldGenerationSources",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyOptionalFailureAndRequiredFailureRemainDistinct$",
+      "run": "^TestRecallEquivalencePrivateForeignAndOldGenerationSources$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_integration_test.go"
+      "area": "recall",
+      "purpose": "functional",
+      "source": "internal/recall/postgres/recall_equivalence_scope_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologyPrivateForeignAndOldGenerationSources",
+      "id": "repository/TestRecallEquivalenceHydrationUsesOneSnapshotAcrossRetraction",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyPrivateForeignAndOldGenerationSources$",
+      "run": "^TestRecallEquivalenceHydrationUsesOneSnapshotAcrossRetraction$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_scope_integration_test.go"
+      "area": "recall",
+      "purpose": "recovery",
+      "source": "internal/recall/postgres/recall_equivalence_scope_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologyHydrationUsesOneSnapshotAcrossRetraction",
+      "id": "repository/TestRecallEquivalenceSourceRevisionCorrection",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyHydrationUsesOneSnapshotAcrossRetraction$",
+      "run": "^TestRecallEquivalenceSourceRevisionCorrection$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_scope_integration_test.go"
+      "area": "recall",
+      "purpose": "functional",
+      "source": "internal/recall/postgres/recall_equivalence_scope_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologySourceRevisionCorrectionAndDefinitionStaleness",
+      "id": "repository/TestRecallEquivalenceAlternatesDoNotInflateResults",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologySourceRevisionCorrectionAndDefinitionStaleness$",
+      "run": "^TestRecallEquivalenceAlternatesDoNotInflateResults$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_scope_integration_test.go"
+      "area": "recall",
+      "purpose": "functional",
+      "source": "internal/recall/postgres/recall_equivalence_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologyFrozenCohort",
+      "id": "repository/TestRecallEquivalenceReaderResetsBetweenTransactions",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyFrozenCohort$",
+      "run": "^TestRecallEquivalenceReaderResetsBetweenTransactions$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_cohort_integration_test.go"
+      "area": "recall",
+      "purpose": "functional",
+      "source": "internal/recall/postgres/recall_equivalence_scope_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologyPunctuatedKeysAndAliases",
+      "id": "repository/TestRecallHydrationEnforcesEligibilityAndState",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyPunctuatedKeysAndAliases$",
+      "run": "^TestRecallHydrationEnforcesEligibilityAndState$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_integration_test.go"
+      "area": "recall",
+      "purpose": "functional",
+      "source": "internal/recall/postgres/recall_equivalence_scope_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologyAlternatesDoNotInflateResults",
+      "id": "repository/TestRecallEquivalenceMigratedAliasRemainsIneligibleWithCurrentProjection",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyAlternatesDoNotInflateResults$",
+      "run": "^TestRecallEquivalenceMigratedAliasRemainsIneligibleWithCurrentProjection$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_integration_test.go"
+      "area": "recall",
+      "purpose": "functional",
+      "source": "internal/recall/postgres/recall_equivalence_scope_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologyReaderResetsBetweenTransactions",
+      "id": "repository/TestRecallEquivalenceGroupsReadNewEvidenceAndReauthorize",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyReaderResetsBetweenTransactions$",
+      "run": "^TestRecallEquivalenceGroupsReadNewEvidenceAndReauthorize$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_scope_integration_test.go"
+      "area": "recall",
+      "purpose": "functional",
+      "source": "internal/recall/postgres/recall_equivalence_scope_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologyDiscoveryHydrationEnforcesEligibilityAndState",
+      "id": "repository/TestRecallVectorScoringUsesQueryAndBoundedSources",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyDiscoveryHydrationEnforcesEligibilityAndState$",
+      "run": "^TestRecallVectorScoringUsesQueryAndBoundedSources$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_scope_integration_test.go"
+      "area": "recall",
+      "purpose": "functional",
+      "source": "internal/recall/postgres/recall_vector_scoring_integration_test.go"
     },
     {
-      "id": "repository/TestRecallOntologyMigratedAliasRemainsIneligibleWithCurrentProjection",
+      "id": "repository/TestRecallVectorScoringKeepsSourceLookupsBounded",
       "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyMigratedAliasRemainsIneligibleWithCurrentProjection$",
+      "run": "^TestRecallVectorScoringKeepsSourceLookupsBounded$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_scope_integration_test.go"
-    },
-    {
-      "id": "repository/TestRecallOntologyPrefetchedGroupsReadNewEvidenceAndReauthorize",
-      "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyPrefetchedGroupsReadNewEvidenceAndReauthorize$",
-      "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_scope_integration_test.go"
-    },
-    {
-      "id": "repository/TestRecallOntologyManagementLockedCohort",
-      "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyManagementLockedCohort$",
-      "phase": "precheck",
-      "source": "internal/recall/postgres/topic_management_cohort_integration_test.go"
-    },
-    {
-      "id": "repository/TestRecallOntologyScoringDoesNotBoostExistingCandidates",
-      "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyScoringDoesNotBoostExistingCandidates$",
-      "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_scoring_integration_test.go"
-    },
-    {
-      "id": "repository/TestRecallOntologyScoringUsesQueryAndBoundedSources",
-      "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyScoringUsesQueryAndBoundedSources$",
-      "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_scoring_integration_test.go"
-    },
-    {
-      "id": "repository/TestRecallOntologyScoringKeepsSourceLookupsBounded",
-      "package": "./internal/recall/postgres",
-      "run": "^TestRecallOntologyScoringKeepsSourceLookupsBounded$",
-      "phase": "precheck",
-      "source": "internal/recall/postgres/recall_topic_scoring_integration_test.go"
-    },
-    {
-      "id": "recall/TestEvidenceOnlyPostgresTopicFiltersRespectRuntimeDisable",
-      "package": "./internal/recall/postgres",
-      "run": "^TestEvidenceOnlyPostgresTopicFiltersRespectRuntimeDisable$",
-      "phase": "precheck",
-      "source": "internal/recall/postgres/evidence_only_topics_integration_test.go"
-    },
-    {
-      "id": "recall/TestEvidenceOnlyPostgresTopicsRejectUnavailableAndReauthorizeCurrentMembership",
-      "package": "./internal/recall/postgres",
-      "run": "^TestEvidenceOnlyPostgresTopicsRejectUnavailableAndReauthorizeCurrentMembership$",
-      "phase": "precheck",
-      "source": "internal/recall/postgres/evidence_only_topics_integration_test.go"
-    },
-    {
-      "id": "recall/TestEvidenceOnlyPostgresTopicsUseDirectMembershipAndDeterministicHints",
-      "package": "./internal/recall/postgres",
-      "run": "^TestEvidenceOnlyPostgresTopicsUseDirectMembershipAndDeterministicHints$",
-      "phase": "precheck",
-      "source": "internal/recall/postgres/evidence_only_topics_integration_test.go"
-    },
-    {
-      "id": "recall/TestEvidenceOnlyPostgresTopicLogDiagnosis",
-      "package": "./internal/recall/postgres",
-      "run": "^TestEvidenceOnlyPostgresTopicLogDiagnosis$",
-      "phase": "precheck",
-      "source": "internal/recall/postgres/evidence_only_topics_integration_test.go"
+      "area": "recall",
+      "purpose": "functional",
+      "source": "internal/recall/postgres/recall_vector_scoring_integration_test.go"
     },
     {
       "id": "repository/TestRecallEvidenceSearchStateMatchesLegacyAggregate",
       "package": "./internal/recall/postgres",
       "run": "^TestRecallEvidenceSearchStateMatchesLegacyAggregate$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_failed_document_integration_test.go"
     },
     {
@@ -377,6 +400,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallSearchStateIgnoresForeignPrivateFailures$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_failed_document_integration_test.go"
     },
     {
@@ -384,6 +409,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestInventoryPagesCanonicalFragmentsWithoutSearchProjection$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/inventory_integration_test.go"
     },
     {
@@ -391,6 +418,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestInventoryReauthorizesPrivateSharedAndForeignSpaces$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/inventory_integration_test.go"
     },
     {
@@ -398,6 +427,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestInventoryExcludesAliasesQuarantineLifecycleAndOldSources$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/inventory_integration_test.go"
     },
     {
@@ -405,6 +436,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallMetadataBeforeCandidateLimits$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_metadata_integration_test.go"
     },
     {
@@ -412,13 +445,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallMetadataSameOccurrenceAndHistoricalAlias$",
       "phase": "precheck",
-      "source": "internal/recall/postgres/recall_metadata_integration_test.go"
-    },
-    {
-      "id": "repository/TestRecallMetadataDiscoveryFiltersBeforeAssignmentLimit",
-      "package": "./internal/recall/postgres",
-      "run": "^TestRecallMetadataDiscoveryFiltersBeforeAssignmentLimit$",
-      "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_metadata_integration_test.go"
     },
     {
@@ -426,6 +454,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallMetadataOccurrenceIsolationAndObservation$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_metadata_integration_test.go"
     },
     {
@@ -433,6 +463,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallMetadataKeepsAuthorizedConflictContext$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_metadata_integration_test.go"
     },
     {
@@ -440,6 +472,8 @@
       "package": "./internal/recall/postgres",
       "run": "^TestRecallMetadataEquivalenceAndKnownEvidence$",
       "phase": "precheck",
+      "area": "recall",
+      "purpose": "functional",
       "source": "internal/recall/postgres/recall_metadata_integration_test.go"
     }
   ]

@@ -136,7 +136,7 @@ func (p *hopShortlistWaitProbe) Decide(ctx context.Context, req modelprovider.De
 	}
 }
 
-func seedShortlistScopeEvidence(t *testing.T, f *recallOntologyFixture, credential *domain.Credential, space domain.MemorySpaceAccess, body string) string {
+func seedShortlistScopeEvidence(t *testing.T, f *recallEquivalenceFixture, credential *domain.Credential, space domain.MemorySpaceAccess, body string) string {
 	t.Helper()
 	ctx := inventoryCredentialContext(t.Context(), credential, []string{"read", "write"})
 	ingest, e := f.knowledge.CreateIngestForTest(ctx, knowledge.CreateIngestInput{
@@ -171,7 +171,7 @@ func seedShortlistScopeEvidence(t *testing.T, f *recallOntologyFixture, credenti
 func TestRecallHopPrivateShortlistStatementFailure(t *testing.T) {
 	for _, mode := range []string{"optional_private_keeps_shared", "private_only_is_required", "shared_target_is_required", "live_grant_is_required"} {
 		t.Run(mode, func(t *testing.T) {
-			f := newRecallOntologyFixture(t)
+			f := newRecallEquivalenceFixture(t)
 			credential := f.credentials[0]
 			shared := domain.MemorySpaceAccess{ID: credential.TeamSharedSpaceID, Kind: domain.MemorySpaceTeamShared, Generation: credential.TeamSharedSpaceGeneration}
 			private := domain.MemorySpaceAccess{ID: credential.MemorySpaceID, Kind: domain.MemorySpacePrivate, Generation: credential.MemorySpaceGeneration}
@@ -210,8 +210,8 @@ func TestRecallHopPrivateShortlistStatementFailure(t *testing.T) {
 				}
 				return project(got), nil
 			})
-			zero := 0
-			query := recall.RecallRequest{Query: "citrine project", Limit: 10, TopicLimit: &zero, MetadataFilter: map[string]string{"cohort": "shortlist"}}
+
+			query := recall.RecallRequest{Query: "citrine project", Limit: 10, MetadataFilter: map[string]string{"cohort": "shortlist"}}
 			contains := func(r *recall.RecallResult, id string) bool {
 				return r != nil && slices.ContainsFunc(r.Results, func(hit recall.RecallResultItem) bool { return hit.EvidenceID == id })
 			}

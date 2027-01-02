@@ -15,19 +15,30 @@ import (
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 )
 
-// SeedLegacyPrivateEvidenceForTest stores one partitioned item in the
-// historical layout. The credential and search contract must already exist.
-func SeedLegacyPrivateEvidenceForTest(t testing.TB, db *gorm.DB, key *domain.Credential, parts ...string) uuid.UUID {
+// LegacyEvidenceItem retains the original identities and request metadata
+// when a test needs to populate an archived schema before upgrading.
+type LegacyEvidenceItem struct {
+	Ingest, Item, Fragment                            uuid.UUID
+	IdempotencyKey, RequestHash, SourceType, Metadata string
+}
+
+func (row LegacyEvidenceItem) Seed(t testing.TB, db *gorm.DB, key *domain.Credential, target domain.MemorySpaceKind, parts ...string) LegacyEvidenceItem {
 	t.Helper()
 	require.NotEmpty(t, parts)
-	team, owner, space, generation := key.TeamID, key.OwnerID, key.MemorySpaceID, key.MemorySpaceGeneration
-	ingest, item := uuid.New(), uuid.New()
+	targetSpace, err := domain.ResolveMemoryWriteSpace(target, key.Scopes, key.MemorySpaces())
+	require.NoError(t, err)
+	team, owner, space, generation := key.TeamID, key.OwnerID, targetSpace.ID, targetSpace.Generation
 	text := strings.Join(parts, "")
-	var first uuid.UUID
+	if row.Ingest == uuid.Nil {
+		row.Ingest, row.Item, row.Fragment = uuid.New(), uuid.New(), uuid.New()
+		row.IdempotencyKey, row.RequestHash = row.Ingest.String(), knowledge.EvidenceContentHash(text)
+		row.SourceType, row.Metadata = "manual", "{}"
+	}
+	ingest, item := row.Ingest, row.Item
 	require.NoError(t, NewRLS().WithSystemTx(t.Context(), db, func(tx *gorm.DB) error {
 		if err := tx.Exec(`INSERT INTO knowledge_ingests(team_id,ingest_id,owner_profile_id,space_id,space_generation,
  idempotency_key,request_hash,status,completed_at) VALUES(?,?,?,?,?,?,?,'completed',now())`,
-			team, ingest, owner, space, generation, ingest.String(), knowledge.EvidenceContentHash(text)).Error; err != nil {
+			team, ingest, owner, space, generation, row.IdempotencyKey, row.RequestHash).Error; err != nil {
 			return err
 		}
 		if err := tx.Exec(`INSERT INTO remember_submitted_items(team_id,source_item_id,ingest_id,owner_profile_id,
@@ -37,14 +48,14 @@ func SeedLegacyPrivateEvidenceForTest(t testing.TB, db *gorm.DB, key *domain.Cre
 		}
 		start := 0
 		for index, part := range parts {
-			fragment := uuid.New()
-			if index == 0 {
-				first = fragment
+			fragment := row.Fragment
+			if index != 0 {
+				fragment = uuid.New()
 			}
 			// The archived fragment trigger inserts the matching occurrence.
 			if err := tx.Exec(`INSERT INTO evidence_fragments(team_id,fragment_id,ingest_id,owner_profile_id,
- space_id,space_generation,evidence_index,content,content_hash,source_type) VALUES(?,?,?,?,?,?,?,?,?,'manual')`,
-				team, fragment, ingest, owner, space, generation, index, part, knowledge.EvidenceContentHash(part)).Error; err != nil {
+ space_id,space_generation,evidence_index,content,content_hash,source_type,metadata) VALUES(?,?,?,?,?,?,?,?,?,?,?::jsonb)`,
+				team, fragment, ingest, owner, space, generation, index, part, knowledge.EvidenceContentHash(part), row.SourceType, row.Metadata).Error; err != nil {
 				return err
 			}
 			end := start + utf8.RuneCountInString(part)
@@ -68,5 +79,5 @@ func SeedLegacyPrivateEvidenceForTest(t testing.TB, db *gorm.DB, key *domain.Cre
 		}
 		return nil
 	}))
-	return first
+	return row
 }

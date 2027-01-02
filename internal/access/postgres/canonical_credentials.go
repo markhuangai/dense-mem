@@ -88,14 +88,13 @@ func lookupCanonicalCredentialWhere(tx *gorm.DB, predicate string, value any) (*
 		  AND c.kind = 'api_key'
           AND ((c.management_class='team' AND c.owner_identity_id IS NULL)
               OR (c.management_class='personal' AND c.owner_membership_id=owner_membership.id
-                 AND owner_membership.status='active' AND NOT owner_membership.transfer_access_denied))
+                 AND owner_membership.status='active'))
 		  AND c.status = 'active'
 		  AND c.key_hash IS NOT NULL
 		  AND c.revoked_at IS NULL
 		  AND (c.expires_at IS NULL OR c.expires_at > NOW())
 		  AND a.active = true
 		  AND membership.status = 'active'
-		  AND NOT membership.transfer_access_denied
 		  AND t.status = 'active'
 		  AND t.deleted_at IS NULL
 		LIMIT 1

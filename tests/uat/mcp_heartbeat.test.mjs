@@ -44,7 +44,7 @@ test("Recall heartbeat enforces all lexical reads, root containment and required
 });
 
 test("Recall heartbeat rejects downstream work or a successful join after cancellation", () => {
-  for (const stage of ["candidate_fetch", "rerank", "space_merge", "related_topics"]) {
+  for (const stage of ["candidate_fetch", "rerank", "space_merge"]) {
     const timing = recallTiming(true, 18);
     timing.intervals.push({ stage, offset_us: 23, duration_us: 1 });
     assert.throws(() => assertRecallHeartbeatTiming(timing, true), /cancelled join reached/);

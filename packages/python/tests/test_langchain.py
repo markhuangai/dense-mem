@@ -43,13 +43,6 @@ def recall():
                 "equivalents_truncated": True,
             },
         ],
-        "related_topics": [
-            {
-                "topic_id": "topic-1", "name": "Languages", "description": "Tools",
-                "eligible_evidence_count": 2, "rank": 1,
-            },
-        ],
-        "topics_truncated": True,
         "conflicts": [{"conflict_id": "conflict-1", "status": "open"}],
         "search_states": {"evidence": "current"},
         "degradations": [],
@@ -85,17 +78,15 @@ def assert_mapping(documents, result):
         assert metadata["space_kind"] == evidence["space_kind"]
         assert metadata["recall_id"] == "recall-1"
         for key in (
-            "related_topics",
-            "topics_truncated",
             "conflicts",
             "search_states",
             "degradations",
         ):
             assert metadata[key] == result[key]
         assert not {"source", "score", "rank", "relationship_ids"} & metadata.keys()
-    documents[0].metadata["densemem"]["related_topics"].clear()
-    assert documents[1].metadata["densemem"]["related_topics"]
-    assert result["related_topics"]
+    documents[0].metadata["densemem"]["conflicts"].clear()
+    assert documents[1].metadata["densemem"]["conflicts"]
+    assert result["conflicts"]
 
 
 def test_evidence_only_sync_real_interface_order_metadata_callbacks_and_read_only(
@@ -148,8 +139,6 @@ async def test_evidence_only_native_async_auth_rotation_and_options_snapshot(wir
     endpoint, state = wire_server
     state["result"] = recall
     options = {
-        "topic_limit": 0,
-        "topic_ids": ["b7a0c1ad-7792-4d9e-af43-86f3199d1e09"],
         "known_at": "2026-10-22T00:00:00Z",
         "known_evidence_ids": ["known"],
         "metadata_filter": {"project.id": "  Café 🧭  "},
@@ -194,7 +183,7 @@ def test_invalid_k_fails_before_network(wire_server, k):
     "key",
     [
         "query", "limit", "k", "team_id", "space_id", "target_space", "x", "valid_at",
-        "relationship_limit", "community_limit", "known_relationship_ids", "expand_from_entity_ids",
+        "relationship_limit", "known_relationship_ids", "expand_from_entity_ids",
     ],
 )
 async def test_evidence_only_options_cannot_override_authorization_or_invocation(wire_server, key):
@@ -292,7 +281,7 @@ async def test_evidence_only_malformed_evidence_never_returns_partial_documents(
 
 
 @pytest.mark.parametrize(
-    "field", ["recall_id", "related_topics", "topics_truncated", "search_states", "results"]
+    "field", ["recall_id", "conflicts", "degradations", "search_states", "results"]
 )
 async def test_evidence_only_missing_public_fields_are_protocol_errors(wire_server, recall, field):
     endpoint, state = wire_server

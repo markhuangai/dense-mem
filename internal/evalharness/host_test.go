@@ -35,6 +35,13 @@ func TestConditionProgressCountsCompletedAndFailedAnswers(t *testing.T) {
 	failedQuestion.ID, failedQuestion.Query = "failed-question", "Provider failure"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "recall_memory", r.Header.Get("Mcp-Name"))
+		var request struct {
+			Params struct{ Arguments map[string]any }
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+		require.Len(t, request.Params.Arguments, 2)
+		require.Contains(t, []string{question.Query, failedQuestion.Query}, request.Params.Arguments["query"])
+		require.EqualValues(t, 10, request.Params.Arguments["limit"])
 		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": observation.Initial.Result}}))
 	}))
 	defer server.Close()
@@ -66,7 +73,7 @@ func TestIndependentHostsShareInitialRecallAndEnforceEightCalls(t *testing.T) {
 	additional := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		additional++
-		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": map[string]any{"results": []any{}, "related_topics": []any{}}}}))
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": map[string]any{"results": []any{}}}}))
 	}))
 	defer server.Close()
 	client := &HTTPClient{BaseURL: server.URL, APIKey: "synthetic", Client: server.Client()}
@@ -116,14 +123,10 @@ func TestIndependentHostsShareInitialRecallAndEnforceEightCalls(t *testing.T) {
 	require.False(t, present)
 }
 
-func TestHostRejectsInventedTopicsTraceAndMalformedCompleteResponses(t *testing.T) {
+func TestHostRejectsInventedTraceAndMalformedCompleteResponses(t *testing.T) {
 	_, observation, _, _, _ := scoringFixture()
 	calls := []MemoryCall{observation.Initial}
-	for _, action := range []hostAction{{Action: "trace", EvidenceID: "undelivered", Citations: []Citation{}}, {Action: "topic", TopicID: "invented", Citations: []Citation{}}} {
-		require.Error(t, validateHostAction(action, calls, []string{"trace", "topic"}))
-	}
-	calls[0].Result["related_topics"] = []any{map[string]any{"topic_id": "returned"}}
-	require.NoError(t, validateHostAction(hostAction{Action: "topic", TopicID: "returned", Citations: []Citation{}}, calls, []string{"topic"}))
+	require.Error(t, validateHostAction(hostAction{Action: "trace", EvidenceID: "undelivered", Citations: []Citation{}}, calls, []string{"trace"}))
 	require.NoError(t, validateHostAction(hostAction{Action: "trace", EvidenceID: testEvidenceA1, Citations: []Citation{}}, calls, []string{"trace"}))
 	count := 0
 	transport := scriptedAnswer(func(context.Context, modelprovider.StructuredRequest) (modelprovider.StructuredResult, error) {
@@ -141,12 +144,11 @@ func TestHostRejectsInventedTopicsTraceAndMalformedCompleteResponses(t *testing.
 	require.Zero(t, count)
 }
 
-func TestHostReturnedTopicAndAuthorizedTraceRemainIndependentAndBounded(t *testing.T) {
+func TestHostRecallAndAuthorizedTraceRemainIndependentAndBounded(t *testing.T) {
 	for _, mismatch := range []bool{false, true} {
 		t.Run(map[bool]string{false: "delivered Evidence", true: "wrong Trace identity"}[mismatch], func(t *testing.T) {
 			_, observation, _, _, _ := scoringFixture()
 			initial := observation.Initial
-			initial.Result["related_topics"] = []any{map[string]any{"topic_id": "returned-topic"}}
 			var logs bytes.Buffer
 			var requests atomic.Int32
 			seen := make(chan map[string]any, 2)
@@ -166,9 +168,11 @@ func TestHostReturnedTopicAndAuthorizedTraceRemainIndependentAndBounded(t *testi
 				seen <- rpc.Params.Arguments
 				var result map[string]any
 				if rpc.Params.Name == "recall_memory" {
-					require.Equal(t, []any{"returned-topic"}, rpc.Params.Arguments["topic_ids"])
+					require.Len(t, rpc.Params.Arguments, 3)
+					require.EqualValues(t, 10, rpc.Params.Arguments["limit"])
+					require.Equal(t, "more evidence", rpc.Params.Arguments["query"])
 					require.Contains(t, rpc.Params.Arguments["known_evidence_ids"], testEvidenceA1)
-					result = map[string]any{"results": []any{}, "related_topics": []any{}}
+					result = map[string]any{"results": []any{}}
 				} else {
 					require.Equal(t, "trace_memory", rpc.Params.Name)
 					require.Equal(t, testEvidenceA1, rpc.Params.Arguments["evidence_id"])
@@ -190,7 +194,7 @@ func TestHostReturnedTopicAndAuthorizedTraceRemainIndependentAndBounded(t *testi
 				action := hostAction{Citations: []Citation{}}
 				switch turns {
 				case 1:
-					action.Action, action.TopicID = "topic", "returned-topic"
+					action.Action, action.Query = "recall", "more evidence"
 				case 2:
 					action.Action, action.EvidenceID = "trace", testEvidenceA1
 				default:

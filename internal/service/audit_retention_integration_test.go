@@ -65,7 +65,7 @@ func TestAuditRetention(t *testing.T) {
 	exec(`INSERT INTO audit_log(team_id,timestamp,operation,entity_type,entity_id,actor_role,correlation_id)
  SELECT ?,now()-interval '100 days','CREATE','team',i::text,'system','retention' FROM generate_series(1,128) i`, team)
 	exec(`INSERT INTO audit_log(team_id,timestamp,operation,entity_type,entity_id,actor_role,correlation_id) VALUES
- (NULL,now()-interval '45 days','TOPIC_MAINTENANCE_COMMAND','topic_maintenance','global','system','retention'),
+ (NULL,now()-interval '45 days','EQUIVALENCE_MAINTENANCE_COMMAND','equivalence_maintenance','global','system','retention'),
  (?,now()-interval '45 days','DELETE','private_memory_erasure','detached','system','retention'),
  (?,now()-interval '29 days','CREATE','team','fresh','system','retention')`, uuid.New(), other)
 	require.NoError(t, postgres.NewRLS().WithTeamTx(ctx, app, team.String(), func(tx *gorm.DB) error {

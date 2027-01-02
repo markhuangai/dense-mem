@@ -12,10 +12,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	equivalence "github.com/markhuangai/dense-mem/internal/equivalence/contract"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
 	searchcontract "github.com/markhuangai/dense-mem/internal/search/contract"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 )
 
@@ -124,9 +124,9 @@ func TestBridgeExcerptWithoutMatchingTermUsesExactPrefix(t *testing.T) {
 func TestBridgeRankingPrefersIndependentSeedsAndReservesTwoPlaces(t *testing.T) {
 	paths := []recallcontract.EvidenceBridge{
 		{SeedID: "1", EvidenceID: "peer-a", Term: "zirconium", Fanout: 3},
-		{SeedID: "1", EvidenceID: "peer-b", TopicID: "topic", Fanout: 2},
-		{SeedID: "1", EvidenceID: "peer-a", TopicID: "topic", Fanout: 3},
-		{SeedID: "2", EvidenceID: "peer-a", TopicID: "other", Fanout: 2},
+		{SeedID: "1", EvidenceID: "peer-b", Term: "storage", Fanout: 2},
+		{SeedID: "1", EvidenceID: "peer-a", Term: "storage", Fanout: 3},
+		{SeedID: "2", EvidenceID: "peer-a", Term: "database", Fanout: 2},
 		{SeedID: "foreign", EvidenceID: "forbidden", Term: "other", Fanout: 1},
 	}
 	hits, bridges := rankEvidenceBridges([]string{"1", "2"}, paths)
@@ -186,7 +186,7 @@ func TestBridgeVoteHydrationAndPromotion(t *testing.T) {
 	hits, err := f.HydrateEvidence(t.Context(), input, nil, recallCandidateIDs(reserved))
 	require.NoError(t, err)
 	selectIDs := func(promote bool, known []string) []string {
-		pool := &recallcontract.EvidenceHydration{Hits: maps.Clone(hits), Groups: []topic.RecallEvidenceGroup{{ID: "same", Members: []string{"peer-00", "peer-02"}}}}
+		pool := &recallcontract.EvidenceHydration{Hits: maps.Clone(hits), Groups: []equivalence.RecallEvidenceGroup{{ID: "same", Members: []string{"peer-00", "peer-02"}}}}
 		in := input
 		in.KnownEvidenceIDs = known
 		candidates := slices.Clone(reserved)

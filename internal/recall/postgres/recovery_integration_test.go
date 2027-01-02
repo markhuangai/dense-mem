@@ -5,7 +5,6 @@ package postgres
 import (
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
@@ -13,7 +12,6 @@ import (
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/postgres"
 	recall "github.com/markhuangai/dense-mem/internal/recall/contract"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 )
 
 func TestCitedConflictRecovery(t *testing.T) {
@@ -60,15 +58,13 @@ func TestCitedConflictRecovery(t *testing.T) {
 }
 
 func TestRecallBridgeRecovery(t *testing.T) {
-	f := newRecallOntologyFixture(t)
+	f := newRecallEquivalenceFixture(t)
 	seed := f.evidence(t, 0, "Launchcode cytomorphism", nil)
 	peer := f.evidence(t, 1, "Cytomorphism in the second study", nil)
 	third := f.evidence(t, 2, "Independent evidence in the trial", nil)
-	def := topic.Record{ID: uuid.NewString(), Kind: topic.Topic, Definition: &topic.Definition{Key: "clinical trial", Label: "Clinical trial"}}
-	f.publication(t, def, f.assignment(t, def.ID, seed), f.assignment(t, def.ID, third))
 	ctx := f.actor(2, "member")
 	store := func(d *gorm.DB) *Store {
-		return newSearchFixtureStore(d, f.rls).recall.WithTopics(f.topicStore.NewTopicReader())
+		return newSearchFixtureStore(d, f.rls).recall
 	}
 	search, err := store(f.app).GetActiveSearchContract(ctx)
 	require.NoError(t, err)
@@ -80,17 +76,10 @@ func TestRecallBridgeRecovery(t *testing.T) {
 	require.NotEmpty(t, bridges)
 	_, err = store(f.app).ReadEvidenceBridges(ctx, input, search, make([]string, maxExpansionSeeds+1))
 	require.ErrorContains(t, err, "seed limit")
-	hints := testfixture.RetriedResult(t, f.app, func(d *gorm.DB) (recall.RelatedTopicResult, error) {
-		return store(d).RelatedEvidenceTopics(ctx, input, []string{seed.ID}, 2)
-	})
-	require.Len(t, hints.Topics, 1)
-	require.Equal(t, def.ID, hints.Topics[0].TopicID)
-	require.EqualValues(t, 1, hints.Topics[0].AdditionalEvidenceCount)
-	input.TopicIDs = []string{def.ID}
 	visible := testfixture.RetriedResult(t, f.app, func(d *gorm.DB) (map[string]RecallEvidenceHit, error) {
 		return store(d).HydrateEvidence(ctx, input, search, []string{seed.ID, peer.ID, third.ID})
 	})
 	require.Contains(t, visible, seed.ID)
 	require.Contains(t, visible, third.ID)
-	require.NotContains(t, visible, peer.ID)
+	require.Contains(t, visible, peer.ID)
 }

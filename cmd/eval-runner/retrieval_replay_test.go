@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	equivalence "github.com/markhuangai/dense-mem/internal/equivalence/contract"
 	h "github.com/markhuangai/dense-mem/internal/evalharness"
 	knowledge "github.com/markhuangai/dense-mem/internal/knowledge/contract"
 	"github.com/markhuangai/dense-mem/internal/recall"
@@ -123,7 +123,7 @@ func TestRetrievalStageReconciliation(t *testing.T) {
 	}
 	t.Run("group_suppression", func(t *testing.T) {
 		branch := p
-		branch.Groups = []topic.RecallEvidenceGroup{{ID: "group", Members: []string{"9", "excluded"}}}
+		branch.Groups = []equivalence.RecallEvidenceGroup{{ID: "group", Members: []string{"9", "excluded"}}}
 		branch.Suppressed = []string{"9"}
 		branch.Order = slices.Clone(p.Pool)
 		branch.Selected = append(slices.Clone(branch.Order[:9]), "10")

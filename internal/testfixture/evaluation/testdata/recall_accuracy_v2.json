@@ -1,7 +1,7 @@
 {
   "artifact_sha256": {
     "cases.jsonl": "sha256:48471866ded52810ec899d85502ecab7bb4762ccc9d218326a4fa9b5f890dd83",
-    "cohort.json": "sha256:4a261d48d13bdcfc523b23ef02e964d90e204d3d1e609bb96d18e41f59116d75",
+    "cohort.json": "sha256:81c16602c2d472cac6f8acae09d7563f91be5197c2cd211de32bf81816f601ca",
     "corpus.jsonl": "sha256:226de9e79e25abd88e1c1e009c7a54de8794e976f0152adee565ca916383ef9b",
     "judgments.jsonl": "sha256:b6477e972656558e9a9c1ac1bbe9001cd4d87db28026d15b547890ef44e5989c",
     "qrels.jsonl": "sha256:df132a000f83b7cffd5c1d558998dc38b299fa7e76a6dd72ac20ddc499a85d19",
@@ -9,10 +9,10 @@
     "suite.jsonl": "sha256:07ed2f8e9205a8c698c129c28868cee3544b83e2da1447575d54c19db1cfd025"
   },
   "case_count": 24,
-  "cohort_sha256": "sha256:77d2cefef73ea6c0bb0cef2f6ac7a35eb4fc37daff81b3fb8390e0901ecf2d97",
+  "cohort_sha256": "sha256:66408caa2a6e643936ed279962da17c09ae3909515f3771cec372ed1abd1193a",
   "generator_sha256": {
-    "internal/testfixture/evaluation/recall_accuracy_cohort.go": "sha256:2ac9d0ee9cbc3d9053d68e0f911854ee111ad45a542725bd614c7b382bb15b93",
-    "internal/testfixture/evaluation/recall_accuracy_export.go": "sha256:aab476767e3c8fcb9e5849c691d7d85bbc8f66905dac599e24220f1355090f65"
+    "internal/testfixture/evaluation/recall_accuracy_cohort.go": "sha256:5ea7e32b8461354a560b2d320595fed56319ab78d64f62e807b29c6854b6072b",
+    "internal/testfixture/evaluation/recall_accuracy_export.go": "sha256:05d9e79c957e43251f1e4684a0625df2a44da8e5e1317fde031e9dcbf522b6ff"
   },
   "judgment_sha256": "sha256:b6477e972656558e9a9c1ac1bbe9001cd4d87db28026d15b547890ef44e5989c",
   "schema_version": "dense-mem.eval.recall_accuracy.v2",

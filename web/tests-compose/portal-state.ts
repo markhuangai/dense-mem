@@ -23,7 +23,7 @@ test("Only Control can confirm permanent local team deletion", async ({ page, re
   await page.getByRole("button", { name: "Unlock" }).click();
   const remove = page.getByRole("button", {name: "Delete", exact: true});
   await remove.click();
-  await expect(page.getByText(/permanently erases shared memory/)).toBeVisible();
+  await expect(page.getByText(/permanently erases all shared and private memory on this installation, including members’ SSO notes/)).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   const surviving = await request.get(`${userURL}/ui/api/team`, { headers });
   expect(surviving.status()).toBe(200);

@@ -20,13 +20,13 @@ import (
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/contract"
 )
 
-// Migrator owns one startup, including the final read-only validation.
 // UpgradePurger operates on the already fenced installer transaction.
 // Composition supplies the Access/Privacy implementation without a pool checkout.
 type UpgradePurger func(context.Context, *sql.Tx, uuid.UUID, uuid.UUID, string) error
 
 func (m *Migrator) WithUpgradePurger(p UpgradePurger) *Migrator { m.purge = p; return m }
 
+// Migrator owns one startup, including the final read-only validation.
 type Migrator struct {
 	purge              UpgradePurger
 	db                 *sql.DB
@@ -135,10 +135,9 @@ func (b *v3Bundle) validate(a admission) error {
 }
 
 type installation struct {
-	logger                            MigrationLogger
-	execution, stage, object, outcome string
-	version                           int64
-	checkpoint                        string
+	migrationStep
+	logger   MigrationLogger
+	progress *MigrationProgress
 }
 
 func (e *installation) verified(b *v3Bundle, a admission) {
@@ -154,8 +153,12 @@ func (e *installation) verified(b *v3Bundle, a admission) {
 
 func (e *installation) at(stage, object string) {
 	e.stage, e.object = stage, object
+	if e.progress != nil {
+		step := e.migrationStep
+		e.progress.current.Store(&step)
+	}
 	if e.logger != nil {
-		e.logger.Info("postgres_v3_migration", "migration_execution_id", e.execution, "stage", stage, "object", object, "migration_version", e.version, "checkpoint", e.checkpoint, "transaction_outcome", e.outcome)
+		e.logger.Info("postgres_v3_migration", e.attrs()...)
 	}
 }
 
@@ -199,7 +202,7 @@ func (e *installation) finish(err error) error {
 		recovery = "verify committed prefix and partial effects before resuming, repair forward after reopening"
 	}
 	if e.logger != nil {
-		e.logger.Error("postgres_v3_migration_failed", "migration_execution_id", e.execution, "stage", e.stage, "object", e.object, "migration_version", e.version, "checkpoint", e.checkpoint, "cause", reason, "transaction_outcome", e.outcome, "recovery_action", recovery, "database_detail_omitted", true)
+		e.logger.Error("postgres_v3_migration_failed", append(e.attrs(), "cause", reason, "recovery_action", recovery, "database_detail_omitted", true)...)
 	}
 	return &MigrationFailure{Cause: err, Reason: fmt.Sprintf("v3 %s %s version %d: %s. %s", e.stage, e.object, e.version, reason, recovery)}
 }
@@ -208,13 +211,16 @@ func (m *Migrator) runV3(ctx context.Context, maintenance, down bool) (err error
 	if m == nil || m.db == nil {
 		return errors.New("migration provider: database is required")
 	}
-	e := &installation{logger: m.logger, execution: uuid.NewString(), version: V3EntryVersion, outcome: "not_started", checkpoint: "unverified"}
+	progress, _ := ctx.Value(migrationProgressKey{}).(*MigrationProgress)
+	e := &installation{logger: m.logger, progress: progress}
+	e.version, e.outcome, e.checkpoint = V3EntryVersion, "not_started", "unverified"
 	if maintenance {
 		e.version = V3RetirementVersion
 	}
-	if p := MigrationProgressFromContext(ctx); p != nil {
-		e.execution = p.Snapshot().ExecutionID
-		p.SetMigrationVersion(e.version)
+	if progress != nil {
+		e.execution = progress.current.Load().execution
+	} else {
+		e.execution = uuid.NewString()
 	}
 	defer func() { err = e.finish(err) }()
 	e.at("source", v3Manifest)
@@ -236,8 +242,8 @@ func (m *Migrator) runV3(ctx context.Context, maintenance, down bool) (err error
 			return err
 		}
 	}
-	if down && a.applied <= 9 {
-		return refused("entry", "cannot roll back across v3 entry, integrity, OAuth retirement, Recall retirement or team deletion")
+	if down && a.applied <= spaceProofStep {
+		return refused("entry", "cannot roll back across v3 entry, integrity, OAuth retirement, Recall retirement, team deletion, local history, Evidence grouping or private cleanup")
 	}
 	locker, err := gooselock.NewPostgresSessionLocker()
 	if err != nil {
@@ -354,7 +360,7 @@ func (l *admissionLock) SessionLock(ctx context.Context, conn *sql.Conn) (err er
 	if !owns {
 		return refused("goose_db_version", "run pending work as the migration owner")
 	}
-	if !l.down && e.version == V3CleanupVersion && a.applied == 7 {
+	if !l.down && e.version == V3CleanupVersion && a.applied == personalStep {
 		return l.sweep(ctx, conn)
 	}
 	if e.version == V3RetirementVersion {
@@ -364,7 +370,7 @@ func (l *admissionLock) SessionLock(ctx context.Context, conn *sql.Conn) (err er
 		return l.b.validate(a)
 	}
 	if l.down {
-		if a.applied <= 9 || l.b.versions[a.applied-1] != e.version {
+		if a.applied <= spaceProofStep || l.b.versions[a.applied-1] != e.version {
 			return refused("goose_db_version", "rollback target changed")
 		}
 	} else if a.applied < len(l.b.versions) && l.b.versions[a.applied] < e.version {
@@ -408,7 +414,7 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
  ($2 AND starts_with(relname,'v2_migration_')) OR
  ($5 AND relname IN ('recall_rerank_outcomes','recall_outcomes','recall_feedback_events','memory_spaces')) THEN 'ACCESS EXCLUSIVE'
  ELSE 'SHARE ROW EXCLUSIVE' END),E'\n' ORDER BY relname COLLATE "C")
- FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p') AND NOT relispartition`, version == V3IntegrityVersion, version == V3RetirementVersion, version == V3DeletionVersion || version == V3PersonalVersion || version == V3CleanupVersion || version == V3SpaceProofVersion, version == V3OAuthRetirementVersion, version == V3RecallRetirementVersion).Scan(&locks); err != nil {
+ FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p') AND NOT relispartition`, version == V3IntegrityVersion, version == V3RetirementVersion, version == V3DeletionVersion || version == V3LocalHistoryVersion || version == V3GroupingVersion || version == V3PersonalVersion || version == V3CleanupVersion || version == V3SpaceProofVersion, version == V3OAuthRetirementVersion, version == V3RecallRetirementVersion).Scan(&locks); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, locks); err != nil {
@@ -426,6 +432,42 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 		e.at("retire", "v2_migration_runs")
 		_, err = tx.ExecContext(ctx, body)
 		return err
+	}
+	if version == V3GroupingVersion {
+		if a.applied != groupingStep-1 {
+			return refused("v3_grouping", "local history schema required")
+		}
+		e.at("separate_groups", "v3_grouping")
+		if _, err = tx.ExecContext(ctx, body); err != nil {
+			return err
+		}
+		a.applied++
+		return verifyTransition(ctx, tx, a)
+	}
+	if version == V3LocalHistoryVersion {
+		if a.applied != localHistoryStep-1 {
+			return refused("v3_local_history", "local deletion schema required")
+		}
+		e.at("local_history", "v3_local_history")
+		if err = scrubPendingCredentialAudits(ctx, tx); err != nil {
+			return err
+		}
+		if err = clearLegacyReservations(ctx, tx); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, body); err != nil {
+			return err
+		}
+		if err = publishLocalHistory(ctx, tx); err != nil {
+			return err
+		}
+		a.applied++
+		return verifyTransition(ctx, tx, a)
+	}
+	if version == V3OAuthRetirementVersion || version == V3RecallRetirementVersion || version == V3DeletionVersion {
+		if err = clearLegacyReservations(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if version == V3OAuthRetirementVersion {
 		if a.applied != 2 {
@@ -449,7 +491,7 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 		return verifyTransition(ctx, tx, a)
 	}
 	if version == V3SpaceProofVersion {
-		if a.applied != 8 {
+		if a.applied != cleanupStep {
 			return refused("team_deletions", "private cleanup required before recording space checksums")
 		}
 		e.at("space_proof", "team_deletions")
@@ -460,7 +502,7 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 		return verifyTransition(ctx, tx, a)
 	}
 	if version == V3PersonalVersion || version == V3CleanupVersion {
-		if (version == V3PersonalVersion && a.applied != 6) || (version == V3CleanupVersion && a.applied != 7) {
+		if (version == V3PersonalVersion && a.applied != groupingStep) || (version == V3CleanupVersion && a.applied != personalStep) {
 			return refused("private_cleanup_inventory", "incorrect migration predecessor")
 		}
 		if version == V3PersonalVersion {
@@ -495,6 +537,9 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 			return refused("v3_deletion", "audit retention required before team deletion")
 		}
 		e.at("deletion", "v3_deletion")
+		if err = fenceArchiveClaims(ctx, tx); err != nil {
+			return err
+		}
 		if _, err = tx.ExecContext(ctx, body); err != nil {
 			return err
 		}
@@ -524,7 +569,7 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 		if err = tx.QueryRowContext(ctx, "SELECT CURRENT_DATE").Scan(&today); err != nil {
 			return err
 		}
-		if err = ensureOperationLogPartitionHorizon(ctx, tx, operationLogLegacyTable, today, &OperationLogPartitionMigrationSummary{}); err != nil {
+		if err = ensureOperationLogPartitionHorizon(ctx, tx, today); err != nil {
 			return err
 		}
 	}

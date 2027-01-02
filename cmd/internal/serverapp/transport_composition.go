@@ -11,6 +11,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/config"
 	conflictevidence "github.com/markhuangai/dense-mem/internal/conflict/evidence"
 	"github.com/markhuangai/dense-mem/internal/crypto"
+	"github.com/markhuangai/dense-mem/internal/equivalence"
 	densehttp "github.com/markhuangai/dense-mem/internal/http"
 	httpcontract "github.com/markhuangai/dense-mem/internal/http/contract"
 	"github.com/markhuangai/dense-mem/internal/http/handler"
@@ -27,8 +28,6 @@ import (
 	"github.com/markhuangai/dense-mem/internal/sse"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
-	topics "github.com/markhuangai/dense-mem/internal/topics"
-	"github.com/markhuangai/dense-mem/internal/transfer"
 )
 
 // transportCompositionInputs contains the already-built application and
@@ -48,32 +47,30 @@ type transportCompositionInputs struct {
 	rememberAttempts         rememberapp.RememberAttemptDiagnosticsReader
 	rememberInvocations      rememberapp.RememberInvocationDiagnosticsReader
 
-	credentialRepo     accessservice.CredentialStore
-	credentialVerifier crypto.CredentialVerifier
-	activityWriter     *accessservice.CredentialActivityWriter
-	teamService        accessservice.TeamService
-	credentialService  accessservice.CredentialService
-	ssoService         *accessservice.SSOService
-	oauthAS            *accessservice.OAuthASService
-	oauthGrantActivity *accessservice.OAuthGrantActivityWriter
-	portalSession      accessservice.UserPortalSessionManager
-	directoryIdentity  *accessservice.DirectoryIdentityService
-	controlIdentity    *accessservice.ControlIdentityService
-	teamTransfer       *transfer.Service
-	privateMemory      densehttp.PrivateMemoryServiceInterface
-	auditService       accessservice.AuditService
-	securityService    settings.SecurityService
-	appConfig          settings.AppConfigService
-	decisionConfig     settings.DecisionConfigService
-	operationLogs      operations.OperationLogReader
-	operationLogHealth func(context.Context) error
-	usageMetrics       operations.UsageMetricsService
-	evidenceConflicts  conflictevidence.Reader
-	topicMaintenance   *topics.MaintenanceService
-	topicManagement    *topics.ManagementService
-	recall             recall.RecallService
-	onboarding         *accessservice.OnboardingService
-	providerTest       *onboarding.Probe
+	credentialRepo         accessservice.CredentialStore
+	credentialVerifier     crypto.CredentialVerifier
+	activityWriter         *accessservice.CredentialActivityWriter
+	teamService            accessservice.TeamService
+	credentialService      accessservice.CredentialService
+	ssoService             *accessservice.SSOService
+	oauthAS                *accessservice.OAuthASService
+	oauthGrantActivity     *accessservice.OAuthGrantActivityWriter
+	portalSession          accessservice.UserPortalSessionManager
+	directoryIdentity      *accessservice.DirectoryIdentityService
+	controlIdentity        *accessservice.ControlIdentityService
+	privateMemory          densehttp.PrivateMemoryServiceInterface
+	auditService           accessservice.AuditService
+	securityService        settings.SecurityService
+	appConfig              settings.AppConfigService
+	decisionConfig         settings.DecisionConfigService
+	operationLogs          operations.OperationLogReader
+	operationLogHealth     func(context.Context) error
+	usageMetrics           operations.UsageMetricsService
+	evidenceConflicts      conflictevidence.Reader
+	equivalenceMaintenance *equivalence.MaintenanceService
+	recall                 recall.RecallService
+	onboarding             *accessservice.OnboardingService
+	providerTest           *onboarding.Probe
 }
 
 type transportComposition struct {
@@ -152,26 +149,25 @@ func buildTransportComposition(deps transportCompositionInputs) (*transportCompo
 		controlOAuth = deps.oauthAS
 	}
 	controlServices := densehttp.ControlPortalServices{
-		Onboarding:          deps.onboarding,
-		OAuth:               controlOAuth,
-		AuditExport:         auditExport,
-		Diagnostics:         diagnostics,
-		HTTPMetrics:         deps.telemetry.HTTPMetrics,
-		ScrapeHandler:       deps.telemetry.ScrapeHandler,
-		ScrapeToken:         deps.cfg.GetTelemetryScrapeToken(),
-		SSO:                 deps.ssoService,
-		Directory:           deps.directoryIdentity,
-		ControlIdentity:     deps.controlIdentity,
-		TeamTransfer:        deps.teamTransfer,
-		Config:              deps.appConfig,
-		Decisions:           deps.decisionConfig,
-		Logs:                deps.operationLogs,
-		TopicMaintenance:    deps.topicMaintenance,
-		EvidenceConflicts:   deps.evidenceConflicts,
-		Convergence:         deps.convergence,
-		RememberAttempts:    deps.rememberAttempts,
-		RememberInvocations: deps.rememberInvocations,
-		PrivateMemory:       deps.privateMemory,
+		Onboarding:             deps.onboarding,
+		OAuth:                  controlOAuth,
+		AuditExport:            auditExport,
+		Diagnostics:            diagnostics,
+		HTTPMetrics:            deps.telemetry.HTTPMetrics,
+		ScrapeHandler:          deps.telemetry.ScrapeHandler,
+		ScrapeToken:            deps.cfg.GetTelemetryScrapeToken(),
+		SSO:                    deps.ssoService,
+		Directory:              deps.directoryIdentity,
+		ControlIdentity:        deps.controlIdentity,
+		Config:                 deps.appConfig,
+		Decisions:              deps.decisionConfig,
+		Logs:                   deps.operationLogs,
+		EquivalenceMaintenance: deps.equivalenceMaintenance,
+		EvidenceConflicts:      deps.evidenceConflicts,
+		Convergence:            deps.convergence,
+		RememberAttempts:       deps.rememberAttempts,
+		RememberInvocations:    deps.rememberInvocations,
+		PrivateMemory:          deps.privateMemory,
 		PostgresPool: func() densehttp.PostgresPoolMetrics {
 			stats := pool.Stats()
 			return densehttp.PostgresPoolMetrics{ProcessStartedAt: poolObservedSince, WaitCount: stats.WaitCount, WaitDurationNS: stats.WaitDuration.Nanoseconds()}
@@ -204,9 +200,6 @@ func buildPublicServer(deps transportCompositionInputs, healthConfig densehttp.H
 	e := densehttp.NewServer(deps.cfg, deps.logger, healthConfig)
 	e.Use(middleware.CorrelationIDMiddleware(), middleware.ClientIPMiddleware())
 	e.Use(middleware.SecurityBanMiddleware(deps.securityService))
-	if deps.teamTransfer != nil {
-		densehttp.RegisterTeamTransferRoutes(e, deps.teamTransfer, deps.backend.rateLimitService, &deps.cfg, deps.logger)
-	}
 	densehttp.RegisterOAuthProtectedResourceRoutes(e, deps.ssoService, deps.logger)
 	if deps.oauthAS != nil {
 		densehttp.RegisterOAuthAuthorizationServerRoutes(e, densehttp.OAuthASRouteDeps{
@@ -259,7 +252,6 @@ func buildPublicServer(deps transportCompositionInputs, healthConfig densehttp.H
 
 	userPortalDeps := densehttp.UserPortalDeps{
 		UserPortalBasePath:       deps.cfg.UserPortalBasePath,
-		TopicManagement:          deps.topicManagement,
 		CredentialRepo:           deps.credentialRepo,
 		TeamSvc:                  deps.teamService,
 		CredentialSvc:            deps.credentialService,

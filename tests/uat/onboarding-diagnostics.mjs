@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { reconstructDiagnosticText, structuredLogRecords } from "./topic_assessment_diagnostics.mjs";
+import { reconstructDiagnosticText, structuredLogRecords } from "./assessment_diagnostics.mjs";
 
 export const maximumOnboardingBodyBytes = 16 * 1024 * 1024;
 const synthetic = "Dense-Mem diagnostic sample. The sample notebook is green.";

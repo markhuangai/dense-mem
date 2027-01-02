@@ -114,8 +114,6 @@ func EndCredentialLoginsTx(tx *gorm.DB, teamID, keyID uuid.UUID) error {
         WHERE c.id=s.key_id AND c.team_id=$1 AND c.id=$2`, teamID, keyID).Error; err != nil {
 		return err
 	}
-	// The transfer fence freezes authorization codes. During a pause the
-	// credential itself is permanently denied and code exchange checks it.
 	return tx.Exec(`UPDATE oauth_authorization_codes SET expires_at=clock_timestamp()
-        WHERE team_id=$1 AND credential_id=$2 AND used_at IS NULL AND expires_at>clock_timestamp() AND NOT dense_mem_team_transfer_revocation_allowed($1)`, teamID, keyID).Error
+        WHERE team_id=$1 AND credential_id=$2 AND used_at IS NULL AND expires_at>clock_timestamp()`, teamID, keyID).Error
 }

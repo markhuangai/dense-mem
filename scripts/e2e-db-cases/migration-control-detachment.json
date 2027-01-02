@@ -7,35 +7,18 @@
       "package": "./internal/operations/postgres",
       "run": "^TestAuthorityRepositoryOperationLogRetentionSurvivesRepositoryRestart$",
       "phase": "precheck",
+      "area": "operations",
+      "purpose": "recovery",
       "source": "internal/operations/postgres/migration_control_retirement_integration_test.go"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementDropsOnlyApprovedTablesAndPreservesMarker",
-      "package": "./internal/storage/postgres",
-      "run": "^TestMigrationControlRetirementDropsOnlyApprovedTablesAndPreservesMarker$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/migration_control_retirement_integration_test.go"
     },
     {
       "id": "postgres/TestMigrationControlRetirementRejectsPendingRuntimePredecessor",
       "package": "./internal/storage/postgres",
       "run": "^TestMigrationControlRetirementRejectsPendingRuntimePredecessor$",
       "phase": "precheck",
+      "area": "database",
+      "purpose": "functional",
       "source": "internal/storage/postgres/migration_control_retirement_order_integration_test.go"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsHiddenLineageColumnWithNOBYPASSRLS",
-      "package": "./internal/storage/postgres",
-      "run": "^TestMigrationControlRetirementRejectsHiddenLineageColumnWithNOBYPASSRLS$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/migration_control_retirement_integration_test.go"
-    },
-    {
-      "id": "postgres/TestMigrationControlRetirementRejectsUnexpectedDependenciesAndRollsBack",
-      "package": "./internal/storage/postgres",
-      "run": "^TestMigrationControlRetirementRejectsUnexpectedDependenciesAndRollsBack$",
-      "phase": "precheck",
-      "source": "internal/storage/postgres/migration_control_retirement_integration_test.go"
     }
   ]
 }

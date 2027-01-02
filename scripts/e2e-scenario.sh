@@ -60,11 +60,6 @@ fi
 if [[ "$SCENARIO" == "onboarding" || "$SCENARIO" == "langchain_retriever" || "$SCENARIO" == "google_adk_memory" || "$SCENARIO" == "session_ingest" || "$SCENARIO" == "python_client" || "$SCENARIO" == "mcp_transport_cancellation" || "$SCENARIO" == "synchronous_write" || "$SCENARIO" == "decision_providers" || "$SCENARIO" == "synchronous_write_primitives" || "$SCENARIO" == "synchronous_write_telemetry_disabled" ]]; then
   wait_for_url "synchronous-write provider" "http://synchronous-write-provider:8787/health"
 fi
-if [[ "$SCENARIO" == "team_transfer" ]]; then
-  wait_for_url "destination readiness" "${DENSE_MEM_E2E_TRANSFER_B_USER_URL%/}/ready"
-  wait_for_url "transfer embedding fixture" "http://synchronous-write-provider:8787/health"
-fi
-
 # Employee callbacks must use a browser-reachable canonical loopback or HTTPS base.
 if [[ "$SCENARIO" == "oauth_provider_compatibility" || "$SCENARIO" == "onboarding" ]]; then
   mount=""
@@ -156,15 +151,12 @@ run_playwright() {
   local -a specs=("tests-compose/search-convergence.spec.ts" "tests-compose/compose-portal.spec.ts" "tests-compose/portal-audit.spec.ts")
   case "$SCENARIO" in
     onboarding) specs=("tests-compose/onboarding.spec.ts") ;;
-    decision_providers) specs=("tests-compose/decisions.spec.ts") ;;
+    decision_providers) specs=("tests-compose/decisions.spec.ts" "tests-compose/equivalence-maintenance.spec.ts") ;;
     synchronous_write) specs=("tests-compose/remember-attempts.spec.ts") ;;
-    ontology_management) specs=("tests-compose/topic-management.spec.ts") ;;
-    ontology_organization) specs=("tests-compose/topic-maintenance.spec.ts") ;;
     user_portal_prefix) specs=("tests-compose/user-portal-prefix.spec.ts") ;;
     oauth_provider_compatibility) specs=("tests-compose/entra-employee-sign-in.spec.ts") ;;
-    mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts" "tests-compose/oauth-builtin-authorize.spec.ts" "tests-compose/topic-sources-session.spec.ts") ;;
+    mcp_oauth) specs=("tests-compose/oauth-team-resource.spec.ts" "tests-compose/oauth-builtin-authorize.spec.ts") ;;
     operation_logging_browser) specs=("tests-compose/operation-log-outage.spec.ts") ;;
-    team_transfer) specs=("tests-compose/team-transfer.spec.ts") ;;
   esac
   if [[ "$SCENARIO" == "synchronous_write" ]]; then
     specs+=("tests-compose/compose-evidence-conflict.spec.ts")
@@ -184,9 +176,6 @@ run_playwright() {
   rm -r -- "$web_dir"
   if ((status != 0)); then
     log "failed Playwright specs: ${specs[*]} (exit ${status})"
-    if [[ "$SCENARIO" == "team_transfer" ]]; then
-      node "${ROOT_DIR}/tests/uat/team_transfer_e2e.mjs" diagnose
-    fi
     return "$status"
   fi
   log "passed Playwright specs: ${specs[*]}"
@@ -236,23 +225,13 @@ run_onboarding() (
 case "$SCENARIO" in
   onboarding) run_onboarding ;;
   langchain_retriever) bash "${ROOT_DIR}/packages/python/scripts/e2e.sh" langchain_retriever ;;
-  ontology_management) run_node_case tests/uat/topic_management_e2e.mjs ;;
-  ontology_upgrade) run_node_case tests/uat/topic_upgrade_e2e.mjs ;;
   google_adk_memory) bash "${ROOT_DIR}/packages/python/scripts/e2e.sh" google_adk_memory ;;
   python_client) bash "${ROOT_DIR}/packages/python/scripts/e2e.sh" ;;
-  ontology_organization)
-    run_node_case tests/uat/topic_concurrency_e2e.mjs
-    run_node_case tests/uat/topic_organization_e2e.mjs ;;
   session_ingest) run_node_case tests/uat/session_ingest_e2e.mjs ;;
   decision_providers) run_node_case tests/uat/decision_providers/runner.mjs ;;
   mcp_boundaries|mcp_transport_cancellation) run_node_case tests/uat/mcp_boundaries_e2e.mjs ;;
   user_portal_prefix)
     DENSE_MEM_E2E_RUN_PLAYWRIGHT=1 run_playwright
-    ;;
-  team_transfer)
-    run_node_case tests/uat/team_transfer_e2e.mjs
-    DENSE_MEM_E2E_RUN_PLAYWRIGHT=1 run_playwright
-    node "${ROOT_DIR}/tests/uat/team_transfer_e2e.mjs" verify
     ;;
   oauth_provider_compatibility)
     run_node_case tests/uat/oauth_provider_compatibility_e2e.mjs
@@ -305,14 +284,10 @@ if [[ "$SCENARIO" == "mcp_oauth" && "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" 
   DENSE_MEM_E2E_OAUTH_SECOND_TEAM_NAME="$(parse_json_root_field second_team_name < "$result_file")" || fail "OAuth scenario did not produce the Playwright team name handoff"
   DENSE_MEM_E2E_OAUTH_THIRD_TEAM_ID="$(parse_json_root_field third_team_id < "$result_file")" || fail "OAuth scenario did not produce the Playwright locked-team handoff"
   export DENSE_MEM_E2E_OAUTH_SECOND_TEAM_ID DENSE_MEM_E2E_OAUTH_SECOND_TEAM_NAME DENSE_MEM_E2E_OAUTH_THIRD_TEAM_ID
-  if [[ "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" ]]; then
-    DENSE_MEM_E2E_TOPIC_SOURCES_TEAM_ID="$(parse_json_root_field topic_sources_team_id < "$result_file")" || fail "Topic Sources team handoff is missing"
-    export DENSE_MEM_E2E_TOPIC_SOURCES_TEAM_ID
-  fi
 fi
 
 case "$SCENARIO" in
-  mcp_oauth|synchronous_write|decision_providers|ontology_organization|ontology_management|operation_logging_browser|full) run_playwright ;;
+  mcp_oauth|synchronous_write|decision_providers|operation_logging_browser|full) run_playwright ;;
 esac
 
 if [[ "$SCENARIO" == "mcp_oauth" && "${DENSE_MEM_E2E_RUN_PLAYWRIGHT:-0}" == "1" ]]; then

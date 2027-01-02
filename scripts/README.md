@@ -43,7 +43,8 @@ execution. Follow [repository policy](../AGENTS.md) and the approved test map.
 
 Register Go tests enabled only by the integration tag in
 [e2e-db-cases](e2e-db-cases), including tests outside files ending in
-`_integration_test.go`. List the exact IDs before running them. An empty
+`_integration_test.go`. Give each `precheck` its [area and purpose](../architecture/capability-contracts.md#database-case-registry).
+List the exact IDs before running them. An empty
 selection or missing named subtest cannot establish a pass.
 
 ```bash
@@ -65,13 +66,27 @@ those IDs, then execute the isolated command from the issue. Check every
 expected child in Go's JSON events. A skipped child leaves the proof incomplete.
 Historical timings stay in scheduling replay even after a case leaves the registry.
 
-On main, tests that need an intermediate database build
-[`postgres-v2-fixture.go.txt`](postgres-v2-fixture.go.txt) once per test process.
+On main, tests that need an intermediate database build the
+[fixture driver](postgres-v2-fixture.go.txt) and its
+[release-specific stops](postgres-v2-stops.go.txt) once per test process.
+Pass the actual target DSN, including the restored database name. The driver
+checks the database and login against the open pool before running a step.
+For guarded recovery, reuse the fingerprint from the original preflight.
+Verify the recovered database with the current installer before discarding it.
+
 For offline use, preload the release dependencies with Go 1.26.12 and
 `GOWORK=off go mod download` in the complete pinned checkout. Use the same
 isolated `GOMODCACHE` on main with `GOPROXY=off`, `GOTOOLCHAIN=local` and
 `DENSE_MEM_V2_ARCHIVE_REPO` pointing to that checkout. SQL-only tests skip
 the build. A missing pin, mismatched inventory or failed build stops setup.
+
+For `identity_cleanup` and `mcp_oauth`, use the default
+`DENSE_MEM_CI_GO_TEST_IMAGE=golang:1.26.12-bookworm` in the dedicated E2E
+environment. The controller shares the verified release objects and Go caches
+between seeds in one project volume. The seed workers receive exported source
+without the Docker socket or host Git credentials. Project teardown removes
+the volume. The bridge pass runs just the identity seed. The released pass
+runs the second seed and all five current identity checks.
 
 To replay the 24 historical SQL migration tests from #1189, run this from
 the pinned checkout with disposable Docker access. Check the printed list
@@ -127,19 +142,34 @@ Repository admins can test a pushed same-repository commit before opening a PR:
 ```bash
 gh workflow run development-e2e.yml --repo markhuangai/dense-mem --ref main \
   -f 'source_ref=<full-40-character-commit-sha>' \
-  -f scenarios=conflict,mcp_oauth \
-  -f postgres_shards=all
+  -f scenarios=synchronous_write,mcp_oauth \
+  -f integration=area:recall/recovery
 ```
 
-Development is optional. Select registered scenario names or `all`.
-For `postgres_shards` use `all`, a capability like `topics`, or an exact
-precheck ID like `transfer/TestTeamTransferImportedAccessDenials`. Combine
-disjoint selections with commas. Leave either group blank to run only the
-other. Numbered inputs are retired. The scenario `full` is one scenario.
+Development is optional. Supply `scenarios`, `integration` or both. The scenario
+`full` is one scenario. Use `all` in either input to select its entire registry.
+The integration input replaces the old shard input without an alias. Update
+calling scripts and bring older branches up to date with main. An integration
+request requires a classified registry even for one ID. Scenario-only requests
+can use older sources.
 
-The [scheduler](../.github/workflows/README.md#postgresql-scheduling) assigns
-jobs automatically. Find the failing case in `database_batch_progress` and
-its Go test events. Request that ID on a fresh dispatch to reproduce it.
+| `integration` example | What runs |
+| --- | --- |
+| `area:recall/recovery` | Recall concurrency and recovery |
+| `purpose:load` | Measurements and load across all areas |
+| `area:recall` | Retrieval, search and trace tests |
+| `recall` | Only the Recall capability fragment |
+| `area:redis,area:memory/functional` | Two disjoint selections |
+| `postgres/TestFixtureCloneIsolation` | One root with all its children |
+
+Use [registered IDs](e2e-db-cases) or the [area and purpose codes](../architecture/capability-contracts.md#database-case-registry).
+Empty tokens, overlapping selections and worker numbers are invalid. Keep `all`
+on its own. The [scheduler](../.github/workflows/README.md#postgresql-scheduling)
+splits each group as needed. Check the summary for the group and job link.
+For an assertion failure, find `postgres_failure` and start a fresh dispatch
+with `integration=<case_id>`. For a timeout, inspect the last stage,
+`database_batch_progress` and teardown before retrying. A started case alone
+does not establish the cause.
 
 Retain the tested source SHA, image digest, run URL/attempt, selected cases, their
 results, and run-owned image-cleanup receipt. `mcp_transport_cancellation` uses
@@ -163,24 +193,6 @@ rejected response width. The ordinary `synchronous_write` scenario retains expli
 Both `scripts/e2e.sh synchronous_write_telemetry_disabled` and the Development E2E
 workflow's `synchronous_write_telemetry_disabled` selection run this case through
 the host controller. Hosted receipts must identify the source and image digest.
-
-### Two-host team transfer
-
-The exclusive `team_transfer` scenario runs two copies of the same candidate
-image with independent PostgreSQL, Redis and credentials. Its destination uses
-an internal test network with a disposable trusted CA and a transfer-only TLS
-ingress at `source.transfer.test`. The production HTTPS and address checks stay
-enabled. The fixture checks DNS, routes, network membership and host-port
-isolation before traffic. Embeddings are deterministic and never forwarded to
-an upstream provider in this scenario.
-
-Desktop and mobile portal flows require explicit selection, compatibility
-review, complete-scope confirmation, a separate pause and final handoff. The
-ingress holds and interrupts a full encrypted reply while both portals are
-closed. Safe source and checkpoint logs identify the retried ordinal. Private
-run-owned fixture files stay in the scenario container and are removed after
-verification. Hosted receipts must include the exact source, candidate digest,
-both browser projects, registered PostgreSQL cases and cleanup outcome.
 
 ### Guided onboarding
 
