@@ -443,6 +443,15 @@ After reviewing the failure and authorizing recovery, use `--resume "$build_id"`
 with the original checkout and credentials. The builder rechecks completed
 exports without repeating their provider work.
 
+An independently verified private copy can retain work from a previous
+worker. The private controller keeps the original checkpoint and capture
+file intact and assigns the copy a separate build ID and volume. Its version
+2 Topic label records both worker identities, the prior batch count and
+the digests of the frozen capture and transition record. Only the private
+builder can verify that label during a local cold restore. Ordinary resume,
+scoring, staging and promotion reject it. Changing workers does not clear
+failed assignments or reset their retry history.
+
 After all five cold restores pass, the builder stages dated tags. Separately
 request Smoke 10 from the PR branch using its preview and that dated suffix.
 Select all five datasets, Topics on, Decisions off, single reader, multi-hop

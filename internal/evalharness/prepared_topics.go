@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"time"
@@ -303,11 +304,12 @@ func topicCaptureFile(dir string) string {
 }
 
 func (t *TopicReport) verifyPriorCapture(dir string) error {
-	if len(t.batches) == 0 {
+	var saved map[string]string
+	err := readJSON(topicCaptureFile(dir), &saved)
+	if errors.Is(err, fs.ErrNotExist) && len(t.batches) == 0 {
 		return nil
 	}
-	var saved map[string]string
-	if err := readJSON(topicCaptureFile(dir), &saved); err != nil || !maps.Equal(saved, t.captureLedger()) {
+	if err != nil || saved == nil || !maps.Equal(saved, t.captureLedger()) {
 		return errors.New("missing or changed prior Topic capture, keep admission paused")
 	}
 	return nil

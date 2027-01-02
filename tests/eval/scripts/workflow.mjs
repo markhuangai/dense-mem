@@ -260,6 +260,10 @@ export async function setup(env, options = {}) {
   if (env.EVAL_PHASE && !["answers", "retrieval"].includes(env.EVAL_PHASE)) throw new Error("Unsupported evaluation phase");
   const operation = options.operation || "run";
   const paths = location(env, operation === "run");
+  if (options.continuation && (operation !== "verify-seed" || !paths.seedBuildID ||
+      options.continuation.worker.image !== env.EVAL_IMAGE || options.continuation.worker.revision !== env.EVAL_SOURCE_REVISION)) {
+    throw new Error("Private Topic history requires local verification with its current worker");
+  }
   const setupStarted = Date.now();
   const progress = (phase, waiting) => {
     if (operation === "run") process.stdout.write(JSON.stringify({
@@ -380,7 +384,7 @@ export async function setup(env, options = {}) {
         const labels = JSON.parse(docker(["image", "inspect", seedImage]))[0].Config.Labels;
         manifest.expected_headings = verifiedPreparation(labels, seed, manifest.heading_policy).proof;
         manifest.prepared_topics = topicPreparation(labels, seed, manifest.expected_headings, manifest.condition === "enabled",
-          labels[topicLabel] === undefined ? undefined : await hashFile(path.join(inputSeedDir, "NOTICE.md")));
+          labels[topicLabel] === undefined ? undefined : await hashFile(path.join(inputSeedDir, "NOTICE.md")), options.continuation);
         if (topicBuild && manifest.prepared_topics) throw new Error("Topic parent has already been prepared");
         if (operation === "run") {
           const pin = JSON.parse(env.EVAL_PINNED_SEEDS || "{}")[paths.dataset];

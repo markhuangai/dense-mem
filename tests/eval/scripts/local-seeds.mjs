@@ -1,4 +1,4 @@
-import { topicLabels, topicPreparation, topicLabel } from "./seed-topics.mjs";
+import { topicContinuation, topicLabels, topicPreparation, topicLabel } from "./seed-topics.mjs";
 import fs from "node:fs";
 import { pinParents, verifySmoke, checkParentRelease } from "./heading-backfill.mjs";
 import { preparationLabels, verifiedPreparation } from "./seed-headings.mjs";
@@ -52,6 +52,9 @@ export function lockSeedBuild(directory) {
 }
 
 export function savedSeedRequest(receipt, id, registry, registryHash) {
+  if (receipt?.private_local_build || receipt?.transition_sha256 !== undefined || receipt?.publication_authorized === false) {
+    throw new Error("Seed build is private and cannot stage or request promotion");
+  }
   if (receipt?.variant !== undefined || receipt?.parents !== undefined) {
     throw new Error("Checkpoint belongs to retired ontology preparation");
   }
@@ -101,7 +104,7 @@ function buildRunner(directory, sourceRevision) {
   return path.join(directory, "eval-runner");
 }
 
-async function roundTrip(runtime, env, operation, signal, { intakeProof, dataDirectory, resumable = false, bootableImage = "", history } = {}) {
+async function roundTrip(runtime, env, operation, signal, { intakeProof, dataDirectory, resumable = false, bootableImage = "", history, continuation } = {}) {
   const key = runtime.state.environment.EVAL_API_KEY;
   const secrets = seedSecrets(runtime.state);
   const verificationEnv = resumable ? { ...env, EVAL_LOCAL_SEED_ID: `local-${sha256(env.EVAL_LOCAL_SEED_ID + ":verify").slice(0, 32)}` } : env;
@@ -109,7 +112,7 @@ async function roundTrip(runtime, env, operation, signal, { intakeProof, dataDir
   signal.throwIfAborted();
   const verify = async () => {
     const beforeStartup = history ? postgres => verifyHistory(history, migrationHistory(postgres)) : undefined;
-    const restored = await setup(verificationEnv, { operation, beforeStartup, seedDirectory: bootableImage ? undefined : runtime.seedDir, seedImage: bootableImage, apiKey: key, signal, intakeProof, dataDirectory });
+    const restored = await setup(verificationEnv, { operation, beforeStartup, seedDirectory: bootableImage ? undefined : runtime.seedDir, seedImage: bootableImage, apiKey: key, signal, intakeProof, dataDirectory, continuation });
     if (!bootableImage) await verifySeedCredentialExclusions(docker, `densemem-eval-${restored.paths.runID}-postgres`, runtime.seedDir, secrets);
     await runBinary(operation, restored, verificationEnv, signal);
     if (history) {
@@ -242,7 +245,7 @@ function headingLabels(runtime, seed, parent, original) {
   return preparationLabels(seed, measured, worker, parent, original);
 }
 
-async function backfillSeedExport(env, signal, options, parent) {
+async function backfillSeedExport(env, signal, options, parent, continuation) {
   const topics = Boolean(parent.heading);
   const operation = topics ? "prepare-topics" : "backfill-headings";
   const runtime = await setup(env, { ...options, operation, signal,
@@ -266,14 +269,14 @@ async function backfillSeedExport(env, signal, options, parent) {
   dumpSeed(docker, pg, seedDir, { peer: true });
   const seed = await sealSeed(seedDir);
   const imported = parent.imported;
-  const labels = topics ? topicLabels(seed, parent, manifest, read(path.join(manifest.output_dir, "topic-preparation.json"))) :
+  const labels = topics ? topicLabels(seed, parent, manifest, read(path.join(manifest.output_dir, "topic-preparation.json")), continuation) :
     headingLabels(runtime, seed, parent.image, imported);
   const receipt = verifiedPreparation(labels, seed, manifest.heading_policy);
   if (topics) verifyImport(original, { ...seed, version: original.version });
   else verifyImport({ ...original, source_revision: imported.source_revision, base_release: imported.base_release },
     { ...seed, version: original.version, ...receipt.original_import });
   const bootableImage = await buildBootableSeed(docker, pg, seedDir, seedSecrets(runtime.state), labels);
-  await roundTrip(runtime, env, "verify-seed", signal, { ...options, bootableImage, history });
+  await roundTrip(runtime, env, "verify-seed", signal, { ...options, bootableImage, history, continuation });
   return { seed, bootableImage };
 }
 
@@ -295,12 +298,37 @@ export function saveTopicStage(file, candidate, image, build) {
   return receipt;
 }
 
-async function buildDataset(env, build, signal, beforePublication, skipAISecurityReview, prepareOnly = false) {
+// The private controller owns the stopped copy, independent source verification
+// and authorization. This entry point only prepares and verifies local images.
+export async function preparePrivateTopicDataset(env, build, signal) {
+  const paths = location(env);
+  const directory = path.dirname(paths.directory);
+  if (build.private_local_build !== true || build.publication_authorized !== false || build.build_id !== paths.seedBuildID ||
+      build.image !== env.EVAL_IMAGE || build.source_revision !== env.EVAL_SOURCE_REVISION ||
+      !build.heading_parents?.[paths.dataset]?.heading || fs.existsSync(path.join(directory, "source.json"))) {
+    throw new Error("Expected a private Topic build");
+  }
+  const transition = fs.readFileSync(path.join(directory, "transition.json"));
+  if (sha256(transition) !== build.transition_sha256) throw new Error("Private Topic transition changed");
+  const continuation = paths.dataset === "hotpotqa" ? topicContinuation({
+    transition, build, dataset: paths.dataset,
+    previous: fs.readFileSync(path.join(directory, "predecessor-import-checkpoint.json")),
+    current: read(paths.checkpointFile),
+    priorCapture: fs.readFileSync(path.join(directory, "predecessor-topic-capture.json")),
+    capture: read(path.join(paths.directory, "topic-capture.json")),
+  }) : undefined;
+  return buildDataset(env, build, signal, () => { throw new Error("Private Topic publication refused"); }, false, true, continuation);
+}
+
+async function buildDataset(env, build, signal, beforePublication, skipAISecurityReview, prepareOnly = false, continuation) {
   const paths = location(env);
   const version = build.version;
   const dataset = paths.dataset;
   const parent = build.heading_parents?.[dataset];
   const finished = path.join(paths.directory, parent ? "public/seed-staged.json" : "public/seed-build.json");
+  if (build.private_local_build && (!prepareOnly || fs.existsSync(finished) || (dataset === "hotpotqa" && !continuation))) {
+    throw new Error("Private Topic build cannot be staged");
+  }
   if (fs.existsSync(finished)) {
     const receipt = read(finished);
     const published = await resolveSeedImage(seedReference(dataset, version), {});
@@ -316,12 +344,12 @@ async function buildDataset(env, build, signal, beforePublication, skipAISecurit
       const options = { skipAISecurityReview, resumable: true, exportDirectory, dataDirectory: path.join(paths.directory, "data") };
       if (parent?.heading && !prepareOnly) throw new Error("Missing cold restore receipt before Topic staging");
       if (parent?.heading) options.topicWorkers = build.workers;
-      return parent ? backfillSeedExport(env, signal, options, parent) : prepareSeedExport(env, signal, options);
+      return parent ? backfillSeedExport(env, signal, options, parent, continuation) : prepareSeedExport(env, signal, options);
     });
     if (parent?.heading) {
       const labels = JSON.parse(docker(["image", "inspect", bootableImage]))[0].Config.Labels;
       const headings = verifiedPreparation(labels, seed, "remember.heading.v1").proof;
-      const topics = topicPreparation(labels, seed, headings, true, parent.notice);
+      const topics = topicPreparation(labels, seed, headings, true, parent.notice, continuation);
       const lineage = JSON.parse(labels[topicLabel]);
       if (previousLatest !== parent.image || lineage.parent !== parent.image || lineage.worker.revision !== build.source_revision ||
           lineage.worker.image !== build.image || labels["io.dense-mem.eval.headings"] !== parent.heading ||
@@ -376,6 +404,9 @@ export async function main(args, settings = process.env) {
   const unlock = lockSeedBuild(directory);
   try {
     const receipt = path.join(directory, "source.json");
+    if (["private-local.json", "transition.json"].some(name => fs.existsSync(path.join(directory, name)))) {
+      throw new Error("Seed build is private and cannot stage or request promotion");
+    }
     if (selected.resume && !fs.existsSync(receipt)) throw new Error("Seed build checkpoint has no source receipt");
     const saved = selected.resume ? read(receipt) : null;
     const request = selected.resume ? savedSeedRequest(saved, id, registry, registryHash) : selected;

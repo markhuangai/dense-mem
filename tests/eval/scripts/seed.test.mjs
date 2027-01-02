@@ -1,4 +1,5 @@
-import { topicLabels, topicPreparation, topicLabel } from "./seed-topics.mjs";
+import { sha256 } from "../../../.github/scripts/evaluation-policy.mjs";
+import { topicContinuation, topicLabels, topicPreparation, topicLabel } from "./seed-topics.mjs";
 import { authorizeTopicParent, dispatchRequest, freezeBatch, promoteAliases } from "../../../.github/scripts/seed-refresh.mjs";
 import { preparationLabel, preparationLabels, verifiedPreparation } from "./seed-headings.mjs";
 import { checkParentRelease } from "./heading-backfill.mjs";
@@ -14,7 +15,7 @@ import { RegistryClient } from "../../../.github/scripts/oci-registry-client.cjs
 import { seedGitHubPages } from "../../../.github/scripts/seed-validation.mjs";
 import { seedRepository, requireLocalVersion, seedBuildRequest, seedReference, seedBuildVersion, seedMetadata, seedVerificationReason, verifySeedFiles, sealSeed, hashFile, resolveSeedBuildSource, requireSeedBuildValidation, remainingSeedRestoreEntries, resolveSeedImage, publishSeed } from "../../../.github/scripts/evaluation-seeds.mjs";
 import { bootstrapMigration, location, runBinary, setup, topicGenerationSettings, topicLogOptions } from "./workflow.mjs";
-import { checkpointAdvice, saveTopicStage, verifyStagedDataset, hasPendingCheckpoint, prepareTopicBatch, findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
+import { preparePrivateTopicDataset, checkpointAdvice, saveTopicStage, verifyStagedDataset, hasPendingCheckpoint, prepareTopicBatch, findPromotionRun, promotionReceipt, recordDispatch, promotionDispatch, checkPublicationRun, localSeedRequest, localSeedSource, lockSeedBuild, savedSeedRequest, verifiedSeedExport } from "./local-seeds.mjs";
 import { readWorkflow, workflowJob } from "../../uat/workflow_helpers.mjs";
 
 const registry = JSON.parse(fs.readFileSync(new URL("../datasets.json", import.meta.url)));
@@ -891,6 +892,78 @@ test("Topic proof binds original heading bytes and enforces unrounded per-pack m
     Object.assign(changed.proof, { eligible, assigned, uncategorized });
     assert.throws(() => topicPreparation({ ...labels, [topicLabel]: JSON.stringify(changed) }, seed, worker.expected_headings, false, parent.notice));
   }
+});
+
+test("a private continuation binds both workers and old receipts, never a public Topic proof", async t => {
+  const oldID = "local-" + "a".repeat(32), id = "local-" + "b".repeat(32), dataset = "hotpotqa";
+  const image = digit => "ghcr.io/markhuangai/dense-mem-preview@sha256:" + digit.repeat(64);
+  const from = { revision: "a".repeat(40), image: image("a"), model: "dense-mem-testing" };
+  const to = { revision: "b".repeat(40), image: image("b"), model: from.model };
+  const parent = { notice: registryHash, heading: "headings", image: "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:" + registryHash };
+  const seed = { dataset, registry_sha256: registryHash, canonical_sha256: registryHash, mapping_sha256: registryHash,
+    search_sha256: registryHash, source_revision: "d".repeat(40), base_release: "v2.9.8", schema_version: 20261226010001 };
+  const worker = { source_revision: to.revision, image: to.image, model: to.model, expected_headings: { digest: registryHash } };
+  const proof = { version: 1, notice_sha256: parent.notice, digest: registryHash, policy_sha256: registryHash, eligible: 100, assigned: 99, uncategorized: 1 };
+  const checkpoint = (buildID, w) => ({ version: 3, operation: "prepare-topics", run_id: buildID + "-" + dataset,
+    volume: "densemem-eval-" + buildID + "-" + dataset + "-postgres", source_revision: w.revision, image: w.image, model: w.model,
+    registry_sha256: registryHash, bootstrap_image: parent.image, scope: { generation: 1 }, topic_workers: 64,
+    base_release: "v2.9.9", policy: "remember.heading.v1", skip_ai_security_review: false });
+  const previous = JSON.stringify(checkpoint(oldID, from)), current = checkpoint(id, to);
+  const priorCapture = JSON.stringify({ first: registryHash }), capture = { first: registryHash, second: "c".repeat(64) };
+  const transition = JSON.stringify({ version: 1, dataset, source_build: oldID, destination_build: id, prior_worker: from, current_worker: to,
+    prior_batches: 1, previous_checkpoint_sha256: sha256(previous), capture_sha256: sha256(priorCapture), publication_authorized: false });
+  const build = { private_local_build: true, publication_authorized: false, transition_sha256: sha256(transition),
+    build_id: id, source_revision: to.revision, image: to.image, workers: 64, parent_release: current.base_release,
+    registry_sha256: registryHash, heading_parents: { [dataset]: parent } };
+  const input = { transition, previous, current, priorCapture, capture, build, dataset };
+  const expected = topicContinuation(input);
+  const labels = topicLabels(seed, parent, worker, proof, expected);
+  const verify = (value, history) => topicPreparation(value, seed, worker.expected_headings, true, parent.notice, history);
+  assert.deepEqual(verify(labels, expected), proof);
+  const lineage = JSON.parse(labels[topicLabel]);
+  assert.deepEqual(lineage.worker, to);
+  assert.deepEqual(lineage.private_history.previous, from);
+  assert.equal(lineage.private_history.capture_sha256, sha256(priorCapture));
+  assert.throws(() => verify(labels), /inconsistent/);
+  assert.throws(() => verify(topicLabels(seed, parent, worker, proof), expected), /inconsistent/);
+  lineage.private_history.previous = to;
+  assert.throws(() => verify({ ...labels, [topicLabel]: JSON.stringify(lineage) }, expected), /inconsistent/);
+  for (const change of [
+    { capture: {} }, { capture: { first: "b".repeat(64) } }, { priorCapture: JSON.stringify(capture) },
+    { transition: transition + " " }, { previous: JSON.stringify(current) }, { build: { ...build, publication_authorized: true } },
+    ...[{ scope: { generation: 2 } }, { source_revision: from.revision }, { image: from.image },
+      { topic_workers: 32 }, { bootstrap_image: "other" }].map(change => ({ current: { ...current, ...change } })),
+  ]) assert.throws(() => topicContinuation({ ...input, ...change }), /frozen checkpoint/);
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "private-topic-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const env = { EVAL_LOCAL_SEED_ROOT: directory, EVAL_LOCAL_SEED_ID: id, EVAL_DATASET: dataset,
+    EVAL_IMAGE: to.image, EVAL_SOURCE_REVISION: to.revision };
+  const paths = location(env);
+  fs.mkdirSync(path.join(paths.directory, "public"), { recursive: true });
+  fs.writeFileSync(path.join(directory, "transition.json"), transition);
+  fs.writeFileSync(path.join(directory, "predecessor-import-checkpoint.json"), previous);
+  fs.writeFileSync(path.join(directory, "predecessor-topic-capture.json"), priorCapture);
+  fs.writeFileSync(paths.checkpointFile, JSON.stringify(current));
+  fs.writeFileSync(path.join(paths.directory, "topic-capture.json"), JSON.stringify(capture));
+  fs.writeFileSync(path.join(paths.directory, "public/seed-staged.json"), "{}");
+  await assert.rejects(preparePrivateTopicDataset(env, build, t.signal), /cannot be staged/);
+  await assert.rejects(setup(env, { operation: "prepare-topics", continuation: expected }), /local verification/);
+  assert.throws(() => savedSeedRequest(build, id, registry, registryHash), /cannot stage or request promotion/);
+
+  // A smoke resume can request promotion before the normal worker checks.
+  // Exercise the CLI in isolation with no credentials or network tools.
+  const work = path.join(directory, "cli"), saved = path.join(work, "tmp/eval-seeds", id);
+  fs.mkdirSync(saved, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.join(work, "tests/eval"), { recursive: true });
+  fs.writeFileSync(path.join(work, "tests/eval/datasets.json"), JSON.stringify(registry));
+  fs.writeFileSync(path.join(saved, "source.json"), JSON.stringify(build));
+  fs.writeFileSync(path.join(saved, "transition.json"), transition);
+  const result = spawnSync(process.execPath, [path.resolve("tests/eval/scripts/local-seeds.mjs"),
+    "--resume", id, "--promote-after-smoke", "42"], { cwd: work, env: { PATH: process.env.PATH }, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /private and cannot stage or request promotion/);
+  assert.equal(fs.existsSync(path.join(saved, "promotion.json")), false);
 });
 
 test("queued Topic requests require one complete batch and a smoke identity", () => {

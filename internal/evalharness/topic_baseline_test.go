@@ -421,6 +421,8 @@ func TestTopicDrainAfterInterrupt(t *testing.T) {
 func TestTopicCaptureRequiredAcrossResume(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "public")
 	require.NoError(t, os.Mkdir(dir, 0700))
+	empty := newTopicReport(Manifest{})
+	require.NoError(t, empty.verifyPriorCapture(dir)) // Interrupted before the first batch.
 	makeReport := func(phase string, matched bool) *TopicReport {
 		r := newTopicReport(Manifest{})
 		r.batches["batch"] = &topicBatch{stage: r.phase(phase).stage("assignment"), ledgerHash: bytesHash([]byte("ledger")), receipts: []topicReceipt{{matched: matched}}}
@@ -443,11 +445,16 @@ func TestTopicCaptureRequiredAcrossResume(t *testing.T) {
 	var usage map[string]TopicPhase
 	require.NoError(t, readJSON(filepath.Join(dir, "topic-usage.json"), &usage))
 	require.Equal(t, new(2.5), usage["catch_up"].PerSecond)
+	require.Error(t, empty.verifyPriorCapture(dir)) // A stale restore lost the captured batch.
 	require.NoError(t, prior.verifyPriorCapture(dir))
 	require.NoError(t, prior.VerifyPreparationCapture(dir))
 	changed := makeReport("prior", false)
 	changed.batches["batch"].ledgerHash = bytesHash([]byte("different"))
 	require.Error(t, changed.verifyPriorCapture(dir))
+	require.NoError(t, writeJSON(topicCaptureFile(dir), nil))
+	require.Error(t, empty.verifyPriorCapture(dir))
+	require.NoError(t, writeJSON(topicCaptureFile(dir), map[string]string{}))
+	require.NoError(t, empty.verifyPriorCapture(dir))
 }
 
 func TestTopicFailureDiagnostics(t *testing.T) {
