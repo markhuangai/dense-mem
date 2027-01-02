@@ -453,7 +453,7 @@ When the file supplies any headers, the structured client refuses all redirects.
 
 In **Administration → Service settings → Prompt caching**, check which routes support the switch. Choose the value, select **Review changes**, save and refresh. This setting covers every team. Each new operation reads the saved preference once, including on another replica. In-flight batches, repairs and retries keep the original value. A missing value defaults to off. An invalid value can be repaired by saving either choice. An unavailable read requests off with an unverified warning.
 
-Off requests explicit caching without breakpoints on supported direct OpenAI Decisions and Chat Completions routes. On allows provider defaults. Unverified gateways, aliases and other providers manage their own caching. Topic models can differ from the default generation model. A rejected override remains a failure. Embeddings and host conversations are independent. The private Control API uses GET and PATCH at `/control/api/config/prompt-cache` with a single item such as `{"items":[{"key":"PROMPT_CACHE_ENABLED","value":"false"}]}`. Check that the running image includes this control before relying on it.
+Off requests explicit caching without breakpoints on supported direct OpenAI Decisions and Chat Completions routes. On allows provider defaults. Unverified gateways, aliases and other providers manage their own caching. A rejected override remains a failure. Embeddings and host conversations are independent. The private Control API uses GET and PATCH at `/control/api/config/prompt-cache` with a single item such as `{"items":[{"key":"PROMPT_CACHE_ENABLED","value":"false"}]}`. Check that the running image includes this control before relying on it.
 
 **中文说明** 在管理端的服务设置中打开“提示缓存”，核对适用的模型，选择开关值，核对更改后保存并刷新。默认关闭，对所有团队的下一次操作生效。关闭时，支持的直连请求会使用无断点的显式模式。开启后采用提供商默认策略。网关和不支持的模型仍可能缓存。宿主应用自行管理对话。
 
@@ -507,7 +507,7 @@ TypeSafe configuration is capped at 64000 request / 32000 question tokens by def
 | Capability | Key |
 | --- | --- |
 | Intake | `DECISION_DEDUPLICATION_ENABLED`, `DECISION_SECURITY_REVIEW_ENABLED`, `DECISION_CONFLICT_REVIEW_ENABLED` |
-| Organization | `DECISION_TOPIC_ASSIGNMENT_ENABLED` controls assignment, consolidation, and Evidence equivalence; `DECISION_COMMUNITY_PLACEMENT_ENABLED` controls Community placement. |
+| Evidence equivalence | `DECISION_EVIDENCE_EQUIVALENCE_ENABLED` selects Decision processing for eligible pairs independently of intake deduplication. |
 | Recall | `DECISION_RECALL_RERANKING_ENABLED` |
 
 Missing preferences default true after successful settings load. Effective enablement requires a configured Decision provider. Explicit false persists. On refresh failure the last valid snapshot is marked stale. Required work fails when no valid snapshot is available.
@@ -566,7 +566,7 @@ These instructions describe the [application source for Decision support](https:
 
 | YAML field | Default | Effect |
 | --- | --- | --- |
-| `recall.expansion_enabled` | `false` | Adds bounded term and current shared Topic expansion before optional reranking. |
+| `recall.expansion_enabled` | `false` | Adds bounded term expansion before optional reranking. |
 | `recall.disable_query_embedding` | `false` | Runs the lexical Recall arm without embedding the question. Remember still requires write embeddings. |
 
 ### Evidence-led follow-up searches
@@ -613,25 +613,25 @@ the admitted question and Evidence, so use an endpoint approved for that data.
 See [Recall Ranking]({{ '/Recall-Ranking/#optional-evidence-led-multi-hop' | relative_url }})
 for scope, limits and failure behavior.
 
-<span id="ontology-maintenance"></span>
+## Evidence equivalence
 
-## Topic Maintenance
+Evidence equivalence defaults off. Enable it to group eligible shared passages with the same meaning in Recall. Configure the worker independently of the Decision API route. Enabling Decision reranking for Recall does not start the worker.
 
 These are runtime `app_config` keys edited in the control portal:
 
 | Key | Default or bound |
 | --- | --- |
-| `TOPIC_MAINTENANCE_ENABLED` | `false`. |
-| `TOPIC_MAINTENANCE_CADENCE_HOURS` | `12`; accepts 12 or 24. |
-| `TOPIC_MAINTENANCE_START_TIME_LOCAL` | `03:00`, strict HH:MM. |
-| `TOPIC_MAINTENANCE_MODEL` | Empty; optional composed-model override. |
-| `TOPIC_MAINTENANCE_MAX_CONCURRENCY` | `1`; range 1–8. |
-| `TOPIC_MAINTENANCE_TEAM_MAX_CONCURRENCY` | `1`; range 1–8. |
-| `TOPIC_MAINTENANCE_TEAM_OVERRIDES_JSON` | Empty list; at most 128 unique team overrides, each concurrency 1–8. |
-| `TOPIC_MAINTENANCE_CONTEXT_WINDOW_TOKENS` | Empty until configured; 1–1000000000, and must leave room for output. |
+| `EQUIVALENCE_MAINTENANCE_ENABLED` | `false`. |
+| `EQUIVALENCE_MAINTENANCE_CADENCE_HOURS` | `12`; accepts 12 or 24. |
+| `EQUIVALENCE_MAINTENANCE_START_TIME_LOCAL` | `03:00`, strict HH:MM. |
+| `EQUIVALENCE_MAINTENANCE_MODEL` | Empty; optional composed-model override. |
+| `EQUIVALENCE_MAINTENANCE_MAX_CONCURRENCY` | `1`; range 1–8. |
+| `EQUIVALENCE_MAINTENANCE_TEAM_MAX_CONCURRENCY` | `1`; range 1–8. |
+| `EQUIVALENCE_MAINTENANCE_TEAM_OVERRIDES_JSON` | Empty list; at most 128 unique team overrides, each concurrency 1–8. |
+| `EQUIVALENCE_MAINTENANCE_CONTEXT_WINDOW_TOKENS` | Empty until configured; 1–1000000000, and must leave room for output. |
 | `APP_TIMEZONE` | General runtime timezone, set under **Settings → General**; `Local` until changed. The startup `app.timezone` field is validated but does not set this key. |
 
-Configure the model's full request context, including response headroom. Topic-vector backfill uses the active embedding contract and batches up to 256 Topics; the configured embedding provider still controls its upstream request size. Manager Save makes no embedding or Decision call. The Topic storage upgrade migrates all eight supported `ONTOLOGY_MAINTENANCE_*` settings to the corresponding `TOPIC_MAINTENANCE_*` keys. See [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}) and [Operations Runbook]({{ '/Operations-Runbook/#topic-maintenance' | relative_url }}).
+Pause to stop new comparisons while keeping eligible published groups available. Neither grouping nor pause changes intake duplicate checks, canonical text or mutation permissions. See [upgrade and verification]({{ '/Operations-Runbook/#evidence-equivalence' | relative_url }}).
 
 ## Redis, Rate Limits, And Streams
 
@@ -780,6 +780,6 @@ Destination URLs reject credentials, queries, and fragments. Header files allow 
 
 ## Memory housekeeping
 
-In builds with [search headings]({{ '/Vector-Search-And-Ranking/#search-headings' | relative_url }}), open **Memory housekeeping** for progress. Heading processing is built in. The enable, pause and schedule controls apply only to Topics. Review provider access and cost before upgrading because historical processing includes eligible private items.
+In builds with [search headings]({{ '/Vector-Search-And-Ranking/#search-headings' | relative_url }}), open **Memory housekeeping** for progress. Heading processing is built in. The enable, pause and schedule controls apply to Evidence equivalence. Review provider access and cost before upgrading because historical processing includes eligible private items.
 
 If a provider returns `credit_balance_exhausted`, housekeeping records the item as failed and stops retrying it. Ordinary search remains available. Restoring credits alone does not resume the item. Recovery requires separate administrative action.

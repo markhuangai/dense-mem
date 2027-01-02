@@ -16,7 +16,6 @@ Use the user portal for your team workspace and the separate private control por
 flowchart LR
   User["User or team manager"] --> UI["Main listener /ui"]
   UI --> Recall["Search memory"]
-  UI --> Topics["Manager Topics workspace"]
   UI --> Access["Connect, credentials and permitted team management"]
   Operator["Private operator"] --> Control["Separate control portal"]
   Control --> Admin["Teams, credentials, settings and security"]
@@ -163,8 +162,8 @@ A Control administrator opens
 **Team settings**, chooses **Delete** and confirms **Delete team**. Cancel
 leaves the team unchanged. Team managers receive `403` from `DELETE /ui/api/team`.
 
-Deleting Finance immediately erases this installation’s shared notes, Topics,
-assignments and all Finance keys with their private spaces. If Maya issued
+Deleting Finance immediately erases this installation’s shared notes, equivalence groups
+and all Finance keys with their private spaces. If Maya issued
 a Finance key, its notes disappear. Her own SSO notes stay in an inaccessible
 space. If an older sealed record contains both her own notes and key text
 that cannot be separated, Control reports how many such records remain
@@ -182,6 +181,5 @@ creates a new identity with no access to the old notes. See the
 | Inspect Evidence conflicts | [Conflicts And Corrections]({{ '/Conflicts-And-Corrections/#operator-inspection-and-decision' | relative_url }}) |
 | Inspect last-hour team activity, dependency checks, logs and protected captures, or find historical charts in Grafana | [Telemetry]({{ '/Telemetry/#observation-surfaces' | relative_url }}) |
 | Review or revoke MCP OAuth connections | [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}) |
-| Organize shared Evidence | [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}) |
 
 The control portal also manages teams, security settings/bans, retention, and administrative audit access. It has no factual graph explorer, Dream workspace, or mutable RRF policy editor.

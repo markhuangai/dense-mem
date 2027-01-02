@@ -16,12 +16,10 @@ private_operation: &private_key band-note-private-01
 room_id: &room 00000000-0000-4000-8000-000000000001
 gear_id: 00000000-0000-4000-8000-000000000002
 replacement_id: 00000000-0000-4000-8000-000000000003
-topic_id: 10000000-0000-4000-8000-000000000001
 occurrence: 20000000-0000-4000-8000-000000000001
 source_item: 20000000-0000-4000-8000-000000000002
 span_start: 0
 span_end: 23
-topic: Rehearsals
 requests:
   save:
     tool: remember

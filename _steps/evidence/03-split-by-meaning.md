@@ -16,6 +16,6 @@ guide: "/Write-Pipeline/"
 sequences: ["ai_partition"]
 ---
 
-{{ site.data.examples.atlas.topics.retention.name }} and desk hours make sense independently. The server marks allowed cut points, and the partitioning model selects the boundary between these two statements.
+Snapshot retention and desk hours make sense independently. The server marks allowed cut points, and the partitioning model selects the boundary between these two statements.
 
 Dense-Mem slices the original text itself. A includes the newline at the end of the first line. B starts on the next line. Offsets count Unicode code points, and each span’s end is exclusive.

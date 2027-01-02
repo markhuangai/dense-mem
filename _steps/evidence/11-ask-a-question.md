@@ -10,13 +10,13 @@ scene: "ask"
 fallback: "The host submits the search query and result limits."
 caption: "The host chooses the search text and a one-result limit for this first pass."
 question: "How are time and visibility handled?"
-details: ["Recall accepts a query, current topic IDs, or both. On a multi-space query it searches each authorized space separately, then combines the resulting ranks. Explicit topic filters use the shared branch only.","Use known_at to exclude later recordings. Omit it for current search. Topic membership is evaluated in the current view. This example uses current Evidence, a working embedding provider, and no optional decision reranker."]
-refs: ["internal/recall/recall.go:101","internal/recall/recall_spaces.go:54","internal/recall/postgres/recall_organization.go:66"]
+details: ["Recall requires a query. On a multi-space query it searches each authorized space separately, then combines the resulting ranks.","Use known_at to exclude later recordings. Omit it for current search. This example uses current Evidence, a working embedding provider, and no optional decision reranker."]
+refs: ["internal/recall/recall.go:101","internal/recall/recall_spaces.go:54"]
 guide: "/Technical-Reference/#recall_memory"
 sample: "recall"
 sample_label: "recall_memory arguments"
 ---
 
-A teammate asks how long Atlas keeps routine backups. The assistant calls recall_memory with the words “{{ site.data.examples.atlas.subject.query }}” and asks for one Evidence result plus up to two topic hints.
+A teammate asks how long Atlas keeps routine backups. The assistant calls recall_memory with the words “{{ site.data.examples.atlas.subject.query }}” and asks for one Evidence result.
 
 Recall resolves the caller’s allowed spaces and the active search configuration. It embeds the query once when possible. Ordinary search can consult the caller’s private and shared spaces. Here the private space is empty.

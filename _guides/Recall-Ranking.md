@@ -7,39 +7,35 @@ workflows: ["evidence","diagnose"]
 
 # Recall Ranking
 
-Recall returns eligible authorized Evidence, bounded Evidence conflicts, current related-topic hints, search states, and explicit degradations. Array order conveys rank; scores and provider attempts are not public result fields.
+Recall returns eligible authorized Evidence, bounded Evidence conflicts, search states, and explicit degradations. Array order conveys rank; scores and provider attempts are not public result fields.
 
-Recall expansion is off by default. With `recall.expansion_enabled` set to `true`, Recall takes up to five initial authorized hits per space. One bounded expansion uses distinctive terms and, for current shared Evidence, direct Topic peers. Candidate limits and a discount for broad Topics constrain expansion. Up to two qualifying expansion hits can enter the top ten. The optional Decision API can reorder an authorized shortlist outside the database transaction. It cannot grant access or add a new candidate. Expansion and multi-hop remain separate settings.
+Recall expansion is off by default. With `recall.expansion_enabled` set to `true`, Recall takes up to five initial authorized hits per space. One bounded expansion uses distinctive terms from those hits. Up to two qualifying expansion hits can enter the top ten. The optional Decision API can reorder an authorized shortlist outside the database transaction. It cannot grant access or add a new candidate. Expansion and multi-hop remain separate settings.
 
 ## Retrieval Flow
 
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart TB
-  Request["Question and/or current topic IDs"] --> Scope["Authenticated allowed-space branches"]
-  Scope --> Filter["Current direct topic filter when requested"]
-  Filter --> Text["Scoped full-text candidates"]
-  Filter --> Vector["Scoped vector candidates"]
-  Filter --> Topic["Current organization candidates"]
+  Request["Required query"] --> Scope["Authenticated allowed-space branches"]
+  Scope --> Text["Scoped full-text candidates"]
+  Scope --> Vector["Scoped vector candidates"]
   Text --> Fuse["Bounded candidate fusion"]
   Vector --> Fuse
-  Topic --> Fuse
-  Fuse --> Expand["Optional term and direct-Topic expansion"]
+  Fuse --> Expand["Optional term expansion"]
   Expand --> Hydrate["Canonical hydration<br/>Authorization, lifecycle and time view"]
   Hydrate --> Group["Current eligible equivalence grouping"]
   Group --> Decisions["Optional typed relevance reranking"]
   Decisions --> Space["Fuse authorized private/shared results"]
   Space --> Result["Final Evidence results and conflicts"]
-  Result --> Hints["Current related-topic hints<br/>Eligible unseen counts and truncation"]
 ```
 
-A question embedding is reused across authorized branches. With `recall.disable_query_embedding` set to `true`, Recall uses the lexical arm. Explicit topic selection searches shared Evidence only. Candidate selection and counting are scoped before IDs leave the adapter. Hydration checks authorization and eligibility again. See [Recall Search Modes]({{ '/Configuration/#recall-search-modes' | relative_url }}).
+A question embedding is reused across authorized branches. With `recall.disable_query_embedding` set to `true`, Recall uses the lexical arm. Candidate selection and counting are scoped before IDs leave the adapter. Hydration checks authorization and eligibility again. See [Recall Search Modes]({{ '/Configuration/#recall-search-modes' | relative_url }}).
 
 ## What Optional Reranking Changes
 
 Turning on **Recall reranking** changes the ordering step, not lexical or vector search depth. For requested limits 1, 10 and 50, the corresponding per-channel bounds are 60, 60 and 200. These are maxima, not guaranteed counts. The same depth applies to [direct and targeted reads](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/retrieval.go#L42-L98) and [prepared reads](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/overlap.go#L36-L58), including a stale read that must be repeated.
 
-After eligibility checks and grouping, each nonempty allowed space contributes up to 50 groups for scoring. The provider scores only that authorized list. A complete valid response reorders it; equal scores keep the prior order. An exhausted optional failure keeps the complete prior authorized order and reports degradation, not a partially scored prefix. Cancellation, stale eligibility or lost access is not permission to return the old data. Merge authorized spaces, apply the requested limit and derive related Topics and conflicts for the **actual** final selection.
+After eligibility checks and grouping, each nonempty allowed space contributes up to 50 groups for scoring. The provider scores only that authorized list. A complete valid response reorders it; equal scores keep the prior order. An exhausted optional failure keeps the complete prior authorized order and reports degradation, not a partially scored prefix. Cancellation, stale eligibility or lost access is not permission to return the old data. Merge authorized spaces, apply the requested limit and derive conflicts for the **actual** final selection.
 
 For example, with a limit of ten, a source at position 14 in the shortlist can move into the result; one absent from the shortlist cannot.
 
@@ -53,7 +49,7 @@ For example, with a limit of ten, a source at position 14 in the shortlist can m
 | Accepted source and Evidence lifecycle | Staged, retracted, superseded, or otherwise ineligible content cannot enter the current result set. |
 | Source revision and requested time view | Current and temporal reads use the applicable source/lifecycle history. |
 | Known Evidence IDs | Exclude seen sources and applicable equivalent results. |
-| Organization freshness | Only eligible current groups/memberships affect recall. |
+| Equivalence | Only eligible current groups affect recall. |
 
 Evidence does not need a factual Relationship or support edge to be recalled. [Evidence Model And Lifecycle]({{ '/Evidence-Model-And-Lifecycle/' | relative_url }}) owns lifecycle and time semantics.
 
@@ -68,7 +64,7 @@ client still decides what it supports, writes the answer and makes any further
 requests. No new MCP argument or result field is needed.
 
 1. Start with the ordinary authorized ranking. Skip assessment for a limit of
-   one, no results, a topic-only request or an already degraded search. Consider
+   one, no results or an already degraded search. Consider
    at most the first ten results and never send a truncated item for assessment.
 2. Offer the configured assessment route `sufficient`, `no_clue` and an ordered
    list of exact clues from those passages. Each clue is bound to its passage,
@@ -77,8 +73,8 @@ requests. No new MCP argument or result field is needed.
    A provider cannot invent search text. A tied Decision maximum does not
    supply a reliable clue.
 3. Append the verified clue to the original question. Plan a fresh search only
-   in the clue's original space, retaining the original time, metadata and
-   direct Topic filters and exclusions. Skip repeated queries or those that
+   in the clue's original space, retaining the original time and metadata
+   filters and exclusions. Skip repeated queries or those that
    would exceed 512 code points or 200 exclusion IDs. Exclude items already
    seen in this request from later lookups, not from the final result.
 4. Combine rankings within each space with equal reciprocal-rank votes
@@ -91,7 +87,7 @@ remaining request time, the configured verifier timeout or 60 seconds,
 whichever is shortest. Provider retries do not extend it. Stop when enough
 Evidence is found, no valid clue or new eligible result is available, or the
 budget is exhausted. Exhaustion does not establish sufficiency. This policy is
-separate from term and Topic expansion and from relevance reranking.
+separate from term expansion and from relevance reranking.
 
 Recall rechecks the current read grant, original space generation and exact
 Evidence before provider work, after waits and before returning. If a clue
@@ -99,8 +95,8 @@ becomes ineligible, discard discoveries that depend on it. A failed optional
 assessment retains only revalidated results and reports a degradation. A lost
 required grant or required read failure produces a typed error. Each new
 client call authenticates again. Protected DEBUG logging uses the eligible
-ranks from each lookup without fetching unselected candidates again. Final conflicts,
-topics and provenance reflect only the final selection. Clues are not stored as memory.
+ranks from each lookup without fetching unselected candidates again. Final conflicts
+and provenance reflect only the final selection. Clues are not stored as memory.
 
 Use the protected operator DEBUG console to distinguish `recall_hop_assessment`
 from `recall_hop_search` and to compare initial, intermediate and final ranks.
@@ -118,17 +114,15 @@ retrieval path. Neither a query nor a client option can turn it on.
 每次通过授权的请求直接从 PostgreSQL 读取一次设置。已开始的请求继续使用原值。生产环境未设置时默认关闭；如果读取失败或保存值无效，普通召回会报告降级，跳过多跳，
 并保留原有授权范围内的检索。
 
-## Topics And Equivalence
+## Evidence equivalence
 
-When enabled, current organization can add source candidates and group equivalent shared Evidence while retaining alternate IDs and truncation. Private Evidence does not enter organization.
+Recall requires a nonempty `query`. With [Evidence equivalence]({{ '/Configuration/#evidence-equivalence' | relative_url }}) enabled, eligible shared passages with the same meaning can contribute one representative. `equivalent_evidence_ids` lists visible alternatives and `equivalents_truncated` indicates an incomplete list. A known eligible member can suppress a repeated group. Private passages stay outside grouping.
 
-A topic-only query retrieves eligible direct members without a question embedding. A question plus topic IDs restricts retrieval to that direct-membership union. No descendant expansion occurs.
-
-`related_topics` is a bounded follow-up surface with IDs, names, descriptions, eligible Evidence counts, and rank. Its budget is separate from the primary Evidence limit. Read [Topics And Organization]({{ '/Topics-And-Organization/#discover-and-follow-a-topic' | relative_url }}) for selection, pause, and enablement semantics.
+For example, two notes saying that backups expire after 30 days can share a result. A legal-hold exception remains separate. Grouping preserves each canonical passage, its provenance and its author’s permissions. Intake deduplication separately decides whether a new occurrence can reuse an existing identity.
 
 ## Authorized Space Branches
 
-Ordinary recall can search shared and allowed private memory independently, then fuse the authorized results. Private-only visibility never grants access to shared topics. Each result retains `space_kind`.
+Ordinary recall can search shared and allowed private memory independently, then fuse the authorized results. Each result retains `space_kind`.
 
 [Vector Search And Ranking]({{ '/Vector-Search-And-Ranking/' | relative_url }}) owns fusion mathematics and tie-breaking. [ANN, HNSW, And Halfvec]({{ '/ANN-HNSW-And-Halfvec/' | relative_url }}) owns physical candidate execution.
 
@@ -137,8 +131,7 @@ Ordinary recall can search shared and allowed private memory independently, then
 | Situation | Result |
 | --- | --- |
 | Query embedding unavailable | Explicit vector degradation can accompany lexical results. |
-| Optional organization or topic hints unavailable | Explicit degradation; ordinary Evidence retrieval can remain useful. |
-| Explicit selected topic missing, foreign, or stale | Bounded `topic_unavailable`; refresh current authorized topic IDs. |
+| Current equivalence data unavailable, stale or overlapping | Report degradation and keep eligible ordinary results. Historical reads omit current grouping. |
 | Optional typed relevance reranking fails | Keep original ranking and report degradation; cancellation still fails. |
 | Required search, canonical hydration, or conflict read fails | Typed error; never fabricate an empty success. |
 | Optional private-space branch fails | Explicit branch degradation can accompany successful shared results. |

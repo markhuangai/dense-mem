@@ -47,7 +47,7 @@
         "search-index-construction",
         "assessor",
         "typed-decision-providers",
-        "ontology-maintenance",
+        "evidence-equivalence",
         "redis-rate-limits-and-streams",
         "runtime-sso-oauth-and-private-memory",
         "private-session-ingestion",
@@ -207,7 +207,7 @@
         "synchronous-remember-failure-triage",
         "search-convergence",
         "recall-latency-or-quality",
-        "ontology-maintenance",
+        "evidence-equivalence",
         "evidence-conflicts",
         "private-memory-erasure",
         "backup",
@@ -292,7 +292,7 @@
         "recall-ranking",
         "retrieval-flow",
         "eligibility",
-        "topics-and-equivalence",
+        "evidence-equivalence",
         "authorized-space-branches",
         "failure-and-degradation",
         "trace-and-feedback"
@@ -365,18 +365,6 @@
         "query-examples",
         "enterprise-exports",
         "diagnose-without-inventing-state"
-      ],
-      "diagrams": 3
-    },
-    "Topics-And-Organization.md": {
-      "path": "/Topics-And-Organization/",
-      "anchors": [
-        "topics-and-organization",
-        "organization-boundary",
-        "discover-and-follow-a-topic",
-        "enablement-and-freshness",
-        "evidence-only-cutover",
-        "manager-workflow"
       ],
       "diagrams": 3
     },

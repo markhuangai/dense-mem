@@ -107,7 +107,7 @@ search-current:
   type: "enum"
   from: "Remember terminal result"
   to: "Assistant · confirms availability"
-  use: "Required search preparation and the write have succeeded. When Topic organization is enabled, Remember also commits any grounded direct memberships for eligible shared Evidence."
+  use: "Required search preparation and the write have succeeded."
   value: "current"
   contract: ["remember", "result", "search_state"]
 sample-space:
@@ -191,7 +191,7 @@ role:
   path: "membership.role"
   type: "enum"
   from: "Authenticated membership · session data"
-  to: "User Portal · Team and Topics"
+  to: "User Portal · Team"
   use: "The portal shows management panels when its role check permits. The server checks current role and grants again on management routes."
   value: "manager"
 credential:
@@ -201,29 +201,6 @@ credential:
   to: "My credentials and permitted team actions"
   use: "Create or rotate by this credential ID. Rotation issues a replacement secret and keeps the same credential identity and private space."
   value: "30000000-0000-4000-8000-000000000002"
-topic-edit-version:
-  path: "edits[].expected_version"
-  type: "integer"
-  from: "Current Topic · edit_version"
-  to: "Topic editor · Save"
-  use: "A changed version returns 409 so the manager can refresh and review the edit."
-  value: 3
-topic-id:
-  path: "topic_id"
-  type: "UUID"
-  from: "Recall · related topic hint"
-  to: "Follow-up Recall · topic_ids"
-  use: "The assistant can send this current topic ID to select its direct member passages. Visibility and freshness still apply."
-  fixture: "topic_id"
-  contract: ["recall_memory", "result", "related_topics[].topic_id"]
-topic-filter:
-  path: "topic_ids"
-  type: "array of UUIDs"
-  from: "User Portal or assistant"
-  to: "Direct topic membership filter"
-  use: "The search uses the union of direct memberships for the selected topics. Select a child topic explicitly to include its members."
-  value: ["10000000-0000-4000-8000-000000000001"]
-  contract: ["recall_memory", "request", "topic_ids"]
 control-team:
   path: "id"
   type: "UUID"
@@ -340,54 +317,12 @@ replay-state:
   use: "Retry the same complete request with the retained key when remediation allows. Changing the request under that key can conflict."
   fixture: "operation"
   contract: ["remember", "request", "idempotency_key"]
-maintenance-key:
-  path: "operation_key"
-  type: "string"
-  from: "Control Portal · POST /control/api/topic-maintenance/pause"
-  to: "Versioned command and receipt"
-  use: "The portal sends a retained key for this action. The server stores the command and matches an unchanged retry to its prior receipt."
-  value: "pause-band-topics-01"
-maintenance-enabled:
-  path: "data.enabled"
-  type: "boolean"
-  from: "GET /control/api/topic-maintenance/status"
-  to: "Control Portal · Enabled"
-  use: "The server reports whether organization is enabled. The scheduler checks policy and the current window before it admits work."
-  value: true
-maintenance-paused:
-  path: "topic_maintenance_state.paused"
-  type: "boolean"
-  from: "Accepted operator pause command"
-  to: "Worker admission and status"
-  use: "The server commits the Boolean on pause. The worker reads it before admitting its next batch. The status endpoint returns the same state as data.paused."
-  value: true
-maintenance-paused-false:
-  path: "topic_maintenance_state.paused"
-  type: "boolean"
-  from: "Control maintenance state"
-  to: "Worker admission and Control Portal status"
-  use: "An unpaused state permits admission when the policy, window, and source checks also pass. Resume writes this value."
-  value: false
-maintenance-status:
-  path: "data.paused"
-  type: "boolean"
-  from: "GET /control/api/topic-maintenance/status"
-  to: "Control Portal · Paused"
-  use: "The status endpoint reads the committed pause flag. The portal labels the scheduler as paused and shows pending and active work separately."
-  value: true
-maintenance-pending:
-  path: "data.counts.pending"
+equivalence-pending:
+  path: "data.equivalence.pending"
   type: "integer"
-  from: "Maintenance status · discovered eligible sources"
+  from: "GET /control/api/equivalence-maintenance/status"
   to: "Control Portal · Pending"
-  use: "The server counts currently eligible sources recorded as pending in maintenance discovery. The portal displays this once the source is discovered."
-  value: 1
-maintenance-active:
-  path: "data.active_work"
-  type: "integer"
-  from: "Maintenance status · admitted work"
-  to: "Control Portal · Active work"
-  use: "The operator can distinguish dispatched work from the pending count. A pause stops new admissions while the admitted batch can finish."
+  use: "The worker has discovered eligible work. A pause prevents new admissions while existing search results remain available."
   value: 1
 search-source-version:
   path: "source_version"

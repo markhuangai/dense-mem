@@ -23,7 +23,7 @@ flowchart TB
   App --> PG[("PostgreSQL + pgvector<br/>Durable authority")]
   App --> Providers["Assessment, extraction, embeddings<br/>Optional typed decisions"]
   App --> Coordination["Redis or single-process coordination"]
-  Workers["Topic maintenance<br/>Search reconciliation<br/>Privacy maintenance"] --> App
+  Workers["Evidence equivalence<br/>Search reconciliation<br/>Privacy maintenance"] --> App
 ```
 
 MCP is the supported external memory integration contract. Browser handlers are first-party interfaces. The control listener stays private or behind dedicated administrative ingress.
@@ -48,7 +48,7 @@ flowchart LR
 | Remember / Session | Strict intake, exact session staging, bounded provider orchestration, and terminal outcomes. |
 | Knowledge | Evidence, occurrences, source revisions, lifecycle, Evidence conflicts, and authoritative search writes. |
 | Recall / Trace | Authorized retrieval and bounded provenance reads. |
-| Topics | Shared-Evidence Topic assignment, direct memberships, Community placement, and Evidence equivalence. |
+| Evidence equivalence | Compares eligible shared passages for optional grouping during Recall. |
 | Search | Search contracts, query orchestration, index mechanics, and reconciliation. |
 | Privacy / Settings / Operations / Audit | Erasure and retention, configuration, diagnostics, and audit use cases. |
 
@@ -71,7 +71,7 @@ Startup validates configuration, connects to a writable PostgreSQL primary, seri
 | --- | --- |
 | What is stored, and what changes eligibility? | [Evidence Model And Lifecycle]({{ '/Evidence-Model-And-Lifecycle/' | relative_url }}) |
 | When is input staged, assessed, embedded, and committed? | [Memory Write Pipeline]({{ '/Write-Pipeline/' | relative_url }}) |
-| How are shared sources organized? | [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}) |
+| How are equivalent passages grouped? | [Recall Ranking]({{ '/Recall-Ranking/#evidence-equivalence' | relative_url }}) |
 | How are candidates selected and hydrated? | [Recall Ranking]({{ '/Recall-Ranking/' | relative_url }}) |
 | How are identity and spaces enforced? | [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/' | relative_url }}) |
 | How do startup, backup, and recovery work? | [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}) |

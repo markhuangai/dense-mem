@@ -20,7 +20,7 @@ Examples below are tool argument/result objects except where explicitly shown as
 | `remember` | Read; shared mutations additionally require current write permission | Terminal Evidence outcomes after required work commits. |
 | `ingest_session` | Read and active private write access; feature/provider gates | Terminal private-event receipt with stored/no-memory outcome. |
 | `retract_evidence` | Read; shared mutations additionally require current write permission and ownership | Append-only decision and retracted Evidence IDs. |
-| `recall_memory` | Read | Eligible Evidence, current topic hints, conflicts, and degradations. |
+| `recall_memory` | Read | Eligible Evidence, conflicts, and degradations. |
 | `list_evidence` | Read to the selected authenticated space | Bounded current Evidence page with exact short previews. [Pagination and fields]({{ '/Using-Dense-Mem/#browse-a-collection' | relative_url }}). |
 | `trace_memory` | Read visibility to the Evidence target | Bounded provenance and lifecycle. |
 
@@ -209,7 +209,7 @@ An alternative final actionable-error response; actual codes and remediation dep
 
 The wire examples are JSON-RPC messages carried by the response stream; they omit SSE `data:` framing. The [MCP progress specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress) defines the protocol; [Request Lifecycle And Security]({{ '/Request-Lifecycle-And-Security/#progress-notification-boundary' | relative_url }}) owns isolation and exposure.
 
-Remember stage text includes `Preparing intake`, `Checking duplicate Evidence`, `Assessing Evidence`, `Preparing search state`, `Assigning Topics to Evidence`, and `Committing`. Partitioning, validation, provider waits and retries, and regeneration add their own messages, and each other tool reports its own stages. Duplicate checking can embed candidates before assessment. Search preparation can reuse cached vectors or skip a provider call; a stage message alone does not promise that a provider was invoked.
+Remember stage text includes `Preparing intake`, `Checking duplicate Evidence`, `Assessing Evidence`, `Preparing search state`, and `Committing`. Partitioning, validation, provider waits and retries, and regeneration add their own messages, and each other tool reports its own stages. Duplicate checking can embed candidates before assessment. Search preparation can reuse cached vectors or skip a provider call; a stage message alone does not promise that a provider was invoked.
 
 ## ingest_session
 
@@ -268,39 +268,35 @@ A stored outcome returns Evidence IDs. Empty extraction returns `no_memory`; req
 ```json
 {
   "query": "Which database stores this project's memory?",
-  "limit": 5,
-  "topic_limit": 3
+  "limit": 5
 }
 ```
 
 | Field | Bound or behavior |
 | --- | --- |
-| `query` | At most 512 characters; required unless selecting topics. |
+| `query` | Required nonempty search text, at most 512 characters. |
 | `limit` | Optional 1–50 Evidence results. |
-| `topic_limit` | 0–10 hints; default 3. Zero disables hints. |
-| `topic_ids` | Optional 1–10 unique current topic UUIDs. Selects the union of direct memberships, without descendants. |
 | `known_evidence_ids` | At most 200 previously seen Evidence IDs to exclude. |
 | `metadata_filter` | Optional object of 1–50 literal top-level caller metadata keys and string values; at most 16,384 bytes when JSON-encoded. All equalities must match one authorized occurrence. |
-| `known_at` | Optional RFC 3339 recording cutoff. Omit for current search. Topic metadata remains current. |
+| `known_at` | Optional RFC 3339 recording cutoff. Omit for current search. |
 
 **Upgrade for [#1200](https://github.com/markhuangai/dense-mem/issues/1200).** Before rolling out the first build containing this change, remove top-level `valid_at` from all requests and refresh `tools/list` after rollout. Older installations may still advertise it. The updated server rejects the field even with `null` or alongside `known_at`. MCP returns `-32602` (`invalid_input`, `validation_failed`) with issue `valid_at_retired` at `/valid_at`. Correct the request before retrying. The portal API returns HTTP 422 (`VALIDATION_ERROR`).
 
 Use `{"query":"travel policy","known_at":"2026-01-09T23:59:59Z"}` to exclude later recordings. Never translate an effective date to `known_at`. A cutoff between revisions can miss both versions. For retained history use authorized Trace by Evidence ID.
 
-Follow a returned topic without repeating seen Evidence:
+Ask a follow-up question without repeating seen Evidence.
 
 ```json
 {
-  "topic_ids": ["<returned_topic_id>"],
+  "query": "How is that database backed up?",
   "known_evidence_ids": ["<returned_evidence_id>"],
-  "limit": 5,
-  "topic_limit": 0
+  "limit": 5
 }
 ```
 
 ### Metadata equality
 
-`metadata_filter` narrows eligible Evidence before candidate limits and ranking. Omit it to preserve existing recall behavior. It does not replace the query or Topic requirement: provide a query unless selecting `topic_ids`, whose direct-membership union still applies.
+`metadata_filter` narrows eligible Evidence before candidate limits and ranking. Omit it to preserve existing recall behavior. A query is still required.
 
 For example, after recording release decisions with caller metadata `{"project": "checkout", "release": "2026-12"}`, recall that release's rollback decision:
 
@@ -308,8 +304,7 @@ For example, after recording release decisions with caller metadata `{"project":
 {
   "query": "What rollback decision did we make?",
   "metadata_filter": {"project": "checkout", "release": "2026-12"},
-  "limit": 5,
-  "topic_limit": 0
+  "limit": 5
 }
 ```
 
@@ -322,7 +317,7 @@ For example, after recording release decisions with caller metadata `{"project":
 
 The object must contain valid UTF-8 strings without U+0000. Reserved keys `contract_authority`, `contract_source_group`, `supersedes_evidence_ids`, and `conflict_resolution_deletion_only` are rejected. An empty object, non-string value, or exceeded bound is invalid.
 
-Metadata tags are provenance selectors; authentication still determines team and private/shared visibility. Matching private or foreign metadata cannot make otherwise hidden Evidence eligible. Pass the predicate to the server: filtering a limited result page in the client can lose matching Evidence that never reached that page. Related Topic eligibility uses the filter, while authorized conflict context may include a differing position whose metadata does not match; the predicate does not assert that every related context item matches.
+Metadata tags are provenance selectors; authentication still determines team and private/shared visibility. Matching private or foreign metadata cannot make otherwise hidden Evidence eligible. Pass the predicate to the server: filtering a limited result page in the client can lose matching Evidence that never reached that page. Authorized conflict context may include a differing position whose metadata does not match; the predicate does not assert that every related context item matches.
 
 This behavior is described by the [registry schema](https://github.com/markhuangai/dense-mem/blob/main/internal/tools/registry/contract_schemas.go#L67-L80), [request contract](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/contract/input.go#L5-L14), and [filter validation](https://github.com/markhuangai/dense-mem/blob/main/internal/recall/contract/metadata_filter.go#L10-L32). Refresh `tools/list` to confirm the field before use. Registered real PostgreSQL regressions and MCP acceptance cover the predicate separately from live evaluation scoring; evaluation scores do not verify this explicit predicate.
 
@@ -338,21 +333,13 @@ This behavior is described by the [registry schema](https://github.com/markhuang
     "equivalent_evidence_ids": [],
     "equivalents_truncated": false
   }],
-  "related_topics": [{
-    "topic_id": "<returned_topic_id>",
-    "name": "Storage",
-    "description": "Durable storage decisions",
-    "eligible_evidence_count": 2,
-    "rank": 1
-  }],
-  "topics_truncated": false,
   "conflicts": [],
   "search_states": {"evidence": "current"},
   "degradations": []
 }
 ```
 
-Array order conveys rank. Conflicts use `kind: evidence_conflict` and exact occurrence positions. Missing, foreign, or stale selected topics share `topic_unavailable`; optional hint failures are reported as degradations. Read [Recall Ranking]({{ '/Recall-Ranking/' | relative_url }}) before interpreting absence or degraded results.
+Array order conveys rank. Each result can list visible alternatives in `equivalent_evidence_ids`. Check `equivalents_truncated` before assuming the list is complete. Conflicts use `kind: evidence_conflict` and exact occurrence positions. Read [Recall Ranking]({{ '/Recall-Ranking/' | relative_url }}) before interpreting absence or degraded results.
 
 When the server enables [evidence-led multi-hop]({{ '/Recall-Ranking/#optional-evidence-led-multi-hop' | relative_url }}),
 it can run bounded follow-up searches inside this call. The request shape,

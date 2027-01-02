@@ -28,7 +28,6 @@ flowchart TB
   Text["Strict text 1<br/>Relaxed text â…› or 1"] --> RRF["Reciprocal rank fusion<br/>k = 60"]
   Vector["Vector rank list<br/>Weight 1"] --> RRF
   RRF --> Canonical["Canonical hydration and eligibility"]
-  Organization["Current organization candidates"] --> Canonical
   Canonical --> Groups["Eligible equivalence grouping"]
   Groups --> Optional["Optional typed relevance scores"]
   Optional --> Results["Ordered per-space Evidence"]
@@ -46,7 +45,7 @@ Strict text and vector hits each have weight 1. A relaxed text hit has weight â…
 
 For example, a relaxed hit at rank 60 in both channels earns 1.125/120, below a vector-only hit at rank 1 with 1/61. A text-only name can also lose a place in the returned results. The weight changes the score without deleting that candidate.
 
-With `recall.expansion_enabled` set to `true`, expansion hits join the same fusion at weight 0.5. Equal fused candidate scores use immutable Evidence ID as a stable tie-breaker. Current organization candidates can fill the candidate set. For approximate vector search, eligible organization-discovered sources can be evaluated with full-precision vectors in the existing vector channel; they are not factual graph expansion.
+With `recall.expansion_enabled` set to `true`, expansion hits join the same fusion at weight 0.5. Equal fused candidate scores use immutable Evidence ID as a stable tie-breaker.
 
 | Candidate | Strict lexical rank | Vector rank | RRF score |
 | --- | ---: | ---: | ---: |
@@ -65,7 +64,7 @@ Provider confidence, relevance scores, and generative assessment confidence have
 
 ## Memory-Space Fusion
 
-Per-space results use equal-weight RRF with constant 60. Equal scores prefer private, then team-shared, then immutable Evidence ID. This combines only already authorized branches; it never widens access or joins private Evidence into shared organization.
+Per-space results use equal-weight RRF with constant 60. Equal scores prefer private, then team-shared, then immutable Evidence ID. This combines only already authorized branches; it never widens access or joins private Evidence into shared equivalence groups.
 
 ## Change And Measurement
 

@@ -130,5 +130,5 @@ variant:
         - ["question", "Maya’s authorized search", "$question", "gate"]
         - ["room", "Original message", "$note", "highlight"]
       fields: ["destination-private", "end-offset"]
-related_lesson: {"label": "See when a note gets a topic", "url": "/learn/rehearsal-topic/"}
+related_lesson: {"label": "See how equivalent notes appear in search", "url": "/learn/rehearsal-equivalence/"}
 ---

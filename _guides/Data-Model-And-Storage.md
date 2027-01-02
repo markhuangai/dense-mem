@@ -17,7 +17,7 @@ flowchart TB
   App["Application services"] --> PG[("PostgreSQL")]
   PG --> Canonical["Exact Evidence and provenance"]
   PG --> Workflow["Intake, replay receipts and operations"]
-  PG --> Derived["Search documents, vectors and organization"]
+  PG --> Derived["Search documents, vectors and equivalence groups"]
   PG --> Security["Identity, grants, sessions and audit"]
   App --> Coordination["Redis or process memory<br/>Coordination only"]
 ```
@@ -28,7 +28,7 @@ flowchart TB
 | Decisions and lifecycle | Assessment decisions, `evidence_lifecycle_operations`, `evidence_lifecycle_events`, Evidence-conflict cases/positions/events. |
 | Request recovery | Remember attempts/intents, session events/extraction checkpoints, scoped operation identity and terminal receipts. |
 | Search | Evidence `search_documents`, embedding contracts, index/projection generations, and reconciliation state. |
-| Topics | Topic definitions, direct memberships, Community placement, Evidence equivalence, immutable publications, and maintenance state. Historical override payloads remain available in history. |
+| Evidence equivalence | Derived groups of eligible shared passages, with each source retained. |
 | Access and operations | Teams, identities, memberships, credentials, spaces, sessions, settings, audit, operation logs, and erasure state. |
 
 The factual graph and Neo4j have no executable production or evaluation path. Historical migration inputs are not a second runtime authority.
@@ -53,10 +53,10 @@ Provider calls occur outside the authoritative semantic transaction. Authorizati
 | Projection | Recovery rule |
 | --- | --- |
 | Search document/vector | Reconcile against current source version, document hash, embedding contract, and generation. |
-| Topic assignment/equivalence | Reassess eligible current shared sources with dependency and publication fences. |
+| Evidence equivalence | Check eligible shared passages again before publishing a group. |
 | Operational aggregates | Recompute through their owner; expose collection failures rather than stale success. |
 
-The one-time [Evidence-only cutover]({{ '/Topics-And-Organization/#evidence-only-cutover' | relative_url }}) clears derived organization through an explicit inventory. [Operations Runbook]({{ '/Operations-Runbook/#evidence-only-cutover' | relative_url }}) separates migration completion from subsequent rebuilding.
+See the [Operations Runbook]({{ '/Operations-Runbook/#evidence-equivalence' | relative_url }}) for offline migration and restart checks.
 
 Rebuildability is not permission to omit required foreground work. Remember success requires its required search embeddings and receipt to commit. Derived metadata never becomes newly submitted Evidence.
 
@@ -68,4 +68,4 @@ Both owner requests and retention jobs seal the target space against stale write
 
 ## Backup And Operations
 
-Use PostgreSQL backup/restore for recovery. Redis restart must not lose canonical memory. Search and organization reconciliation, migration boundaries, and restore verification are in [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}).
+Use PostgreSQL backup/restore for recovery. Redis restart must not lose canonical memory. Search and equivalence checks, migration boundaries, and restore verification are in [Operations Runbook]({{ '/Operations-Runbook/' | relative_url }}).

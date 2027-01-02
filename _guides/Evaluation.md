@@ -23,7 +23,6 @@ For each explicitly requested run or retry, start a fresh [manual dispatch](http
 | `image` | Required | One compatible Linux amd64 production image with verified source metadata. See [supported references](#image-boundary-and-tool-surface). |
 | `mode` | `live` | Use `fixtures` for synthetic checks with both readers, hopping off and no live providers. |
 | `scoring_set` | `full` | Choose `quick-100` for repeatable comparisons or `smoke-10` for a preflight. Fixtures require `full`. |
-| `enable_topics` | `false` | Read [prepared Topics](#compare-topic-automation) and equivalence groups. |
 | `reader_mode` | `single` | `single+multiple` adds a multi-turn reader. Live scoring rejects it when `multi_hop=true`, even with `enable_decision_api=false`. |
 | `enable_decision_api` | `false` | Use live Decisions for reranking and eligible hop assessments. |
 | `multi_hop` | `true` | Allow up to two additional server lookups per Recall. Choose `false` to disable them. |
@@ -66,31 +65,12 @@ Production defaults to off. Synthetic fixtures continue to exercise both readers
 
 **中文说明** 选择一个兼容的镜像和数据集。默认使用单轮回答（`single`），评估服务器默认开启多跳召回。
 在 `scoring_set` 中选择每个数据集的题量。`full`（默认）使用全部 1,000 题，`quick-100` 每次使用固定打乱顺序后的前 100 题，便于比较不同版本。比较时请核对每个数据集的 `roster_sha256`。`smoke-10` 按文件顺序取前 10 题，仅用于预检，需使用单轮回答、多跳召回和已准备好标题的种子。旧命令中的 `smoke=true` 请改为 `scoring_set=smoke-10`。
-实时评估默认关闭主题和决策 API。勾选主题后只读取已准备好的主题和等价分组，评分期间暂停后台维护。勾选决策 API 后强制启用实时重排，不受已保存设置的影响。只有关闭多跳召回才能选择 `single+multiple`。此时，两种回答共享首次召回结果，每个问题分别计分。关闭多跳不会禁止多轮回答继续检索。
+实时评估默认关闭决策 API。勾选决策 API 后强制启用实时重排，不受已保存设置的影响。只有关闭多跳召回才能选择 `single+multiple`。此时，两种回答共享首次召回结果，每个问题分别计分。关闭多跳不会禁止多轮回答继续检索。
 生产环境默认关闭多跳。历史报告单独比较。
 
-## Compare Topic automation
+## Compare Decision API settings
 
-**Enable Topic assignment** (`enable_topics`) and **Enable Decision API**
-(`enable_decision_api`) both default off. Each live dispatch scores one
-condition per dataset. To compare Topics, request two runs with the same
-dated seed digests, image, reader, hop setting, Decision setting, workers
-and question roster. Change only `enable_topics`. Check the reported
-`condition`, `prepared_topics` and `server_settings` on both runs.
-
-Topics on uses prepared Topic links and equivalence grouping. Topics off
-keeps ordinary retrieval and headings. Seeds without Topic preparation
-work only with Topics off. The evaluator checks prepared data in either
-mode and keeps maintenance paused. Missing or changed proofs stop scoring.
-There is no live catch-up or write probe.
-
-For a prepared Topic rollout, use the compatible PR workflow and preview
-with the dated v3 seeds. The v2.9.9 suffix records their parent. Promotion
-requires a separate five-dataset Smoke 10 with Topics on, Decisions off,
-one reader, multi-hop and four workers. After a human merges the PR,
-the main publisher verifies all 50 answers and all five digests before
-moving the shared aliases. Heading-only promotion retains its separate
-Decisions-on, Topics-off requirement.
+**Enable Decision API** (`enable_decision_api`) defaults off. To compare the two routes, use separately authorized runs with identical image, seed digests, reader, hop setting, workers and question roster. Verify the effective route in each report. Scoring requires Evidence grouping to be disabled, paused and idle.
 
 ## Image Boundary And Tool Surface
 
@@ -153,7 +133,7 @@ separate. Retrieval still uses `initial-recall-canonical-sources-v1`.
 
 For a same-policy review across runs, check saved `scores.json` files against
 each dataset’s locked question list. Match each entry by dataset, `question_id`,
-`condition` and `policy`. Expect a `single` row per question and a `multi_turn` row only for `single+multiple`. The `off` condition refers to Topic maintenance. Check the hop setting independently. Flag every
+and `policy`. Expect a `single` row per question and a `multi_turn` row only for `single+multiple`. Check the hop setting independently. Flag every
 missing, extra or duplicate row before interpreting score changes.
 
 | Compare | What a match establishes |
@@ -232,13 +212,13 @@ datasets score concurrently. Each dataset preserves its own numeric report for t
 the full selected denominator when a seed, score, capture or cleanup is
 incomplete.
 
-In the artifact names below, replace `<condition>` with `enabled` when **Enable Topic assignment** is checked or `off` when it is unchecked.
+The fixed `-off` suffix on dataset artifacts does not indicate the Decision API setting. Check `server_settings` in the report.
 
 | Report | What to read |
 | --- | --- |
-| `evaluation-<dataset>-<condition>` and `evaluation-comparison` | Full per-reader scores, timing and usage, plus combined results and any missing datasets. |
-| `evaluation-quick-<dataset>-<condition>` and `evaluation-quick-comparison` | Fixed sample scores and selected question counts. |
-| `evaluation-smoke-<dataset>-<condition>` and `evaluation-smoke-comparison` | Preflight answers and seed verification. |
+| `evaluation-<dataset>-off` and `evaluation-comparison` | Full per-reader scores, timing and usage, plus combined results and any missing datasets. |
+| `evaluation-quick-<dataset>-off` and `evaluation-quick-comparison` | Fixed sample scores and selected question counts. |
+| `evaluation-smoke-<dataset>-off` and `evaluation-smoke-comparison` | Preflight answers and seed verification. |
 | Actions summary | Per-policy counts, metrics, timings, and reasons for incomplete results from the same run. |
 | Dataset job output | The scoring step streams progress, per-question timings, HTTP status, retries and capture failures. |
 
@@ -363,6 +343,6 @@ Heading-capable scoring jobs keep the historical worker blocked. They check
 all eligible decisions, skips and vector links against the pinned image record
 before scoring and recheck the digest afterward. Missing or stale coverage
 blocks scoring. Check the dated version and the worker and seed digests before
-requesting a rebuild. Topic maintenance stays paused while scoring.
+requesting a rebuild.
 
 Read verification time separately from Recall latency. Public documents usually carry titles. Check untitled notes separately before generalizing. Both readers share the first Recall, so their difference cannot measure the heading effect. A saved score without source membership cannot identify which passages moved into or out of the results.
