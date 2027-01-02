@@ -26,6 +26,8 @@ type ssoPersonalKeyFixture struct {
 	handler       *userPortalHandler
 	keySvc        *userPortalKeySvc
 	privateMemory *privateMemoryServiceStub
+	membershipID  uuid.UUID
+	role          string
 	identityID    uuid.UUID
 	teamID        uuid.UUID
 	profileID     uuid.UUID
@@ -42,13 +44,13 @@ func TestUserPortalSSOPersonalKeyLifecycle(t *testing.T) {
 	require.Empty(t, session.PersonalCredentials)
 	require.Equal(t, []string{accessservice.CredentialScopeRead, accessservice.CredentialScopeWrite}, session.Membership.Grants)
 
-	c, rec := userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials", `{"name":"Owned","scopes":["read","write"],"rate_limit":90}`, fixture.sessionToken)
-	setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
-	require.NoError(t, fixture.handler.createSSOCredential(c))
+	c, rec := userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials", `{"name":"Owned","scopes":["read"],"rate_limit":90}`, fixture.sessionToken)
+	fixture.authenticate(c)
+	require.NoError(t, fixture.create(c))
 	require.Equal(t, nethttp.StatusCreated, rec.Code)
 	require.Contains(t, rec.Body.String(), `"api_key":"dm_created_plaintext"`)
 	require.Equal(t, "Owned", fixture.keySvc.lastCreateReq.Name)
-	require.Equal(t, []string{accessservice.CredentialScopeRead, accessservice.CredentialScopeWrite}, fixture.keySvc.lastCreateReq.Scopes)
+	require.Equal(t, []string{accessservice.CredentialScopeRead}, fixture.keySvc.lastCreateReq.Scopes)
 	require.NotNil(t, fixture.keySvc.lastCreateReq.OwnerIdentityID)
 	require.Equal(t, fixture.identityID, *fixture.keySvc.lastCreateReq.OwnerIdentityID)
 	require.Len(t, fixture.keySvc.keys, 1)
@@ -57,11 +59,11 @@ func TestUserPortalSSOPersonalKeyLifecycle(t *testing.T) {
 	session, err = fixture.handler.currentSSOSession(c)
 	require.NoError(t, err)
 	require.Len(t, session.PersonalCredentials, 1)
-	require.Contains(t, session.PersonalCredentials[0].Scopes, accessservice.CredentialScopeWrite)
+	require.NotContains(t, session.PersonalCredentials[0].Scopes, accessservice.CredentialScopeWrite)
 
 	credentialID := fixture.keySvc.keys[0].ID
 	c, rec = userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials/"+credentialID.String()+"/rotate", `{}`, fixture.sessionToken)
-	setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
+	fixture.authenticate(c)
 	require.NoError(t, fixture.handler.rotateSSOCredential(c))
 	require.Equal(t, nethttp.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), `"api_key":"dm_rotated_plaintext"`)
@@ -69,32 +71,32 @@ func TestUserPortalSSOPersonalKeyLifecycle(t *testing.T) {
 	require.Equal(t, credentialID, fixture.keySvc.rotateKeyID)
 
 	c, rec = userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials", `{"name":"Second","scopes":["read"],"rate_limit":90}`, fixture.sessionToken)
-	setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
-	require.NoError(t, fixture.handler.createSSOCredential(c))
+	fixture.authenticate(c)
+	require.NoError(t, fixture.create(c))
 	require.Equal(t, nethttp.StatusCreated, rec.Code)
 	require.Len(t, fixture.keySvc.keys, 2)
 
 	c, rec = userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials", `{"name":"Third","scopes":["read"],"rate_limit":90}`, fixture.sessionToken)
-	setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
-	require.NoError(t, fixture.handler.createSSOCredential(c))
+	fixture.authenticate(c)
+	require.NoError(t, fixture.create(c))
 	require.Equal(t, nethttp.StatusCreated, rec.Code)
 	require.Len(t, fixture.keySvc.keys, 3)
 
 	c, rec = userSSOContext(nethttp.MethodGet, "/ui/api/sso/credentials", "", fixture.sessionToken)
-	setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
+	fixture.authenticate(c)
 	require.NoError(t, fixture.handler.listSSOCredentials(c))
 	require.Equal(t, nethttp.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), credentialID.String())
 	require.Contains(t, rec.Body.String(), fixture.keySvc.keys[2].ID.String())
 
 	c, rec = userSSOContext(nethttp.MethodGet, "/ui/api/sso/credentials/"+credentialID.String(), "", fixture.sessionToken)
-	setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
+	fixture.authenticate(c)
 	require.NoError(t, fixture.handler.getSSOCredential(c))
 	require.Equal(t, nethttp.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), credentialID.String())
 
 	c, rec = userSSOContext(nethttp.MethodDelete, "/ui/api/sso/credentials/"+fixture.keySvc.keys[0].ID.String(), "", fixture.sessionToken)
-	setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
+	fixture.authenticate(c)
 	require.NoError(t, callDeleteSSOCredential(fixture.handler, c))
 	require.Equal(t, nethttp.StatusAccepted, rec.Code)
 	require.Equal(t, fixture.keySvc.keys[0].ID, fixture.privateMemory.deletedCredentialID)
@@ -106,7 +108,7 @@ func TestUserPortalSSOPersonalKeyLifecycle(t *testing.T) {
 	require.NotNil(t, fixture.keySvc.keys[0].RevokedAt)
 
 	c, rec = userSSOContext(nethttp.MethodDelete, "/ui/api/sso/credentials/"+fixture.keySvc.keys[0].ID.String(), "", fixture.sessionToken)
-	setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
+	fixture.authenticate(c)
 	require.NoError(t, callDeleteSSOCredential(fixture.handler, c))
 	require.Equal(t, nethttp.StatusAccepted, rec.Code)
 	require.Equal(t, firstOperationID, privateMemoryOperationID(t, rec.Body.Bytes()))
@@ -116,14 +118,14 @@ func TestUserPortalSSOCreateKeyRequestValidation(t *testing.T) {
 	expiresAt := "2026-06-13T12:30:00Z"
 	identity := domain.SSOIdentity{Email: "user@example.com"}
 
-	t.Run("defaults empty name and write entitlement to read write", func(t *testing.T) {
+	t.Run("defaults to team read even for writers", func(t *testing.T) {
 		req, err := userPortalSSOCreateCredentialRequest(userPortalCreateSSOCredentialRequest{
 			RateLimit: 30,
 			ExpiresAt: &expiresAt,
 		}, identity, accessservice.StandardCredentialScopes())
 		require.NoError(t, err)
 		require.Equal(t, "SSO user@example.com", req.Name)
-		require.Equal(t, accessservice.StandardCredentialScopes(), req.Scopes)
+		require.Equal(t, []string{"read"}, req.Scopes)
 		require.Equal(t, 30, req.RateLimit)
 		require.NotNil(t, req.ExpiresAt)
 		require.Equal(t, accessservice.CredentialRoleMember, req.Role)
@@ -139,7 +141,7 @@ func TestUserPortalSSOCreateKeyRequestValidation(t *testing.T) {
 			Scopes:    accessservice.StandardCredentialScopes(),
 			RateLimit: 30,
 		}, identity, []string{accessservice.CredentialScopeRead})
-		require.ErrorContains(t, err, "cannot create credential above sso entitlement")
+		require.ErrorContains(t, err, "personal keys can only read team memory")
 	})
 
 	t.Run("rejects retired permission", func(t *testing.T) {
@@ -176,60 +178,61 @@ func TestSSOOwnedKeyDefaultName(t *testing.T) {
 }
 
 func TestUserPortalSSOPersonalKeyDeniedBranches(t *testing.T) {
-	t.Run("manager uses team section", func(t *testing.T) {
+	t.Run("manager may issue a personal key", func(t *testing.T) {
 		fixture := newSSOPersonalKeyFixture(accessservice.CredentialRoleManager, accessservice.StandardCredentialScopes())
 		c, _ := userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials", `{"rate_limit":30}`, fixture.sessionToken)
-		setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
-		require.ErrorContains(t, fixture.handler.createSSOCredential(c), "sso managers should create credentials from the team section")
+		fixture.authenticate(c)
+		require.NoError(t, fixture.create(c))
+		require.Equal(t, []string{"read"}, fixture.keySvc.lastCreateReq.Scopes)
 
-		c, _ = userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials/"+uuid.NewString()+"/rotate", `{}`, fixture.sessionToken)
-		setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
-		require.ErrorContains(t, fixture.handler.rotateSSOCredential(c), "sso managers should rotate credentials from the team section")
+		c, _ = userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials/"+fixture.keySvc.keys[0].ID.String()+"/rotate", `{}`, fixture.sessionToken)
+		fixture.authenticate(c)
+		require.NoError(t, fixture.handler.rotateSSOCredential(c))
 	})
 
 	t.Run("create requires key service and allows another owned key", func(t *testing.T) {
 		fixture := newSSOPersonalKeyFixture(accessservice.CredentialRoleMember, accessservice.StandardCredentialScopes())
 		fixture.handler.credentials = nil
 		c, _ := userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials", `{"rate_limit":30}`, fixture.sessionToken)
-		setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
-		require.ErrorContains(t, fixture.handler.createSSOCredential(c), "credential service unavailable")
+		fixture.authenticate(c)
+		require.ErrorContains(t, fixture.create(c), "credential service unavailable")
 
 		fixture = newSSOPersonalKeyFixture(accessservice.CredentialRoleMember, accessservice.StandardCredentialScopes())
 		fixture.keySvc.keys = append(fixture.keySvc.keys, ssoOwnedCredential(fixture.teamID, fixture.identityID, accessservice.StandardCredentialScopes()))
 		c, rec := userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials", `{"rate_limit":30}`, fixture.sessionToken)
-		setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
-		require.NoError(t, fixture.handler.createSSOCredential(c))
+		fixture.authenticate(c)
+		require.NoError(t, fixture.create(c))
 		require.Equal(t, nethttp.StatusCreated, rec.Code)
 		require.Len(t, fixture.keySvc.keys, 2)
 
 		c, rec = userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials", `{"rate_limit":30}`, fixture.sessionToken)
-		setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
-		require.NoError(t, fixture.handler.createSSOCredential(c))
+		fixture.authenticate(c)
+		require.NoError(t, fixture.create(c))
 		require.Equal(t, nethttp.StatusCreated, rec.Code)
 		require.Len(t, fixture.keySvc.keys, 3)
 	})
 
-	t.Run("rotate requires owned writable key and writable entitlement", func(t *testing.T) {
+	t.Run("rotate requires ownership and read access", func(t *testing.T) {
 		fixture := newSSOPersonalKeyFixture(accessservice.CredentialRoleMember, accessservice.StandardCredentialScopes())
 		c, _ := userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials/"+uuid.NewString()+"/rotate", `{}`, fixture.sessionToken)
-		setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
+		fixture.authenticate(c)
 		require.ErrorContains(t, fixture.handler.rotateSSOCredential(c), "sso-owned credential not found")
 
 		readOnly := ssoOwnedCredential(fixture.teamID, fixture.identityID, []string{accessservice.CredentialScopeRead})
 		fixture.keySvc.keys = append(fixture.keySvc.keys, readOnly)
 		c, _ = userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials/"+readOnly.ID.String()+"/rotate", `{}`, fixture.sessionToken)
-		setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
-		require.ErrorContains(t, fixture.handler.rotateSSOCredential(c), "sso-owned credential cannot be rotated")
+		fixture.authenticate(c)
+		require.NoError(t, fixture.handler.rotateSSOCredential(c))
 
 		readOnlyFixture := newSSOPersonalKeyFixture(accessservice.CredentialRoleMember, []string{accessservice.CredentialScopeRead})
 		readOnlyCredential := ssoOwnedCredential(readOnlyFixture.teamID, readOnlyFixture.identityID, accessservice.StandardCredentialScopes())
 		readOnlyFixture.keySvc.keys = append(readOnlyFixture.keySvc.keys, readOnlyCredential)
 		c, _ = userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials/"+readOnlyCredential.ID.String()+"/rotate", `{}`, readOnlyFixture.sessionToken)
-		setUserSSOPrincipal(c, readOnlyFixture.profileID, readOnlyFixture.teamID)
-		require.ErrorContains(t, readOnlyFixture.handler.rotateSSOCredential(c), "sso-owned credential cannot be rotated")
+		readOnlyFixture.authenticate(c)
+		require.NoError(t, readOnlyFixture.handler.rotateSSOCredential(c))
 
 		c, rec := userSSOContext(nethttp.MethodDelete, "/ui/api/sso/credentials/"+readOnlyCredential.ID.String(), "", readOnlyFixture.sessionToken)
-		setUserSSOPrincipal(c, readOnlyFixture.profileID, readOnlyFixture.teamID)
+		readOnlyFixture.authenticate(c)
 		require.NoError(t, callDeleteSSOCredential(readOnlyFixture.handler, c))
 		require.Equal(t, nethttp.StatusAccepted, rec.Code)
 		require.Equal(t, readOnlyCredential.ID, readOnlyFixture.privateMemory.deletedCredentialID)
@@ -256,7 +259,7 @@ func TestUserPortalSSORequestSessionGuards(t *testing.T) {
 	require.ErrorContains(t, fixture.handler.listSSOCredentials(c), "sso session required")
 
 	c, _ = userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials", `{}`, "")
-	setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
+	fixture.authenticate(c)
 	_, _, err = fixture.handler.ssoRequestSession(c)
 	require.ErrorContains(t, err, "authentication required")
 }
@@ -271,7 +274,7 @@ func TestUserPortalSSOOwnedCollectionGuards(t *testing.T) {
 	require.ErrorContains(t, fixture.handler.listSSOCredentials(c), "sso session required")
 
 	c, _ = userSSOContext(nethttp.MethodGet, "/ui/api/sso/credentials/not-a-uuid", "", fixture.sessionToken)
-	setUserSSOPrincipal(c, fixture.profileID, fixture.teamID)
+	fixture.authenticate(c)
 	require.ErrorContains(t, fixture.handler.getSSOCredential(c), "invalid credential ID format")
 
 	c, _ = userSSOContext(nethttp.MethodGet, "/ui/api/sso/credentials/"+owned.ID.String(), "", fixture.sessionToken)
@@ -284,16 +287,16 @@ func TestUserPortalSSOOwnedCollectionGuards(t *testing.T) {
 
 	manager := newSSOPersonalKeyFixture(accessservice.CredentialRoleManager, accessservice.StandardCredentialScopes())
 	c, _ = userSSOContext(nethttp.MethodGet, "/ui/api/sso/credentials", "", manager.sessionToken)
-	setUserSSOPrincipal(c, manager.profileID, manager.teamID)
-	require.ErrorContains(t, manager.handler.listSSOCredentials(c), "sso managers should use the team credentials section")
+	manager.authenticate(c)
+	require.NoError(t, manager.handler.listSSOCredentials(c))
 
 	c, _ = userSSOContext(nethttp.MethodGet, "/ui/api/sso/credentials/"+uuid.NewString(), "", manager.sessionToken)
-	setUserSSOPrincipal(c, manager.profileID, manager.teamID)
-	require.ErrorContains(t, manager.handler.getSSOCredential(c), "sso managers should use the team credentials section")
+	manager.authenticate(c)
+	require.ErrorContains(t, manager.handler.getSSOCredential(c), "not found")
 
 	c, _ = userSSOContext(nethttp.MethodDelete, "/ui/api/sso/credentials/"+uuid.NewString(), "", manager.sessionToken)
-	setUserSSOPrincipal(c, manager.profileID, manager.teamID)
-	require.ErrorContains(t, callDeleteSSOCredential(manager.handler, c), "sso managers should use the team credentials section")
+	manager.authenticate(c)
+	require.ErrorContains(t, callDeleteSSOCredential(manager.handler, c), "not found")
 }
 
 func TestUserPortalSSOOwnedOperationsHideForeignCredentials(t *testing.T) {
@@ -305,7 +308,7 @@ func TestUserPortalSSOOwnedOperationsHideForeignCredentials(t *testing.T) {
 	fixture.keySvc.keys = append(fixture.keySvc.keys, owned, sameTeam, otherTeam)
 
 	c, rec := userSSOContext(nethttp.MethodGet, "/ui/api/sso/credentials", "", fixture.sessionToken)
-	setUserSSOPrincipal(c, fixture.identityID, fixture.teamID)
+	fixture.authenticate(c)
 	require.NoError(t, fixture.handler.listSSOCredentials(c))
 	require.Equal(t, nethttp.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), owned.ID.String())
@@ -315,17 +318,17 @@ func TestUserPortalSSOOwnedOperationsHideForeignCredentials(t *testing.T) {
 	for _, credential := range []*domain.Credential{sameTeam, otherTeam} {
 		t.Run(credential.ID.String(), func(t *testing.T) {
 			c, _ := userSSOContext(nethttp.MethodGet, "/ui/api/sso/credentials/"+credential.ID.String(), "", fixture.sessionToken)
-			setUserSSOPrincipal(c, fixture.identityID, fixture.teamID)
+			fixture.authenticate(c)
 			err := fixture.handler.getSSOCredential(c)
 			assertNotFoundWithoutCredentialDetails(t, err, credential.ID)
 
 			c, _ = userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials/"+credential.ID.String()+"/rotate", `{}`, fixture.sessionToken)
-			setUserSSOPrincipal(c, fixture.identityID, fixture.teamID)
+			fixture.authenticate(c)
 			err = fixture.handler.rotateSSOCredential(c)
 			assertNotFoundWithoutCredentialDetails(t, err, credential.ID)
 
 			c, _ = userSSOContext(nethttp.MethodDelete, "/ui/api/sso/credentials/"+credential.ID.String(), "", fixture.sessionToken)
-			setUserSSOPrincipal(c, fixture.identityID, fixture.teamID)
+			fixture.authenticate(c)
 			err = callDeleteSSOCredential(fixture.handler, c)
 			assertNotFoundWithoutCredentialDetails(t, err, credential.ID)
 			require.Nil(t, credential.RevokedAt)
@@ -341,7 +344,7 @@ func TestUserPortalSSOTokenDerivedSessionCannotMintOwnedCredential(t *testing.T)
 	c, _ := userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials", `{"rate_limit":30}`, fixture.sessionToken)
 	setUserCredentialPrincipal(c, owned.ID, fixture.teamID)
 	var apiErr *httperr.APIError
-	err := fixture.handler.createSSOCredential(c)
+	err := fixture.create(c)
 	require.ErrorAs(t, err, &apiErr)
 	require.Equal(t, httperr.FORBIDDEN, apiErr.Code)
 	require.Equal(t, 1, len(fixture.keySvc.keys))
@@ -434,6 +437,8 @@ func newSSOPersonalKeyFixture(role string, scopes []string) ssoPersonalKeyFixtur
 		},
 		keySvc:        keySvc,
 		privateMemory: privateMemory,
+		membershipID:  membershipID,
+		role:          role,
 		identityID:    identityID,
 		teamID:        teamID,
 		profileID:     profileID,
@@ -526,4 +531,30 @@ func ssoOwnedCredential(teamID, identityID uuid.UUID, scopes []string) *domain.C
 
 func (r *httpSSORepoStub) GetSSOOwnedCredentialByID(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (*domain.Credential, error) {
 	return nil, nil
+}
+
+func (f ssoPersonalKeyFixture) authenticate(c *echo.Context) {
+	ctx := httpmw.SetPrincipalForTest(c.Request().Context(), &httpmw.Principal{
+		IdentityID: f.identityID, MembershipID: f.membershipID, OwnerID: f.profileID, TeamID: f.teamID,
+		Role: f.role, AuthMethod: "sso_session", Grants: []string{"read"},
+	})
+	c.SetRequest(c.Request().WithContext(ctx))
+}
+
+func (f ssoPersonalKeyFixture) create(c *echo.Context) error {
+	return httpmw.BindAndValidateStrict[userPortalCreateSSOCredentialRequest](personalCreateBody)(f.handler.createSSOCredential)(c)
+}
+
+func TestPersonalKeyRejectsStaleSelectionAndSharedWrite(t *testing.T) {
+	f := newSSOPersonalKeyFixture(accessservice.CredentialRoleManager, accessservice.StandardCredentialScopes())
+	for _, body := range []string{
+		`{"rate_limit":30,"scopes":["read","write"]}`,
+		`{"rate_limit":30,"expected_team_id":"` + uuid.NewString() + `"}`,
+		`{"rate_limit":30,"read_owner_notes":false,"read_owner_notes":true}`,
+	} {
+		c, _ := userSSOContext(nethttp.MethodPost, "/ui/api/sso/credentials", body, f.sessionToken)
+		f.authenticate(c)
+		require.Error(t, f.create(c))
+		require.Empty(t, f.keySvc.keys)
+	}
 }

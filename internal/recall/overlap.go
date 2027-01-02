@@ -37,12 +37,16 @@ func (s *recallService) prepareRecall(ctx context.Context, actor requestctx.Acto
 	limit := req.Limit
 	work, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var embeddingErr error
 	done := make(chan struct{})
 	start := time.Now()
 	go func() {
 		defer close(done)
 		embedCtx := observability.WithAIOperation(work, observability.AIOperationRecallEmbedding, 1)
-		req.recallEmbedding, req.recallEmbeddingDegradation = s.queryEmbedding(embedCtx, contract, req.Query)
+		req.recallEmbedding, req.recallEmbeddingDegradation, embeddingErr = s.queryEmbeddingResult(embedCtx, contract, req.Query)
+		if embeddingErr != nil {
+			cancel()
+		}
 	}()
 	requestctx.ReportProgress(work, requestctx.ProgressUpdate{Stage: "recall_search"})
 	for _, space := range recallBranches(actor) {
@@ -64,6 +68,10 @@ func (s *recallService) prepareRecall(ctx context.Context, actor requestctx.Acto
 	joinTiming := observability.StartMCPStage(ctx, "join")
 	join := time.Now()
 	<-done
+	if embeddingErr != nil {
+		joinTiming.Finish(embeddingErr)
+		return embeddingErr
+	}
 	joinTiming.Finish(work.Err())
 	req.recallEmbeddingReady = true
 	s.logRecall(ctx, slog.LevelDebug, "recall_overlap", []observability.LogAttr{observability.String("team_id", actor.TeamID.String()),

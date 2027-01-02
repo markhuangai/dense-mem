@@ -20,8 +20,15 @@ import (
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/contract"
 )
 
+// UpgradePurger operates on the already fenced installer transaction.
+// Composition supplies the Access/Privacy implementation without a pool checkout.
+type UpgradePurger func(context.Context, *sql.Tx, uuid.UUID, uuid.UUID, string) error
+
+func (m *Migrator) WithUpgradePurger(p UpgradePurger) *Migrator { m.purge = p; return m }
+
 // Migrator owns one startup, including the final read-only validation.
 type Migrator struct {
+	purge              UpgradePurger
 	db                 *sql.DB
 	dir                string
 	logger             MigrationLogger
@@ -235,14 +242,14 @@ func (m *Migrator) runV3(ctx context.Context, maintenance, down bool) (err error
 			return err
 		}
 	}
-	if down && a.applied <= groupingStep {
-		return refused("entry", "cannot roll back across v3 entry, integrity, OAuth retirement, Recall retirement, team deletion local history or Evidence grouping")
+	if down && a.applied <= spaceProofStep {
+		return refused("entry", "cannot roll back across v3 entry, integrity, OAuth retirement, Recall retirement, team deletion, local history, Evidence grouping or private cleanup")
 	}
 	locker, err := gooselock.NewPostgresSessionLocker()
 	if err != nil {
 		return err
 	}
-	guard := &admissionLock{SessionLocker: locker, b: b, down: down}
+	guard := &admissionLock{SessionLocker: locker, b: b, down: down, purge: m.purge}
 	provider, err := b.provider(m.db, guard, maintenance)
 	if err != nil {
 		return err
@@ -315,6 +322,7 @@ func (m *Migrator) runV3(ctx context.Context, maintenance, down bool) (err error
 // version table. On a failed acquisition Goose only closes the connection,
 // which alone would return a session lock to the pool.
 type admissionLock struct {
+	purge UpgradePurger
 	gooselock.SessionLocker
 	b    *v3Bundle
 	down bool
@@ -352,6 +360,9 @@ func (l *admissionLock) SessionLock(ctx context.Context, conn *sql.Conn) (err er
 	if !owns {
 		return refused("goose_db_version", "run pending work as the migration owner")
 	}
+	if !l.down && e.version == V3CleanupVersion && a.applied == personalStep {
+		return l.sweep(ctx, conn)
+	}
 	if e.version == V3RetirementVersion {
 		if a.retired {
 			return goose.ErrAlreadyApplied
@@ -359,7 +370,7 @@ func (l *admissionLock) SessionLock(ctx context.Context, conn *sql.Conn) (err er
 		return l.b.validate(a)
 	}
 	if l.down {
-		if a.applied <= groupingStep || l.b.versions[a.applied-1] != e.version {
+		if a.applied <= spaceProofStep || l.b.versions[a.applied-1] != e.version {
 			return refused("goose_db_version", "rollback target changed")
 		}
 	} else if a.applied < len(l.b.versions) && l.b.versions[a.applied] < e.version {
@@ -403,7 +414,7 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
  ($2 AND starts_with(relname,'v2_migration_')) OR
  ($5 AND relname IN ('recall_rerank_outcomes','recall_outcomes','recall_feedback_events','memory_spaces')) THEN 'ACCESS EXCLUSIVE'
  ELSE 'SHARE ROW EXCLUSIVE' END),E'\n' ORDER BY relname COLLATE "C")
- FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p') AND NOT relispartition`, version == V3IntegrityVersion, version == V3RetirementVersion, version == V3DeletionVersion || version == V3LocalHistoryVersion || version == V3GroupingVersion, version == V3OAuthRetirementVersion, version == V3RecallRetirementVersion).Scan(&locks); err != nil {
+ FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind IN ('r','p') AND NOT relispartition`, version == V3IntegrityVersion, version == V3RetirementVersion, version == V3DeletionVersion || version == V3LocalHistoryVersion || version == V3GroupingVersion || version == V3PersonalVersion || version == V3CleanupVersion || version == V3SpaceProofVersion, version == V3OAuthRetirementVersion, version == V3RecallRetirementVersion).Scan(&locks); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, locks); err != nil {
@@ -475,6 +486,48 @@ func (b *v3Bundle) transition(ctx context.Context, tx *sql.Tx, version int64, bo
 	if version == V3OAuthRetirementVersion || version == V3RecallRetirementVersion {
 		if _, err = tx.ExecContext(ctx, body); err != nil {
 			return err
+		}
+		a.applied++
+		return verifyTransition(ctx, tx, a)
+	}
+	if version == V3SpaceProofVersion {
+		if a.applied != cleanupStep {
+			return refused("team_deletions", "private cleanup required before recording space checksums")
+		}
+		e.at("space_proof", "team_deletions")
+		if _, err = tx.ExecContext(ctx, body); err != nil {
+			return err
+		}
+		a.applied++
+		return verifyTransition(ctx, tx, a)
+	}
+	if version == V3PersonalVersion || version == V3CleanupVersion {
+		if (version == V3PersonalVersion && a.applied != groupingStep) || (version == V3CleanupVersion && a.applied != personalStep) {
+			return refused("private_cleanup_inventory", "incorrect migration predecessor")
+		}
+		if version == V3PersonalVersion {
+			e.at("classify", "credentials")
+		} else {
+			e.at("complete", "private_cleanup_inventory")
+		}
+		if _, err = tx.ExecContext(ctx, body); err != nil {
+			return err
+		}
+		if version == V3PersonalVersion {
+			// The old writer joined group IDs with commas, which can also occur
+			// inside a single ID. Only an exact positive grant can disambiguate it.
+			if _, err = tx.ExecContext(ctx, `UPDATE team_memberships m SET departure_evidence=NULL
+ FROM sso_identities i JOIN sso_providers p ON p.id=i.provider_id
+ JOIN sso_entitlement_cache c ON c.provider_id=p.id AND c.subject=i.subject
+ WHERE m.departure_evidence='legacy_uncertain' AND m.actor_identity_id=i.id
+ AND m.sso_provider_id=p.id AND m.status='active' AND m.sso_entitlement_status='active'
+ AND i.active AND p.enabled AND p.retired_at IS NULL AND c.status='active'
+ AND c.authority_revision=p.authority_revision AND c.expires_at>clock_timestamp()
+ AND NOT EXISTS(SELECT FROM sso_directory_connectors d WHERE d.provider_id=p.id AND d.status='active')
+ AND EXISTS(SELECT FROM sso_group_mappings g WHERE g.team_id=m.team_id AND g.provider_id=p.id
+   AND g.enabled AND g.retired_at IS NULL AND g.group_id=ANY(c.groups))`); err != nil {
+				return err
+			}
 		}
 		a.applied++
 		return verifyTransition(ctx, tx, a)

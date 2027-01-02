@@ -71,7 +71,7 @@ const server = createServer({ cert: certificate, key: privateKey }, async (reque
         native.groupRequests++;
         const roles=native.roles[subject]??[];
         const offset=Number(body.pagination?.offset??0);
-        const assignments=roles.length?[{id:`assignment-${subject}`,state:"STATE_ACTIVE",user:{id:subject,organizationId:org},project:{id:project,organizationId:org},organization:{id:org},roles:roles.map(key=>({key}))}]:[];
+        const assignments=roles.length?[{id:`assignment-${subject}`,state:native.assignmentInactive?"STATE_INACTIVE":"STATE_ACTIVE",user:{id:subject,organizationId:org},project:{id:project,organizationId:org},organization:{id:org},roles:roles.map(key=>({key}))}]:[];
         return sendJSON(response,200,{pagination:{totalResult:String(native.pageIncomplete?2:assignments.length),appliedLimit:"100"},authorizations:offset?[]:assignments});
       }
       return sendJSON(response,404,{code:"unimplemented"});
@@ -141,6 +141,7 @@ const server = createServer({ cert: certificate, key: privateKey }, async (reque
       if (input.profile === "native") {
         if (input.login_subject !== undefined) profile.loginSubject = input.login_subject;
         if (input.roles !== undefined) profile.roles = input.roles;
+        if (input.assignment_inactive !== undefined) profile.assignmentInactive = input.assignment_inactive === true;
         if (input.user_active !== undefined) profile.userActive = input.user_active === true;
         if (input.malformed !== undefined) profile.malformed = input.malformed === true;
         if (input.page_incomplete !== undefined) profile.pageIncomplete = input.page_incomplete === true;

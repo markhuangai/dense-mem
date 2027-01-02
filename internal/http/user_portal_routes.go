@@ -69,16 +69,18 @@ func RegisterUserPortal(e *echo.Echo, deps UserPortalDeps) {
 	api.POST("/credential/rotate", portal.rotateCurrentCredential, httpmw.RequireScopes("write"), credentialSvcMW)
 	if deps.PrivateMemory != nil {
 		api.DELETE("/credential/private-memory", portal.eraseCredentialPrivateMemory, httpmw.RequireScopes("read"), httpmw.BindAndValidateStrict[dto.PrivateMemoryErasureRequest](privateMemoryErasureBodyKey))
+		api.GET("/private-memory/erasures", portal.listPersonalCleanup, httpmw.RequireScopes("read"))
+		api.POST("/private-memory/erasures/:operationId/retry", portal.retryPersonalCleanup, httpmw.RequireScopes("read"), httpmw.BindAndValidateStrict[dto.PrivateMemoryErasureRequest](privateMemoryErasureBodyKey))
 		api.GET("/private-memory/erasures/:operationId", portal.getOwnerPrivateMemoryErasure, httpmw.RequireScopes("read"))
 	}
 	api.GET("/team", teamHandler.Get, httpmw.RequireRole(accessservice.CredentialRoleManager), teamSvcMW)
 	api.PATCH("/team", teamHandler.Patch, httpmw.RequireRole(accessservice.CredentialRoleManager), teamSvcMW, httpmw.BindAndValidate[dto.UpdateTeamRequest](httpmw.UpdateTeamBodyKey))
 	api.DELETE("/team", teamHandler.Delete, httpmw.RequireRole(accessservice.CredentialRoleManager), teamSvcMW)
 	api.GET("/team/credentials", credentialHandler.List, httpmw.RequireRole(accessservice.CredentialRoleManager), credentialSvcMW)
-	api.POST("/team/credentials", credentialHandler.Create, httpmw.RequireRole(accessservice.CredentialRoleManager), credentialSvcMW, httpmw.BindAndValidate[dto.CreateCredentialRequest](httpmw.CreateCredentialBodyKey))
+	api.POST("/team/credentials", credentialHandler.Create, httpmw.RequireRole(accessservice.CredentialRoleManager), credentialSvcMW, httpmw.BindAndValidateStrict[dto.CreateCredentialRequest](httpmw.CreateCredentialBodyKey))
 	api.GET("/team/credentials/:credentialId", credentialHandler.Get, httpmw.RequireRole(accessservice.CredentialRoleManager), credentialSvcMW)
-	api.PATCH("/team/credentials/:credentialId", credentialHandler.Update, httpmw.RequireRole(accessservice.CredentialRoleManager), credentialSvcMW, httpmw.BindAndValidate[dto.UpdateCredentialRequest](httpmw.UpdateCredentialBodyKey))
-	api.POST("/team/credentials/:credentialId/rotate", credentialHandler.Rotate, httpmw.RequireRole(accessservice.CredentialRoleManager), credentialSvcMW, httpmw.BindAndValidate[dto.CreateCredentialRequest](httpmw.CreateCredentialBodyKey))
+	api.PATCH("/team/credentials/:credentialId", credentialHandler.Update, httpmw.RequireRole(accessservice.CredentialRoleManager), credentialSvcMW, httpmw.BindAndValidateStrict[dto.UpdateCredentialRequest](httpmw.UpdateCredentialBodyKey))
+	api.POST("/team/credentials/:credentialId/rotate", credentialHandler.Rotate, httpmw.RequireRole(accessservice.CredentialRoleManager), credentialSvcMW, httpmw.BindAndValidateStrict[dto.CreateCredentialRequest](httpmw.CreateCredentialBodyKey))
 	api.DELETE("/team/credentials/:credentialId", credentialHandler.Delete, httpmw.RequireRole(accessservice.CredentialRoleManager), credentialSvcMW)
 	api.GET("/recall", portal.recall.Handle, teamSvcMW, teamResolutionMW, httpmw.RequireScopes("read"))
 	if deps.OAuthGrants != nil {
@@ -89,12 +91,13 @@ func RegisterUserPortal(e *echo.Echo, deps UserPortalDeps) {
 	if deps.SSOService != nil {
 		api.POST("/sso/team", portal.switchSSOTeam, httpmw.RequireScopes("read"))
 		api.GET("/sso/credentials", portal.listSSOCredentials, httpmw.RequireScopes("read"))
-		api.POST("/sso/credentials", portal.createSSOCredential, httpmw.RequireScopes("read"))
+		api.POST("/sso/credentials", portal.createSSOCredential, httpmw.RequireScopes("read"), httpmw.BindAndValidateStrict[userPortalCreateSSOCredentialRequest](personalCreateBody))
+		api.PATCH("/sso/credentials/:credentialId/private-memory", portal.changePersonalReading, httpmw.RequireScopes("read"), httpmw.BindAndValidateStrict[personalReadingRequest](personalReadingBody))
 		api.GET("/sso/credentials/:credentialId", portal.getSSOCredential, httpmw.RequireScopes("read"))
 		api.POST("/sso/credentials/:credentialId/rotate", portal.rotateSSOCredential, httpmw.RequireScopes("read"))
 		if deps.PrivateMemory != nil {
 			api.DELETE("/sso/private-memory", portal.eraseSSOPrivateMemory, httpmw.RequireScopes("read"), httpmw.BindAndValidateStrict[dto.PrivateMemoryErasureRequest](privateMemoryErasureBodyKey))
-			api.DELETE("/sso/credentials/:credentialId", portal.deleteSSOCredential, httpmw.RequireScopes("write"), httpmw.BindAndValidateStrict[dto.PrivateMemoryErasureRequest](privateMemoryErasureBodyKey))
+			api.DELETE("/sso/credentials/:credentialId", portal.deleteSSOCredential, httpmw.RequireScopes("read"), httpmw.BindAndValidateStrict[dto.PrivateMemoryErasureRequest](privateMemoryErasureBodyKey))
 		}
 	}
 

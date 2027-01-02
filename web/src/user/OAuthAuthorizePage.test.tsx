@@ -29,6 +29,7 @@ const requestView = {
 };
 
 const keyPreview = {
+  preview_id: "22222222-2222-4222-8222-222222222222",
   team_id: "11111111-1111-4111-8111-111111111111",
   team_name: "Research Team",
   credential_name: "Laptop key",
@@ -146,7 +147,7 @@ describe("OAuthAuthorizePage team key consent", () => {
     await waitFor(() => expect(onRedirect).toHaveBeenCalledWith("http://127.0.0.1:33418/callback?code=abc&state=xyz"));
     const [, approveInit] = callsTo(fetchMock, "POST", `${base}/approve`)[0];
     expect(headerOf(approveInit, "X-Dense-Mem-OAuth-CSRF")).toBe(CSRF);
-    expect(bodyOf(approveInit)).toEqual({ method: "team_key", team_key: TEAM_KEY });
+    expect(bodyOf(approveInit)).toEqual({ method: "team_key", team_key: TEAM_KEY, preview_id: keyPreview.preview_id });
     expect(screen.getByRole("heading", { name: "Returning to Claude Desktop" })).toBeInTheDocument();
     expect(screen.queryByLabelText("Team key")).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.every(([input]) => !String(input).includes(TEAM_KEY))).toBe(true);

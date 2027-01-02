@@ -3,7 +3,9 @@ package http
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -71,7 +73,7 @@ func (r *userPortalAuthRepo) UpdateRoleForTeam(context.Context, uuid.UUID, uuid.
 func (r *userPortalAuthRepo) UpdateScopesForTeam(context.Context, uuid.UUID, uuid.UUID, []string) (int64, error) {
 	return 0, nil
 }
-func (r *userPortalAuthRepo) RotateForTeam(context.Context, uuid.UUID, uuid.UUID, string, string, string, *time.Time) (*domain.Credential, error) {
+func (r *userPortalAuthRepo) RotateForTeam(context.Context, uuid.UUID, uuid.UUID, string, string, string, *time.Time, accesscontract.Rotation) (*domain.Credential, error) {
 	return nil, nil
 }
 func (r *userPortalAuthRepo) TouchLastUsed(context.Context, uuid.UUID) error { return nil }
@@ -222,7 +224,10 @@ func TestUserPortalSessionShowsOnlyAuthenticatedKey(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), authKey.ID.String())
 	require.Contains(t, rec.Body.String(), `"config":{"dreaming":{"enabled":true},"retention":"standard"}`)
-	require.Contains(t, rec.Body.String(), `"credential":{"id":"`+authKey.ID.String()+`"`)
+	var response struct{ Data userPortalSessionResponse }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	require.NotNil(t, response.Data.Credential)
+	require.Equal(t, authKey.ID, response.Data.Credential.ID)
 	require.Contains(t, rec.Body.String(), `"membership"`)
 	require.Contains(t, rec.Body.String(), `"public_base_url":""`)
 	require.NotContains(t, rec.Body.String(), `"mcp_public_base_url"`)

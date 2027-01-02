@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
+
 	"gorm.io/gorm"
 
 	access "github.com/markhuangai/dense-mem/internal/access/contract"
@@ -39,7 +39,7 @@ func (r *teamRepository) DeleteLocal(ctx context.Context, team uuid.UUID, event 
 	var retained int64
 	var revoked []domain.OAuthGrantRevocation
 	err := r.rls.WithTeamTx(bounded, r.db, team.String(), func(tx *gorm.DB) error {
-		if err := lockDeletionTx(tx, team); err != nil {
+		if err := lockDeletionTx(tx, team, false); err != nil {
 			return err
 		}
 		if err := admitDeletionTx(tx, team); err != nil {
@@ -66,13 +66,16 @@ func (r *teamRepository) DeleteLocal(ctx context.Context, team uuid.UUID, event 
 			if err := tx.Exec("SET LOCAL app.tx_mode='system'").Error; err != nil {
 				return err
 			}
-			if err := tx.Exec("INSERT INTO team_deletions(team_id,deletion_id) VALUES(?,?)", team, event.ID).Error; err != nil {
+			checksum, err := storage.DeletionSpaceChecksum(bounded, tx.Statement.ConnPool, team.String())
+			if err != nil {
+				return err
+			}
+			if err := tx.Exec("INSERT INTO team_deletions(team_id,deletion_id,retired_spaces_sha256) VALUES(?,?,?)", team, event.ID, checksum).Error; err != nil {
 				return err
 			}
 			if err := tx.Exec("SET CONSTRAINTS ALL DEFERRED").Error; err != nil {
 				return err
 			}
-			var err error
 			revoked, err = deleteOAuthTeamRowsTx(tx, team)
 			if err != nil {
 				return err
@@ -134,10 +137,12 @@ const deletionProviders = `SELECT c.provider_id FROM sso_directory_connectors c
 
 // Lock provisioning and privacy before the team, its spaces and claims.
 // A fresh statement after the waits sees any committed changes at READ COMMITTED.
-func lockDeletionTx(tx *gorm.DB, id uuid.UUID) error {
-	if err := tx.Exec(`SELECT set_config('lock_timeout','5s',true), set_config('statement_timeout','60s',true),
+func lockDeletionTx(tx *gorm.DB, id uuid.UUID, offline bool) error {
+	if !offline {
+		if err := tx.Exec(`SELECT set_config('lock_timeout','5s',true), set_config('statement_timeout','60s',true),
     set_config('app.tx_mode','system',true)`).Error; err != nil {
-		return err
+			return err
+		}
 	}
 	for _, q := range []string{
 		// A mapping can move, and grants and codes can outlive the session.
@@ -157,7 +162,7 @@ func lockDeletionTx(tx *gorm.DB, id uuid.UUID) error {
 		return err
 	}
 	var locked uuid.UUID
-	if err := tx.Raw("SELECT id FROM teams WHERE id=? AND deleted_at IS NULL FOR UPDATE", id).Row().Scan(&locked); err != nil {
+	if err := tx.Raw("SELECT id FROM teams WHERE id=? AND (deleted_at IS NOT NULL)=? FOR UPDATE", id, offline).Row().Scan(&locked); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return access.ErrTeamNotFound
 		}
@@ -197,64 +202,37 @@ func admitDeletionTx(tx *gorm.DB, id uuid.UUID) error {
 }
 
 func detachTeamAccessTx(tx *gorm.DB, id uuid.UUID) error {
-	// SSO identities are global. Retain just the memberships and aliases needed
-	// by surviving memory, with no entitlement to log in through this team.
+	// Employee identities are global. Only this team's memberships and
+	// ownership aliases retire with its private and shared spaces.
 	for _, q := range []string{
 		`UPDATE sso_directory_connectors SET reconcile_version=reconcile_version+1,updated_at=now()
       WHERE provider_id IN (` + deletionProviders + `)`,
 		`DELETE FROM sso_directory_group_bindings WHERE team_id=$1`,
 		`DELETE FROM sso_group_mappings WHERE team_id=$1`,
 		`DELETE FROM sso_sessions WHERE team_id=$1`,
-		`INSERT INTO retired_team_memberships(team_id,id,actor_identity_id) SELECT team_id,id,actor_identity_id FROM team_memberships m
-      WHERE team_id=$1 AND NOT EXISTS(SELECT FROM memory_spaces s WHERE s.team_id=m.team_id AND s.owner_membership_id=m.id)
- AND NOT EXISTS(SELECT FROM archive_rows ar JOIN ownership_aliases a ON a.legacy_owner_id=ar.author
-  WHERE ar.disposition IS NOT NULL AND a.team_id=m.team_id AND a.canonical_identity_id=m.actor_identity_id)`,
-		`INSERT INTO retired_ownership_aliases(team_id,legacy_owner_id,canonical_identity_id)
-      SELECT team_id,legacy_owner_id,canonical_identity_id FROM ownership_aliases a WHERE team_id=$1 AND NOT EXISTS(
-       SELECT FROM team_memberships m JOIN memory_spaces s ON s.owner_membership_id=m.id
-       WHERE m.team_id=a.team_id AND m.actor_identity_id=a.canonical_identity_id)
- AND NOT EXISTS(SELECT FROM archive_rows ar WHERE ar.disposition IS NOT NULL AND ar.author=a.legacy_owner_id)`,
+		`DELETE FROM private_retirement_intents WHERE team_id=$1`,
+		`INSERT INTO retired_team_memberships(team_id,id,actor_identity_id,human)
+        SELECT m.team_id,m.id,m.actor_identity_id,a.kind='human' FROM team_memberships m
+          JOIN actor_identities a ON a.id=m.actor_identity_id WHERE m.team_id=$1`,
+		`INSERT INTO retired_ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,membership_id)
+        SELECT team_id,legacy_owner_id,canonical_identity_id,membership_id FROM ownership_aliases WHERE team_id=$1`,
 	} {
 		if err := tx.Exec(q, id).Error; err != nil {
 			return err
 		}
-	}
-	// Proof is system-only. Pass only the locked identities into team mode.
-	var aliases, members pq.StringArray
-	var retained bool
-	if err := tx.Raw(`SELECT ARRAY(SELECT legacy_owner_id::text FROM retired_ownership_aliases WHERE team_id=$1),
- ARRAY(SELECT id::text FROM retired_team_memberships WHERE team_id=$1),
- EXISTS(SELECT FROM memory_spaces WHERE team_id=$1)`, id).Row().Scan(&aliases, &members, &retained); err != nil {
-		return err
 	}
 	if err := tx.Exec("SET LOCAL app.tx_mode='team'").Error; err != nil {
 		return err
 	}
-	if err := tx.Exec("DELETE FROM membership_grants WHERE membership_id IN (SELECT id FROM team_memberships WHERE team_id=?)", id).Error; err != nil {
-		return err
-	}
-	if err := tx.Exec("DELETE FROM ownership_aliases WHERE team_id=? AND legacy_owner_id=ANY(?::uuid[])", id, aliases).Error; err != nil {
-		return err
-	}
-	if err := tx.Exec("DELETE FROM credentials WHERE team_id=?", id).Error; err != nil {
-		return err
-	}
-	if err := tx.Exec("DELETE FROM team_memberships WHERE team_id=? AND id=ANY(?::uuid[])", id, members).Error; err != nil {
-		return err
-	}
 	for _, q := range []string{
-		`UPDATE team_memberships SET status='revoked',team_admin=false,maximum_grants='{}',sso_group_id='',sso_profile_name='',
-      sso_entitlement_status='denied',updated_at=now() WHERE team_id=$1`,
-		`UPDATE actor_identities SET active=false,display_name='',provider='',subject='',updated_at=now()
- WHERE team_id=$1 AND EXISTS(SELECT FROM team_memberships m WHERE m.actor_identity_id=actor_identities.id)`,
+		`DELETE FROM membership_grants WHERE membership_id IN (SELECT id FROM team_memberships WHERE team_id=$1)`,
+		`DELETE FROM ownership_aliases WHERE team_id=$1`,
+		`DELETE FROM credentials WHERE team_id=$1`,
+		`DELETE FROM team_memberships WHERE team_id=$1`,
 		`DELETE FROM actor_identities a WHERE a.team_id=$1 AND NOT EXISTS(SELECT FROM team_memberships m WHERE m.actor_identity_id=a.id)`,
+		`DELETE FROM teams WHERE id=$1`,
 	} {
 		if err := tx.Exec(q, id).Error; err != nil {
-			return err
-		}
-	}
-	if !retained {
-		if err := tx.Exec("DELETE FROM teams WHERE id=?", id).Error; err != nil {
 			return err
 		}
 	}
@@ -263,14 +241,64 @@ func detachTeamAccessTx(tx *gorm.DB, id uuid.UUID) error {
 	}
 	var remaining bool
 	if err := tx.Raw(`SELECT EXISTS(SELECT FROM credentials WHERE team_id=$1)
-    OR EXISTS(SELECT FROM team_memberships WHERE team_id=$1 AND status<>'revoked')
+    OR EXISTS(SELECT FROM team_memberships WHERE team_id=$1)
     OR EXISTS(SELECT FROM oauth_grants WHERE team_id=$1)
  OR EXISTS(SELECT FROM actor_identities WHERE team_id=$1 AND active)
-    OR EXISTS(SELECT FROM teams WHERE id=$1 AND (deleted_at IS NULL OR NOT EXISTS(SELECT FROM memory_spaces WHERE team_id=$1)))`, id).Row().Scan(&remaining); err != nil {
+    OR EXISTS(SELECT FROM teams WHERE id=$1)`, id).Row().Scan(&remaining); err != nil {
 		return err
 	}
 	if remaining {
 		return errors.New("team retirement verification failed")
 	}
 	return nil
+}
+
+// PurgeDeletedTeamTx is the offline counterpart to DeleteLocal. The installer
+// supplies an existing transaction and a verified immutable inventory entry.
+func PurgeDeletedTeamTx(ctx context.Context, tx *gorm.DB, memory TeamMemoryPurger, team, deletion uuid.UUID, origin string) error {
+	if err := lockDeletionTx(tx, team, true); err != nil {
+		return err
+	}
+	if err := admitDeletionTx(tx, team); err != nil {
+		return err
+	}
+	var authorized bool
+	if err := tx.Raw(`SELECT dense_mem_offline_cleanup($1) AND EXISTS(
+        SELECT FROM private_cleanup_inventory i JOIN teams t ON t.id=i.team_id
+        WHERE i.team_id=$1 AND i.deletion_id=$2 AND i.origin=$3 AND t.status='deleted'
+          AND t.deleted_at=i.deleted_at AND i.space_count=(SELECT count(*) FROM memory_spaces WHERE team_id=$1))`,
+		team, deletion, origin).Row().Scan(&authorized); err != nil {
+		return err
+	}
+	if !authorized {
+		return access.ErrTeamOwnership
+	}
+	if err := storage.VerifyDeletionIntegrity(ctx, tx.Statement.ConnPool); err != nil {
+		return err
+	}
+	begin := func() error {
+		if origin == "legacy_upgrade" {
+			if err := tx.Exec(`INSERT INTO team_deletions(team_id,deletion_id,origin,deleted_at)
+             SELECT team_id,deletion_id,origin,deleted_at FROM private_cleanup_inventory WHERE team_id=?`, team).Error; err != nil {
+				return err
+			}
+		} else if origin != "control" {
+			return access.ErrTeamOwnership
+		}
+		if err := tx.Exec("SET CONSTRAINTS ALL DEFERRED").Error; err != nil {
+			return err
+		}
+		_, err := deleteOAuthTeamRowsTx(tx, team)
+		return err
+	}
+	if err := memory.PurgeTeamMemoryTx(ctx, tx, team, begin); err != nil {
+		return err
+	}
+	if err := detachTeamAccessTx(tx, team); err != nil {
+		return err
+	}
+	if err := tx.Exec("SET CONSTRAINTS ALL IMMEDIATE").Error; err != nil {
+		return err
+	}
+	return storage.VerifyDeletionIntegrity(ctx, tx.Statement.ConnPool)
 }

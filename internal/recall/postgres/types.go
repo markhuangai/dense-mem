@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 
 	"gorm.io/gorm"
 
@@ -44,6 +45,7 @@ type Store struct {
 	organizationReader  func() OrganizationReader
 	snapshot            *gorm.DB
 	snapshotTeam        string
+	snapshotReader      requestctx.Actor
 	organizationFailure string
 }
 
@@ -78,10 +80,17 @@ func (r *Store) withTeamTx(ctx context.Context, teamID string, fn func(*gorm.DB)
 		return errors.New("recall: rls helper is required")
 	}
 	if r.snapshot != nil {
-		if teamID != r.snapshotTeam {
+		current, _ := requestctx.ActorFromContext(ctx)
+		if teamID != r.snapshotTeam || current.OwnerRead != r.snapshotReader.OwnerRead ||
+			current.OwnerID != r.snapshotReader.OwnerID || current.ReadRevision != r.snapshotReader.ReadRevision {
 			return equivalence.ErrUnauthorized
 		}
 		return fn(r.snapshot.WithContext(ctx))
+	}
+	if actor, ok := requestctx.ActorFromContext(ctx); ok {
+		if _, delegated := actor.DelegatedSpace(); delegated {
+			return storagepostgres.WithEvidenceReadTx(ctx, r.rls, r.db, teamID, fn)
+		}
 	}
 	return r.rls.WithTeamTx(ctx, r.db, teamID, fn)
 }

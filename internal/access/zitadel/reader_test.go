@@ -228,7 +228,8 @@ func TestReaderVerifiesCurrentScopedRoles(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
-			roles, err := reader.ResolveGroups(ctx, provider, "employee")
+			roles, complete, err := reader.ResolveGroupSnapshot(ctx, provider, "employee")
+			require.Equal(t, err == nil && variant != "inactive-role", complete)
 			require.NotContains(t, logs.String(), "machine-secret-canary")
 			require.NotContains(t, logs.String(), "machine-access-canary")
 			require.Contains(t, logs.String(), "sso_lookup_exchange")

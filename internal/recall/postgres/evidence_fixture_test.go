@@ -75,7 +75,7 @@ func (f *recallEquivalenceFixture) actor(owner int, role string) context.Context
 	return requestctx.WithActor(context.Background(), requestctx.Actor{
 		TeamID: credential.TeamID, OwnerID: credential.OwnerID, Role: role,
 		IdentityID: credential.ActorIdentityID, MembershipID: credential.MembershipID,
-		CredentialID: &credential.ID, AuthMethod: "api_key",
+		CredentialID: &credential.ID, KeyRevision: credential.KeyRevision, ReadRevision: credential.ReadRevision, AuthMethod: "api_key",
 		Grants: []string{"read", "write"}, AllowedSpaces: []domain.MemorySpaceAccess{{ID: uuid.MustParse(f.space), Kind: domain.MemorySpaceTeamShared, Generation: f.generation}},
 	})
 }

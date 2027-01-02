@@ -172,6 +172,18 @@ if (scenario === "credential_memory_binding") {
   assert(readiness.ok, "memory-space migration did not leave the server ready");
   const listed = await controlJSON(`/teams/${teamID}/credentials?limit=100&offset=0`);
   assert((listed.data ?? []).every((item) => item.memory_access?.private?.write), "private capabilities were missing after migration");
+  const same = rememberInput("Three clients independently recorded the same private observation.", "client", "recorded", "observation", "private");
+  const receipts = new Set();
+  for (const actor of [privateRead, sharedRead, privateWrite]) {
+    const receipt = await mcpSuccess("remember", same, actor.apiKey);
+    const replay = await mcpSuccess("remember", same, actor.apiKey);
+    const id = receipt.evidence[0].evidence_id;
+    assert(id && replay.evidence[0].evidence_id === id && !receipts.has(id), "replay crossed a private writer boundary");
+    receipts.add(id);
+    const own = await mcpSuccess("list_evidence", { space: "private" }, actor.apiKey);
+    assert(own.evidence.some(entry => entry.evidence_id === id) &&
+      !own.evidence.some(entry => receipts.has(entry.evidence_id) && entry.evidence_id !== id), "a credential listed another writer’s submission");
+  }
 } else {
   throw new Error(`unknown memory-space scenario ${scenario}`);
 }
@@ -424,8 +436,17 @@ async function assertTeamReadOnlyPrivateWrite(key, otherKey) {
   await waitForRecall("workflow failure", request.evidence[0].content, key);
   const foreign = await mcpSuccess("recall_memory", { query: "workflow failure", limit: 20 }, otherKey);
   assert(!(foreign.results ?? []).some((item) => item.context?.includes(request.evidence[0].content)), "private automation memory leaked to another credential");
+  const since = new Date().toISOString();
   const denied = await mcpCall("remember", { ...request, idempotency_key: "denied-shared:" + Date.now(), target_space: "team_shared" }, key);
   assert(denied.result?.isError || denied.error, "team-read-only key wrote shared memory");
+  const logs = spawnSync("docker", ["compose", "-p", requiredEnv("DENSE_MEM_E2E_COMPOSE_PROJECT"),
+    "-f", requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE"), "logs", "--no-color", "--no-log-prefix", "--since", since, "server"],
+    { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  assert(logs.status === 0 && !logs.stdout.includes(key), "private key reached write diagnostics or logs unavailable");
+  const decisions = logs.stdout.split(/\r?\n/).filter(Boolean).map(JSON.parse);
+  assert(decisions.some(event => event.msg === "remember_authorization_denied" && event.team_id === teamID &&
+    event.space_kind === "team_shared" && event.reason === "write_denied" && event.key_revision > 0 &&
+    event.read_revision > 0 && event.next_action === "check_current_grants_and_space"), "shared denial missing revision or remedy");
   const missing = { ...request, idempotency_key: "missing-target:" + Date.now() };
   delete missing.target_space;
   const missingResult = await mcpCall("remember", missing, key);

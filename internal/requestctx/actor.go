@@ -29,6 +29,9 @@ type Actor struct {
 	Role           string
 	Grants         []string
 	AllowedSpaces  []domain.MemorySpaceAccess
+	KeyRevision    int64
+	ReadRevision   int64
+	OwnerRead      domain.OwnerRead
 }
 
 func WithActor(ctx context.Context, actor Actor) context.Context {

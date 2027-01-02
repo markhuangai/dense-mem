@@ -49,7 +49,10 @@ func (m *MockCredentialRepository) RevokeForTeam(ctx context.Context, profileID,
 	return args.Get(0).(int64), args.Error(1)
 }
 
-func (m *MockCredentialRepository) RotateForTeam(ctx context.Context, profileID, id uuid.UUID, keyHash, keyPrefix, keySuffix string, expiresAt *time.Time) (*domain.Credential, error) {
+func (m *MockCredentialRepository) RotateForTeam(ctx context.Context, profileID, id uuid.UUID, keyHash, keyPrefix, keySuffix string, expiresAt *time.Time, rotation accesscontract.Rotation) (*domain.Credential, error) {
+	if rotation.Audit.Operation != "ROTATE_KEY" || rotation.Audit.EntityID != id.String() {
+		return nil, errors.New("rotation audit was not prepared")
+	}
 	args := m.Called(ctx, profileID, id, keyHash, keyPrefix, keySuffix, expiresAt)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
@@ -842,7 +845,7 @@ func TestCredentialServiceRotateRevokeDeleteBranches(t *testing.T) {
 	profileID := uuid.New()
 	keyID := uuid.New()
 
-	t.Run("rotate success with non-fatal invalidation and audit errors", func(t *testing.T) {
+	t.Run("rotation commits audit before non-fatal invalidation", func(t *testing.T) {
 		mockRepo := new(MockCredentialRepository)
 		mockAuditService := new(MockAuditService)
 		mockSessionInvalidator := new(MockCredentialSessionInvalidator)
@@ -851,10 +854,6 @@ func TestCredentialServiceRotateRevokeDeleteBranches(t *testing.T) {
 		mockRepo.On("GetByIDForTeam", ctx, profileID, keyID).Return(key, nil)
 		mockRepo.On("RotateForTeam", ctx, profileID, keyID, mock.AnythingOfType("string"), mock.AnythingOfType("string"), mock.AnythingOfType("string"), (*time.Time)(nil)).Return(key, nil)
 		mockSessionInvalidator.On("InvalidateCredentialSessions", ctx, profileID.String(), keyID.String()).Return(errors.New("redis failed"))
-		mockAuditService.On("Append", ctx, mock.MatchedBy(func(entry AuditLogEntry) bool {
-			return entry.Operation == "ROTATE_KEY" && entry.EntityType == "api_key"
-		})).Return(errors.New("audit failed"))
-
 		updated, raw, err := svc.RotateForTeam(ctx, profileID, keyID, CreateCredentialRequest{}, nil, "system", "127.0.0.1", "corr")
 
 		require.NoError(t, err)

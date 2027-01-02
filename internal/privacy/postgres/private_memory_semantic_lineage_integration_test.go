@@ -27,11 +27,12 @@ func TestEvidenceOnlyPostgresPrivateErasureCleansEvidenceAndDiagnosticLineage(t 
 	team := uuid.MustParse(createLedgerTeam(t, admin, rls, "private-evidence-lineage"))
 	identity := createLedgerSSOIdentity(t, admin, rls, team)
 	credentials := accesspostgres.NewCredentialRepository(app, rls, nil)
-	target := createOwnedCredential(t, credentials, team, identity, "Evidence lineage")
-	peer := createOwnedCredential(t, credentials, team, identity, "Other private owner")
+	target := createOwnedCredential(t, app, rls, credentials, team, identity, "Evidence lineage")
+	peer := createOwnedCredential(t, app, rls, credentials, team, identity, "Other private owner")
 	actor := func(key *domain.Credential) context.Context {
 		return requestctx.WithActor(ctx, requestctx.Actor{
 			TeamID: team, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, CredentialID: &key.ID,
+			KeyRevision: key.KeyRevision, ReadRevision: key.ReadRevision, OwnerRead: key.OwnerRead,
 			AuthMethod: "api_key", Grants: key.Scopes, AllowedSpaces: key.MemorySpaces(),
 		})
 	}

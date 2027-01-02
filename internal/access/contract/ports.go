@@ -19,6 +19,7 @@ import (
 var (
 	ErrTeamProvisioned                 = errors.New("directory provisioning is active")
 	ErrTeamOwnership                   = errors.New("cannot separate private owners")
+	ErrMembershipEndedAfterCheck       = errors.New("membership ended after entitlement check")
 	ErrSSOEntitlementSuperseded        = errors.New("sso entitlement check superseded")
 	ErrTeamInactive                    = knowledgecontract.ErrTeamInactive
 	ErrMembershipRevoked               = errors.New("membership revoked")
@@ -43,6 +44,34 @@ type SSOLookupError struct {
 }
 
 func (e *SSOLookupError) Error() string { return e.Reason }
+
+type mappingActorKey struct{}
+type MappingActor struct{ Method, Identity, CorrelationID string }
+
+func WithMappingActor(ctx context.Context, actor MappingActor) context.Context {
+	return context.WithValue(ctx, mappingActorKey{}, actor)
+}
+func MappingActorFromContext(ctx context.Context) MappingActor {
+	actor, _ := ctx.Value(mappingActorKey{}).(MappingActor)
+	return actor
+}
+
+// The Control confirmation refers to one selected mapping revision.
+type mappingRevisionKey struct{}
+type MappingRevision struct {
+	TeamID    uuid.UUID
+	UpdatedAt time.Time
+}
+
+var ErrStaleMapping = errors.New("mapping changed since it was reviewed")
+
+func WithMappingRevision(ctx context.Context, revision MappingRevision) context.Context {
+	return context.WithValue(ctx, mappingRevisionKey{}, revision)
+}
+func MappingRevisionFromContext(ctx context.Context) (MappingRevision, bool) {
+	revision, ok := ctx.Value(mappingRevisionKey{}).(MappingRevision)
+	return revision, ok
+}
 
 type entitlementCheckContextKey struct{}
 

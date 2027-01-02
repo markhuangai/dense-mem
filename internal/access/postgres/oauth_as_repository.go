@@ -206,6 +206,91 @@ func (r *oauthASRepository) GetAuthRequest(ctx context.Context, requestHash, bin
 	return request, nil
 }
 
+func (r *oauthASRepository) SaveKeyPreview(ctx context.Context, hash, binding, csrf string, preview domain.OAuthKeyConsent, now time.Time) error {
+	payload, err := json.Marshal(preview)
+	if err != nil {
+		return err
+	}
+	return r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
+		updated := tx.Exec(`UPDATE oauth_auth_requests SET key_preview=$1::jsonb
+            WHERE request_hash=$2 AND browser_binding_hash=$3 AND csrf_hash=$4 AND expires_at>$5`,
+			string(payload), hash, binding, csrf, now)
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected != 1 {
+			return domain.ErrOAuthRecordNotFound
+		}
+		return nil
+	})
+}
+
+// Lock the live source and the browser's most recent preview in the same
+// transaction as code creation. An old tab cannot approve a newer preview.
+func lockKeyPreviewTx(tx *gorm.DB, hash, binding, csrf string, code *domain.OAuthAuthorizationCode) error {
+	preview := code.KeyPreview
+	if preview == nil || preview.ID == uuid.Nil || code.Subject.CredentialID == nil || preview.CredentialID != *code.Subject.CredentialID ||
+		preview.TeamID != code.Subject.TeamID || preview.MembershipID != code.Subject.MembershipID {
+		return oauthOutcome{domain.ErrOAuthRecordNotFound}
+	}
+	payload, err := json.Marshal(preview)
+	if err != nil {
+		return err
+	}
+	var id uuid.UUID
+	// GORM parses <@ as a named expression, which requires ? placeholders.
+	scopes := pq.Array(code.Scopes)
+	err = tx.Raw(`SELECT c.id FROM credentials c
+        JOIN team_memberships m ON m.team_id=c.team_id AND m.actor_identity_id=c.actor_identity_id
+        JOIN actor_identities a ON a.id=c.actor_identity_id AND a.active
+        JOIN oauth_auth_requests r ON r.request_hash=? AND r.browser_binding_hash=? AND r.csrf_hash=?
+        WHERE r.key_preview=?::jsonb AND c.team_id=? AND c.id=? AND c.key_revision=? AND c.read_revision=?
+          AND c.management_class=? AND m.id=? AND m.status='active'
+          AND c.status='active' AND c.revoked_at IS NULL
+          AND (c.expires_at IS NULL OR c.expires_at>clock_timestamp()) AND c.read_owner_notes=?
+          AND ?::text[] <@ c.scopes AND ?::text[] <@ m.maximum_grants
+          AND ?::text[] <@ ARRAY(SELECT grant_name FROM membership_grants WHERE membership_id=m.id FOR SHARE)
+          AND m.team_admin=? AND c.owner_membership_id IS NOT DISTINCT FROM NULLIF(?::uuid,'00000000-0000-0000-0000-000000000000'::uuid)
+          FOR UPDATE OF r FOR SHARE OF c,m,a`, hash, binding, csrf, string(payload), preview.TeamID, preview.CredentialID,
+		preview.KeyRevision, preview.ReadRevision, preview.Class, preview.MembershipID, preview.ReadOwnerNotes,
+		scopes, scopes, scopes, preview.Role == "manager", preview.OwnerMembershipID).Row().Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return oauthOutcome{domain.ErrOAuthRecordNotFound}
+	}
+	if err != nil {
+		return err
+	}
+	// A consent or key revision does not change when an erase seals a
+	// space. Lock its exact generation until the code has been issued.
+	checkSpace := func(member, id uuid.UUID, generation int64) error {
+		var actual uuid.UUID
+		var current int64
+		var state string
+		err := tx.Raw(`SELECT id,generation,lifecycle_state FROM memory_spaces WHERE team_id=? AND owner_membership_id=?
+ AND kind='private' AND NOT migration_archive FOR SHARE`, preview.TeamID, member).Row().Scan(&actual, &current, &state)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if id == uuid.Nil && state != "active" {
+			return nil
+		}
+		if err != nil || state != "active" || actual != id || current != generation {
+			return oauthOutcome{domain.ErrOAuthRecordNotFound}
+		}
+		return nil
+	}
+	if err := checkSpace(preview.MembershipID, preview.PrivateSpace, preview.PrivateGeneration); err != nil {
+		return err
+	}
+	if preview.ReadOwnerNotes {
+		if preview.OwnerMembershipID == uuid.Nil || preview.OwnerRead.Space.ID != uuid.Nil && preview.OwnerRead.MembershipID != preview.OwnerMembershipID {
+			return oauthOutcome{domain.ErrOAuthRecordNotFound}
+		}
+		return checkSpace(preview.OwnerMembershipID, preview.OwnerRead.Space.ID, preview.OwnerRead.Space.Generation)
+	}
+	return err
+}
+
 func (r *oauthASRepository) SetAuthRequestCSRF(ctx context.Context, requestHash, bindingHash, csrfHash string, now time.Time) error {
 	err := r.rls.WithSystemTx(ctx, r.db, func(tx *gorm.DB) error {
 		found, err := oauthQueryOne(tx, scanOAuthAuthRequest, `SELECT `+oauthAuthRequestColumns+` FROM oauth_auth_requests WHERE request_hash = $1 FOR UPDATE`, requestHash)
@@ -260,6 +345,11 @@ func (r *oauthASRepository) ConsumeAuthRequestForCode(ctx context.Context, reque
 		}
 		if err := lockOAuthTeamTx(tx, code.Subject.TeamID); err != nil {
 			return err
+		}
+		if code.Subject.AuthSource == domain.OAuthAuthSourceTeamKey {
+			if err := lockKeyPreviewTx(tx, requestHash, bindingHash, csrfHash, code); err != nil {
+				return err
+			}
 		}
 		request, err := deleteOAuthAuthRequestTx(tx, requestHash, bindingHash, csrfHash, now)
 		if err != nil {

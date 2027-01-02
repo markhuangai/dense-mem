@@ -168,7 +168,7 @@ func TestOAuthConsentPreviewKey(t *testing.T) {
 	rec := server.serve(oauthConsentRequest(nethttp.MethodPost, "/oauth/requests/request-id/preview-key", `{"team_key":"`+teamKey+`"}`))
 	require.Equal(t, nethttp.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, map[string]any{
-		"team_id": "11111111-1111-4111-8111-111111111111", "team_name": "Team A", "credential_name": "laptop", "role": "member",
+		"team_id": "11111111-1111-4111-8111-111111111111", "team_name": "Team A", "credential_name": "laptop", "role": "member", "personal": false, "read_owner_notes": false, "preview_id": "22222222-2222-4222-8222-222222222222",
 		"scopes": []any{"read"}, "private_memory": true, "team_shared_access": "read",
 	}, decodeConsentData(t, rec))
 	require.Equal(t, teamKey, server.service.previewKey)

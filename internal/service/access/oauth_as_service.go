@@ -126,6 +126,9 @@ type OAuthConsentView struct {
 
 // OAuthKeyPreview describes what approving with a team_key would grant.
 type OAuthKeyPreview struct {
+	PreviewID        uuid.UUID
+	Personal         bool
+	ReadOwnerNotes   bool
 	TeamID           uuid.UUID
 	TeamName         string
 	CredentialName   string
@@ -159,6 +162,7 @@ const (
 
 // OAuthApproval is one explicit consent decision.
 type OAuthApproval struct {
+	PreviewID       uuid.UUID
 	Method          string
 	TeamKey         string
 	SSOSessionToken string
@@ -937,7 +941,12 @@ func (s *OAuthASService) PreviewTeamKey(ctx context.Context, requestID, browserB
 		return nil, oauthReason(ErrOAuthConsentDenied, "scope_unsatisfiable")
 	}
 	privateMemory, teamShared := oauthMemoryAccess(scopes, credential.MemorySpaces())
+	previewID := uuid.New()
+	if err := s.store.SaveKeyPreview(ctx, requestHash, HashSSOToken(browserBinding), HashSSOToken(csrfToken), credential.Consent(previewID, scopes), s.now()); err != nil {
+		return nil, oauthReason(ErrOAuthConsentDenied, "preview_unavailable")
+	}
 	return &OAuthKeyPreview{
+		PreviewID: previewID, Personal: credential.Class == domain.PersonalCredential, ReadOwnerNotes: credential.ReadOwnerNotes,
 		TeamID:           credential.TeamID,
 		TeamName:         credential.TeamName,
 		CredentialName:   credential.Name,
@@ -1112,6 +1121,7 @@ func (s *OAuthASService) Approve(ctx context.Context, requestID, browserBinding,
 		return "", err
 	}
 
+	var approvingKey *domain.Credential
 	var (
 		subject domain.OAuthGrantSubject
 		live    []string
@@ -1122,6 +1132,10 @@ func (s *OAuthASService) Approve(ctx context.Context, requestID, browserBinding,
 		if verifyErr != nil {
 			return "", verifyErr
 		}
+		if approval.PreviewID == uuid.Nil {
+			return "", oauthReason(ErrOAuthConsentDenied, "key_preview_required")
+		}
+		approvingKey = credential
 		teamID = &credential.TeamID
 		credentialID := credential.ID
 		subject = domain.OAuthGrantSubject{
@@ -1184,6 +1198,10 @@ func (s *OAuthASService) Approve(ctx context.Context, requestID, browserBinding,
 		Scopes:              scopes,
 		ExpiresAt:           now.Add(domain.OAuthAuthorizationCodeTTL),
 		CreatedAt:           now,
+	}
+	if approvingKey != nil {
+		consent := approvingKey.Consent(approval.PreviewID, scopes)
+		record.KeyPreview = &consent
 	}
 	if err := s.store.ConsumeAuthRequestForCode(ctx, requestHash, bindingHash, HashSSOToken(csrfToken), record, now); err != nil {
 		if errors.Is(err, domain.ErrOAuthRecordNotFound) || errors.Is(err, domain.ErrOAuthRecordExpired) || errors.Is(err, domain.ErrOAuthBrowserMismatch) {

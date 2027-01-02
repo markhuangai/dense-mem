@@ -150,6 +150,11 @@ without trimming or normalization. Use `trace_memory` for exact text and provena
 Trace returns the requested text budget and explicit omissions. Its default budget
 is 2,000 code points. Set `max_fragment_content_runes` up to 16,384 to request more.
 
+For a personal key with employee consent, private inventory combines its own
+notes and the owner's private notes in the same team. Apply the cursor and
+limit once across both spaces. Withdrawal takes effect on the next request,
+including with a cursor from an earlier page. A cursor never authorizes a read.
+
 Every page reads the freshly authorized current collection. Hidden aliases,
 retracted/replaced Evidence, deletion-only conflict records, active quarantine,
 old source revisions and stale or inactive space generations are excluded before

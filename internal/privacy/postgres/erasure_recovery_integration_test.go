@@ -27,8 +27,8 @@ func TestPrivateErasureRecovery(t *testing.T) {
 	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
 		return tx.Raw("SELECT id FROM team_memberships WHERE team_id=? AND actor_identity_id=?", team, owner).Row().Scan(&membership)
 	}))
-	target := createOwnedCredential(t, access.NewCredentialRepository(db, rls, nil), team, owner, "erase")
-	other := createOwnedCredential(t, access.NewCredentialRepository(db, rls, nil), team, owner, "retain")
+	target := createOwnedCredential(t, db, rls, access.NewCredentialRepository(db, rls, nil), team, owner, "erase")
+	other := createOwnedCredential(t, db, rls, access.NewCredentialRepository(db, rls, nil), team, owner, "retain")
 	ingest := seedPrivateMemoryIngest(t, admin, rls, team, target.ID, target.MemorySpaceID, "remove")
 	survivor := seedPrivateMemoryIngest(t, admin, rls, team, other.ID, other.MemorySpaceID, "retain")
 	catalog := NewMemorySpaceRepository(db, rls)
@@ -135,9 +135,10 @@ func TestPrivateErasureRecovery(t *testing.T) {
 	})
 	require.Equal(t, domain.PrivateMemoryErasureQueued, pending.Status)
 	require.NotNil(t, pending.NextAttemptAt)
+	employee := testfixture.EmployeeSession(t, ctx, db, rls, team, owner)
 	retirement := PrivateMemoryErasureRequest{TeamID: team, OwnerID: owner, CredentialID: target.ID, IdempotencyScopeHash: privacy.Hash("retire", target.ID.String()), RequestHash: privacy.Hash("retire-request", target.ID.String()), ReasonCode: "owner_request"}
 	retry(func(r *PrivateMemoryRepositoryImpl) error {
-		operation, changed, err = r.DisableSSOCredential(ctx, retirement)
+		operation, changed, err = r.DisableSSOCredential(employee, retirement)
 		return err
 	})
 	require.True(t, changed)

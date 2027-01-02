@@ -6,9 +6,9 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { postgresQuery } from "../synchronous_write/cases/remember.mjs";
+import { postgresQuery, postgresExec } from "../synchronous_write/cases/remember.mjs";
 import { progressCall } from "../synchronous_write/cases/progress.mjs";
-import { callTool } from "./rpc.mjs";
+import { callTool, remember } from "./rpc.mjs";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const publicFixture = "https://recall-hop.example.test";
@@ -47,7 +47,7 @@ async function openAuthority(control, controlToken) {
 
 // Mint only through production public PKCE, browser-bound consent and token
 // exchange. No credential is manufactured in SQL or exposed in a receipt.
-async function issueReader(base, issuer, apiKey) {
+async function issueReader(base, issuer, apiKey, employee) {
   const registered = await at(base, "/oauth/register", 201, json({ client_name: `Hop fixture ${randomUUID()}`,
     redirect_uris: [redirectURI], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }));
   const { client_id: clientID } = await registered.json();
@@ -64,7 +64,17 @@ async function issueReader(base, issuer, apiKey) {
   const path = `/oauth/requests/${encodeURIComponent(requestID)}`, headers = { Cookie: cookie, "Sec-Fetch-Site": "same-origin" };
   const view = (await (await at(base, path, 200, { headers })).json()).data;
   assert(view?.client?.client_id === clientID && view.resource === resource && view.csrf_token, "consent did not bind the registered client and resource");
-  const consent = json({ method: "team_key", team_key: apiKey });
+  let consent;
+  if (employee) {
+    headers.Cookie += "; " + employee.headers.Cookie;
+    headers["X-Dense-Mem-CSRF"] = employee.headers["X-Dense-Mem-CSRF"];
+    consent = json({ method: "sso", team_id: employee.teamID });
+  } else {
+    const previewBody = json({ team_key: apiKey });
+    const preview = (await (await at(base, `${path}/preview-key`, 200, { ...previewBody, headers: { ...previewBody.headers, ...headers, "X-Dense-Mem-OAuth-CSRF": view.csrf_token } })).json()).data;
+    assert(preview?.preview_id, "missing reviewed key permissions");
+    consent = json({ method: "team_key", team_key: apiKey, preview_id: preview.preview_id });
+  }
   const granted = (await (await at(base, `${path}/approve`, 200, { ...consent, headers: { ...consent.headers, ...headers, "X-Dense-Mem-OAuth-CSRF": view.csrf_token } })).json()).data;
   const redirect = new URL(granted.redirect_url);
   const code = redirect.searchParams.get("code");
@@ -143,6 +153,75 @@ export function assertWithdrawnRecall(terminal, { teamName, imageVersion }) {
   assert(isDeepStrictEqual(copy, failure), "withdrawn access returned inconsistent text and structured content");
 }
 
+// Seed only the employee sign-in. The real portal creates the personal key
+// and changes its read permission while the original OAuth call is in flight.
+export async function verifyDelayedOwnerWithdrawal({ base, control, controlToken, teamID, teamName, imageVersion, args, arm, wait, release }) {
+  assert(process.env.DENSE_MEM_E2E_SCENARIO === "decision_providers" && uuid.test(teamID));
+  const provider = randomUUID(), identity = randomUUID(), member = randomUUID();
+  const session = random(), csrf = random();
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  postgresExec(`
+    INSERT INTO sso_providers(id,name,kind,issuer_url,client_id,enabled)
+      VALUES('${provider}','${provider}','generic_oidc','https://employee.example.test/${provider}','${provider}',true);
+    INSERT INTO actor_identities(id,kind,provider,subject,display_name,active)
+      VALUES('${identity}','human','${provider}','${identity}','Reader',true);
+    INSERT INTO sso_identities(id,provider_id,subject,external_id,display_name,active)
+      VALUES('${identity}','${provider}','${identity}','${identity}','Reader',true);
+    INSERT INTO sso_group_mappings(provider_id,team_id,group_id,scopes,enabled)
+      VALUES('${provider}','${teamID}','reader',ARRAY['read'],true);
+    INSERT INTO team_memberships(id,actor_identity_id,team_id,status,maximum_grants,sso_provider_id,sso_group_id,sso_entitlement_status)
+      VALUES('${member}','${identity}','${teamID}','active',ARRAY['read'],'${provider}','reader','active');
+    INSERT INTO membership_grants(membership_id,grant_name,source) VALUES('${member}','read','explicit');
+    INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,reason)
+      VALUES('${teamID}','${member}','${identity}','employee_fixture');
+    INSERT INTO sso_entitlement_cache(provider_id,subject,groups,status,checked_at,expires_at)
+      VALUES('${provider}','${identity}',ARRAY['reader'],'active',now(),now()+interval '1 hour');
+    INSERT INTO sso_sessions(session_hash,identity_id,provider_id,membership_id,team_id,csrf_hash,expires_at)
+      VALUES('${hash(session)}','${identity}','${provider}','${member}','${teamID}','${hash(csrf)}',now()+interval '1 hour')
+  `, "decision-employee");
+  const headers = { Cookie: `dense_mem_sso_session=${session}; dense_mem_sso_csrf=${csrf}`,
+    "X-Dense-Mem-CSRF": csrf, "Content-Type": "application/json" };
+  const path = "/ui/api/sso/credentials";
+  const authority = await openAuthority(control, controlToken);
+  try {
+    const created = (await (await at(base, path, 201, { ...json({ name: identity, scopes: ["read"], rate_limit: 100,
+      expected_team_id: teamID, expected_membership_id: member, read_owner_notes: true }), headers })).json()).data;
+    const key = created.credential;
+    assert(key.read_owner_notes && key.read_revision > 0);
+    const employee = await issueReader(base, authority.issuer, null, { teamID, headers });
+    const filter = { hop_fixture: randomUUID() };
+    const text = "The Orchardhop pilot names Zerophine as its owner. The Orchardhop pilot office is in the private employee notebook.";
+    let employeeID;
+    try {
+      const saved = await remember(base, employee.access, {
+        target_space: "private", idempotency_key: randomUUID(),
+        evidence: [{ content: text, source_type: "manual", force_insert: true, metadata: filter }],
+      });
+      employeeID = saved.evidence[0].evidence_id;
+      assert(uuid.test(employeeID));
+    } finally { await employee.cleanup(); }
+    const reader = await issueReader(base, authority.issuer, created.api_key);
+    try {
+      const receipt = await delayed({ base, args: { ...args, metadata_filter: filter },
+        access: reader.access, arm, wait: round => wait(round, employeeID), release }, 1, async () => {
+        await at(base, path + "/" + key.id + "/private-memory", 200, {
+          ...json({ expected_team_id: teamID, read_revision: key.read_revision, read_owner_notes: false }), method: "PATCH", headers,
+        });
+      });
+      assertWithdrawnRecall(receipt.terminal, { teamName, imageVersion });
+      cleanFrame([receipt.terminal, receipt.progress], [employeeID, text, created.api_key, session, csrf, reader.access]);
+      const lookup = () => callTool(base, reader.access, "list_evidence", { space: "private" });
+      const withdrawn = await lookup();
+      assert(!withdrawn.isError && !withdrawn.receipt.evidence.some(item => item.evidence_id === employeeID));
+      await at(base, path + "/" + key.id + "/private-memory", 200, {
+        ...json({ expected_team_id: teamID, read_revision: key.read_revision + 1, read_owner_notes: true }), method: "PATCH", headers,
+      });
+      const restored = await lookup();
+      assert(!restored.isError && restored.receipt.evidence.some(item => item.evidence_id === employeeID));
+    } finally { await reader.cleanup(); }
+  } finally { await authority.restore(); }
+}
+
 // Run last because case two deliberately retracts the chosen parent in this
 // child's own synthetic corpus. wait(2) verifies the descendant really entered
 // the next assessment before the parent changes; mere absence is not evidence.
@@ -161,6 +240,7 @@ async function exerciseDelayedReads({ base, control, controlToken, apiKey, teamI
   const exclusions = [parentEvidenceID, descendantEvidenceID];
   const checkStorage = () => assert.equal(postgresQuery("SELECT to_regclass('public.recall_feedback_events') IS NULL AND to_regclass('public.recall_outcomes') IS NULL AND to_regclass('public.recall_rerank_outcomes') IS NULL"), "t");
   checkStorage();
+  await verifyDelayedOwnerWithdrawal({ base, control, controlToken, teamID, teamName, imageVersion, args, arm, wait, release });
   const authority = await openAuthority(control, controlToken);
   let revokedCorrelationID;
   try {

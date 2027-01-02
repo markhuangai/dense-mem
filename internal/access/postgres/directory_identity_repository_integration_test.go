@@ -11,6 +11,7 @@ import (
 	privacy "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"log/slog"
 	"strings"
 	"testing"
@@ -83,6 +84,28 @@ func TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam(t *testing
  AND NOT EXISTS(SELECT FROM team_deletions WHERE team_id=$1)`, team, credential, mapping.ID).Row().Scan(&intact)
 			require.NoError(t, err)
 			require.True(t, intact)
+			return nil
+		}))
+		identity, err := ssoRepo.GetIdentity(ctx, user.IdentityID)
+		require.NoError(t, err)
+		original, err := ssoRepo.UpsertTeamMembershipForMapping(ctx, *identity, *mapping, "manual assignment")
+		require.NoError(t, err)
+		key := createOwnedCredential(t, NewCredentialRepository(appDB, rls, nil), team, user.IdentityID, "manual-key")
+		require.NoError(t, ssoRepo.DeleteMapping(ctx, provider.ID, mapping.ID))
+		// No directory event or restart separates the DELETE and the re-add.
+		mapping.ID = uuid.New()
+		require.NoError(t, ssoRepo.CreateMapping(ctx, mapping))
+		fresh, err := ssoRepo.UpsertTeamMembershipForMapping(ctx, *identity, *mapping, "replacement")
+		require.NoError(t, err)
+		require.NotEqual(t, original.ID, fresh.ID)
+		require.NotEqual(t, original.OwnerID, fresh.OwnerID)
+		require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+			var stopped bool
+			err := tx.Raw(`SELECT m.ended_at IS NOT NULL AND m.end_reason='mapping_deleted' AND k.status='disabled'
+ AND EXISTS(SELECT FROM private_retirement_intents WHERE membership_id=m.id)
+ FROM team_memberships m JOIN credentials k ON k.owner_membership_id=m.id WHERE m.id=? AND k.id=?`, original.ID, key.ID).Row().Scan(&stopped)
+			require.NoError(t, err)
+			require.True(t, stopped)
 			return nil
 		}))
 		require.NoError(t, ssoRepo.DeleteMapping(ctx, provider.ID, mapping.ID))
@@ -191,6 +214,25 @@ func TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam(t *testing
 		return nil
 	}))
 
+	// A terminal group removal can archive the team in the same commit.
+	// Its worker must finish the retirement without reopening the directory.
+	store := privacy.NewStore(appDB, rls)
+	require.NoError(t, store.Prepare(ctx))
+	op, err := store.ClaimNext(ctx, "archived-team", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	require.Equal(t, teamID, op.TeamID)
+	require.Equal(t, domain.PrivateMemoryRetireMembership, op.Action)
+	_, err = store.ExecuteClaim(ctx, op.ID, op.WorkerID, op.Fence, nil)
+	require.NoError(t, err)
+	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+		var complete bool
+		err := tx.Raw(`SELECT t.status='archived' AND s.lifecycle_state='retired'
+ FROM teams t JOIN memory_spaces s ON s.team_id=t.id WHERE t.id=? AND s.id=?`, teamID, op.SpaceID).Row().Scan(&complete)
+		require.NoError(t, err)
+		require.True(t, complete)
+		return nil
+	}))
 	restorePlan := domain.DirectoryReconcilePlan{
 		ConnectorID:             connector.ID,
 		ProviderID:              provider.ID,
@@ -262,6 +304,85 @@ func TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam(t *testing
 		return nil
 	}))
 
+	t.Run("confirmed removal after directory archive", func(t *testing.T) {
+		directory := accessservice.NewDirectoryIdentityService(directoryRepo, accessservice.DirectoryIdentityConfig{})
+		service := accessservice.NewSSOService(ssoRepo, accessservice.SSOConfig{Directory: directory})
+		verify := func(t *testing.T, query string, args ...any) {
+			t.Helper()
+			var valid bool
+			require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, appDB, func(tx *gorm.DB) error {
+				return tx.Raw(query, args...).Row().Scan(&valid)
+			}))
+			require.True(t, valid)
+		}
+		for _, cause := range []string{"User", "Group", "Edge", "Adopted"} {
+			t.Run(cause, func(t *testing.T) {
+				employee, err := directory.UpsertUser(ctx, connector.ID, domain.DirectoryUser{
+					ExternalID: "archive-" + cause, UserName: cause + "@example.test", Active: true,
+				})
+				require.NoError(t, err)
+				group, err := directory.UpsertGroupWithMembers(ctx, connector.ID, domain.DirectoryGroup{
+					ExternalID: "created-" + cause, DisplayName: "Archive" + cause + "Manager", Active: true,
+				}, []uuid.UUID{employee.ID})
+				require.NoError(t, err)
+				var team uuid.UUID
+				require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, appDB, func(tx *gorm.DB) error {
+					return tx.Raw("SELECT team_id FROM sso_directory_group_bindings WHERE connector_id=? AND group_id=?", connector.ID, group.ID).Row().Scan(&team)
+				}))
+				key := createOwnedCredential(t, NewCredentialRepository(appDB, rls, nil), team, employee.IdentityID, "private assistant")
+				note := seedPrivateMemoryIngest(t, adminDB, rls, team, key.ID, key.MemorySpaceID, "private note before archive")
+
+				// A paused manual grant keeps the membership reversible when
+				// the group that created the team is removed.
+				other, err := directory.UpsertGroupWithMembers(ctx, connector.ID, domain.DirectoryGroup{
+					ExternalID: "paused-" + cause, DisplayName: "Alternate " + cause, Active: true,
+				}, []uuid.UUID{employee.ID})
+				require.NoError(t, err)
+				_, err = service.CreateMapping(ctx, domain.SSOGroupMapping{TeamID: team, ProviderID: provider.ID,
+					GroupID: other.ExternalID, Enabled: false, Scopes: []string{"read"}, Role: "member"})
+				require.NoError(t, err)
+				require.NoError(t, directory.DeactivateGroup(ctx, connector.ID, group.ID))
+				checkPaused := func() {
+					t.Helper()
+					verify(t, `SELECT t.status='archived' AND m.status='suspended' AND m.ended_at IS NULL
+ AND k.status='active' AND EXISTS(SELECT FROM knowledge_ingests WHERE ingest_id=?)
+ AND NOT EXISTS(SELECT FROM private_retirement_intents WHERE team_id=t.id)
+ FROM teams t JOIN team_memberships m ON m.team_id=t.id JOIN credentials k ON k.owner_membership_id=m.id
+ WHERE t.id=? AND k.id=?`, note, team, key.ID)
+				}
+				checkPaused()
+				switch cause {
+				case "Adopted":
+					require.NoError(t, directory.AdoptTeam(ctx, connector.ID, group.ID, team))
+					require.NoError(t, directory.DeactivateUser(ctx, connector.ID, employee.ID))
+					checkPaused()
+					return
+				case "User":
+					require.NoError(t, directory.DeactivateUser(ctx, connector.ID, employee.ID))
+				case "Group":
+					require.NoError(t, directory.DeactivateGroup(ctx, connector.ID, other.ID))
+				case "Edge":
+					require.NoError(t, directory.ReplaceGroupMembers(ctx, connector.ID, other.ID, nil))
+				}
+				verify(t, `SELECT m.ended_at IS NOT NULL AND m.end_reason='directory_removal'
+ AND k.status='disabled' AND k.revoked_at IS NOT NULL
+ AND (SELECT count(*)=2 FROM private_retirement_intents WHERE team_id=m.team_id AND reason='directory_removal')
+ FROM team_memberships m JOIN credentials k ON k.owner_membership_id=m.id WHERE m.id=? AND k.id=?`, key.OwnerMembershipID, key.ID)
+				for range 2 {
+					op, err := store.ClaimNext(ctx, "archived-departure", time.Minute)
+					require.NoError(t, err)
+					require.NotNil(t, op)
+					require.Equal(t, team, op.TeamID)
+					_, err = store.ExecuteClaim(ctx, op.ID, op.WorkerID, op.Fence, nil)
+					require.NoError(t, err)
+				}
+				verify(t, `SELECT status='archived' AND NOT EXISTS(SELECT FROM knowledge_ingests WHERE ingest_id=?)
+ AND (SELECT count(*)=2 FROM memory_spaces WHERE team_id=t.id AND kind='private' AND lifecycle_state='retired')
+ FROM teams t WHERE id=?`, note, team)
+			})
+		}
+	})
+
 	t.Run("reprovision_after_deletion", func(t *testing.T) {
 		directory := accessservice.NewDirectoryIdentityService(directoryRepo, accessservice.DirectoryIdentityConfig{})
 		finance := domain.DirectoryGroup{ExternalID: "finance-managers", DisplayName: "FinanceManager", Active: true}
@@ -295,6 +416,123 @@ func TestDirectoryReconcileCreatesAndArchivesOnlyDirectoryManagedTeam(t *testing
 		require.NoError(t, err)
 		require.False(t, ok)
 	})
+	t.Run("manual pause and final deletion use each members grants", func(t *testing.T) {
+		directory := accessservice.NewDirectoryIdentityService(directoryRepo, accessservice.DirectoryIdentityConfig{})
+		service := accessservice.NewSSOService(ssoRepo, accessservice.SSOConfig{Directory: directory})
+		team := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "manual-survivor"))
+		bob, err := directoryRepo.UpsertDirectoryUser(ctx, domain.DirectoryUser{ConnectorID: connector.ID, ExternalID: "bob", UserName: "bob@example.test", Active: true})
+		require.NoError(t, err)
+		grant := func(name, role string, members ...uuid.UUID) domain.SSOGroupMapping {
+			_, err := directoryRepo.UpsertDirectoryGroupWithMembers(ctx, domain.DirectoryGroup{ConnectorID: connector.ID, ExternalID: name, DisplayName: name, Active: true}, members)
+			require.NoError(t, err)
+			m, err := service.CreateMapping(ctx, domain.SSOGroupMapping{ProviderID: provider.ID, TeamID: team, GroupID: name, Enabled: true, Role: role, Scopes: []string{"read"}})
+			require.NoError(t, err)
+			return *m
+		}
+		grant("alternate", "member")
+		groups, err := directoryRepo.ListDirectoryGroups(ctx, connector.ID)
+		require.NoError(t, err)
+		var delayed domain.DirectoryGroup
+		for _, item := range groups {
+			if item.ExternalID == "alternate" {
+				delayed = *item
+			}
+		}
+		require.NotEqual(t, uuid.Nil, delayed.ID)
+		delayed.DisplayName = "delayed rename"
+		manager := grant("elevated", "manager", user.ID, bob.ID)
+		keys := NewCredentialRepository(appDB, rls, nil)
+		surviving := createOwnedCredential(t, keys, team, user.IdentityID, "surviving")
+		ending := createOwnedCredential(t, keys, team, bob.IdentityID, "ending")
+		check := func(admin, ended bool) {
+			t.Helper()
+			require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+				var current, removed bool
+				err := tx.Raw(`SELECT EXISTS(SELECT FROM team_memberships m JOIN credentials k ON k.owner_membership_id=m.id
+ WHERE k.id=? AND k.status='active' AND m.ended_at IS NULL AND m.team_admin=? AND m.sso_entitlement_status='active'
+ AND ('write'=ANY(m.maximum_grants))=?), EXISTS(SELECT FROM team_memberships m JOIN credentials k ON k.owner_membership_id=m.id
+ WHERE k.id=? AND m.ended_at IS NOT NULL AND k.status='disabled')`, surviving.ID, admin, admin, ending.ID).Row().Scan(&current, &removed)
+				require.NoError(t, err)
+				require.True(t, current)
+				require.Equal(t, ended, removed)
+				return nil
+			}))
+		}
+		check(true, false)
+		require.NoError(t, directory.ReplaceGroupMembers(ctx, connector.ID, delayed.ID, []uuid.UUID{user.ID}))
+		note := seedPrivateMemoryIngest(t, adminDB, rls, team, ending.ID, ending.MemorySpaceID, "retained across pause")
+		for step, enabled := range []bool{false, true, false} {
+			manager.Enabled = enabled
+			_, err = service.UpdateMapping(ctx, manager)
+			require.NoError(t, err)
+			if step == 0 {
+				pool, err := adminDB.DB()
+				require.NoError(t, err)
+				require.NoError(t, storage.ValidateStartupMigrationState(ctx, pool, storage.MigrationsDir()))
+				directory = accessservice.NewDirectoryIdentityService(NewDirectoryIdentityRepository(appDB, rls), accessservice.DirectoryIdentityConfig{})
+				require.NoError(t, directory.ResumeMembershipChecks(ctx))
+				service = accessservice.NewSSOService(NewSSORepository(appDB, rls), accessservice.SSOConfig{Directory: directory})
+				keys = NewCredentialRepository(appDB, rls, nil)
+				// A full refresh while paused must still see the same employee.
+				require.NoError(t, directory.ReplaceGroupMembers(ctx, connector.ID, delayed.ID, []uuid.UUID{user.ID}))
+			}
+			active, err := keys.GetActiveByID(ctx, ending.ID)
+			require.NoError(t, err)
+			if enabled {
+				require.NotNil(t, active)
+				require.Equal(t, ending.OwnerMembershipID, active.OwnerMembershipID)
+				require.Equal(t, ending.MemorySpaceID, active.MemorySpaceID)
+			} else {
+				require.Nil(t, active)
+			}
+			require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+				var intact bool
+				err := tx.Raw(`SELECT EXISTS(SELECT FROM knowledge_ingests WHERE ingest_id=? AND space_id=?)
+ AND NOT EXISTS(SELECT FROM private_retirement_intents WHERE membership_id=? OR space_id=?)
+ AND NOT EXISTS(SELECT FROM private_memory_erasure_operations WHERE space_id=?)`, note, ending.MemorySpaceID, ending.OwnerMembershipID, ending.MemorySpaceID, ending.MemorySpaceID).Row().Scan(&intact)
+				require.NoError(t, err)
+				require.True(t, intact)
+				return nil
+			}))
+			check(enabled, false)
+		}
+		require.NoError(t, service.DeleteMapping(ctx, provider.ID, manager.ID))
+		check(false, true)
+		_, err = directory.UpsertGroupWithMembers(ctx, connector.ID, delayed, nil)
+		require.ErrorIs(t, err, accesscontract.ErrDirectoryResourceConflict)
+		check(false, true)
+		for _, remove := range []bool{false, true} {
+			old, err := directory.GetUser(ctx, connector.ID, bob.ID)
+			require.NoError(t, err)
+			stale := *old
+			stale.DisplayName = "late rename"
+			if remove {
+				require.NoError(t, directory.DeactivateUser(ctx, connector.ID, bob.ID))
+			} else {
+				old.Active = false
+				_, err = directory.UpsertUser(ctx, connector.ID, *old)
+				require.NoError(t, err)
+			}
+			_, err = directory.UpsertUser(ctx, connector.ID, stale)
+			require.ErrorIs(t, err, accesscontract.ErrDirectoryResourceConflict)
+			current, err := directoryRepo.GetDirectoryUser(ctx, connector.ID, bob.ID)
+			require.NoError(t, err)
+			require.False(t, current.Active)
+			if !remove {
+				current.Active = true
+				_, err = directory.UpsertUser(ctx, connector.ID, *current)
+				require.NoError(t, err)
+			}
+		}
+		require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+			var transitions string
+			err := tx.Raw(`SELECT string_agg(metadata->>'to',',' ORDER BY timestamp) FROM audit_log WHERE entity_type='sso_group_mapping' AND entity_id=?`, manager.ID).Row().Scan(&transitions)
+			require.NoError(t, err)
+			require.Equal(t, "enabled,paused,enabled,paused,deleted", transitions)
+			return nil
+		}))
+	})
+
 }
 
 func TestDirectoryCredentialsAndProviderRetirementRevokeOAuthAccess(t *testing.T) {
@@ -675,12 +913,12 @@ func TestDirectoryReconcileFenceAndDisableRetireOnlyDirectoryGrants(t *testing.T
 
 	require.NoError(t, directoryRepo.SetDirectoryConnectorStatus(ctx, connector.ID, domain.DirectoryConnectorDisabled, nil))
 	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
-		var directoryEnabled, directoryRetired, manualEnabled, manualRetired, profileRevoked bool
+		var directoryEnabled, directoryRetired, directoryDeleted, manualEnabled, manualRetired, suspended bool
 		if err := tx.Raw(`
-			SELECT enabled, retired_at IS NOT NULL
+			SELECT enabled, retired_at IS NOT NULL, explicitly_deleted
 			FROM sso_group_mappings
 			WHERE provider_id = $1 AND team_id = $2 AND group_id = $3
-		`, provider.ID, directoryTeamID, group.ExternalID).Row().Scan(&directoryEnabled, &directoryRetired); err != nil {
+		`, provider.ID, directoryTeamID, group.ExternalID).Row().Scan(&directoryEnabled, &directoryRetired, &directoryDeleted); err != nil {
 			return err
 		}
 		if err := tx.Raw(`
@@ -691,17 +929,19 @@ func TestDirectoryReconcileFenceAndDisableRetireOnlyDirectoryGrants(t *testing.T
 			return err
 		}
 		if err := tx.Raw(`
-			SELECT status = 'revoked'
+			SELECT status = 'suspended' AND sso_entitlement_status = 'denied' AND ended_at IS NULL
+			       AND NOT EXISTS (SELECT FROM private_retirement_intents WHERE team_id = $1)
 			FROM team_memberships
 			WHERE team_id = $1 AND actor_identity_id = $2
-		`, directoryTeamID, user.IdentityID).Row().Scan(&profileRevoked); err != nil {
+		`, directoryTeamID, user.IdentityID).Row().Scan(&suspended); err != nil {
 			return err
 		}
 		require.False(t, directoryEnabled)
 		require.True(t, directoryRetired)
+		require.False(t, directoryDeleted)
 		require.True(t, manualEnabled)
 		require.False(t, manualRetired)
-		require.True(t, profileRevoked)
+		require.True(t, suspended)
 		return nil
 	}))
 

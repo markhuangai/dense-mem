@@ -37,7 +37,7 @@ type schemaData struct {
 }
 
 func fixtureActor(ctx context.Context, key *domain.Credential) context.Context {
-	return requestctx.WithActor(ctx, requestctx.Actor{TeamID: key.TeamID, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, CredentialID: &key.ID, AuthMethod: "api_key", Role: key.Role, Grants: key.Scopes, AllowedSpaces: key.MemorySpaces()})
+	return requestctx.WithActor(ctx, requestctx.Actor{TeamID: key.TeamID, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, CredentialID: &key.ID, KeyRevision: 1, ReadRevision: 1, AuthMethod: "api_key", Role: key.Role, Grants: key.Scopes, AllowedSpaces: key.MemorySpaces()})
 }
 
 func seedSchemaData(t *testing.T, db *gorm.DB) schemaData {
@@ -147,7 +147,14 @@ func preservedData(t *testing.T, db *gorm.DB, spans bool) map[string]string {
 			case "private_memory_legal_holds":
 				projection = "(to_jsonb(row_value)-'reason_code'-'actor_class'-'retired_at')"
 			case "team_memberships":
-				defaults = `{"transfer_access_denied":false}`
+				defaults = `{"transfer_access_denied":false,"end_reason":null,"ended_at":null,"departure_evidence":null}`
+			case "credentials":
+				defaults = `{"management_class":"team","read_revision":1,"key_revision":1,"read_owner_notes":false,"issued_by_membership_id":null,"owner_membership_id":null}`
+			case "ownership_aliases":
+				projection = `jsonb_build_object('membership_id',(SELECT m.id FROM team_memberships m WHERE m.team_id=row_value.team_id AND m.actor_identity_id=row_value.canonical_identity_id)) || to_jsonb(row_value)`
+			case "memory_spaces":
+				defaults = `{"private_employee_membership_id":null}`
+				projection = `jsonb_build_object('private_key_id',(SELECT c.id FROM credentials c JOIN team_memberships m ON m.actor_identity_id=c.actor_identity_id AND m.team_id=c.team_id WHERE m.id=row_value.owner_membership_id AND NOT row_value.migration_archive)) || to_jsonb(row_value)`
 			case "evidence_lifecycle_events":
 				defaults = `{"replacement_source_item_id":null}`
 			}
@@ -213,13 +220,13 @@ func assertDefaultsAndReceipts(t *testing.T, db *gorm.DB, baseURL string, gooseR
 	}))
 }
 
-func (f schemaData) verify(t *testing.T, db *gorm.DB, holdsRetired bool) {
+func (f schemaData) verifyStoredData(t *testing.T, db *gorm.DB, v3 bool) {
 	t.Helper()
 	ctx, rls := t.Context(), storage.NewRLS()
 	require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
 		var valid bool
 		markers := "historical_topic_marker_dispositions"
-		if holdsRetired {
+		if v3 {
 			markers = "historical_migration_markers"
 		}
 		if err := tx.Raw(`SELECT (SELECT count(*)=2 FROM `+markers+`)
@@ -229,12 +236,10 @@ func (f schemaData) verify(t *testing.T, db *gorm.DB, holdsRetired bool) {
 		require.True(t, valid)
 		return nil
 	}))
-	p := privacy.NewPrivateMemoryRepository(db, rls)
 	var retired bool
 	require.NoError(t, db.Raw("SELECT EXISTS(SELECT FROM goose_db_version WHERE version_id=? AND is_applied)", storage.V3RecallRetirementVersion).Row().Scan(&retired))
-	if retired {
-		require.NoError(t, p.Prepare(ctx))
-	} else {
+	require.Equal(t, v3, retired)
+	if !v3 {
 		require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, db, func(tx *gorm.DB) error {
 			var legacy bool
 			if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM recall_outcomes WHERE recall_id='before-upgrade' AND method='legacy' AND result_refs->0->>'evidence_id'=?)`, f.shared).Row().Scan(&legacy); err != nil {
@@ -244,13 +249,9 @@ func (f schemaData) verify(t *testing.T, db *gorm.DB, holdsRetired bool) {
 			return nil
 		}))
 	}
-	op, err := p.GetOperation(ctx, f.erasure)
-	require.NoError(t, err)
-	require.NotNil(t, op)
-	require.Equal(t, f.b.MemorySpaceID, *op.SpaceID)
 	require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
 		query := "SELECT released_at IS NULL AND reason_code='fixture-hold' AND actor_class='control' FROM private_memory_legal_holds WHERE space_id=?"
-		if holdsRetired {
+		if v3 {
 			query = "SELECT retired_at IS NOT NULL FROM private_memory_legal_holds WHERE space_id=?"
 		}
 		var verified bool
@@ -260,6 +261,18 @@ func (f schemaData) verify(t *testing.T, db *gorm.DB, holdsRetired bool) {
 		require.True(t, verified)
 		return nil
 	}))
+}
+
+func (f schemaData) verifyV3(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	f.verifyStoredData(t, db, true)
+	ctx, rls := t.Context(), storage.NewRLS()
+	p := privacy.NewPrivateMemoryRepository(db, rls)
+	require.NoError(t, p.Prepare(ctx))
+	op, err := p.GetOperation(ctx, f.erasure)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	require.Equal(t, f.b.MemorySpaceID, *op.SpaceID)
 	repo := ledger.NewStore(db, rls)
 	reader := recall.NewRetrieval(recallpg.NewStore(db, rls, search.NewStore(db, rls), recallpg.LoadRecallEvidenceConflictRecords))
 	for _, key := range []*domain.Credential{f.a, f.b, f.c} {

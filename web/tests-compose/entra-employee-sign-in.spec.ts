@@ -217,6 +217,8 @@ test("Control Portal configures Entra claims-only login and employees see their 
       await navigate(employeePage, "My credentials");
       await employeePage.getByRole("button", { name: "New API key" }).click();
       await employeePage.getByLabel("Credential name", { exact: true }).fill(credentialName);
+      await expect(employeePage.getByRole("button", { name: "Create API key", exact: true })).toBeDisabled();
+      await employeePage.getByLabel(/May this key read your private/).selectOption("no");
       const createdResponse = employeePage.waitForResponse((response) =>
         new URL(response.url()).pathname === "/ui/api/sso/credentials" && response.request().method() === "POST");
       await employeePage.getByRole("button", { name: "Create API key", exact: true }).click();
@@ -224,16 +226,18 @@ test("Control Portal configures Entra claims-only login and employees see their 
       expect(response.status()).toBe(201);
       const { data: created } = await response.json();
       knownSecrets.push(created.api_key);
+      expect(created.credential.scopes).toEqual(["read"]);
+      expect(created.credential.read_owner_notes).toBe(false);
       await employeePage.getByRole("button", { name: "Dismiss API key", exact: true }).click();
       const deletes: string[] = [];
       employeePage.on("request", (req) => {
         if (req.method() === "DELETE" && new URL(req.url()).pathname === `/ui/api/sso/credentials/${created.credential.id}`) deletes.push(req.method());
       });
-      await employeePage.getByRole("button", { name: "Revoke key", exact: true }).click();
-      const dialog = employeePage.getByRole("alertdialog", { name: "Revoke API key?" });
-      await expect(dialog).toContainText(`Revoke ${credentialName}? This key will stop working immediately.`);
-      await expect(dialog).toContainText("This also queues permanent erasure of only this key’s private memory.");
-      await expect(dialog.getByRole("button", { name: "Revoke key and erase memory", exact: true })).toBeVisible();
+      await employeePage.getByRole("button", { name: "Permanently delete", exact: true }).click();
+      const dialog = employeePage.getByRole("alertdialog", { name: /^Permanently delete .+\?$/ });
+      await expect(dialog).toContainText(`Permanently delete ${credentialName}?`);
+      await expect(dialog).toContainText("Its own private notes will be permanently erased.");
+      await expect(dialog.getByRole("button", { name: "Delete key and erase its notes", exact: true })).toBeVisible();
       await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
       await expect(dialog).toBeHidden();
       const afterCancel = await employee.request.get(`${userURL}/ui/api/session`);
@@ -242,6 +246,68 @@ test("Control Portal configures Entra claims-only login and employees see their 
       expect(activeSession.personal_credentials.some((credential: { id: string; name: string }) =>
         credential.id === created.credential.id && credential.name === credentialName)).toBe(true);
       expect(deletes).toEqual([]);
+      for (const enabled of [true, false]) {
+        const action = enabled ? "Allow reading my notes" : "Stop access";
+        await employeePage.getByRole("button", { name: action, exact: true }).click();
+        const consent = employeePage.getByRole("alertdialog");
+        if (enabled) await expect(consent).toContainText("apps and browsers already connected");
+        const change = employeePage.waitForResponse((res) => res.request().method() === "PATCH" &&
+          new URL(res.url()).pathname === `/ui/api/sso/credentials/${created.credential.id}/private-memory`);
+        await consent.getByRole("button", { name: action, exact: true }).click();
+        expect((await change).status()).toBe(200);
+        const current = await employee.request.get(`${userURL}/ui/api/session`);
+        const keys = (await current.json()).data.personal_credentials;
+        expect(keys.find((key: { id: string }) => key.id === created.credential.id).read_owner_notes).toBe(enabled);
+      }
+      await employeePage.getByRole("button", { name: "New API key" }).click();
+      await employeePage.getByLabel(/May this key read your private/).selectOption("yes");
+      await expect(employeePage.getByText(/Anyone with this key/)).toBeVisible();
+      const optedIn = employeePage.waitForResponse((res) => res.request().method() === "POST" &&
+        new URL(res.url()).pathname === "/ui/api/sso/credentials");
+      await employeePage.getByRole("button", { name: "Create API key", exact: true }).click();
+      const { data: additional } = await (await optedIn).json();
+      knownSecrets.push(additional.api_key);
+      expect(additional.credential.read_owner_notes).toBe(true);
+      expect(additional.credential.scopes).toEqual(["read"]);
+      const access = async () => (await request.get(`${userURL}/ui/api/session`, {
+        headers: { Authorization: `Bearer ${created.api_key}` },
+      })).status();
+      const edit = async (enabled: boolean) => {
+        await mappings.getByLabel("Team", { exact: true }).selectOption(teamID);
+        await mappings.getByLabel("Group ID", { exact: true }).fill(mappedGroup);
+        await mappings.getByLabel("Role", { exact: true }).selectOption("member");
+        const toggle = mappings.locator("#sso-map-enabled");
+        if ((await toggle.getAttribute("aria-checked") === "true") !== enabled) await toggle.click();
+        const add = mappings.getByRole("button", { name: "Add", exact: true });
+        if (!enabled) {
+          await add.click();
+          await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+          expect(await access()).toBe(200);
+        }
+        const saved = page.waitForResponse((res) => res.request().method() === "POST" &&
+          new URL(res.url()).pathname === `/control/api/sso/providers/${provider.id}/mappings`);
+        await add.click();
+        if (!enabled) await page.getByRole("alertdialog").getByRole("button", { name: "Pause mapping" }).click();
+        expect((await saved).status()).toBe(201);
+      };
+      await edit(false);
+      expect([401, 403]).toContain(await access());
+      await edit(true);
+      expect(await access()).toBe(200);
+      const selected = mappings.getByRole("row").filter({ hasText: mappedGroup });
+      await expect(selected).toContainText("enabled");
+      const remove = selected.getByRole("button", { name: "Delete group mapping" });
+      await remove.click();
+      await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+      expect(await access()).toBe(200);
+      await remove.click();
+      const deleted = page.waitForResponse(res => res.request().method() === "DELETE" &&
+        new URL(res.url()).pathname.endsWith("/mappings/" + mapping.id));
+      await page.getByRole("alertdialog").getByRole("button", { name: "Delete mapping" }).click();
+      expect((await deleted).status()).toBe(200);
+      expect([401, 403]).toContain(await access());
+      expect((await employee.request.get(`${userURL}/ui/api/session`)).status()).toBe(401);
+
     } finally {
       await employee.close();
     }

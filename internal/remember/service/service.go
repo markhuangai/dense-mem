@@ -129,6 +129,9 @@ func (s *service) Remember(ctx context.Context, req RememberRequest) (*RememberR
 	}
 	space, err := domain.ResolveMemoryWriteSpace(req.TargetSpace, actor.Grants, actor.AllowedSpaces)
 	if err != nil {
+		if errors.Is(err, domain.ErrMemoryWriteDenied) {
+			logWriteDenial(ctx, s.logger, RememberProcessRequest{TeamID: actor.TeamID.String(), OwnerProfileID: actor.OwnerID.String(), SpaceKind: req.TargetSpace}, "destination", err)
+		}
 		return nil, err
 	}
 	ReportProgress(ctx, ProgressValidatingInput)

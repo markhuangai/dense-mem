@@ -16,7 +16,6 @@ import (
 	contract "github.com/markhuangai/dense-mem/internal/equivalence/contract"
 	"github.com/markhuangai/dense-mem/internal/settings"
 	settingspostgres "github.com/markhuangai/dense-mem/internal/settings/postgres"
-	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -46,7 +45,7 @@ func maintenanceOtherTeam(t *testing.T, parent *equivalenceFixture) *equivalence
 	require.NoError(t, access.NewTeamRepository(f.admin, f.rls).Create(context.Background(), team))
 	f.team = team.ID.String()
 	credential := &domain.Credential{ID: uuid.New(), TeamID: team.ID, Name: "actor-c", KeyHash: "synthetic-" + uuid.NewString(), KeyPrefix: uuid.NewString()[:24], KeySuffix: "test", Scopes: []string{"read", "write"}}
-	require.NoError(t, testfixture.CreateLegacyCredential(context.Background(), f.admin, f.rls, credential))
+	require.NoError(t, access.NewCredentialRepository(f.admin, f.rls, nil).CreateCredential(t.Context(), credential))
 	f.owners = []string{credential.ID.String()}
 	f.credentials = []*domain.Credential{credential}
 	require.NoError(t, f.admin.Raw(`SELECT id::text,generation FROM memory_spaces WHERE team_id=?::uuid AND kind='team_shared'`, f.team).Row().Scan(&f.space, &f.generation))

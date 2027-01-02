@@ -27,7 +27,12 @@ type admission struct {
 	empty   bool
 }
 
-const groupingStep = localHistoryStep + 1
+const (
+	groupingStep   = localHistoryStep + 1
+	personalStep   = groupingStep + 1
+	cleanupStep    = personalStep + 1
+	spaceProofStep = cleanupStep + 1
+)
 
 func (a admission) grouping() bool { return a.applied >= groupingStep }
 
@@ -73,6 +78,9 @@ var (
 	deletionCatalog        = catalogDigests("v3_deletion.sha256")
 	localHistoryCatalog    = catalogDigests("v3_local_history.sha256")
 	groupingCatalog        = catalogDigests("v3_grouping.sha256")
+	personalCatalog        = catalogDigests("v3_personal.sha256")
+	cleanupCatalog         = catalogDigests("v3_cleanup.sha256")
+	spaceProofCatalog      = catalogDigests("v3_space_proof.sha256")
 	dailyPartition         = regexp.MustCompile(`^operation_logs_p[0-9]{8}$`)
 )
 
@@ -117,6 +125,12 @@ func (b *v3Bundle) classify(ctx context.Context, tx *sql.Tx) (admission, error) 
 			b.event.version = V3RecallRetirementVersion
 			b.event.verified(b, a)
 		}
+	}
+	if err == nil && b.personal != "" && !a.empty && a.applied < cleanupStep {
+		err = checkCleanupAdmission(ctx, tx, a)
+	}
+	if err == nil && a.applied >= cleanupStep {
+		err = verifyCleanupProgress(ctx, tx, true)
 	}
 	if err == nil && b.historical && a.applied >= 2 {
 		err = VerifyV3Lineage(ctx, tx, a.origin)
@@ -330,10 +344,10 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 			}
 		}
 		allowed, known := checkpointCatalog[name]
-		if !known && integrityCatalog[name] == nil && auditRetentionCatalog[name] == nil && deletionCatalog[name] == nil && localHistoryCatalog[name] == nil && groupingCatalog[name] == nil {
+		if !known && spaceProofCatalog[name] == nil && personalCatalog[name] == nil && cleanupCatalog[name] == nil && integrityCatalog[name] == nil && auditRetentionCatalog[name] == nil && deletionCatalog[name] == nil && localHistoryCatalog[name] == nil && groupingCatalog[name] == nil {
 			return nil, refused("catalog", "unexpected object (identifier omitted)")
 		}
-		if !slices.Contains(groupingCatalog[name], digest) && !slices.Contains(localHistoryCatalog[name], digest) && !slices.Contains(auditRetentionCatalog[name], digest) && !slices.Contains(deletionCatalog[name], digest) && !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !(name == transferGuardName && digest == retiredTransferGuardDigest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
+		if !slices.Contains(spaceProofCatalog[name], digest) && !slices.Contains(personalCatalog[name], digest) && !slices.Contains(cleanupCatalog[name], digest) && !slices.Contains(groupingCatalog[name], digest) && !slices.Contains(localHistoryCatalog[name], digest) && !slices.Contains(auditRetentionCatalog[name], digest) && !slices.Contains(deletionCatalog[name], digest) && !slices.Contains(allowed, digest) && !slices.Contains(integrityCatalog[name], digest) && !slices.Contains(oauthRetirementCatalog[name], digest) && !(name == transferGuardName && digest == retiredTransferGuardDigest) && !(name == "semantic_assessments" && digest == v3AssessmentsDigest) {
 			return nil, refused(name, "catalog differs from checkpoint")
 		}
 		observed[name] = digest
@@ -342,9 +356,30 @@ func readCatalog(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
 }
 
 func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string, a admission) error {
+	for name, hashes := range spaceProofCatalog {
+		if slices.Contains(hashes, observed[name]) != (a.applied >= spaceProofStep) {
+			return refused(name, "deletion space proof catalog disagrees with journal")
+		}
+	}
+	for name, hashes := range cleanupCatalog {
+		if slices.Contains(hashes, observed[name]) != (a.applied >= cleanupStep) {
+			return refused(name, "cleanup catalog disagrees with journal")
+		}
+	}
+	for name, hashes := range personalCatalog {
+		if (a.applied >= spaceProofStep && spaceProofCatalog[name] != nil) || (a.applied >= cleanupStep && cleanupCatalog[name] != nil) {
+			continue
+		}
+		if slices.Contains(hashes, observed[name]) != (a.applied >= personalStep) {
+			return refused(name, "personal credential catalog disagrees with journal")
+		}
+	}
 	// Each changed object has an exact post-migration digest or an explicit
 	// absence. Reject a new shape under an older journal, including on restart.
 	for name, hashes := range groupingCatalog {
+		if a.applied >= personalStep && personalCatalog[name] != nil {
+			continue
+		}
 		digest := observed[name]
 		if a.grouping() {
 			if digest == "" && hashes[0] == "-" {
@@ -358,6 +393,9 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		}
 	}
 	for name, hashes := range localHistoryCatalog {
+		if a.applied >= personalStep && personalCatalog[name] != nil {
+			continue
+		}
 		if a.grouping() && groupingCatalog[name] != nil {
 			continue
 		}
@@ -370,7 +408,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		}
 	}
 	for name, hashes := range deletionCatalog {
-		if (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) {
+		if (a.applied >= personalStep && personalCatalog[name] != nil) || (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) {
 			continue
 		}
 		if name == "operation_logs_pYYYYMMDD" && observed[name] == "" {
@@ -388,7 +426,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		return refused("semantic_assessments", "placement trigger and entry history disagree")
 	}
 	for name, hashes := range auditRetentionCatalog {
-		if (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
+		if (a.applied >= personalStep && personalCatalog[name] != nil) || (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
 			continue
 		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 5) {
@@ -396,7 +434,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		}
 	}
 	for name, hashes := range oauthRetirementCatalog {
-		if (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
+		if (a.applied >= personalStep && personalCatalog[name] != nil) || (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
 			continue
 		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 3) {
@@ -404,7 +442,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		}
 	}
 	for name, hashes := range integrityCatalog {
-		if (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
+		if (a.applied >= personalStep && personalCatalog[name] != nil) || (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
 			continue
 		}
 		if slices.Contains(hashes, observed[name]) != (a.applied >= 2) {
@@ -415,7 +453,7 @@ func verifyInstalled(ctx context.Context, tx *sql.Tx, observed map[string]string
 		return refused("transfer_guard", "Recall retirement and transfer guard disagree")
 	}
 	for name := range checkpointCatalog {
-		if (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
+		if (a.applied >= personalStep && personalCatalog[name] != nil) || (a.grouping() && groupingCatalog[name] != nil) || (a.localHistory() && localHistoryCatalog[name] != nil) || (a.applied >= 6 && deletionCatalog[name] != nil) {
 			continue
 		}
 		if name == "recall_feedback_events" || name == "recall_outcomes" || name == "recall_rerank_outcomes" {

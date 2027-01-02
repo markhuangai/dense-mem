@@ -32,6 +32,7 @@ import (
 	accessservice "github.com/markhuangai/dense-mem/internal/service/access"
 	"github.com/markhuangai/dense-mem/internal/storage/inmem"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 )
 
 const oauthIntegrationRedirectURI = "http://127.0.0.1:33418/callback"
@@ -401,6 +402,13 @@ func oauthIntegrationPrincipalHandler(c *echo.Context) error {
 // credential repository, returning the raw key once.
 func (env *oauthIntegrationEnv) createTeamKey(t *testing.T, ctx context.Context) (uuid.UUID, string) {
 	t.Helper()
+	credential, rawKey := env.teamKeyFixture(t, ctx)
+	require.NoError(t, accesspostgres.NewCredentialRepository(env.db, env.rls, nil).CreateCredential(ctx, credential))
+	return credential.TeamID, rawKey
+}
+
+func (env *oauthIntegrationEnv) teamKeyFixture(t *testing.T, ctx context.Context) (*domain.Credential, string) {
+	t.Helper()
 	teamID := uuid.New()
 	require.NoError(t, env.rls.WithSystemTx(ctx, env.db, func(tx *gorm.DB) error {
 		return tx.Exec(`
@@ -421,8 +429,7 @@ func (env *oauthIntegrationEnv) createTeamKey(t *testing.T, ctx context.Context)
 		KeyPrefix: crypto.GetKeyPrefix(rawKey),
 		KeySuffix: crypto.GetKeySuffix(rawKey),
 	}
-	require.NoError(t, accesspostgres.NewCredentialRepository(env.db, env.rls, nil).CreateCredential(ctx, credential))
-	return teamID, rawKey
+	return credential, rawKey
 }
 
 type oauthIntegrationRuntimeConfig struct {
@@ -611,21 +618,23 @@ func (c *oauthIntegrationClient) beginConsent(t *testing.T, in oauthIntegrationA
 func (c *oauthIntegrationClient) authorizeWithTeamKey(t *testing.T, in oauthIntegrationAuthorization) (string, string) {
 	t.Helper()
 	pending := c.beginConsent(t, in)
+	preview := c.consentJSON(t, pending.path+"/preview-key", pending.csrf, map[string]string{"team_key": in.teamKey})
+	require.Equal(t, nethttp.StatusOK, preview.status, string(preview.body))
+	var previewBody struct {
+		Data struct {
+			PreviewID string   `json:"preview_id"`
+			TeamID    string   `json:"team_id"`
+			Scopes    []string `json:"scopes"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(preview.body, &previewBody))
+	require.NotEmpty(t, previewBody.Data.PreviewID)
 	if in.preview {
-		preview := c.consentJSON(t, pending.path+"/preview-key", pending.csrf, map[string]string{"team_key": in.teamKey})
-		require.Equal(t, nethttp.StatusOK, preview.status, string(preview.body))
-		var previewBody struct {
-			Data struct {
-				TeamID string   `json:"team_id"`
-				Scopes []string `json:"scopes"`
-			} `json:"data"`
-		}
-		require.NoError(t, json.Unmarshal(preview.body, &previewBody))
 		require.Equal(t, in.teamID.String(), previewBody.Data.TeamID)
 		require.Equal(t, []string{accessservice.CredentialScopeRead, accessservice.CredentialScopeWrite}, previewBody.Data.Scopes)
 	}
 
-	approved := c.consentJSON(t, pending.path+"/approve", pending.csrf, map[string]string{"method": accessservice.OAuthApprovalTeamKey, "team_key": in.teamKey})
+	approved := c.consentJSON(t, pending.path+"/approve", pending.csrf, map[string]string{"method": accessservice.OAuthApprovalTeamKey, "team_key": in.teamKey, "preview_id": previewBody.Data.PreviewID})
 	require.Equal(t, nethttp.StatusOK, approved.status, string(approved.body))
 	var approval struct {
 		Data struct {
@@ -733,12 +742,17 @@ func (c *oauthIntegrationClient) mcpTeam(t *testing.T, target, bearer string) st
 
 func oauthIntegrationPKCE(t *testing.T) (string, string) {
 	t.Helper()
+	verifier := oauthFixtureValue(t)
+	sum := sha256.Sum256([]byte(verifier))
+	return verifier, base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func oauthFixtureValue(t *testing.T) string {
+	t.Helper()
 	raw := make([]byte, 32)
 	_, err := rand.Read(raw)
 	require.NoError(t, err)
-	verifier := base64.RawURLEncoding.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(verifier))
-	return verifier, base64.RawURLEncoding.EncodeToString(sum[:])
+	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
 func mustParseOAuthIntegrationURL(t *testing.T, raw string) *url.URL {
@@ -748,8 +762,8 @@ func mustParseOAuthIntegrationURL(t *testing.T, raw string) *url.URL {
 	return parsed
 }
 
-// Carry real, usable authorization material across the last pre-retirement
-// schema. The same base and membership remain in place for both transitions.
+// The pre-retirement writer had no consent preview or credential revisions.
+// Seed its persisted state and exercise the HTTP endpoints after installation.
 func checkOAuthAuthorityCutover(t *testing.T, affected bool) {
 	ctx := t.Context()
 	db := emptySSOHTTPIntegrationDB(t)
@@ -758,23 +772,57 @@ func checkOAuthAuthorityCutover(t *testing.T, affected bool) {
 	issuer := env.server.URL
 	env.runtime.setPublicBaseURL(issuer)
 	client := newOAuthIntegrationClient(t, env.server, "")
-	registered, err := oauthex.RegisterClient(ctx, issuer+"/oauth/register", &oauthex.ClientRegistrationMetadata{
-		RedirectURIs: []string{oauthIntegrationRedirectURI},
-	}, client.discovery)
-	require.NoError(t, err)
-	team, key := env.createTeamKey(t, ctx)
+	credential, key := env.teamKeyFixture(t, ctx)
+	credential.ID = uuid.New()
+	require.NoError(t, testfixture.CreateLegacyCredential(ctx, db, env.rls, credential))
+	team := credential.TeamID
 	root, alias, endpoint := issuer+"/mcp", issuer+"/mcp/c/work", issuer+"/oauth/token"
-	in := oauthIntegrationAuthorization{issuer: issuer, clientID: registered.ClientID, resource: alias, teamID: team, teamKey: key}
-	grant := func() oauthIntegrationTokens {
-		code, verifier := client.authorizeWithTeamKey(t, in)
-		return client.exchangeCode(t, endpoint, in.clientID, code, verifier)
-	}
-	named := grant()
-	in.resource = root
-	plain := grant()
-	pending := client.beginConsent(t, in)
-	code, verifier := client.authorizeWithTeamKey(t, in)
+	clientID := "dmc_" + oauthFixtureValue(t)[:22]
+	fingerprint := accessservice.HashSSOToken(credential.KeyHash)
+	requestID, binding, code := oauthFixtureValue(t), oauthFixtureValue(t), oauthFixtureValue(t)
+	verifier, challenge := oauthIntegrationPKCE(t)
+	pending := issuer + "/oauth/requests/" + requestID
+	client.jar.SetCookies(mustParseOAuthIntegrationURL(t, pending), []*nethttp.Cookie{
+		{Name: OAuthBrowserCookieName, Value: binding, Path: "/oauth/requests/" + requestID, HttpOnly: true},
+	})
+	grants := make(map[string]oauthIntegrationTokens)
 	require.NoError(t, env.rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+		if err := tx.Exec(`INSERT INTO oauth_clients(client_id,registration_kind,redirect_uris)
+ VALUES(?,'dcr',ARRAY[?]::text[])`, clientID, client.redirectURI).Error; err != nil {
+			return err
+		}
+		for _, resource := range []string{root, alias} {
+			id := uuid.New()
+			tokens := oauthIntegrationTokens{domain.OAuthAccessTokenPrefix + oauthFixtureValue(t), domain.OAuthRefreshTokenPrefix + oauthFixtureValue(t)}
+			grants[resource] = tokens
+			if err := tx.Exec(`INSERT INTO oauth_grants(id,client_id,auth_source,team_id,identity_id,membership_id,owner_id,
+ credential_id,credential_key_fingerprint,resource,scopes,expires_at)
+ VALUES(?,?,'team_key',?,?,?,?,?,?,?,ARRAY['read','write'],now()+interval '30 days')`,
+				id, clientID, team, credential.ActorIdentityID, credential.MembershipID, credential.OwnerID, credential.ID, fingerprint, resource).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`INSERT INTO oauth_access_tokens(token_hash,grant_id,expires_at)
+ VALUES(?,?,now()+interval '1 hour')`, accessservice.HashSSOToken(tokens.accessToken), id).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`INSERT INTO oauth_refresh_tokens(id,token_hash,grant_id,expires_at)
+ VALUES(gen_random_uuid(),?,?,now()+interval '30 days')`, accessservice.HashSSOToken(tokens.refreshToken), id).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Exec(`INSERT INTO oauth_auth_requests(request_hash,browser_binding_hash,client_id,redirect_uri,
+ code_challenge,code_challenge_method,resource,requested_scopes,expires_at)
+ VALUES(?,?,?,?,?,'S256',?,ARRAY['read','write'],now()+interval '10 minutes')`,
+			accessservice.HashSSOToken(requestID), accessservice.HashSSOToken(binding), clientID, client.redirectURI, challenge, root).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO oauth_authorization_codes(code_hash,client_id,redirect_uri,code_challenge,
+ code_challenge_method,auth_source,team_id,identity_id,membership_id,owner_id,credential_id,credential_key_fingerprint,resource,scopes,expires_at)
+ VALUES(?,?,?,?,'S256','team_key',?,?,?,?,?,?,?,ARRAY['read','write'],now()+interval '1 minute')`,
+			accessservice.HashSSOToken(code), clientID, client.redirectURI, challenge, team, credential.ActorIdentityID,
+			credential.MembershipID, credential.OwnerID, credential.ID, fingerprint, root).Error; err != nil {
+			return err
+		}
 		return tx.Exec(`INSERT INTO sso_providers(name,kind,issuer_url,client_id,enabled,protected_resource_config)
 		VALUES('employee','generic_oidc','https://issuer.example.test','browser',true,jsonb_build_object('enabled',?::boolean))`, affected).Error
 	}))
@@ -783,22 +831,34 @@ func checkOAuthAuthorityCutover(t *testing.T, affected bool) {
 	direct := client.mcp(t, root, key)
 	require.Equal(t, nethttp.StatusOK, direct.status)
 	require.Equal(t, team.String(), direct.jsonObject(t)["team_id"])
-	for resource, tokens := range map[string]oauthIntegrationTokens{root: plain, alias: named} {
+	for resource, tokens := range grants {
 		if affected {
 			require.Equal(t, nethttp.StatusUnauthorized, client.mcp(t, resource, tokens.accessToken).status)
-			client.requireInvalidGrant(t, endpoint, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tokens.refreshToken}, "client_id": {in.clientID}})
+			client.requireInvalidGrant(t, endpoint, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tokens.refreshToken}, "client_id": {clientID}})
 		} else {
 			require.Equal(t, team.String(), client.mcpTeam(t, resource, tokens.accessToken))
-			renewed := client.refresh(t, endpoint, in.clientID, tokens.refreshToken)
+			renewed := client.refresh(t, endpoint, clientID, tokens.refreshToken)
 			require.Equal(t, team.String(), client.mcpTeam(t, resource, renewed.accessToken))
 		}
 	}
 	if affected {
-		require.Equal(t, nethttp.StatusBadRequest, client.do(t, nethttp.MethodGet, pending.path, nil, nil).status)
-		client.requireInvalidGrant(t, endpoint, oauthIntegrationCodeForm(in.clientID, code, verifier))
-		require.Equal(t, team.String(), client.mcpTeam(t, root, grant().accessToken))
+		require.Equal(t, nethttp.StatusBadRequest, client.do(t, nethttp.MethodGet, pending, nil, nil).status)
+		client.requireInvalidGrant(t, endpoint, oauthIntegrationCodeForm(clientID, code, verifier))
 	} else {
-		require.Equal(t, nethttp.StatusOK, client.do(t, nethttp.MethodGet, pending.path, nil, nil).status)
-		require.Equal(t, team.String(), client.mcpTeam(t, root, client.exchangeCode(t, endpoint, in.clientID, code, verifier).accessToken))
+		require.Equal(t, nethttp.StatusOK, client.do(t, nethttp.MethodGet, pending, nil, nil).status)
+		require.Equal(t, team.String(), client.mcpTeam(t, root, client.exchangeCode(t, endpoint, clientID, code, verifier).accessToken))
+	}
+	registered, err := oauthex.RegisterClient(ctx, issuer+"/oauth/register", &oauthex.ClientRegistrationMetadata{
+		RedirectURIs: []string{oauthIntegrationRedirectURI},
+	}, client.discovery)
+	require.NoError(t, err)
+	// Reconnect the original client with fresh consent and exercise a newly
+	// registered client on the named connection.
+	for _, in := range []oauthIntegrationAuthorization{
+		{issuer: issuer, clientID: clientID, resource: root, teamID: team, teamKey: key},
+		{issuer: issuer, clientID: registered.ClientID, resource: alias, teamID: team, teamKey: key},
+	} {
+		fresh, proof := client.authorizeWithTeamKey(t, in)
+		require.Equal(t, team.String(), client.mcpTeam(t, in.resource, client.exchangeCode(t, endpoint, in.clientID, fresh, proof).accessToken))
 	}
 }

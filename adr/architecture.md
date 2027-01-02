@@ -105,6 +105,13 @@ and correlation context. A tool argument, header override or provider answer
 cannot replace them. Resolve [destinations and ownership](domain-model.md#destinations-and-ownership)
 from current grants before provider work and reauthorize at commit.
 
+A credential has one private write target. An employee may separately grant
+a personal key read access to their space in that same team. Supply this
+additional generation only to authorized, read-only Evidence transactions.
+Revalidate with the original authenticator before provider dispatch, after
+waits and retries and before release. A permission revision invalidates
+in-flight results. A key revision invalidates logins across rotation.
+
 ### OAuth
 
 Use one `PUBLIC_BASE_URL` for the public MCP resource and employee SSO
@@ -122,7 +129,10 @@ Keep Control sign-in independent.
 
 A built-in browser approval binds one grant to the exact resource, one team
 and one backing API credential or SSO membership. Bind credential grants to
-the current key fingerprint. SSO consent leaves the selected portal team
+the current key fingerprint. Bind the reviewed key, owner, effective access
+and revisions to the pending browser authorization. A stale preview cannot
+issue a code. Existing grants follow current private read permission within
+their read scope. SSO consent leaves the selected portal team
 unchanged. `/mcp` and named
 `/mcp/c/<alias>` connections convey no permissions through their paths.
 Require authorization code flow with S256 PKCE and validate issuer,
@@ -168,7 +178,7 @@ without relaxing RLS or PostgreSQL operator protections.
 | Need | Contract |
 | --- | --- |
 | Find relevant memory | `recall_memory` requires a nonblank `query`. Rank authorized Evidence with temporal and metadata filters and known-ID exclusions. Keep lexical term matching, vector retrieval and optional peer and multi-hop expansion. Return eligible alternate IDs in `equivalent_evidence_ids` and signal truncation with `equivalents_truncated`. Keep conflict context and provenance tied to the final selection. Return `recall_id` for correlation. |
-| Browse a space | `list_evidence` reads current canonical Evidence in one authenticated space. Recheck visibility before each limit. Return up to 50 IDs with creation times and exact previews of up to 256 code points. An exclusive UUID cursor confers no rights and creates no snapshot. Search projection health cannot hide eligible rows. |
+| Browse a space | `list_evidence` reads current canonical Evidence for one requested kind. Private pages combine the key and any authorized employee space in one UUID order. Recheck visibility before each limit. Return up to 50 IDs with creation times and exact previews of up to 256 code points. An exclusive UUID cursor confers no rights and creates no snapshot. Search projection health cannot hide eligible rows. |
 | Explain one result | `trace_memory` takes one authorized Evidence ID. Return exact content, canonical hashes, occurrences, source revisions, decisions, bounded lifecycle history and explicit omissions. |
 
 A page of previews cannot supply batch provenance. Memory packs, import,
@@ -199,9 +209,9 @@ the verified erasure inventory in the same forced-RLS transaction. Fence
 queued work, remove shared equivalence groups and recoverable local copies, scrub
 audit payloads and logs, and record the deletion audit before commit.
 Retain usage totals and non-content ownership receipts.
-Verify detached links against exact row and target IDs. Keep confirmed mixed
-content sealed and report its count in the audit, result and protected logs.
-Later erasure of the human contribution also removes orphaned support.
+Verify detached links against exact row and target IDs. Purge employee,
+credential and mixed records together. Keep historical counts and digests
+for earlier Control deletions, including when the original event has expired.
 A retired identity can verify historical lineage but grants no live access.
 Report postcommit cache failures separately from the durable result.
 
@@ -336,6 +346,19 @@ audit projections and exports. Preserve the [exposure rules](../AGENTS.md#securi
 for each audience.
 
 ## Offline upgrades
+
+Classify keys before cleaning up private data. Proven manager-issued jobs
+retain their stored credential and API membership limits immediately, even
+when the issuer's SSO cache has expired. Personal and ambiguous SSO keys
+lose shared write and administrative rights. Existing keys start with no
+employee read permission. Preserve revocation, expiry, transfer denials
+and released-source custody. No provider lookup is part of job migration.
+
+The [private access upgrade](../migrations/postgres/README.md#private-access-upgrade)
+records the stopped-writer inventory, processes each verified deleted team
+in its own transaction under the installer lock and admits service only
+after completion. An old soft deletion has a migration receipt. An existing
+Control receipt keeps its origin, digest and expiry proof.
 
 Keep deployed migration versions, paths and bytes immutable. The 174 SQL
 files through v2.9.9 are preserved in the [pinned release archive](https://github.com/markhuangai/dense-mem/tree/baeca4fab64388f9bd390ac4114de32bc4f68f51/migrations/postgres).

@@ -132,6 +132,8 @@ type PrivateMemoryRepository interface {
 	DisableSSOCredential(context.Context, PrivateMemoryErasureRequest) (*domain.PrivateMemoryErasureOperation, bool, error)
 	GetOwnerOperation(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID, *uuid.UUID) (*domain.PrivateMemoryErasureOperation, error)
 	GetOperation(context.Context, uuid.UUID) (*domain.PrivateMemoryErasureOperation, error)
+	ListPersonalCleanup(context.Context, uuid.UUID, uuid.UUID, int, int) ([]domain.PersonalCleanup, error)
+	RetryPersonalCleanup(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string, string) (*domain.PrivateMemoryErasureOperation, error)
 	ListOperations(context.Context, int, int) ([]domain.PrivateMemoryErasureOperation, error)
 	ListSpaces(context.Context, int, int) ([]domain.PrivateMemorySpaceMetadata, error)
 	RunRetention(context.Context, PrivateMemoryRetentionRequest) (*domain.PrivateMemoryRetentionRun, bool, error)

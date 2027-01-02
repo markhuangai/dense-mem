@@ -45,10 +45,10 @@ func VerifyV3Authority(ctx context.Context, tx gorm.ConnPool, origin string) err
 	if err != nil {
 		return err
 	}
-	if a.origin != origin || len(versions) < groupingStep || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3AuditRetentionVersion || versions[5] != V3DeletionVersion || versions[6] != V3LocalHistoryVersion || versions[7] != V3GroupingVersion {
+	if a.origin != origin || len(versions) < spaceProofStep || versions[0] != V3EntryVersion || versions[1] != V3IntegrityVersion || versions[2] != V3OAuthRetirementVersion || versions[3] != V3RecallRetirementVersion || versions[4] != V3AuditRetentionVersion || versions[5] != V3DeletionVersion || versions[6] != V3LocalHistoryVersion || versions[7] != V3GroupingVersion || versions[8] != V3PersonalVersion || versions[9] != V3CleanupVersion || versions[10] != V3SpaceProofVersion {
 		return refused("v3 authority", "missing integrity history or incompatible origin")
 	}
-	for i := groupingStep; i < len(versions); i++ {
+	for i := spaceProofStep; i < len(versions); i++ {
 		if versions[i] <= versions[i-1] {
 			return refused("v3 authority", "invalid subsequent history")
 		}
@@ -303,6 +303,21 @@ func DeletionAuditProof(ctx context.Context, tx gorm.ConnPool, teamID string) (i
 	return count, digest, err
 }
 
+// Match the ordered tuples in the space proof migration. The checksum covers
+// empty spaces too, without assuming that every membership had a space.
+const spaceChecksumSQL = `encode(sha256(convert_to(string_agg(
+ jsonb_build_array(team_id,space_id,owner_membership_id,generation,migration_archive)::text,
+ E'\n' ORDER BY space_id),'UTF8')),'hex')`
+
+// DeletionSpaceChecksum records the locked, live inventory before removal.
+func DeletionSpaceChecksum(ctx context.Context, tx gorm.ConnPool, teamID string) (string, error) {
+	var checksum string
+	err := tx.QueryRowContext(ctx, `SELECT `+spaceChecksumSQL+` FROM (
+ SELECT team_id,id AS space_id,owner_membership_id,generation,migration_archive
+ FROM memory_spaces WHERE team_id=$1) spaces`, teamID).Scan(&checksum)
+	return checksum, err
+}
+
 // The deletion prefix checks the original projection and disposal receipts.
 // After conversion, a protected team/event key and the same space or a prior
 // omission must account for every inherited audit mapping.
@@ -359,7 +374,11 @@ func verifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool, a admission) 
 	var invalid bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT FROM team_deletions d LEFT JOIN audit_log a ON a.id=d.deletion_id
- WHERE (a.id IS NULL) <> (d.audit_expired_at IS NOT NULL)
+ LEFT JOIN (SELECT team_id,`+spaceChecksumSQL+` AS checksum FROM retired_memory_spaces GROUP BY team_id) s ON s.team_id=d.team_id
+ WHERE ((to_jsonb(d) ? 'retired_spaces_sha256' OR EXISTS(SELECT FROM goose_db_version WHERE version_id=$1 AND is_applied))
+        AND (to_jsonb(d)->>'retired_spaces_sha256') IS DISTINCT FROM s.checksum)
+ OR (coalesce(to_jsonb(d)->>'origin','control')='legacy_upgrade' AND (a.id IS NOT NULL OR d.audit_expired_at IS NOT NULL))
+ OR (coalesce(to_jsonb(d)->>'origin','control')='control' AND (a.id IS NULL) <> (d.audit_expired_at IS NOT NULL))
  OR (a.id IS NOT NULL AND (a.team_id IS DISTINCT FROM d.team_id OR a.operation<>'DELETE'
      OR a.entity_type<>'team' OR a.entity_id IS DISTINCT FROM d.team_id::text OR a.actor_role IS DISTINCT FROM 'control'))
  OR coalesce(d.expired_sealed_count,(a.metadata->>'retained_sealed_records')::bigint,0)<>
@@ -389,7 +408,9 @@ func verifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool, a admission) 
   OR (m.purged_at IS NULL AND (s.id IS NULL OR NOT s.migration_archive OR s.lifecycle_state<>'sealed'))
   OR EXISTS(SELECT FROM unnest(r.human_memberships) h(id) WHERE NOT EXISTS(
    SELECT FROM team_memberships tm JOIN actor_identities a ON tm.actor_identity_id=a.id
-   WHERE tm.team_id=r.team_id AND tm.id=h.id AND tm.status='revoked' AND a.kind='human')))
+   WHERE tm.team_id=r.team_id AND tm.id=h.id AND tm.status='revoked' AND a.kind='human'
+   UNION ALL SELECT FROM retired_team_memberships rt
+    WHERE rt.team_id=r.team_id AND rt.id=h.id AND (to_jsonb(rt)->>'human')::boolean)))
  OR EXISTS(SELECT FROM private_memory_migration_records m CROSS JOIN LATERAL unnest(m.original_membership_ids) writer(id)
  WHERE NOT EXISTS(SELECT FROM team_memberships tm WHERE tm.id=writer.id AND tm.team_id=m.team_id)
  AND NOT EXISTS(SELECT FROM retired_team_memberships tm WHERE tm.id=writer.id AND tm.team_id=m.team_id))
@@ -423,7 +444,7 @@ func verifyDeletionReceipts(ctx context.Context, tx gorm.ConnPool, a admission) 
    AND NOT EXISTS(SELECT FROM retired_team_memberships r WHERE r.team_id=p.team_id AND r.id=p.destination_membership_id))
  OR EXISTS (SELECT FROM usage_metric_buckets u
    WHERE NOT EXISTS(SELECT FROM ownership_aliases a WHERE a.team_id=u.team_id AND a.legacy_owner_id=u.key_id)
-   AND NOT EXISTS(SELECT FROM retired_ownership_aliases r WHERE r.team_id=u.team_id AND r.legacy_owner_id=u.key_id))`).Scan(&invalid)
+   AND NOT EXISTS(SELECT FROM retired_ownership_aliases r WHERE r.team_id=u.team_id AND r.legacy_owner_id=u.key_id))`, V3SpaceProofVersion).Scan(&invalid)
 	if err != nil {
 		return err
 	}
@@ -484,8 +505,9 @@ func (a admission) historicalIdentityQuery(query string) string {
     SELECT team_id,id,actor_identity_id FROM public.team_memberships
     UNION ALL SELECT team_id,id,actor_identity_id FROM public.retired_team_memberships
  ), ownership_aliases AS NOT MATERIALIZED (
-    SELECT team_id,legacy_owner_id,canonical_identity_id FROM public.ownership_aliases
-    UNION ALL SELECT team_id,legacy_owner_id,canonical_identity_id FROM public.retired_ownership_aliases
+    SELECT team_id,legacy_owner_id,canonical_identity_id,(to_jsonb(a)->>'membership_id')::uuid AS bound_membership FROM public.ownership_aliases a
+    UNION ALL SELECT team_id,legacy_owner_id,canonical_identity_id,(to_jsonb(a)->>'membership_id')::uuid FROM public.retired_ownership_aliases a
  ), `
+	query = strings.Replace(query, "u.actor_identity_id=alias.canonical_identity_id", "u.actor_identity_id=alias.canonical_identity_id AND (alias.bound_membership IS NULL OR alias.bound_membership=u.id)", 1)
 	return strings.Replace(query, "WITH ", identities, 1)
 }

@@ -8,7 +8,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 )
 
 const (
@@ -68,6 +70,13 @@ func (s *UserPortalSessionService) CreateSession(ctx context.Context, credential
 		return nil, ErrUserPortalSessionInvalid
 	}
 
+	// Match the revision verified by the API-key authenticator. The store
+	// checks it again while holding a lock through session insertion.
+	if actor, ok := requestctx.ActorFromContext(ctx); ok &&
+		(actor.CredentialID == nil || *actor.CredentialID != credentialID ||
+			actor.KeyRevision != credential.KeyRevision || actor.AuthMethod != "api_key") {
+		return nil, ErrUserPortalSessionInvalid
+	}
 	now := s.now().UTC()
 	if err := s.repo.DeleteExpiredSessions(ctx, now); err != nil {
 		return nil, err
@@ -84,10 +93,14 @@ func (s *UserPortalSessionService) CreateSession(ctx context.Context, credential
 	if err := s.repo.CreateSession(ctx, &domain.UserPortalSession{
 		SessionHash:  HashSSOToken(sessionToken),
 		CredentialID: credential.ID,
+		KeyRevision:  credential.KeyRevision,
 		CSRFHash:     HashSSOToken(csrfToken),
 		ExpiresAt:    expiresAt,
 		CreatedAt:    now,
 	}); err != nil {
+		if errors.Is(err, contract.ErrPortalSessionStale) {
+			return nil, ErrUserPortalSessionInvalid
+		}
 		return nil, err
 	}
 	return &UserPortalSessionResult{
@@ -115,7 +128,7 @@ func (s *UserPortalSessionService) AuthenticateSession(ctx context.Context, sess
 	if err != nil {
 		return nil, err
 	}
-	if credential == nil {
+	if credential == nil || credential.KeyRevision != session.KeyRevision {
 		return nil, ErrUserPortalSessionInvalid
 	}
 	return domain.AuthenticatedActorFromCredential(credential), nil

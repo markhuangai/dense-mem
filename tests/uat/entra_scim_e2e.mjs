@@ -38,6 +38,18 @@ await verifyMCPGroupRemoval(connector.id, scimToken, user.id, managerGroup, unas
 await deactivateDirectoryUser(connector.id, scimToken, user.id);
 await verifySessionsRevoked(userSession.session, controlSession.session);
 
+await scimRequest(connector.id, scimToken, `/Users/${user.id}`, {
+  method: "PATCH", body: { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    Operations: [{ op: "Replace", path: "active", value: true }] },
+});
+const reactivated = await completeUserOIDCLogin(provider.id);
+const returned = await envelope(`${userURL}/ui/api/session`, { headers: { Cookie: reactivated.session } });
+assert(returned.team.name === "Operations", "SCIM reactivation did not preserve the remaining team");
+await deactivateDirectoryUser(connector.id, scimToken, user.id);
+await expectResponse(`${userURL}/scim/v2/${connector.id}/Users/${user.id}`, {
+  method: "DELETE", headers: { Authorization: `Bearer ${scimToken}`, "Content-Type": "application/scim+json" },
+}, 204);
+
 console.log("Entra SCIM compose e2e passed.");
 
 async function configureRuntimeIngress() {
@@ -106,16 +118,16 @@ async function issueSCIMToken(credential) {
   return payload.access_token;
 }
 
-async function provisionUser(connectorID, token) {
+async function provisionUser(connectorID, token, name = "alex") {
   return scimRequest(connectorID, token, "/Users", {
     method: "POST",
     body: {
       schemas: ["urn:ietf:params:scim:schemas:core:2.0:User"],
-      externalId: "entra-user-1",
-      userName: "alex@example.test",
-      displayName: "Alex Entra",
+      externalId: name === "alex" ? "entra-user-1" : `entra-${name}`,
+      userName: `${name}@example.test`,
+      displayName: name === "alex" ? "Alex Entra" : name,
       active: true,
-      emails: [{ value: "alex@example.test", type: "work", primary: true }],
+      emails: [{ value: `${name}@example.test`, type: "work", primary: true }],
     },
   }, 201);
 }
@@ -344,10 +356,21 @@ async function verifyControlSession(sessionCookie) {
 }
 
 async function verifyMCPGroupRemoval(connectorID, scimToken, userID, researchGroup, operationsGroup, session) {
-  await scimRequest(connectorID, scimToken, `/Groups/${operationsGroup.id}`, {
-    method: "PATCH",
-    body: { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [{ op: "Replace", path: "members", value: [{ value: userID, type: "User" }] }] },
+  const add = async operation => scimRequest(connectorID, scimToken, `/Groups/${operationsGroup.id}`, {
+    method: "PATCH", body: { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [operation] },
   });
+  const members = [{ value: userID, type: "User" }];
+  await add({ op: "Add", path: "members", value: members });
+  for (const [name, withPath] of [["bob", true], ["carol", false]]) {
+    const extra = await provisionUser(connectorID, scimToken, name);
+    const incoming = [{ value: extra.id, type: "User" }];
+    await add(withPath ? { op: "Add", path: "members", value: incoming } : { op: "Add", value: { members: incoming } });
+    members.push(...incoming);
+    const group = await scimRequest(connectorID, scimToken, `/Groups/${operationsGroup.id}`);
+    for (const expected of members) {
+      assert(group.members.filter(member => member.value === expected.value).length === 1, "SCIM Add lost or duplicated a user");
+    }
+  }
   const current = await envelope(`${userURL}/ui/api/session`, { headers: { Cookie: session.session } });
   const research = current.teams.find((item) => item.team.name === "Research");
   const operations = current.teams.find((item) => item.team.name === "Operations");

@@ -108,24 +108,28 @@ type userPortalTeamResponse struct {
 }
 
 type userPortalMembershipResponse struct {
-	TeamID uuid.UUID `json:"team_id"`
-	Name   string    `json:"name"`
-	Grants []string  `json:"grants"`
-	Role   string    `json:"role"`
+	MembershipID uuid.UUID `json:"membership_id"`
+	TeamID       uuid.UUID `json:"team_id"`
+	Name         string    `json:"name"`
+	Grants       []string  `json:"grants"`
+	Role         string    `json:"role"`
 }
 
 type userPortalCredentialResponse struct {
-	ID           uuid.UUID           `json:"id"`
-	TeamID       uuid.UUID           `json:"team_id"`
-	Name         string              `json:"name"`
-	KeySuffix    string              `json:"key_suffix"`
-	Scopes       []string            `json:"scopes"`
-	Role         string              `json:"role"`
-	RateLimit    int                 `json:"rate_limit"`
-	LastUsedAt   *string             `json:"last_used_at"`
-	ExpiresAt    *string             `json:"expires_at"`
-	CreatedAt    string              `json:"created_at"`
-	MemoryAccess domain.MemoryAccess `json:"memory_access"`
+	Class          domain.CredentialClass `json:"management"`
+	ReadOwnerNotes bool                   `json:"read_owner_notes"`
+	ReadRevision   int64                  `json:"read_revision"`
+	ID             uuid.UUID              `json:"id"`
+	TeamID         uuid.UUID              `json:"team_id"`
+	Name           string                 `json:"name"`
+	KeySuffix      string                 `json:"key_suffix"`
+	Scopes         []string               `json:"scopes"`
+	Role           string                 `json:"role"`
+	RateLimit      int                    `json:"rate_limit"`
+	LastUsedAt     *string                `json:"last_used_at"`
+	ExpiresAt      *string                `json:"expires_at"`
+	CreatedAt      string                 `json:"created_at"`
+	MemoryAccess   domain.MemoryAccess    `json:"memory_access"`
 }
 
 type userPortalRotateResponse struct {
@@ -143,12 +147,53 @@ type userPortalSwitchSSOTeamRequest struct {
 	TeamID string `json:"team_id"`
 }
 
+const (
+	personalCreateBody  = "personal_credential_create"
+	personalReadingBody = "personal_credential_reading"
+)
+
+type personalReadingRequest struct {
+	ExpectedTeam   uuid.UUID `json:"expected_team_id" validate:"required"`
+	ReadRevision   int64     `json:"read_revision" validate:"gte=1"`
+	ReadOwnerNotes *bool     `json:"read_owner_notes" validate:"required"`
+}
+
+func (h *userPortalHandler) changePersonalReading(c *echo.Context) error {
+	info, _, err := h.ssoRequestSession(c)
+	if err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	body := httpmw.MustGetValidatedBody[personalReadingRequest](ctx, personalReadingBody)
+	if body.ExpectedTeam != info.Selected.Team.ID {
+		return httperr.New(httperr.CONFLICT, "selected team changed")
+	}
+	id, err := userPortalCredentialParam(c)
+	if err != nil {
+		return err
+	}
+	manager, ok := h.credentials.(interface {
+		SetOwnerReading(context.Context, uuid.UUID, uuid.UUID, int64, bool, string, string) (*domain.Credential, error)
+	})
+	if !ok {
+		return httperr.New(httperr.SERVICE_UNAVAILABLE, "credential service unavailable")
+	}
+	key, err := manager.SetOwnerReading(ctx, info.Selected.Team.ID, id, body.ReadRevision, *body.ReadOwnerNotes, c.RealIP(), httpmw.GetCorrelationID(ctx))
+	if err != nil {
+		return err
+	}
+	return c.JSON(nethttp.StatusOK, map[string]any{"data": toUserPortalCredential(key)})
+}
+
 type userPortalCreateSSOCredentialRequest struct {
-	Name          string          `json:"name"`
-	Scopes        []string        `json:"scopes"`
-	RateLimit     int             `json:"rate_limit"`
-	ExpiresAt     *string         `json:"expires_at"`
-	MemoryBinding json.RawMessage `json:"memory_binding"`
+	ReadOwnerNotes     bool            `json:"read_owner_notes"`
+	ExpectedMembership *uuid.UUID      `json:"expected_membership_id,omitempty"`
+	ExpectedTeam       *uuid.UUID      `json:"expected_team_id,omitempty"`
+	Name               string          `json:"name"`
+	Scopes             []string        `json:"scopes"`
+	RateLimit          int             `json:"rate_limit"`
+	ExpiresAt          *string         `json:"expires_at"`
+	MemoryBinding      json.RawMessage `json:"memory_binding"`
 }
 
 func (h *userPortalHandler) session(c *echo.Context) error {
@@ -208,6 +253,10 @@ func (h *userPortalHandler) rotateCurrentCredential(c *echo.Context) error {
 		return err
 	}
 
+	secure := h.portalCookieSecure(ctx)
+	clearUserPortalCookie(c, h.cookies().SessionName, true, secure, h.cookies().SessionPath)
+	clearUserPortalCookie(c, h.cookies().CSRFName, false, secure, h.cookies().SessionPath)
+	c.Response().Header().Set("Cache-Control", "no-store")
 	return c.JSON(nethttp.StatusOK, map[string]any{"data": userPortalRotateResponse{
 		APIKey:     rawKey,
 		Credential: toUserPortalCredential(rotated),
@@ -309,7 +358,7 @@ func (h *userPortalHandler) currentSSOSession(c *echo.Context) (userPortalSessio
 		PersonalCredentials: []userPortalCredentialResponse{},
 		PublicBaseURL:       publicBaseURL,
 	}
-	if selected.Membership.Role != accessservice.CredentialRoleManager && h.credentials != nil {
+	if h.credentials != nil {
 		personalCredentials, err := h.ssoOwnedCredentials(ctx, info.Selected.Team.ID, info.Identity.ID)
 		if err != nil {
 			return userPortalSessionResponse{}, err
@@ -445,17 +494,14 @@ func (h *userPortalHandler) createSSOCredential(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if info.Selected.Membership.Role == accessservice.CredentialRoleManager {
-		return httperr.New(httperr.FORBIDDEN, "sso managers should create credentials from the team section")
-	}
 	if h.credentials == nil {
 		return httperr.New(httperr.SERVICE_UNAVAILABLE, "credential service unavailable")
 	}
-	var body userPortalCreateSSOCredentialRequest
-	if err := c.Bind(&body); err != nil {
-		return httperr.New(httperr.VALIDATION_ERROR, "malformed JSON body")
+	body := httpmw.MustGetValidatedBody[userPortalCreateSSOCredentialRequest](c.Request().Context(), personalCreateBody)
+	if body.ExpectedTeam != nil && *body.ExpectedTeam != info.Selected.Team.ID || body.ExpectedMembership != nil && *body.ExpectedMembership != info.Selected.Membership.ID {
+		return httperr.New(httperr.FORBIDDEN, "selected team changed, reload My credentials")
 	}
-	req, err := userPortalSSOCreateCredentialRequest(body, info.Identity, info.Selected.Membership.Grants)
+	req, err := userPortalSSOCreateCredentialRequest(*body, info.Identity, info.Selected.Membership.Grants)
 	if err != nil {
 		return err
 	}
@@ -467,6 +513,8 @@ func (h *userPortalHandler) createSSOCredential(c *echo.Context) error {
 		req.Name = nextSSOOwnedCredentialName(req.Name, existing)
 	}
 	req.OwnerIdentityID = &info.Identity.ID
+	req.OwnerMembershipID = info.Selected.Membership.ID
+	req.ReadOwnerNotes = body.ReadOwnerNotes
 
 	credential, rawKey, err := h.credentials.CreateCredential(
 		c.Request().Context(),
@@ -490,9 +538,6 @@ func (h *userPortalHandler) listSSOCredentials(c *echo.Context) error {
 	info, _, err := h.ssoRequestSession(c)
 	if err != nil {
 		return err
-	}
-	if info.Selected.Membership.Role == accessservice.CredentialRoleManager {
-		return httperr.New(httperr.FORBIDDEN, "sso managers should use the team credentials section")
 	}
 	if h.credentials == nil {
 		return httperr.New(httperr.SERVICE_UNAVAILABLE, "credential service unavailable")
@@ -524,9 +569,6 @@ func (h *userPortalHandler) rotateSSOCredential(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if info.Selected.Membership.Role == accessservice.CredentialRoleManager {
-		return httperr.New(httperr.FORBIDDEN, "sso managers should rotate credentials from the team section")
-	}
 	credentialService, ok := h.credentials.(userPortalSSOCredentialService)
 	if !ok {
 		return httperr.New(httperr.SERVICE_UNAVAILABLE, "credential service unavailable")
@@ -542,8 +584,8 @@ func (h *userPortalHandler) rotateSSOCredential(c *echo.Context) error {
 	if personalCredential == nil {
 		return httperr.New(httperr.NOT_FOUND, "sso-owned credential not found")
 	}
-	if !userPortalHasGrant(personalCredential.Scopes, accessservice.CredentialScopeWrite) ||
-		!userPortalHasGrant(info.Selected.Membership.Grants, accessservice.CredentialScopeWrite) {
+	if !userPortalHasGrant(personalCredential.Scopes, accessservice.CredentialScopeRead) ||
+		!userPortalHasGrant(info.Selected.Membership.Grants, accessservice.CredentialScopeRead) {
 		return httperr.New(httperr.FORBIDDEN, "sso-owned credential cannot be rotated")
 	}
 
@@ -584,6 +626,10 @@ func (h *userPortalHandler) ssoRequestSession(c *echo.Context) (*accessservice.S
 	if err != nil {
 		return nil, nil, userPortalSSOError(err)
 	}
+	if principal.TeamID != info.Selected.Team.ID || principal.IdentityID != info.Identity.ID ||
+		principal.MembershipID != info.Selected.Membership.ID || principal.Role != info.Selected.Membership.Role {
+		return nil, nil, httperr.New(httperr.FORBIDDEN, "selected team or membership changed")
+	}
 	return info, principal, nil
 }
 
@@ -599,9 +645,6 @@ func (h *userPortalHandler) ssoOwnedCredentialByID(c *echo.Context) (*accessserv
 	info, principal, err := h.ssoRequestSession(c)
 	if err != nil {
 		return nil, nil, nil, err
-	}
-	if info.Selected.Membership.Role == accessservice.CredentialRoleManager {
-		return nil, nil, nil, httperr.New(httperr.FORBIDDEN, "sso managers should use the team credentials section")
 	}
 	credentialService, ok := h.credentials.(userPortalSSOCredentialService)
 	if !ok {
@@ -639,17 +682,14 @@ func userPortalSSOCreateCredentialRequest(body userPortalCreateSSOCredentialRequ
 	scopes := append([]string{}, body.Scopes...)
 	if len(scopes) == 0 {
 		scopes = []string{accessservice.CredentialScopeRead}
-		if userPortalHasGrant(maxGrants, accessservice.CredentialScopeWrite) {
-			scopes = accessservice.StandardCredentialScopes()
-		}
 	}
 	normalizedScopes, err := accessservice.NormalizeCredentialScopes(scopes)
 	if err != nil {
 		return accessservice.CreateCredentialRequest{}, err
 	}
 	for _, scope := range normalizedScopes {
-		if !userPortalHasGrant(maxGrants, scope) {
-			return accessservice.CreateCredentialRequest{}, httperr.New(httperr.FORBIDDEN, "cannot create credential above sso entitlement")
+		if scope != accessservice.CredentialScopeRead {
+			return accessservice.CreateCredentialRequest{}, httperr.New(httperr.FORBIDDEN, "personal keys can only read team memory")
 		}
 	}
 	if body.RateLimit <= 0 {
@@ -760,7 +800,7 @@ func userPortalMembershipFromPrincipal(principal *httpmw.Principal) userPortalMe
 		role = accessservice.CredentialRoleMember
 	}
 	return userPortalMembershipResponse{
-		TeamID: principal.GetTeamID(),
+		MembershipID: principal.MembershipID, TeamID: principal.GetTeamID(),
 		Name:   principal.GetOwnerName(),
 		Grants: append([]string{}, principal.GetGrants()...),
 		Role:   role,
@@ -773,7 +813,7 @@ func toUserPortalMembership(membership domain.Membership) userPortalMembershipRe
 		role = accessservice.CredentialRoleMember
 	}
 	return userPortalMembershipResponse{
-		TeamID: membership.TeamID,
+		MembershipID: membership.ID, TeamID: membership.TeamID,
 		Name:   membership.Name,
 		Grants: append([]string{}, membership.Grants...),
 		Role:   role,

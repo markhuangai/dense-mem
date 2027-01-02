@@ -292,11 +292,22 @@ func oauthCompositionAuthorize(t *testing.T, e *echo.Echo, clientID, teamKey str
 	require.NoError(t, json.Unmarshal(loaded.Body.Bytes(), &consent))
 	require.NotEmpty(t, consent.Data.CSRFToken)
 
-	approveBody, err := json.Marshal(map[string]string{"method": accessservice.OAuthApprovalTeamKey, "team_key": teamKey})
+	previewBody, err := json.Marshal(map[string]string{"team_key": teamKey})
 	require.NoError(t, err)
 	approveHeader := cookieHeader.Clone()
 	approveHeader.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	approveHeader.Set(densehttp.OAuthConsentCSRFHeader, consent.Data.CSRFToken)
+	preview := serveOAuthComposition(t, e, http.MethodPost, "/oauth/requests/"+requestID+"/preview-key", strings.NewReader(string(previewBody)), approveHeader.Clone())
+	require.Equal(t, http.StatusOK, preview.Code)
+	var reviewed struct {
+		Data struct {
+			ID string `json:"preview_id"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(preview.Body.Bytes(), &reviewed))
+	require.NotEmpty(t, reviewed.Data.ID)
+	approveBody, err := json.Marshal(map[string]string{"method": accessservice.OAuthApprovalTeamKey, "team_key": teamKey, "preview_id": reviewed.Data.ID})
+	require.NoError(t, err)
 	approved := serveOAuthComposition(t, e, http.MethodPost, "/oauth/requests/"+requestID+"/approve", strings.NewReader(string(approveBody)), approveHeader)
 	require.Equal(t, http.StatusOK, approved.Code, approved.Body.String())
 	var approval struct {

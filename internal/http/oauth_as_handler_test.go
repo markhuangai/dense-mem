@@ -104,7 +104,7 @@ func (f *fakeOAuthAS) PreviewTeamKey(_ context.Context, requestID, binding, csrf
 	if f.consentErr != nil {
 		return nil, f.consentErr
 	}
-	return &accessservice.OAuthKeyPreview{TeamID: uuid.MustParse("11111111-1111-4111-8111-111111111111"), TeamName: "Team A", CredentialName: "laptop", Role: "member", Scopes: []string{"read"}, PrivateMemory: true, TeamSharedAccess: "read"}, nil
+	return &accessservice.OAuthKeyPreview{PreviewID: uuid.MustParse("22222222-2222-4222-8222-222222222222"), TeamID: uuid.MustParse("11111111-1111-4111-8111-111111111111"), TeamName: "Team A", CredentialName: "laptop", Role: "member", Scopes: []string{"read"}, PrivateMemory: true, TeamSharedAccess: "read"}, nil
 }
 
 func (f *fakeOAuthAS) SSOConsentOptions(_ context.Context, requestID, binding, csrf, ssoToken string) (*accessservice.OAuthSSOConsentView, error) {

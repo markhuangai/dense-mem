@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
 	"io"
 	"log/slog"
 	"net/http"
@@ -33,6 +34,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/settings"
 	settingspostgres "github.com/markhuangai/dense-mem/internal/settings/postgres"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/markhuangai/dense-mem/internal/tools/registry"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -57,7 +59,6 @@ func TestEvidenceOnlyPostgresMigratedSessionResumesUnchangedRequest(t *testing.T
 	other := createLedgerProfile(t, admin, rls, team, "other")
 	ctx, original := sessionIntakeFixture(t, admin, app, rls, team, owner, domain.MemorySpacePrivate)
 	otherCtx, _ := sessionIntakeFixture(t, admin, app, rls, team, other, domain.MemorySpacePrivate)
-	store := newSessionFixtureStore(app, rls)
 	type retainedSession struct {
 		intake session.Intake
 		id     string
@@ -71,19 +72,23 @@ func TestEvidenceOnlyPostgresMigratedSessionResumesUnchangedRequest(t *testing.T
 		var err error
 		intake.RequestHash, err = service.RequestHash(intake.Request)
 		require.NoError(t, err)
-		staged, err := store.StageSession(ctx, intake)
-		require.NoError(t, err)
-		require.NoError(t, store.SaveSessionExtraction(ctx, intake.Scope, staged.ID, 0, json.RawMessage(`{"entities":[],"relationships":[],"coverage":[]}`)))
+		id := uuid.New()
+		intake.DuplicateResults = map[string]session.EventResult{}
+		var receipt json.RawMessage
 		if mode == "retryable" || mode == "policy" {
 			code := "provider_unavailable"
 			if mode == "policy" {
 				code = "submission_policy_rejected"
 			}
-			require.NoError(t, store.RecordSessionFailure(ctx, intake.Scope, staged.ID, session.Result{ContractVersion: "dense-mem.v2.7.0", SubmissionID: staged.ID, ProcessingState: "failed", SearchState: "not_required", Errors: []session.Error{{Code: code, Retryable: mode == "retryable"}}}))
+			receipt, err = json.Marshal(session.Result{ContractVersion: "dense-mem.v2.7.0", SubmissionID: id.String(), ProcessingState: "failed", SearchState: "not_required", Errors: []session.Error{{Code: code, Retryable: mode == "retryable"}}})
+			require.NoError(t, err)
 		}
-		retained[mode] = retainedSession{intake: intake, id: staged.ID}
+		testfixture.SeedLegacySession(t, admin, rls, id, intake, json.RawMessage(`{"entities":[],"relationships":[],"coverage":[]}`), receipt)
+		retained[mode] = retainedSession{intake: intake, id: id.String()}
 	}
 	require.NoError(t, storagepostgres.RunV2Checkpoint(ctx, admin))
+	require.NoError(t, storagepostgres.RunUp(ctx, admin))
+	store := newSessionFixtureStore(app, rls)
 	installOwnerSearchContract(t, admin, rls, "migrated-session", 3, 1)
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -458,6 +463,29 @@ func TestSessionServiceResumesValidatedExtractionCheckpoint(t *testing.T) {
 	intake.RequestHash, err = service.RequestHash(intake.Request)
 	require.NoError(t, err)
 	store := newSessionFixtureStore(app, rls)
+	t.Run("delegated recovery keeps original key destination", func(t *testing.T) {
+		teamID := uuid.MustParse(team)
+		key := delegatedFixture(t, admin, app, rls, teamID, createLedgerSSOIdentity(t, admin, rls, teamID))
+		delegated := privateCredentialContext(key)
+		outbound := &sessionOutbound{fail: true}
+		deps := service.Dependencies{Enabled: true, Repository: store, Preparer: processor.NewSynchronousProcessor(processor.ProcessorDependencies{Ledger: store}), Tokenizer: "o200k_base", Extractor: extraction.NewProvider(outbound, "fixture", assessor.DefaultSemanticAssessmentLimits())}
+		req := intake.Request
+		req.Events = []session.Event{{EventID: "one", Text: "Thanks. Let's continue."}}
+		req.IdempotencyKey = "delegated-recovery"
+		failed, err := service.NewService(deps).Ingest(delegated, req)
+		require.Error(t, err)
+		require.NotNil(t, failed)
+		outbound.mu.Lock()
+		outbound.fail = false
+		outbound.mu.Unlock()
+		done, err := service.NewService(deps).Ingest(delegated, req)
+		require.NoError(t, err)
+		require.Equal(t, failed.SubmissionID, done.SubmissionID)
+		require.Equal(t, "completed", done.ProcessingState)
+		found, err := store.LookupSession(delegated, session.Scope{TeamID: team, OwnerProfileID: key.OwnerID.String(), SpaceID: key.MemorySpaceID.String(), SpaceGeneration: key.MemorySpaceGeneration}, req.IdempotencyKey)
+		require.NoError(t, err)
+		require.Equal(t, done.SubmissionID, found.ID)
+	})
 	repo := settingspostgres.NewAppConfigRepository(app, rls)
 	controls := settings.NewAppConfigService(repo, nil)
 	key := domain.AppConfigPromptCacheEnabled

@@ -39,6 +39,7 @@ import (
 	searchpg "github.com/markhuangai/dense-mem/internal/search/postgres"
 	"github.com/markhuangai/dense-mem/internal/service/semanticwrite"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"github.com/markhuangai/dense-mem/internal/testfixture/pgplan"
 	trace "github.com/markhuangai/dense-mem/internal/trace/contract"
 	tracepg "github.com/markhuangai/dense-mem/internal/trace/postgres"
@@ -151,16 +152,18 @@ type headingFixture struct {
 }
 
 func newHeadingFixture(t *testing.T) *headingFixture {
-	return newHeadingFixtureAtMigration(t, "")
-}
-func newHeadingFixtureAtMigration(t *testing.T, step string) *headingFixture {
 	t.Helper()
-	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, step)
+	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, "")
 	t.Cleanup(cleanup)
-	model, width := ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
 	team, id := uuid.New(), uuid.New()
 	require.NoError(t, access.NewTeamRepository(admin, rls).Create(t.Context(), &domain.Team{ID: team, Name: "heading-" + team.String()}))
 	require.NoError(t, access.NewCredentialRepository(admin, rls, nil).CreateCredential(t.Context(), &domain.Credential{ID: id, TeamID: team, Name: "heading actor", Role: "member", KeyHash: id.String(), KeyPrefix: strings.ReplaceAll(id.String(), "-", "")[:24], KeySuffix: "test", Scopes: []string{"read", "write"}}))
+	return headingFixtureFor(t, admin, app, rls, team, id)
+}
+
+func headingFixtureFor(t *testing.T, admin, app *gorm.DB, rls *storage.RLS, team, id uuid.UUID) *headingFixture {
+	t.Helper()
+	model, width := ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
 	ctx := rememberProcessorActorContext(t, t.Context(), admin, rls, team, id)
 	actor, _ := requestctx.ActorFromContext(ctx)
 	ledger := knowledgepg.NewStore(app, rls)
@@ -241,29 +244,30 @@ func TestHeadingAtomicRemember(t *testing.T) {
 	})
 	t.Run("populated_upgrade", func(t *testing.T) {
 		// Start at the reversible heading migration, before the forward-only schema upgrade.
-		f := newHeadingFixtureAtMigration(t, "headings")
+		admin, app, rls, key := historicalHeadingFixture(t, "headings")
 		req := headingRequest("Atlas", domain.MemorySpacePrivate)
-		_, err := f.service.Remember(f.ctx, req)
-		require.NoError(t, err)
+		storage.LegacyEvidenceItem{}.Seed(t, admin, key, domain.MemorySpacePrivate, strings.SplitAfter(req.Evidence[0].Content, "\n")...)
 		// Return the populated fixture to the schema immediately before headings.
-		f.historical(t)
-		require.NoError(t, storage.RunV2Fixture(t.Context(), f.admin, "down"))
+		require.NoError(t, storage.RunV2Fixture(t.Context(), admin, "down"))
 		snapshot := func() string {
 			var state string
-			require.NoError(t, f.rls.WithSystemTx(t.Context(), f.app, func(tx *gorm.DB) error {
+			require.NoError(t, rls.WithSystemTx(t.Context(), app, func(tx *gorm.DB) error {
 				return tx.Raw(`SELECT jsonb_agg(jsonb_build_array(i.content,i.content_hash,p.span_start,p.span_end,
         o.occurrence_id,o.content,d.document_hash,d.embedding::text) ORDER BY p.partition_index)::text
         FROM remember_submitted_items i JOIN remember_item_partitions p USING(team_id,source_item_id)
         JOIN evidence_occurrences o USING(team_id,occurrence_id)
         JOIN search_documents d ON d.team_id=o.team_id AND d.source_id=o.canonical_fragment_id
-        WHERE i.team_id=? AND d.search_state='current'`, f.actor.TeamID).Row().Scan(&state)
+        WHERE i.team_id=? AND d.search_state='current'`, key.TeamID).Row().Scan(&state)
 			}))
 			return state
 		}
 		before := snapshot()
 		require.Contains(t, before, knowledge.EvidenceContentHash(req.Evidence[0].Content))
-		require.NoError(t, storage.RunV2Checkpoint(t.Context(), f.admin))
-		require.NoError(t, f.admin.Exec("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "+rememberProcessorIntegrationRole).Error)
+		require.NoError(t, storage.RunV2Checkpoint(t.Context(), admin))
+		require.Equal(t, before, snapshot())
+		require.NoError(t, storage.RunUp(t.Context(), admin))
+		require.NoError(t, admin.Exec("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "+rememberProcessorIntegrationRole).Error)
+		f := headingFixtureFor(t, admin, app, rls, key.TeamID, key.ID)
 		require.Zero(t, f.count(t, "remember_headings"))
 		require.Equal(t, before, snapshot())
 		n, err := f.worker.Run(t.Context())
@@ -818,21 +822,38 @@ func headingPublicationDiagnostics(t *testing.T) {
 	require.Equal(t, []string{"heading_preparation_failed/1/\"access_unavailable\"", "heading_preparation_failed/2/\"worker_interrupted\"", "heading_publication_committed/3/"}, events)
 }
 
+func historicalHeadingFixture(t *testing.T, step string) (*gorm.DB, *gorm.DB, *storage.RLS, *domain.Credential) {
+	t.Helper()
+	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, step)
+	t.Cleanup(cleanup)
+	ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
+	team := &domain.Team{ID: uuid.New(), Name: "historical headings"}
+	require.NoError(t, access.NewTeamRepository(admin, rls).Create(t.Context(), team))
+	key := &domain.Credential{ID: uuid.New(), TeamID: team.ID, Name: "heading actor", KeyHash: uuid.NewString(),
+		KeyPrefix: uuid.NewString()[:20], KeySuffix: "test", Scopes: []string{"read", "write"}}
+	require.NoError(t, testfixture.CreateLegacyCredential(t.Context(), admin, rls, key))
+	return admin, app, rls, key
+}
+
 func headingProviderPermissions(t *testing.T) {
-	f := newHeadingFixtureAtMigration(t, "checkpoint")
+	admin, app, rls, key := historicalHeadingFixture(t, "checkpoint")
 	for _, title := range []string{"Inherited", "Missing", "Local"} {
-		req := headingRequest(title, domain.MemorySpaceTeamShared)
-		req.Evidence[0].Content = title + "\nStorage moved for " + title + ".\nVersion shipped for " + title + "."
-		_, err := f.service.Remember(f.ctx, req)
-		require.NoError(t, err)
+		storage.LegacyEvidenceItem{}.Seed(t, admin, key, domain.MemorySpaceTeamShared,
+			title+"\n", "Storage moved for "+title+".\n", "Version shipped for "+title+".")
 	}
-	// Reproduce the historical boundary. All three originals belong to the
-	// same eligible writer, but only the last was admitted locally.
-	f.exec(t, "DELETE FROM recall_heading_vectors WHERE team_id=?")
-	f.exec(t, "DELETE FROM remember_headings WHERE team_id=? AND heading='Missing'")
-	f.exec(t, `UPDATE remember_headings SET local_heading_intake=true,status='pending',kind='undecided',heading='',vector_count=0
- WHERE team_id=? AND heading='Local'`)
-	f.exec(t, `WITH pairing AS (
+	// Only the last heading was admitted locally. Seed the historical
+	// decisions directly so the live worker runs only after the v3 upgrade.
+	require.NoError(t, rls.WithSystemTx(t.Context(), admin, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO remember_headings(team_id,source_item_id,owner_profile_id,space_id,space_generation,
+ decision_id,original_hash,policy_version,model,kind,heading,status,local_heading_intake)
+ SELECT team_id,source_item_id,owner_profile_id,space_id,space_generation,gen_random_uuid(),content_hash,
+ 'remember.heading.v1','test',CASE WHEN content LIKE 'Local%' THEN 'undecided' ELSE 'title' END,
+ CASE WHEN content LIKE 'Local%' THEN '' ELSE 'Inherited' END,
+ CASE WHEN content LIKE 'Local%' THEN 'pending' ELSE 'ready' END,content LIKE 'Local%'
+ FROM remember_submitted_items WHERE team_id=? AND content NOT LIKE 'Missing%'`, key.TeamID).Error
+	}))
+	require.NoError(t, rls.WithSystemTx(t.Context(), admin, func(tx *gorm.DB) error {
+		return tx.Exec(`WITH pairing AS (
  INSERT INTO team_transfer_pairings(id,direction,body,expires_at) VALUES(gen_random_uuid(),'destination','{}',now()) RETURNING id
  ), job AS (
  INSERT INTO team_transfer_jobs(id,pairing_id,team_id,direction,phase,body,expires_at)
@@ -840,9 +861,11 @@ func headingProviderPermissions(t *testing.T) {
  jsonb_build_object('activated',true,'review',jsonb_build_object('inventory',jsonb_build_object('team_id',team.id,
  'categories','[{"name":"private_memory_migration_records","rows":0}]'::jsonb))),now()
  FROM pairing CROSS JOIN (SELECT ?::uuid AS id) team RETURNING id,team_id
- ) INSERT INTO team_transfer_fences(team_id,job_id,direction,state) SELECT team_id,id,'destination','active' FROM job`)
-	require.NoError(t, storage.RunUp(t.Context(), f.admin))
-	f.embed.inputs = nil
+ ) INSERT INTO team_transfer_fences(team_id,job_id,direction,state) SELECT team_id,id,'destination','active' FROM job`, key.TeamID).Error
+	}))
+	require.NoError(t, storage.RunUp(t.Context(), admin))
+	require.NoError(t, admin.Exec("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "+rememberProcessorIntegrationRole).Error)
+	f := headingFixtureFor(t, admin, app, rls, key.TeamID, key.ID)
 	n, err := f.worker.Run(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, 1, n)

@@ -28,7 +28,7 @@ const headingSources = ` FROM remember_submitted_items i
  JOIN memory_spaces s ON s.team_id=i.team_id AND s.id=i.space_id AND s.generation=i.space_generation
    AND s.lifecycle_state='active' AND NOT s.migration_archive
  JOIN ownership_aliases owner ON owner.team_id=i.team_id AND owner.legacy_owner_id=i.owner_profile_id
- JOIN team_memberships m ON m.team_id=i.team_id AND m.actor_identity_id=owner.canonical_identity_id
+ JOIN team_memberships m ON m.team_id=i.team_id AND m.id=owner.membership_id AND m.actor_identity_id=owner.canonical_identity_id
    AND m.status='active' AND m.sso_entitlement_status<>'denied'
  JOIN actor_identities a ON a.id=m.actor_identity_id AND a.active
  LEFT JOIN remember_headings h ON h.team_id=i.team_id AND h.source_item_id=i.source_item_id
@@ -292,10 +292,14 @@ func loadHeadingWork(ctx context.Context, tx *gorm.DB, item *knowledge.HeadingIt
 	}
 	var actor requestctx.Actor
 	var space domain.MemorySpaceAccess
-	err := tx.Raw(`SELECT i.team_id,i.owner_profile_id,m.id,m.actor_identity_id,owner.credential_id,s.id,s.kind,s.generation,i.owner_profile_id,i.space_id,i.space_generation,i.content,i.content_hash,h.decision_id,
+	err := tx.Raw(`SELECT i.team_id,i.owner_profile_id,m.id,m.actor_identity_id,owner.credential_id,
+ COALESCE((SELECT c.key_revision FROM credentials c WHERE c.team_id=i.team_id AND c.id=owner.credential_id),0),
+ s.id,s.kind,s.generation,i.owner_profile_id,i.space_id,i.space_generation,i.content,i.content_hash,h.decision_id,
  CASE WHEN h.kind='undecided' THEN '' ELSE h.kind END,h.heading,h.model,h.attempts,i.created_at`+headingSources+`
  AND i.team_id=? AND i.source_item_id=? AND h.original_hash=i.content_hash AND h.policy_version=?
- FOR SHARE OF t,s,m,a`, item.TeamID, item.ID, knowledge.HeadingPolicy).Row().Scan(&actor.TeamID, &actor.OwnerID, &actor.MembershipID, &actor.IdentityID, &actor.CredentialID, &space.ID, &space.Kind, &space.Generation, &item.OwnerID, &item.SpaceID, &item.Generation, &item.Original, &item.Hash, &item.DecisionID, &item.Decision.Kind, &item.Decision.Text, &item.Decision.Model, &item.Attempts, &item.CreatedAt)
+ FOR SHARE OF t,s,m,a`, item.TeamID, item.ID, knowledge.HeadingPolicy).Row().Scan(
+		&actor.TeamID, &actor.OwnerID, &actor.MembershipID, &actor.IdentityID, &actor.CredentialID, &actor.KeyRevision,
+		&space.ID, &space.Kind, &space.Generation, &item.OwnerID, &item.SpaceID, &item.Generation, &item.Original, &item.Hash, &item.DecisionID, &item.Decision.Kind, &item.Decision.Text, &item.Decision.Model, &item.Attempts, &item.CreatedAt)
 	if err != nil {
 		return err
 	}

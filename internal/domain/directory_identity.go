@@ -55,27 +55,29 @@ type DirectoryConnector struct {
 }
 
 type DirectoryUser struct {
-	ID          uuid.UUID
-	ConnectorID uuid.UUID
-	ExternalID  string
-	UserName    string
-	Email       string
-	DisplayName string
-	Active      bool
-	IdentityID  uuid.UUID
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ExplicitRemoval bool `json:"-"`
+	ID              uuid.UUID
+	ConnectorID     uuid.UUID
+	ExternalID      string
+	UserName        string
+	Email           string
+	DisplayName     string
+	Active          bool
+	IdentityID      uuid.UUID
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 type DirectoryGroup struct {
-	ID          uuid.UUID
-	ConnectorID uuid.UUID
-	ExternalID  string
-	DisplayName string
-	Active      bool
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	Members     []DirectoryUser
+	ExplicitRemoval bool `json:"-"`
+	ID              uuid.UUID
+	ConnectorID     uuid.UUID
+	ExternalID      string
+	DisplayName     string
+	Active          bool
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	Members         []DirectoryUser
 }
 
 type DirectoryGroupBinding struct {

@@ -556,7 +556,7 @@ func TestTeamHardDeleteRemovesEmptyTeamMemorySpaceCatalog(t *testing.T) {
 		admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
 		defer cleanup()
 		team := uuid.MustParse(createLedgerTeam(t, admin, rls, "pending-activity"))
-		human := createLedgerSSOIdentity(t, admin, rls, team) // keeps a deleted parent
+		human := createLedgerSSOIdentity(t, admin, rls, team)
 		key := uuid.MustParse(createLedgerProfile(t, admin, rls, team.String(), "pending-key"))
 		other := createLedgerTeam(t, admin, rls, "active-sibling")
 		otherHuman := createLedgerSSOIdentity(t, admin, rls, uuid.MustParse(other))
@@ -579,12 +579,12 @@ func TestTeamHardDeleteRemovesEmptyTeamMemorySpaceCatalog(t *testing.T) {
 		require.Equal(t, "team", mode)
 		require.Equal(t, team.String(), scope)
 		var isolated bool
-		require.NoError(t, admin.Raw(`SELECT count(*) FILTER(WHERE m.actor_identity_id=? AND m.status='revoked' AND g.membership_id IS NULL)=1
+		require.NoError(t, admin.Raw(`SELECT count(*) FILTER(WHERE m.actor_identity_id=?)=0
  AND count(*) FILTER(WHERE m.actor_identity_id=? AND m.status='active' AND g.membership_id IS NOT NULL)=2
  FROM team_memberships m LEFT JOIN membership_grants g ON g.membership_id=m.id`, human, otherHuman).Row().Scan(&isolated))
 		require.True(t, isolated)
 		var valid bool
-		require.NoError(t, admin.Raw(`SELECT EXISTS(SELECT FROM teams WHERE id=? AND deleted_at IS NOT NULL)
+		require.NoError(t, admin.Raw(`SELECT NOT EXISTS(SELECT FROM teams WHERE id=?)
  AND NOT EXISTS(SELECT FROM credentials WHERE id=?)
  AND EXISTS(SELECT FROM credentials WHERE id=? AND last_used_at=?)`, team, key, sibling, at).Row().Scan(&valid))
 		require.True(t, valid)
@@ -699,7 +699,7 @@ func TestTeamHardDeleteRemovesEmptyTeamMemorySpaceCatalog(t *testing.T) {
 		require.True(t, created)
 		// A claim must skip a locked team before touching the operation.
 		require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
-			if err := lockDeletionTx(tx, id); err != nil {
+			if err := lockDeletionTx(tx, id, false); err != nil {
 				return err
 			}
 			bounded, cancel := context.WithTimeout(ctx, time.Second)

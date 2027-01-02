@@ -52,10 +52,10 @@ func insertMigrationTeamProfile(t *testing.T, ctx context.Context, db *sql.DB) (
 				{
 					query: `
 						INSERT INTO credentials (
-							id, actor_identity_id, owner_identity_id, team_id, kind, key_hash,
+							id, actor_identity_id, team_id, kind, key_hash,
 							key_prefix, key_suffix, name, scopes, rate_limit, status
 						) VALUES (
-							$1::uuid, $1::uuid, $1::uuid, $2::uuid, 'api_key', $3,
+							$1::uuid, $1::uuid, $2::uuid, 'api_key', $3,
 							$4, $5, $6, ARRAY['read', 'write']::text[], 100, 'active'
 						)
 					`,

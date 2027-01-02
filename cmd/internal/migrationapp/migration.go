@@ -2,10 +2,14 @@ package migrationapp
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	accesspg "github.com/markhuangai/dense-mem/internal/access/postgres"
+	privacypg "github.com/markhuangai/dense-mem/internal/privacy/postgres"
 	"github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"gorm.io/gorm"
 )
@@ -27,9 +31,22 @@ func WithTimeout(parent context.Context, timeout time.Duration) (context.Context
 	return context.WithTimeout(parent, timeout)
 }
 
+func newInstaller(db *gorm.DB) (*postgres.Migrator, error) {
+	m, err := postgres.NewMigrator(db)
+	if err != nil {
+		return nil, err
+	}
+	memory := privacypg.NewPrivateMemoryRepository(db, postgres.NewRLS())
+	return m.WithUpgradePurger(func(ctx context.Context, sqlTx *sql.Tx, team, deletion uuid.UUID, origin string) error {
+		tx := db.Session(&gorm.Session{NewDB: true, Context: ctx, SkipDefaultTransaction: true})
+		tx.Statement.ConnPool = sqlTx
+		return accesspg.PurgeDeletedTeamTx(ctx, tx, memory, team, deletion, origin)
+	}), nil
+}
+
 func RunUp(parent context.Context, db *gorm.DB, timeout time.Duration, logger infoLogger) error {
 	return run(parent, db, timeout, "up", logger, func(ctx context.Context, db *gorm.DB) error {
-		m, err := postgres.NewMigrator(db)
+		m, err := newInstaller(db)
 		if err != nil {
 			return err
 		}
@@ -39,7 +56,7 @@ func RunUp(parent context.Context, db *gorm.DB, timeout time.Duration, logger in
 
 func RunMigrationControlRetirement(parent context.Context, db *gorm.DB, timeout time.Duration, logger infoLogger) error {
 	return run(parent, db, timeout, "migration-control-retirement", logger, func(ctx context.Context, db *gorm.DB) error {
-		m, err := postgres.NewMigrator(db)
+		m, err := newInstaller(db)
 		if err != nil {
 			return err
 		}
@@ -49,7 +66,7 @@ func RunMigrationControlRetirement(parent context.Context, db *gorm.DB, timeout 
 
 func RunDown(parent context.Context, db *gorm.DB, timeout time.Duration, logger infoLogger) error {
 	return run(parent, db, timeout, "down", logger, func(ctx context.Context, db *gorm.DB) error {
-		m, err := postgres.NewMigrator(db)
+		m, err := newInstaller(db)
 		if err != nil {
 			return err
 		}

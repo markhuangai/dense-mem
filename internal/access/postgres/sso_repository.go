@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
+	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 )
@@ -300,7 +301,7 @@ func disableDirectoryProvisioningForProviderTx(tx *gorm.DB, providerID uuid.UUID
 	}
 	if err := tx.Exec(`
 			UPDATE team_memberships membership
-			SET status = 'revoked',
+			SET status = 'suspended',
 			    sso_entitlement_status = 'denied',
 			    sso_last_entitlement_checked_at = $1,
 			    updated_at = $1
@@ -349,7 +350,7 @@ func lockDirectoryConnectorForProviderTx(tx *gorm.DB, providerID uuid.UUID) erro
 func bumpDirectoryConnectorReconcileVersionForProviderTx(tx *gorm.DB, providerID uuid.UUID, now time.Time) error {
 	return tx.Exec(`
 		UPDATE sso_directory_connectors
-		SET reconcile_version = reconcile_version + 1,
+		SET reconcile_version = reconcile_version + 1,pending_membership_check=(status='active'),
 		    updated_at = $1
 		WHERE provider_id = $2
 	`, now, providerID).Error
@@ -385,6 +386,32 @@ func (r *sSORepository) ListMappings(ctx context.Context, providerID uuid.UUID) 
 	return mappings, nil
 }
 
+func auditMappingTx(ctx context.Context, tx *gorm.DB, team string, id uuid.UUID, origin, before, after string, now time.Time) error {
+	actor := accesscontract.MappingActorFromContext(ctx)
+	role, op := "control", "UPDATE"
+	if origin == "directory" {
+		role = "system"
+		actor = accesscontract.MappingActor{Method: "directory"}
+	}
+	if before == "absent" {
+		op = "CREATE"
+	} else if after == "deleted" {
+		op = "DELETE"
+	}
+	metadata, err := json.Marshal(map[string]string{"origin": origin, "from": before, "to": after, "method": actor.Method, "identity": actor.Identity})
+	if err != nil {
+		return err
+	}
+	return storagepostgres.InsertAuditEntryTx(ctx, tx, auditcontract.Entry{ID: uuid.NewString(), ProfileID: &team, Timestamp: now, Operation: op, EntityType: "sso_group_mapping", EntityID: id.String(), ActorRole: role, CorrelationID: actor.CorrelationID, Metadata: metadata})
+}
+
+func mappingState(enabled bool) string {
+	if enabled {
+		return "enabled"
+	}
+	return "paused"
+}
+
 func (r *sSORepository) CreateMapping(ctx context.Context, mapping *domain.SSOGroupMapping) error {
 	if mapping.ID == uuid.Nil {
 		mapping.ID = uuid.New()
@@ -401,7 +428,7 @@ func (r *sSORepository) CreateMapping(ctx context.Context, mapping *domain.SSOGr
 		}
 		rows, err := tx.Raw(`
 			INSERT INTO sso_group_mappings (id, provider_id, team_id, group_id, group_name, scopes, role, enabled, origin, retired_at, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'manual', CASE WHEN $8 THEN NULL ELSE $9::timestamptz END, $9, $9)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'manual', NULL, $9, $9)
 			ON CONFLICT (provider_id, team_id, group_id) DO UPDATE
 			SET group_name = EXCLUDED.group_name,
 			    scopes = CASE WHEN sso_group_mappings.role=EXCLUDED.role
@@ -409,16 +436,20 @@ func (r *sSORepository) CreateMapping(ctx context.Context, mapping *domain.SSOGr
 			        THEN sso_group_mappings.scopes ELSE EXCLUDED.scopes END,
 			    role = EXCLUDED.role,
 			    enabled = EXCLUDED.enabled,
-			    retired_at = CASE WHEN EXCLUDED.enabled THEN NULL ELSE COALESCE(sso_group_mappings.retired_at, EXCLUDED.updated_at) END,
+			    retired_at = NULL, explicitly_deleted=false,
 			    updated_at = EXCLUDED.updated_at
 			WHERE sso_group_mappings.origin = 'manual'
-			RETURNING id, created_at, updated_at, retired_at
+             AND (EXCLUDED.enabled OR sso_group_mappings.retired_at IS NULL)
+			RETURNING id, created_at, updated_at, retired_at,
+             CASE WHEN OLD.id IS NULL THEN 'absent' WHEN OLD.explicitly_deleted THEN 'deleted'
+              WHEN OLD.retired_at IS NOT NULL THEN 'retired' WHEN OLD.enabled THEN 'enabled' ELSE 'paused' END
 		`, mapping.ID, mapping.ProviderID, mapping.TeamID, mapping.GroupID, mapping.GroupName, pq.Array(mapping.Scopes), mapping.Role, mapping.Enabled, now).Rows()
 		if err != nil {
 			return err
 		}
 		if rows.Next() {
-			if err := rows.Scan(&mapping.ID, &mapping.CreatedAt, &mapping.UpdatedAt, &mapping.RetiredAt); err != nil {
+			var before string
+			if err := rows.Scan(&mapping.ID, &mapping.CreatedAt, &mapping.UpdatedAt, &mapping.RetiredAt, &before); err != nil {
 				_ = rows.Close()
 				return err
 			}
@@ -430,6 +461,9 @@ func (r *sSORepository) CreateMapping(ctx context.Context, mapping *domain.SSOGr
 				return err
 			}
 			mapping.Origin = "manual"
+			if err := auditMappingTx(ctx, tx, mapping.TeamID.String(), mapping.ID, "manual", before, mappingState(mapping.Enabled), now); err != nil {
+				return err
+			}
 			return bumpDirectoryConnectorReconcileVersionForProviderTx(tx, mapping.ProviderID, now)
 		}
 		if err := rows.Err(); err != nil {
@@ -465,15 +499,16 @@ func (r *sSORepository) UpdateMapping(ctx context.Context, mapping *domain.SSOGr
 		if err := lockDirectoryConnectorForProviderTx(tx, mapping.ProviderID); err != nil {
 			return err
 		}
-		var currentTeamID string
+		var currentTeamID, priorGroup string
+		var enabled bool
 		var origin string
 		err := tx.Raw(`
-			SELECT team_id::text, origin
+			SELECT team_id::text, origin,group_id,enabled
 			FROM sso_group_mappings
 			WHERE id = $1
 			  AND provider_id = $2
 			FOR UPDATE
-		`, mapping.ID, mapping.ProviderID).Row().Scan(&currentTeamID, &origin)
+		`, mapping.ID, mapping.ProviderID).Row().Scan(&currentTeamID, &origin, &priorGroup, &enabled)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return gorm.ErrRecordNotFound
@@ -498,15 +533,47 @@ func (r *sSORepository) UpdateMapping(ctx context.Context, mapping *domain.SSOGr
 			        AND array_remove(scopes,'feedback:read')=$4::text[] THEN scopes ELSE $4::text[] END,
 			    role = $5,
 			    enabled = $6,
-			    retired_at = CASE WHEN $6 THEN NULL ELSE COALESCE(retired_at, $7) END,
+			    retired_at = NULL, explicitly_deleted=false,
 			    updated_at = $7
-			WHERE id = $8 AND provider_id = $9
+			WHERE id = $8 AND provider_id = $9 AND retired_at IS NULL
 		`, mapping.TeamID, mapping.GroupID, mapping.GroupName, pq.Array(mapping.Scopes), mapping.Role, mapping.Enabled, now, mapping.ID, mapping.ProviderID)
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
 			return gorm.ErrRecordNotFound
+		}
+		if err := auditMappingTx(ctx, tx, mapping.TeamID.String(), mapping.ID, origin, mappingState(enabled), mappingState(mapping.Enabled), now); err != nil {
+			return err
+		}
+		// A move changes which team grants access. Even a later refresh
+		// listing that same group must not turn the move into a departure.
+		if currentTeamID != mapping.TeamID.String() || priorGroup != mapping.GroupID {
+			if err := tx.Exec(`WITH grants AS (
+   SELECT m.id,m.sso_group_id,CASE WHEN dc.id IS NOT NULL THEN ARRAY(
+      SELECT coalesce(nullif(g.external_id,''),g.id::text) FROM sso_directory_users u
+      JOIN sso_directory_group_memberships e ON e.user_id=u.id AND e.connector_id=u.connector_id
+      JOIN sso_directory_groups g ON g.id=e.group_id AND g.connector_id=e.connector_id
+      WHERE u.connector_id=dc.id AND u.identity_id=m.actor_identity_id AND g.removed_at IS NULL)
+     ELSE c.groups END AS ids
+   FROM team_memberships m JOIN sso_identities i ON i.id=m.actor_identity_id AND i.provider_id=m.sso_provider_id
+   LEFT JOIN sso_directory_connectors dc ON dc.provider_id=i.provider_id AND dc.status='active'
+   LEFT JOIN sso_entitlement_cache c ON c.provider_id=i.provider_id AND c.subject=i.subject
+     AND c.status IN ('active','denied') AND c.complete_groups AND c.expires_at>clock_timestamp()
+     AND c.authority_revision=(SELECT authority_revision FROM sso_providers WHERE id=i.provider_id)
+     AND (c.checked_at>=m.created_at OR c.checked_at=m.sso_last_entitlement_checked_at)
+   WHERE m.team_id=$2 AND m.sso_provider_id=$3 AND m.ended_at IS NULL
+     AND m.departure_evidence IS NULL)
+ UPDATE team_memberships m SET departure_evidence='mapping_moved:' || $1::text
+ FROM grants WHERE m.id=grants.id AND (
+   -- An opaque group ID may itself contain commas. A possible match
+   -- without exact evidence can only protect a move, never prove loss.
+   (grants.ids IS NULL AND strpos(',' || grants.sso_group_id || ',', ',' || $1 || ',')>0)
+   OR ($1=ANY(grants.ids) AND NOT EXISTS(
+   SELECT FROM sso_group_mappings g WHERE g.team_id=$2 AND g.provider_id=$3
+     AND g.group_id=ANY(grants.ids) AND NOT g.explicitly_deleted)))`, priorGroup, currentTeamID, mapping.ProviderID).Error; err != nil {
+				return err
+			}
 		}
 		return bumpDirectoryConnectorReconcileVersionForProviderTx(tx, mapping.ProviderID, now)
 	})
@@ -523,17 +590,22 @@ func (r *sSORepository) DeleteMapping(ctx context.Context, providerID, id uuid.U
 			return err
 		}
 		var teamID string
+		var updated time.Time
+		var enabled bool
 		var origin string
 		if err := tx.Raw(`
-			SELECT team_id::text, origin
+			SELECT team_id::text, origin,updated_at,enabled
 			FROM sso_group_mappings
 			WHERE id = $1 AND provider_id = $2
 			FOR UPDATE
-		`, id, providerID).Row().Scan(&teamID, &origin); err != nil {
+		`, id, providerID).Row().Scan(&teamID, &origin, &updated, &enabled); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return gorm.ErrRecordNotFound
 			}
 			return err
+		}
+		if expected, ok := accesscontract.MappingRevisionFromContext(ctx); ok && (expected.TeamID.String() != teamID || !expected.UpdatedAt.Equal(updated)) {
+			return accesscontract.ErrStaleMapping
 		}
 		if origin != "manual" {
 			return ErrDirectoryManagedMapping
@@ -543,14 +615,20 @@ func (r *sSORepository) DeleteMapping(ctx context.Context, providerID, id uuid.U
 		}
 		res := tx.Exec(`
 			UPDATE sso_group_mappings
-			SET enabled = false, retired_at = COALESCE(retired_at, $1), updated_at = $1
-			WHERE id = $2 AND provider_id = $3
+			SET enabled = false, explicitly_deleted=true, retired_at = COALESCE(retired_at, $1), updated_at = $1
+			WHERE id = $2 AND provider_id = $3 AND retired_at IS NULL
 		`, now, id, providerID)
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
 			return gorm.ErrRecordNotFound
+		}
+		if err := auditMappingTx(ctx, tx, teamID, id, origin, mappingState(enabled), "deleted", now); err != nil {
+			return err
+		}
+		if err := reconcileRemovedGrantTx(ctx, tx, providerID, uuid.MustParse(teamID), id); err != nil {
+			return err
 		}
 		return bumpDirectoryConnectorReconcileVersionForProviderTx(tx, providerID, now)
 	})
@@ -608,10 +686,14 @@ func (r *sSORepository) UpsertTeamMembershipForMapping(ctx context.Context, iden
 		if err := setActiveSSOTeamMutationScope(ctx, tx, mapping.TeamID.String()); err != nil {
 			return err
 		}
+		verifiedAt := now
+		if check, ok := accesscontract.SSOEntitlementCheckFromContext(ctx); ok && !check.Directory {
+			verifiedAt = check.StartedAt
+		}
 		membershipID, ownerID, createdAt, err := upsertCanonicalSSOMembershipTx(tx, canonicalSSOMembershipInput{
 			IdentityID: identity.ID, ProviderID: identity.ProviderID, TeamID: mapping.TeamID,
 			Scopes: mapping.Scopes, Role: mapping.Role, GroupID: mapping.GroupID, MembershipName: name,
-			LastEntitlementCheckedAt: &now, LastLoginAt: identity.LastLoginAt, Now: now,
+			LastEntitlementCheckedAt: &verifiedAt, LastLoginAt: identity.LastLoginAt, Now: now,
 		})
 		if err != nil {
 			return err
@@ -649,19 +731,26 @@ type canonicalSSOMembershipInput struct {
 func upsertCanonicalSSOMembershipTx(tx *gorm.DB, input canonicalSSOMembershipInput) (uuid.UUID, uuid.UUID, time.Time, error) {
 	var membershipID uuid.UUID
 	var createdAt time.Time
+	var ended *time.Time
+	if err := tx.Raw("SELECT max(ended_at) FROM team_memberships WHERE actor_identity_id=? AND team_id=?", input.IdentityID, input.TeamID).Row().Scan(&ended); err != nil {
+		return uuid.Nil, uuid.Nil, time.Time{}, err
+	}
+	if ended != nil && (input.LastEntitlementCheckedAt == nil || !input.LastEntitlementCheckedAt.After(*ended)) {
+		return uuid.Nil, uuid.Nil, time.Time{}, accesscontract.ErrMembershipEndedAfterCheck
+	}
 	if err := tx.Raw(`
 		INSERT INTO team_memberships (
 			actor_identity_id, team_id, status, team_admin, maximum_grants,
 			sso_provider_id, sso_group_id, sso_entitlement_status,
 			sso_profile_name, sso_last_entitlement_checked_at, sso_last_login_at, created_at, updated_at
 		) VALUES ($1, $2, 'active', $3, $4, $5, $6, 'active', $7, $8, $9, $10, $10)
-		ON CONFLICT (actor_identity_id, team_id) DO UPDATE SET
+		ON CONFLICT (actor_identity_id, team_id) WHERE ended_at IS NULL DO UPDATE SET
 			status = 'active',
 			team_admin = EXCLUDED.team_admin,
 			maximum_grants = EXCLUDED.maximum_grants,
 			sso_provider_id = EXCLUDED.sso_provider_id,
 			sso_group_id = EXCLUDED.sso_group_id,
-			sso_entitlement_status = 'active',
+			sso_entitlement_status = 'active',departure_evidence=NULL,
 			sso_profile_name = CASE WHEN EXCLUDED.sso_profile_name <> '' THEN EXCLUDED.sso_profile_name ELSE team_memberships.sso_profile_name END,
 			sso_last_entitlement_checked_at = EXCLUDED.sso_last_entitlement_checked_at,
 			sso_last_login_at = COALESCE(EXCLUDED.sso_last_login_at, team_memberships.sso_last_login_at),
@@ -684,10 +773,10 @@ func upsertCanonicalSSOMembershipTx(tx *gorm.DB, input canonicalSSOMembershipInp
 	if err := tx.Raw(`
 		SELECT legacy_owner_id
 		FROM ownership_aliases
-		WHERE team_id = $1 AND canonical_identity_id = $2 AND credential_id IS NULL
+		WHERE team_id = $1 AND canonical_identity_id = $2 AND credential_id IS NULL AND membership_id=$3
 		ORDER BY created_at, legacy_owner_id
 		LIMIT 1
-	`, input.TeamID, input.IdentityID).Row().Scan(&aliasID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	`, input.TeamID, input.IdentityID, membershipID).Row().Scan(&aliasID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return uuid.Nil, uuid.Nil, time.Time{}, err
 	}
 	if aliasID == uuid.Nil {
@@ -734,7 +823,7 @@ func (r *sSORepository) ListTeamMembershipsForIdentity(ctx context.Context, iden
 				SELECT legacy_owner_id
 				FROM ownership_aliases
 				WHERE team_id = membership.team_id
-				  AND canonical_identity_id = membership.actor_identity_id
+				  AND canonical_identity_id = membership.actor_identity_id AND membership_id=membership.id
 				  AND credential_id IS NULL
 				ORDER BY created_at, legacy_owner_id
 				LIMIT 1
@@ -788,7 +877,7 @@ func (r *sSORepository) GetTeamMembershipByOwnerID(ctx context.Context, id uuid.
 			FROM ownership_aliases alias
 			JOIN team_memberships membership
 			  ON membership.team_id = alias.team_id
-			 AND membership.actor_identity_id = alias.canonical_identity_id
+			 AND membership.actor_identity_id = alias.canonical_identity_id AND alias.membership_id=membership.id AND membership.ended_at IS NULL
 			JOIN actor_identities actor ON actor.id = membership.actor_identity_id
 			JOIN sso_identities identity ON identity.id = membership.actor_identity_id
 			JOIN teams t ON t.id = membership.team_id
@@ -866,17 +955,17 @@ func (r *sSORepository) SetEntitlementCache(ctx context.Context, cache domain.SS
 		if err := lockSSOCheckProviderTx(tx, cache.Check); err != nil {
 			return err
 		}
-		res := tx.Exec(`INSERT INTO sso_entitlement_cache (provider_id,subject,groups,status,checked_at,expires_at,error,authority_revision,check_order)
-    VALUES($1,$2,COALESCE($3::text[],ARRAY[]::text[]),$4,$5,$6,$7,$8,$9)
-    ON CONFLICT(provider_id,subject) DO UPDATE SET groups=EXCLUDED.groups,status=EXCLUDED.status,checked_at=EXCLUDED.checked_at,expires_at=EXCLUDED.expires_at,error=EXCLUDED.error,authority_revision=EXCLUDED.authority_revision,check_order=EXCLUDED.check_order
-    WHERE sso_entitlement_cache.check_order<EXCLUDED.check_order OR sso_entitlement_cache.authority_revision<>EXCLUDED.authority_revision`, cache.ProviderID, cache.Subject, pq.Array(cache.Groups), cache.Status, cache.CheckedAt, cache.ExpiresAt, cache.Error, cache.Check.AuthorityRevision, cache.Check.Order)
+		res := tx.Exec(`INSERT INTO sso_entitlement_cache (provider_id,subject,groups,status,checked_at,expires_at,error,authority_revision,check_order,complete_groups)
+    VALUES($1,$2,COALESCE($3::text[],ARRAY[]::text[]),$4,$5,$6,$7,$8,$9,$10)
+    ON CONFLICT(provider_id,subject) DO UPDATE SET groups=EXCLUDED.groups,status=EXCLUDED.status,checked_at=EXCLUDED.checked_at,expires_at=EXCLUDED.expires_at,error=EXCLUDED.error,authority_revision=EXCLUDED.authority_revision,check_order=EXCLUDED.check_order,complete_groups=EXCLUDED.complete_groups
+    WHERE sso_entitlement_cache.check_order<EXCLUDED.check_order OR sso_entitlement_cache.authority_revision<>EXCLUDED.authority_revision`, cache.ProviderID, cache.Subject, pq.Array(cache.Groups), cache.Status, cache.CheckedAt, cache.ExpiresAt, cache.Error, cache.Check.AuthorityRevision, cache.Check.Order, cache.Check.CompleteGroups)
 		if res.Error != nil {
 			return res.Error
 		}
 		if res.RowsAffected != 1 {
 			return accesscontract.ErrSSOEntitlementSuperseded
 		}
-		return nil
+		return reconcileObservedLossTx(ctx, tx, cache)
 	})
 }
 
@@ -1019,8 +1108,8 @@ func (r *sSORepository) CreateSession(ctx context.Context, session domain.SSOSes
 			FROM ownership_aliases alias
 			JOIN team_memberships membership
 			  ON membership.team_id = alias.team_id
-			 AND membership.actor_identity_id = alias.canonical_identity_id
-			WHERE alias.team_id = $5 AND alias.legacy_owner_id = $4
+			 AND membership.actor_identity_id = alias.canonical_identity_id AND alias.membership_id=membership.id AND membership.ended_at IS NULL
+			WHERE alias.team_id = $5 AND alias.legacy_owner_id = $4 AND membership.actor_identity_id=$2 AND membership.sso_provider_id=$3
 			  AND alias.credential_id IS NULL
 		`, session.SessionHash, session.IdentityID, session.ProviderID, session.OwnerID, session.TeamID, session.CSRFHash, session.ExpiresAt, session.CreatedAt)
 		if result.Error != nil {
@@ -1048,7 +1137,7 @@ func (r *sSORepository) GetSession(ctx context.Context, sessionHash string) (*do
 			JOIN team_memberships membership ON membership.id = session.membership_id
 			JOIN ownership_aliases alias
 			  ON alias.team_id = membership.team_id
-			 AND alias.canonical_identity_id = membership.actor_identity_id
+			 AND alias.canonical_identity_id = membership.actor_identity_id AND alias.membership_id=membership.id AND membership.ended_at IS NULL
 			 AND alias.credential_id IS NULL
 			WHERE session.session_hash = $1 AND session.expires_at > NOW()
 		`, sessionHash).Rows()
@@ -1088,7 +1177,7 @@ func (r *sSORepository) UpdateSessionTeam(ctx context.Context, sessionHash strin
 			    last_seen_at = $2
 			FROM team_memberships membership
 			WHERE membership.team_id = $1
-			  AND membership.actor_identity_id = session.identity_id
+			  AND membership.actor_identity_id = session.identity_id AND membership.ended_at IS NULL
 			  AND membership.status = 'active'
 			  AND membership.sso_entitlement_status = 'active'
 			  AND session.session_hash = $3

@@ -7,6 +7,8 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	equivalence "github.com/markhuangai/dense-mem/internal/equivalence/contract"
 	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
+	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
 	"gorm.io/gorm"
 )
 
@@ -27,8 +29,9 @@ func (r *Store) WithEvidenceSnapshot(ctx context.Context, teamID string, fn func
 		return errors.New("recall: database and RLS helper are required")
 	}
 	read := func(degradation string) error {
-		return r.rls.WithTeamReadOnlyRepeatableTx(ctx, r.db, teamID, func(tx *gorm.DB) error {
+		return storagepostgres.WithEvidenceReadTx(ctx, r.rls, r.db, teamID, func(tx *gorm.DB) error {
 			bound := *r
+			bound.snapshotReader, _ = requestctx.ActorFromContext(ctx)
 			bound.snapshot, bound.snapshotTeam, bound.organizationFailure = tx, teamID, degradation
 			if r.organizationReader != nil {
 				reader := r.organizationReader()
@@ -52,7 +55,7 @@ func (r *Store) withRecallTx(ctx context.Context, teamID string, organized bool,
 	if r == nil || r.db == nil || r.rls == nil {
 		return errors.New("recall: database and RLS helper are required")
 	}
-	return r.rls.WithTeamReadOnlyRepeatableTx(ctx, r.db, teamID, fn)
+	return storagepostgres.WithEvidenceReadTx(ctx, r.rls, r.db, teamID, fn)
 }
 
 func (r *Store) readOrganization(ctx context.Context, tx *gorm.DB, input RecallEvidenceInput, ids []string) (equivalence.RecallOrganization, error) {

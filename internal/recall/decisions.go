@@ -178,6 +178,10 @@ func (r *Retrieval) finishDecisionEvidence(ctx context.Context, input recallcont
 				return nil, gateErr
 			}
 		}
+		if errors.Is(err, requestctx.ErrRecallReadRecheck) {
+			rerankTiming.Finish(err)
+			return nil, err
+		}
 		if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 			rerankTiming.End("degraded")
 		} else {

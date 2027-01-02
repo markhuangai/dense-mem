@@ -424,7 +424,7 @@ test("control navigation retains theme, guards unsaved settings, and restores gl
   await expect(rename).toHaveValue("Keep unfinished Control rename");
   const reloaded = page.waitForResponse((response) => response.request().method() === "GET" && new URL(response.url()).pathname === `/control/api/teams/${seedTeamId}/credentials`);
   await rotate.click();
-  await confirmAction(page, "Regenerate API key");
+  await confirmAction(page, "Rotate key");
   await reloaded;
   await expect(rename).toHaveValue("Keep unfinished Control rename");
   if (test.info().project.name === "chromium") {
@@ -483,7 +483,7 @@ test("read-only user key cannot regenerate itself", async ({ page, request }, te
   await expect(page.getByRole("button", { name: "Usage" })).toHaveCount(0);
   await navigate(page, "My credentials");
 
-  await expect(page.getByRole("button", { name: /Regenerate key/i })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /Rotate key/i })).toBeDisabled();
 
   const telemetryResponse = await request.get(`${userUrl}/ui/api/telemetry?window=15m`, { headers: bearer(readOnly.api_key) });
   expect(telemetryResponse.status()).toBe(404);
@@ -494,8 +494,8 @@ test("write user key regenerates itself and invalidates the old key", async ({ p
 
   await openUserPortal(page, writable.api_key);
   await navigate(page, "My credentials");
-  await page.getByRole("button", { name: /Regenerate key/i }).click();
-  await confirmAction(page, "Regenerate key");
+  await page.getByRole("button", { name: /Rotate key/i }).click();
+  await confirmAction(page, "Rotate key");
 
   const rotatedKey = page.getByLabel("Generated API key");
   await expect(rotatedKey).toHaveValue(/^dm_/);
@@ -557,24 +557,38 @@ test("remembered API-key login uses a seven-day server session", async ({ page, 
   });
   expect(missingCsrfStatus).toBe(403);
 
-  await navigate(page, "My credentials");
-  await page.getByRole("button", { name: /Regenerate key/i }).click();
-  await confirmAction(page, "Regenerate key");
-  const rotatedKey = page.getByLabel("Generated API key");
-  const newApiKey = await rotatedKey.inputValue();
-  expect(newApiKey).not.toBe(writable.api_key);
-  expect(await page.evaluate(() => sessionStorage.getItem("denseMem.userApiKey"))).toBeNull();
+  let newApiKey: string;
+  const otherBrowser = await browser.newContext();
+  try {
+    const other = await otherBrowser.newPage();
+    await other.goto(`${userUrl}/ui/`);
+    await other.getByLabel("API key").fill(writable.api_key);
+    await other.getByRole("checkbox", { name: /7 days/i }).check();
+    await other.getByRole("button", { name: /sign in/i }).click();
+    await expect(other.getByLabel("Current workspace")).toBeVisible();
+    await navigate(page, "My credentials");
+    await page.getByRole("button", { name: /Rotate key/i }).click();
+    await confirmAction(page, "Rotate key");
+    const rotatedKey = page.getByLabel("Generated API key");
+    newApiKey = await rotatedKey.inputValue();
+    expect(newApiKey).not.toBe(writable.api_key);
+    expect(await page.evaluate(() => sessionStorage.getItem("denseMem.userApiKey"))).toBeNull();
 
+    expect((await otherBrowser.request.get(`${userUrl}/ui/api/session`)).status()).toBe(401);
+  } finally {
+    await otherBrowser.close();
+  }
   const oldBearerSession = await request.get(`${userUrl}/ui/api/session`, { headers: bearer(writable.api_key) });
   expect(oldBearerSession.status()).toBe(401);
   const cookieSession = await page.evaluate(async () => {
     const response = await fetch("/ui/api/session", { credentials: "include" });
     return { status: response.status, body: await response.json() as UserSessionResponse };
   });
-  expect(cookieSession.status).toBe(200);
-  expect(cookieSession.body.data?.credential?.id).toBe(writable.credential.id);
-
-  await page.getByRole("button", { name: /sign out/i }).click();
+  expect(cookieSession.status).toBe(401);
+  expect(cookieSession.body.data?.credential).toBeUndefined();
+  const fresh = await request.get(`${userUrl}/ui/api/session`, { headers: bearer(newApiKey) });
+  expect(fresh.status()).toBe(200);
+  expect((await fresh.json()).data.credential.id).toBe(writable.credential.id);
   await expect(page.getByLabel("API key", { exact: true })).toBeVisible();
   const remainingCookies = await page.context().cookies(`${userUrl}/ui/`);
   expect(remainingCookies.some((cookie) => cookie.name === "dense_mem_ui_session")).toBe(false);

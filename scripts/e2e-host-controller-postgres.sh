@@ -232,7 +232,7 @@ start_recovered_candidate() {
 }
 
 verify_postgres_runtime_migration_state() {
-  local expected_version=20270102155427
+  local expected_version=20270102191702
   if [[ "$DENSE_MEM_IMAGE" == ghcr.io/markhuangai/dense-mem@sha256:4b7f78b3907edba340b86f0e9580049dac0462dafa6f006dbd2cfb5695c7497f ]]; then
     expected_version=2026080603
   fi
@@ -329,7 +329,16 @@ verify_identity_cleanup_seed_upgrade() {
       EXISTS (SELECT 1 FROM credentials AS credential JOIN team_memberships AS membership
         ON membership.actor_identity_id = credential.actor_identity_id AND membership.team_id = credential.team_id
         WHERE credential.id = '${DENSE_MEM_CI_IDENTITY_UPGRADE_PROFILE_ID}'::uuid AND membership.team_admin), '|',
-      (SELECT count(*) FROM ownership_aliases WHERE team_id = '${DENSE_MEM_CI_IDENTITY_UPGRADE_TEAM_ID}'::uuid) = 2, '|',
+      (SELECT count(*) = 6
+          AND count(*) FILTER (WHERE a.legacy_owner_id = '${DENSE_MEM_CI_IDENTITY_UPGRADE_PROFILE_ID}'::uuid
+            AND a.credential_id = a.legacy_owner_id) = 1
+          AND count(*) FILTER (WHERE a.credential_id IS NULL AND m.sso_provider_id IS NOT NULL) = 1
+          AND count(DISTINCT c.name) FILTER (WHERE c.name IN ('legacy-job','legacy-personal','legacy-unknown','legacy-restricted')
+            AND a.legacy_owner_id = c.id AND a.canonical_identity_id = c.actor_identity_id) = 4
+        FROM ownership_aliases a
+        LEFT JOIN credentials c ON c.team_id = a.team_id AND c.id = a.credential_id
+        LEFT JOIN team_memberships m ON m.team_id = a.team_id AND m.id = a.membership_id
+        WHERE a.team_id = '${DENSE_MEM_CI_IDENTITY_UPGRADE_TEAM_ID}'::uuid), '|',
       EXISTS (SELECT 1 FROM usage_metric_buckets WHERE key_id = '${DENSE_MEM_CI_IDENTITY_UPGRADE_PROFILE_ID}'::uuid AND route = '/identity-upgrade'), '|',
       EXISTS (SELECT 1 FROM usage_metric_buckets WHERE key_id IN (
         SELECT legacy_owner_id FROM ownership_aliases WHERE team_id = '${DENSE_MEM_CI_IDENTITY_UPGRADE_TEAM_ID}'::uuid
@@ -543,6 +552,51 @@ run_identity_cleanup_startup_matrix() {
   reset_identity_cleanup_database
   seed_identity_cleanup_database "$source_dir" "$project" released
   with_v2_checkpoint start_identity_cleanup_server
+  # The checkpoint is stopped. Exercise both kinds of local issuance with
+  # identical current grants and a former team with no deletion receipt yet.
+  identity_postgres_scalar "$(cat <<'SQL'
+DO $seed$
+DECLARE
+  employee team_memberships%ROWTYPE;
+  label text;
+  client uuid;
+  member uuid;
+  former uuid := gen_random_uuid();
+BEGIN
+  SELECT m.* INTO STRICT employee FROM team_memberships m JOIN teams t ON t.id=m.team_id
+    WHERE m.sso_provider_id IS NOT NULL AND t.name LIKE 'identity-upgrade-%';
+  FOREACH label IN ARRAY ARRAY['legacy-job','legacy-personal','legacy-unknown','legacy-restricted'] LOOP
+    client := gen_random_uuid();
+    INSERT INTO actor_identities(id,kind,team_id,display_name) VALUES(client,'api_client',employee.team_id,label);
+    INSERT INTO team_memberships(actor_identity_id,team_id,maximum_grants)
+      VALUES(client,employee.team_id,ARRAY['read','write']) RETURNING id INTO member;
+    INSERT INTO membership_grants(membership_id,grant_name,source)
+      SELECT member,g,'legacy_scope' FROM unnest(ARRAY['read','write']) g
+      WHERE label <> 'legacy-restricted' OR g <> 'write';
+    INSERT INTO credentials(id,actor_identity_id,owner_identity_id,team_id,kind,key_hash,key_prefix,name,scopes)
+      VALUES(client,client,employee.actor_identity_id,employee.team_id,'api_key',gen_random_uuid()::text,left(client::text,20),label,ARRAY['read','write']);
+    INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,credential_id,reason)
+      VALUES(employee.team_id,client,client,client,'credential');
+    IF label <> 'legacy-unknown' THEN
+      INSERT INTO audit_log(team_id,operation,entity_type,entity_id,actor_role,after_payload,memory_space_id)
+        SELECT employee.team_id,'CREATE','api_key',client::text,
+          CASE WHEN label='legacy-personal' THEN 'member' ELSE 'manager' END,
+          jsonb_build_object('id',client,'team_id',employee.team_id,'role','member',
+            'rate_limit',CASE WHEN label='legacy-personal' THEN 90 ELSE 0 END,
+            'memory_access','{"private":{"write":true},"team_shared":{"read":true}}'::jsonb),s.id
+        FROM memory_spaces s WHERE s.owner_membership_id=member AND s.kind='private';
+    END IF;
+  END LOOP;
+  INSERT INTO teams(id,name) VALUES(former,'legacy-former-team');
+  PERFORM set_config('app.current_team_id',former::text,true);
+  UPDATE teams SET status='deleted',deleted_at=now() WHERE id=former;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'expected to mark one former team deleted';
+  END IF;
+END
+$seed$;
+SQL
+)" >/dev/null
   start_recovered_candidate "$source_dir"
   verify_identity_cleanup_seed_upgrade v2.8.0
   stage_identity_cleanup_retirement_preflight

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -117,6 +118,32 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 	if !ok || actor.TeamID == uuid.Nil || actor.OwnerID == uuid.Nil {
 		return nil, ErrRecallAuthContext
 	}
+	_, delegated := actor.DelegatedSpace()
+	var admissionFailure atomic.Pointer[error]
+	if delegated {
+		if err := requestctx.RecheckDelegatedRead(ctx); err != nil {
+			return nil, err
+		}
+		prior := modelprovider.AdmissionCallbackFromContext(ctx)
+		ctx = modelprovider.WithAdmissionCallback(modelprovider.WithAdmissionPayloadProtection(ctx), func(attempt context.Context) error {
+			if failed := admissionFailure.Load(); failed != nil {
+				return *failed
+			}
+			var err error
+			if prior != nil {
+				err = prior(attempt)
+			}
+			if err == nil {
+				err = requestctx.RecheckDelegatedRead(attempt)
+			}
+			// Provider wrappers may translate errors into optional degradation. Keep
+			// the original authorization error, including a transient lookup failure.
+			if errors.Is(err, requestctx.ErrRecallReadRecheck) {
+				admissionFailure.CompareAndSwap(nil, &err)
+			}
+			return err
+		})
+	}
 	// Freeze the operator setting once, after request and actor validation and
 	// before decision configuration, retrieval, or provider work.
 	cache := modelprovider.CachePolicy(ctx)
@@ -168,6 +195,15 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 				s.logRecall(ctx, slog.LevelWarn, "recall_hop_degraded", hop.summary(hop.degradation))
 			}
 			s.logRecall(ctx, slog.LevelInfo, "recall_hop_finished", hop.summary(hop.stop))
+		}()
+	}
+	if delegated {
+		// Run before the hop and metric defers so an admission failure cannot
+		// be reported as a successful Recall.
+		defer func() {
+			if failed := admissionFailure.Load(); failed != nil {
+				returned, failure = nil, *failed
+			}
 		}()
 	}
 	originalCtx := ctx
@@ -252,6 +288,14 @@ func (s *recallService) Recall(ctx context.Context, req RecallRequest) (returned
 				return nil, e
 			}
 		}
+		if delegated {
+			if failed := admissionFailure.Load(); failed != nil {
+				return nil, *failed
+			}
+			if err := requestctx.RecheckDelegatedRead(ctx); err != nil {
+				return nil, err
+			}
+		}
 		if req.MetadataFilter != nil {
 			s.logRecall(ctx, slog.LevelDebug, "recall_metadata_selected", []observability.LogAttr{
 				observability.String("recall_id", result.RecallID),
@@ -324,11 +368,11 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 			}
 		}
 	}
-	if _, branchSelected := recallBranchFromContext(ctx); !branchSelected && len(actor.AllowedSpaces) > 1 {
+	if _, branchSelected := recallBranchFromContext(ctx); !branchSelected && len(actor.ReadableSpaces()) > 1 {
 		return s.recallAcrossSpaces(ctx, req, actor)
 	}
-	if _, selected := recallBranchFromContext(ctx); !selected && len(actor.AllowedSpaces) == 1 {
-		ctx = context.WithValue(ctx, recallBranchContextKey{}, actor.AllowedSpaces[0])
+	if _, selected := recallBranchFromContext(ctx); !selected && len(actor.ReadableSpaces()) == 1 {
+		ctx = context.WithValue(ctx, recallBranchContextKey{}, actor.ReadableSpaces()[0])
 	}
 	branch, _ := recallBranchFromContext(ctx)
 	spaceKind := branchKind(branch)
@@ -419,11 +463,6 @@ func (s *recallService) recallWithExecution(ctx context.Context, req recallExecu
 	return result, nil
 }
 
-func (s *recallService) queryEmbedding(ctx context.Context, contract *searchcontract.ActiveSearchContract, query string) ([]float32, *RecallDegradationResult) {
-	vector, degradation, _ := s.queryEmbeddingResult(ctx, contract, query)
-	return vector, degradation
-}
-
 func (s *recallService) queryEmbeddingResult(
 	ctx context.Context,
 	contract *searchcontract.ActiveSearchContract,
@@ -488,8 +527,11 @@ func (s *recallService) queryEmbeddingResult(
 		}, nil
 	}
 	vector, model, err := s.provider.Embed(ctx, query)
+	if errors.Is(err, requestctx.ErrRecallReadRecheck) {
+		return nil, nil, err
+	}
 	if t, hop := ctx.Value(hopTraceKey{}).(hopTrace); hop && t.lookup > 0 {
-		if errors.Is(err, requestctx.ErrRecallReadRecheck) || errors.Is(err, errStaleHopEvidence) || errors.Is(err, errHopSearch) || errors.Is(err, errMissingHopScope) || errors.Is(err, context.Canceled) {
+		if errors.Is(err, errStaleHopEvidence) || errors.Is(err, errHopSearch) || errors.Is(err, errMissingHopScope) || errors.Is(err, context.Canceled) {
 			return nil, nil, err
 		}
 		if e := ctx.Err(); e != nil {

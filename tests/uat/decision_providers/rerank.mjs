@@ -52,7 +52,7 @@ function finalRefs(result) {
 }
 
 export async function verifyRerankedPolicyPair({control,controlToken,fixtureURL,inspect,args,initial,parent,descendant,
-  excluded,clue,read,assessments,toggleHop,proveHop,proveFailure,seedTie}) {
+  excluded,clue,read,assessments,toggleHop,proveHop,proveFailure,seedTie,verifyScoreWithdrawal}) {
   const admin=(path,options={})=>json(control+"/control/api"+path,{token:controlToken,...options});
   const setting=async (path,key,value) => (await admin(path,value===undefined?{}:{method:"PATCH",value:{items:[{key,value}]}})).data;
   const rankKey="DECISION_RECALL_RERANKING_ENABLED";
@@ -94,6 +94,23 @@ export async function verifyRerankedPolicyPair({control,controlToken,fixtureURL,
   try {
     await toggleHop(false);
     assert((await ranking("true")).effective?.effective?.recall_reranking===true,"scoring did not become effective in the serving child");
+    let offset;
+    await verifyScoreWithdrawal({
+      arm: async () => { offset = (await capture("hold-owner-score")).exchanges.length; },
+      wait: async (_round, employeeID) => {
+        const until = Date.now() + 12000;
+        while (Date.now() < until) {
+          const state = await scoreState();
+          if (state.exchanges.slice(offset).some(item => item.held && item.mode === "hold-owner-score"
+            && item.candidate_hashes?.includes(digest(employeeID)))) return;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.fail("no held scoring request for owner withdrawal");
+      },
+      release: () => capture("release-owner-score"),
+    });
+    assert(!(await scoreState()).exchanges.slice(offset).some(item => item.expired || item.mode === "release-owner-score"),
+      "scoring expired or dispatched a new request after withdrawal");
     const initialSequence=(await assessments()).sequence;
     await capture("normal");
     const ties=await measured();

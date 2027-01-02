@@ -138,7 +138,9 @@ non-retryable retired_contract guidance without duplicating accepted Evidence.
 Choose private for personal memory and team_shared for team knowledge.
 Authentication selects the actual team, owner, and space. Every credential has
 separate private memory. Team-read-only credentials may remember privately;
-shared writes require current permission. The server never redirects a denied
+shared writes require current permission. Personal keys always have read-only
+team access. Employee consent adds their same-team notes to private reads
+without changing the key's private write target. The server never redirects a denied
 shared write.
 
 Inspect Evidence outcomes, search states, and explicit warnings. Recall preserves

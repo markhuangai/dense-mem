@@ -15,6 +15,7 @@ const composeFile = requiredEnv("DENSE_MEM_E2E_COMPOSE_FILE");
 const runID = `private-erasure-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const irreversibleBody = { acknowledge_irreversible: true };
 const privateSentinels = new Set();
+const recalledQueries = new Set();
 const sensitiveValues = new Set([controlToken, sharedAPIKey]);
 let rpcID = 0;
 let tableLock = null;
@@ -77,11 +78,12 @@ async function runScenario() {
   const ownerCFixture = seedSpaceContent({ teamID: teamC.id, ownerID: ownerC.credential.id, keyID: ownerC.credential.id, spaceID: ownerCSpace.id, label: "owner-c" });
   const controlFixture = seedSpaceContent({ teamID: teamAID, ownerID: controlTarget.credential.id, keyID: controlTarget.credential.id, spaceID: controlSpace.id, label: "control" });
   const recoveryFixture = seedSpaceContent({ teamID: teamAID, ownerID: recoveryTarget.credential.id, keyID: recoveryTarget.credential.id, spaceID: recoverySpace.id, label: "recovery" });
-  const profileFixture = seedSpaceContent({ teamID: teamAID, ownerID: sso.a.ownerID, keyID: ssoProfileCredential.credential.id, spaceID: ssoProfileSpace.id, label: "sso-profile" });
+  const profileFixture = seedSpaceContent({ teamID: teamAID, ownerID: sso.a.ownerID, keyID: ssoProfileCredential.credential.id, spaceID: ssoProfileSpace.id, label: "sso-profile", rich: true });
   const ssoCredentialFixture = seedSpaceContent({ teamID: teamAID, ownerID: ssoCredentialTarget.credential.id, keyID: ssoCredentialTarget.credential.id, spaceID: ssoCredentialSpace.id, label: "sso-credential", rich: true });
   const retentionEligibleFixture = seedSpaceContent({ teamID: teamAID, ownerID: retentionEligible.credential.id, keyID: retentionEligible.credential.id, spaceID: retentionEligibleSpace.id, label: "retention-eligible" });
   const retentionHeldFixture = seedSpaceContent({ teamID: teamAID, ownerID: retentionHeld.credential.id, keyID: retentionHeld.credential.id, spaceID: retentionHeldSpace.id, label: "retention-held" });
 
+  await assertPersonalReading(sso.a, ssoCredentialTarget, ssoProfileCredential, ssoCredentialFixture, profileFixture);
   await assertRichPrivateVisibility(ownerA, ownerB, ownerC, ownerAFixture, sharedFixture);
 
   const historical = {
@@ -239,6 +241,10 @@ async function runScenario() {
   assertPreserved(ssoProfileSpace.id, profilePreservedAfterErase);
   assertPreserved(sharedSpace.id, sharedFixture);
   await assertSSOOperationVisibility(ssoDeleteOperationID, sso.a, sso.b, sso.c);
+  await assertLostDeletionRecovery(sso);
+  assertPreserved(ssoProfileSpace.id, profilePreservedAfterErase);
+  assertPreserved(sharedSpace.id, sharedFixture);
+  assertCredentialStatus(ssoProfileCredential.credential.id, "active");
 
   setPrivateContentAge(retentionEligibleSpace.id, 60);
   setPrivateContentAge(retentionHeldSpace.id, 15);
@@ -277,7 +283,7 @@ async function runScenario() {
   const expiredNote = seedSpaceContent({ teamID: teamC.id, ownerID: expired.credential.id, keyID: expired.credential.id, spaceID: expiredSpace.id, label: "expired-C" });
   assert(postgresScalar(`SELECT expires_at < now() FROM credentials WHERE id=${sqlLiteral(expired.credential.id)}`) === "t", "fixture key must already be expired");
   assertPreserved(expiredSpace.id, expiredNote);
-  const kept = seedSpaceContent({ teamID: teamC.id, ownerID: sso.c.ownerID, keyID: issued.credential.id, spaceID: human.id, label: "human-survivor" });
+  const kept = seedSpaceContent({ teamID: teamC.id, ownerID: sso.c.ownerID, keyID: issued.credential.id, spaceID: human.id, label: "human-C" });
   seedSpaceContent({ teamID: teamC.id, ownerID: issued.credential.id, keyID: issued.credential.id, spaceID: issuedSpace.id, label: "issued-secret" });
   const sharedC = loadTeamSharedSpace(teamC.id);
   seedSpaceContent({ teamID: teamC.id, ownerID: ownerC.credential.id, keyID: ownerC.credential.id, spaceID: sharedC.id, label: "shared-C" });
@@ -289,12 +295,12 @@ async function runScenario() {
   await expectStatus(controlRaw(`/teams/${teamC.id}`, { method: "DELETE" }), 200, "local deletion failed");
   const retired = postgresRow(`SELECT
     (SELECT count(*) FROM credentials WHERE team_id=${sqlLiteral(teamC.id)}),
-    (SELECT count(*) FROM memory_spaces WHERE team_id=${sqlLiteral(teamC.id)} AND id<>${sqlLiteral(human.id)}),
-    (SELECT count(*) FROM evidence_fragments WHERE team_id=${sqlLiteral(teamC.id)} AND space_id<>${sqlLiteral(human.id)}),
-    (SELECT count(*) FROM teams WHERE id=${sqlLiteral(teamC.id)} AND deleted_at IS NOT NULL),
+    (SELECT count(*) FROM memory_spaces WHERE team_id=${sqlLiteral(teamC.id)}),
+    (SELECT count(*) FROM evidence_fragments WHERE team_id=${sqlLiteral(teamC.id)}),
+    (SELECT count(*) FROM teams WHERE id=${sqlLiteral(teamC.id)}),
     (SELECT count(*) FROM team_deletions d JOIN audit_log a ON a.id=d.deletion_id AND a.team_id=d.team_id WHERE d.team_id=${sqlLiteral(teamC.id)})`);
-  assert(retired.join(",") === "0,0,0,1,1", "local deletion left memory or lost proof");
-  assertPreserved(human.id, kept);
+  assert(retired.join(",") === "0,0,0,0,1", "local deletion left memory or lost proof");
+  assert(postgresScalar(`SELECT count(*) FROM evidence_fragments WHERE fragment_id=${sqlLiteral(kept.fragmentID)}`) === "0", "deleted SSO note survived");
   const hidden = await controlJSON(attempts);
   assert(hidden.pagination.total === 0 && hidden.data.length === 0, "deleted team diagnostics still listed");
   await expectStatus(controlRaw(detail), 404, "deleted team diagnostic still readable");
@@ -473,7 +479,7 @@ async function assertSSOSession(actor) {
 async function createSSOCredential(actor, name) {
   const response = await ssoRequest(actor, "/ui/api/sso/credentials", {
     method: "POST",
-    body: { name, scopes: ["read", "write"], rate_limit: 300 },
+    body: { name, scopes: ["read"], read_owner_notes: false, rate_limit: 300 },
   });
   assert(response.status === 201, "SSO credential creation failed");
   return {
@@ -556,6 +562,58 @@ async function assertOwnerOperationVisibility(operationID, ownerKey, sameTeamKey
   }
 }
 
+async function assertLostDeletionRecovery({ a, b, c }) {
+  const target = await createSSOCredential(a, `${runID} lost reply`);
+  sensitiveValues.add(target.apiKey);
+  const id = target.credential.id;
+  const space = credentialSpace(await loadSpaces(), id);
+  const fixture = seedSpaceContent({ teamID: a.teamID, ownerID: id, keyID: id, spaceID: space.id, label: "lost-reply" });
+  await acquireKnowledgeIngestLock();
+  // Drop the committed response body. The owner has neither an operation ID nor a working key.
+  const response = await fetch(`${userURL}/ui/api/sso/credentials/${id}`, {
+    method: "DELETE", body: JSON.stringify(irreversibleBody),
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "lost-delete-reply",
+      Cookie: `dense_mem_sso_session=${a.sessionToken}; dense_mem_sso_csrf=${a.csrfToken}`,
+      "X-Dense-Mem-CSRF": a.csrfToken },
+  });
+  assert(response.status === 202, "lost-response deletion did not commit");
+  await response.body.cancel();
+  const list = "/ui/api/private-memory/erasures?limit=20&offset=0";
+  const lookup = async actor => {
+    const page = await expectStatus(ssoRequest(actor, list), 200, "owner cleanup list unavailable");
+    return page.payload.data.find(item => item.credential_id === id);
+  };
+  await assertSSOSession(a);
+  const pending = await lookup(a);
+  assert(pending?.operation_id, "reload did not discover the deletion");
+  await waitControlOperation(pending.operation_id, "processing");
+  stopServer();
+  await releaseKnowledgeIngestLock();
+  postgresExec(`UPDATE private_memory_erasure_operations
+    SET status='failed', attempt_count=5, worker_id='', lease_until=NULL, next_attempt_at=NULL,
+        last_error_code='database_error', completed_at=now(), updated_at=now()
+    WHERE id=${sqlLiteral(pending.operation_id)}::uuid AND status='processing'`);
+  startServer();
+  await waitForServerReady();
+  const failed = await lookup(a);
+  assert(failed?.can_retry && failed.status === "failed" && failed.operation_id === pending.operation_id, "failed cleanup not discoverable");
+  const retry = (actor, headers = {}) => ssoRequest(actor, `/ui/api/private-memory/erasures/${failed.operation_id}/retry`, {
+    method: "POST", headers, body: irreversibleBody, idempotencyKey: "retry-lost-delete",
+  });
+  await expectStatus(retry(a, { "X-Dense-Mem-CSRF": "" }), 403, "retry accepted missing CSRF");
+  for (const stranger of [b, c]) {
+    assert(!await lookup(stranger), "foreign owner listed the failed key");
+    await expectStatus(retry(stranger), 404, "foreign owner retried the failed key");
+  }
+  const successor = (await expectStatus(retry(a), 202, "owner retry failed")).payload.data.operation_id;
+  assert(successor && successor !== failed.operation_id, "retry did not queue a new operation");
+  const replay = await expectStatus(retry(a), 202, "retry replay failed");
+  assert(replay.payload.data.operation_id === successor, "retry replay created another operation");
+  const completed = await waitControlOperation(successor, "completed");
+  assertErasedSpace(space.id, completed, fixture, "retired");
+  assert(postgresScalar(`SELECT count(*) FROM private_memory_erasure_operations WHERE space_id=${sqlLiteral(space.id)}::uuid`) === "2", "expected one failed operation and one successor");
+}
+
 async function assertSSOOperationVisibility(operationID, owner, sameTeam, otherTeam) {
   const visible = await ssoRequest(owner, `/ui/api/private-memory/erasures/${operationID}`);
   assert(visible.status === 200 && visible.payload.data?.operation_id === operationID, "SSO owner could not read its erasure operation");
@@ -626,6 +684,41 @@ async function assertCredentialDenied(apiKey) {
   assert(response.status === 401 || response.status === 403, "disabled credential remained usable");
 }
 
+async function assertPersonalReading(actor, key, sibling, own, employee) {
+  const path = `/ui/api/sso/credentials/${key.credential.id}/private-memory`;
+  let revision = key.credential.read_revision;
+  const toggle = async (enabled) => {
+    const result = await ssoRequest(actor, path, {
+      method: "PATCH",
+      body: { expected_team_id: actor.teamID, read_revision: revision, read_owner_notes: enabled },
+    });
+    assert(result.status === 200 && result.payload.data.read_revision === revision + 1, "owner consent change failed");
+    revision++;
+  };
+  await assertTraceAbsent(key.apiKey, employee.fragmentID);
+  await toggle(true);
+  const visible = await recall(key.apiKey, employee.sentinel);
+  assert(visible.results.some(item => item.evidence_id === employee.fragmentID), "owner note missing from delegated recall");
+  const trace = await mcpToolSuccess(key.apiKey, "trace_memory", { evidence_id: employee.fragmentID });
+  assert(JSON.stringify(trace).includes(employee.fragmentID), "owner note missing from delegated trace");
+  const ids = [];
+  let cursor;
+  do {
+    const page = await mcpToolSuccess(key.apiKey, "list_evidence", { space: "private", page_size: 1, cursor });
+    ids.push(...page.evidence.map(item => item.evidence_id));
+    assert(ids.length <= 2, "private list repeated or returned foreign evidence");
+    cursor = page.next_cursor;
+  } while (cursor);
+  assert(ids.join() === [own.fragmentID, employee.fragmentID].sort().join(), "combined private cursor lost a writer");
+  await assertPrivateRecallAbsent(sibling.apiKey, employee.sentinel);
+  await assertTraceAbsent(sibling.apiKey, own.fragmentID);
+  await toggle(false);
+  await assertPrivateRecallAbsent(key.apiKey, employee.sentinel);
+  await assertTraceAbsent(key.apiKey, employee.fragmentID);
+  const isolated = await mcpToolSuccess(key.apiKey, "list_evidence", { space: "private" });
+  assert(isolated.evidence.length === 1 && isolated.evidence[0].evidence_id === own.fragmentID, "withdrawal changed the key’s own space");
+}
+
 async function assertRichPrivateVisibility(owner, sameTeam, otherTeam, ownerFixture, sharedFixture) {
   const trace = await mcpToolSuccess(owner.apiKey, "trace_memory", { evidence_id: ownerFixture.fragmentID, include_evidence_content: false });
   assert(JSON.stringify(trace).includes(ownerFixture.fragmentID), "private trace positive control did not return its Evidence");
@@ -666,6 +759,7 @@ async function assertTraceAbsent(apiKey, evidenceID) {
 }
 
 async function recall(apiKey, query) {
+  recalledQueries.add(query);
   return mcpToolSuccess(apiKey, "recall_memory", { query, limit: 20 });
 }
 
@@ -893,7 +987,8 @@ function privateMemoryManifestTables() {
       WHERE columns.table_schema = 'public' AND columns.column_name = 'space_id'
         AND tables.table_type = 'BASE TABLE'
           AND columns.table_name NOT IN (
-            'private_memory_erasure_operations', 'private_memory_legal_holds', 'retired_memory_spaces'
+            'private_memory_erasure_operations', 'private_memory_legal_holds', 'retired_memory_spaces',
+            'private_retirement_intents'
           )
         UNION
         SELECT table_name
@@ -930,9 +1025,30 @@ function assertNoSensitiveLogs() {
   const result = composeCommand(["logs", "--no-color", "server"], 20 * 1024 * 1024);
   if (result.status !== 0) throw new Error("could not inspect server logs for private-memory leakage");
   const logs = `${result.stdout}\n${result.stderr}`;
+  // Only fixed labels may escape this check. Never print a line, matched value or parsed object.
+  const events = new Set(["http_request", "control_http_request", "mcp_request", "mcp_response",
+    "provider_exchange", "embedding_request", "recall_query", "recall_memory", "list_evidence",
+    "trace_evidence_selection", "team_deletion", "private_memory_erasure", "sql_query",
+    "sso_lookup_exchange", "provider_request", "provider_response", "mcp_tool_call",
+    "ai_exchange_payload", "decision.exchange.payload", "recall_conflict_selection", "recall_ranked_candidates",
+    "recall_expansion_candidates", "recall_topic_selection_payload", "recall_topic_filter_payload", "recall_hop_assessment"]);
+  const matches = new Set();
   for (const value of [...privateSentinels, ...sensitiveValues]) {
-    assert(!logs.includes(value), "private content or credential material crossed the server log boundary");
+    if (!logs.includes(value)) continue;
+    const category = sensitiveValues.has(value) ? "credential" : recalledQueries.has(value) ? "recall-input" : "stored-content";
+    const matching = logs.split("\n").filter(line => line.includes(value));
+    if (!matching.length) matches.add(`${category}/multiline`);
+    for (const line of matching) {
+      let event = "unstructured";
+      try {
+        const record = JSON.parse(line.slice(line.indexOf("{")));
+        event = events.has(record.msg) ? record.msg : "other-event";
+        if (["request", "response"].includes(record.direction)) event += "/" + record.direction;
+      } catch { /* Keep the fixed fallback. */ }
+      matches.add(`${category}/${event}`);
+    }
   }
+  assert(matches.size === 0, `private content or credential material crossed the server log boundary (${[...matches].join(", ")})`);
 }
 
 async function acquireKnowledgeIngestLock() {

@@ -22,6 +22,7 @@ import (
 	"github.com/markhuangai/dense-mem/internal/domain"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 )
 
 func TestPrivateMemoryManifestMatchesCatalog(t *testing.T) {
@@ -112,9 +113,9 @@ func TestPrivateMemoryRetentionSelectsExpiredSpacesAndExcludesLegalHolds(t *test
 	teamID := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "private-retention"))
 	ownerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
-	eligible := createOwnedCredential(t, credentialRepo, teamID, ownerID, "eligible")
-	held := createOwnedCredential(t, credentialRepo, teamID, ownerID, "held")
-	fresh := createOwnedCredential(t, credentialRepo, teamID, ownerID, "fresh")
+	eligible := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "eligible")
+	held := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "held")
+	fresh := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "fresh")
 	now := time.Date(2026, 8, 18, 12, 0, 0, 0, time.UTC)
 	seedPrivateMemoryIngestAt(t, adminDB, rls, teamID, eligible.ID, eligible.MemorySpaceID, "expired private content", now.AddDate(0, 0, -60))
 	seedPrivateMemoryIngestAt(t, adminDB, rls, teamID, held.ID, held.MemorySpaceID, "held private content", now.AddDate(0, 0, -60))
@@ -189,7 +190,7 @@ func TestPrivateMemoryExpiredLeaseIsReclaimedWithNewFence(t *testing.T) {
 	teamID := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "private-erasure-fence"))
 	ownerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
-	target := createOwnedCredential(t, credentialRepo, teamID, ownerID, "fenced")
+	target := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "fenced")
 	seedPrivateMemoryIngest(t, adminDB, rls, teamID, target.ID, target.MemorySpaceID, "fenced private content")
 
 	repo := NewPrivateMemoryRepository(appDB, rls)
@@ -237,7 +238,7 @@ func TestPrivateMemoryExpiredLeaseIsReclaimedWithNewFence(t *testing.T) {
 	// A run on its last attempt holds its claim row FOR KEY SHARE. Once its
 	// lease expires, ClaimNext must neither fail it underneath the worker nor
 	// wait for it, and the run still completes.
-	last := createOwnedCredential(t, credentialRepo, teamID, ownerID, "fenced-last-attempt")
+	last := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "fenced-last-attempt")
 	seedPrivateMemoryIngest(t, adminDB, rls, teamID, last.ID, last.MemorySpaceID, "last attempt private content")
 	lastOperation, created, err := repo.RequestCredentialErasure(ctx, PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: last.ID, CredentialID: last.ID,
@@ -297,7 +298,7 @@ func TestPrivateMemoryFailureRetriesAreBackedOffAndBounded(t *testing.T) {
 	teamID := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "private-erasure-retries"))
 	ownerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
-	target := createOwnedCredential(t, credentialRepo, teamID, ownerID, "retry-target")
+	target := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "retry-target")
 	seedPrivateMemoryIngest(t, adminDB, rls, teamID, target.ID, target.MemorySpaceID, "retry private content")
 
 	repo := NewPrivateMemoryRepository(appDB, rls)
@@ -343,7 +344,7 @@ func TestPrivateMemoryFailureRetriesAreBackedOffAndBounded(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, claim)
 
-	superseding, created, err := repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
+	superseding, created, err := repo.DisableSSOCredential(testfixture.EmployeeSession(t, ctx, appDB, rls, teamID, ownerID), PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: target.ID,
 		IdempotencyScopeHash: privacycontract.Hash("retry-incompatible-retire", target.ID.String()),
 		RequestHash:          privacycontract.Hash("retry-incompatible-retire-request", target.ID.String()),
@@ -382,9 +383,9 @@ func TestPrivateMemoryFailureRetriesAreBackedOffAndBounded(t *testing.T) {
 	require.Equal(t, *operation.TargetGeneration+1, generation)
 
 	retireOwnerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
-	retireTarget := createOwnedCredential(t, credentialRepo, teamID, retireOwnerID, "retry-retire-target")
+	retireTarget := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, retireOwnerID, "retry-retire-target")
 	seedPrivateMemoryIngest(t, adminDB, rls, teamID, retireTarget.ID, retireTarget.MemorySpaceID, "retry retire private content")
-	retirement, created, err := repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
+	retirement, created, err := repo.DisableSSOCredential(testfixture.EmployeeSession(t, ctx, appDB, rls, teamID, retireOwnerID), PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: retireOwnerID, CredentialID: retireTarget.ID,
 		IdempotencyScopeHash: privacycontract.Hash("retry-retire", retireTarget.ID.String()),
 		RequestHash:          privacycontract.Hash("retry-retire-request", retireTarget.ID.String()),
@@ -408,6 +409,50 @@ func TestPrivateMemoryFailureRetriesAreBackedOffAndBounded(t *testing.T) {
 		}
 	}
 
+	employee := testfixture.EmployeeSession(t, ctx, appDB, rls, teamID, retireOwnerID)
+	stranger := testfixture.EmployeeSession(t, ctx, appDB, rls, teamID, ownerID)
+	reloaded := NewPrivateMemoryRepository(appDB, rls)
+	require.NoError(t, reloaded.Prepare(ctx))
+	pending, err := reloaded.ListPersonalCleanup(employee, teamID, retireOwnerID, 20, 0)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.True(t, pending[0].CanRetry)
+	require.Equal(t, &retirement.ID, pending[0].OperationID)
+	scope, request := privacycontract.Hash("recover", retirement.ID.String()), privacycontract.Hash("retry", retirement.ID.String())
+	_, err = reloaded.RetryPersonalCleanup(stranger, teamID, ownerID, retirement.ID, scope, request)
+	require.ErrorIs(t, err, ErrPrivateMemoryNotFound)
+	type retryResult struct {
+		op  *domain.PrivateMemoryErasureOperation
+		err error
+	}
+	results := make(chan retryResult, 2)
+	for range 2 {
+		go func() {
+			op, err := reloaded.RetryPersonalCleanup(employee, teamID, retireOwnerID, retirement.ID, scope, request)
+			results <- retryResult{op, err}
+		}()
+	}
+	a, b := <-results, <-results
+	require.NoError(t, a.err)
+	require.NoError(t, b.err)
+	require.Equal(t, a.op.ID, b.op.ID)
+	require.Equal(t, retirement.TargetGeneration, a.op.TargetGeneration)
+	// Exhaust the replacement to exercise independent Control recovery too.
+	recovered, err := repo.ClaimNext(ctx, "owner-retry", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, recovered)
+	require.Equal(t, a.op.ID, recovered.ID)
+	for attempt := 1; attempt <= privacycontract.MaximumAttempts; attempt++ {
+		if attempt > 1 {
+			stored, getErr := repo.GetOperation(ctx, recovered.ID)
+			require.NoError(t, getErr)
+			repo.now = func() time.Time { return *stored.NextAttemptAt }
+			recovered, err = repo.ClaimNext(ctx, "owner-retry", time.Minute)
+			require.NoError(t, err)
+			require.NotNil(t, recovered)
+		}
+		require.NoError(t, repo.ReleaseClaim(ctx, recovered.ID, recovered.WorkerID, recovered.Fence, "database_error"))
+	}
 	retirementRecovery, created, err := repo.RequestControlErasure(
 		ctx,
 		retireTarget.MemorySpaceID,
@@ -438,6 +483,40 @@ func TestPrivateMemoryFailureRetriesAreBackedOffAndBounded(t *testing.T) {
 }
 
 func TestPrivateMemoryMissingRetiredCredentialLosesClaim(t *testing.T) {
+	t.Run("owner discovers a missing credential without its secret", func(t *testing.T) {
+		admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+		defer cleanup()
+		team := uuid.MustParse(createLedgerTeam(t, admin, rls, "lost-key"))
+		owner := createLedgerSSOIdentity(t, admin, rls, team)
+		foreign := createLedgerSSOIdentity(t, admin, rls, team)
+		key := createOwnedCredential(t, app, rls, accesspostgres.NewCredentialRepository(app, rls, nil), team, owner, "lost")
+		repo := NewPrivateMemoryRepository(app, rls)
+		require.NoError(t, repo.Prepare(t.Context()))
+		require.NoError(t, rls.WithSystemTx(t.Context(), admin, func(tx *gorm.DB) error {
+			return tx.Exec("DELETE FROM credentials WHERE id=?", key.ID).Error
+		}))
+		ctx := testfixture.EmployeeSession(t, t.Context(), app, rls, team, owner)
+		stranger := testfixture.EmployeeSession(t, t.Context(), app, rls, team, foreign)
+		absent, err := repo.ListPersonalCleanup(stranger, team, foreign, 20, 0)
+		require.NoError(t, err)
+		require.Empty(t, absent)
+		pending, err := repo.ListPersonalCleanup(ctx, team, owner, 20, 0)
+		require.NoError(t, err)
+		require.Len(t, pending, 1)
+		require.Equal(t, key.ID, pending[0].CredentialID)
+		request := PrivateMemoryErasureRequest{TeamID: team, OwnerID: owner, CredentialID: key.ID, ReasonCode: "credential_deleted",
+			IdempotencyScopeHash: privacycontract.Hash("missing-key", key.ID.String()), RequestHash: privacycontract.Hash("missing-request", key.ID.String())}
+		_, _, err = repo.DisableSSOCredential(stranger, request)
+		require.ErrorIs(t, err, ErrPrivateMemoryNotFound)
+		first, created, err := repo.DisableSSOCredential(ctx, request)
+		require.NoError(t, err)
+		require.True(t, created)
+		require.Equal(t, &key.MemorySpaceID, first.SpaceID)
+		again, created, err := repo.DisableSSOCredential(ctx, request)
+		require.NoError(t, err)
+		require.False(t, created)
+		require.Equal(t, first.ID, again.ID)
+	})
 	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()
 
@@ -445,12 +524,12 @@ func TestPrivateMemoryMissingRetiredCredentialLosesClaim(t *testing.T) {
 	teamID := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "private-erasure-missing-credential"))
 	ownerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
-	target := createOwnedCredential(t, credentialRepo, teamID, ownerID, "missing-target")
+	target := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "missing-target")
 	seedPrivateMemoryIngest(t, adminDB, rls, teamID, target.ID, target.MemorySpaceID, "missing target content")
 
 	repo := NewPrivateMemoryRepository(appDB, rls)
 	require.NoError(t, repo.Prepare(ctx))
-	operation, created, err := repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
+	operation, created, err := repo.DisableSSOCredential(testfixture.EmployeeSession(t, ctx, appDB, rls, teamID, ownerID), PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: target.ID,
 		IdempotencyScopeHash: privacycontract.Hash("missing-credential", target.ID.String()),
 		RequestHash:          privacycontract.Hash("missing-credential-request", target.ID.String()),
@@ -480,8 +559,8 @@ func TestPrivateMemoryCredentialErasureIsHeldIdempotentAndExact(t *testing.T) {
 	teamID := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "private-erasure"))
 	ownerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
-	target := createOwnedCredential(t, credentialRepo, teamID, ownerID, "target")
-	other := createOwnedCredential(t, credentialRepo, teamID, ownerID, "other")
+	target := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "target")
+	other := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "other")
 	sharedSpaceID, err := credentialRepo.GetTeamSharedSpaceID(ctx, teamID)
 	require.NoError(t, err)
 
@@ -626,7 +705,7 @@ func TestPrivateMemoryIdempotencyConcurrentReplay(t *testing.T) {
 	teamID := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "private-erasure-concurrent-idempotency"))
 	ownerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
-	target := createOwnedCredential(t, credentialRepo, teamID, ownerID, "concurrent")
+	target := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "concurrent")
 	repo := NewPrivateMemoryRepository(appDB, rls)
 	require.NoError(t, repo.Prepare(ctx))
 	request := PrivateMemoryErasureRequest{
@@ -684,13 +763,13 @@ func TestPrivateMemorySSOCredentialDeletePreservesSharedActorMembership(t *testi
 	teamID := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "sso-delete-shared-actor"))
 	ownerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
-	target := createOwnedCredential(t, credentialRepo, teamID, ownerID, "shared-actor-target")
-	sibling := createOwnedCredential(t, credentialRepo, teamID, ownerID, "sibling")
+	target := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "shared-actor-target")
+	sibling := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "sibling")
 	siblingID := sibling.ID
 	require.NotEqual(t, target.MembershipID, sibling.MembershipID)
 
 	repo := NewPrivateMemoryRepository(appDB, rls)
-	_, created, err := repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
+	_, created, err := repo.DisableSSOCredential(testfixture.EmployeeSession(t, ctx, appDB, rls, teamID, ownerID), PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: target.ID,
 		IdempotencyScopeHash: privacycontract.Hash("shared-actor-target", target.ID.String()),
 		RequestHash:          privacycontract.Hash("shared-actor-target-request", target.ID.String()),
@@ -708,7 +787,7 @@ func TestPrivateMemorySSOCredentialDeletePreservesSharedActorMembership(t *testi
 	}))
 	require.Equal(t, "active", membershipStatus)
 
-	_, created, err = repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
+	_, created, err = repo.DisableSSOCredential(testfixture.EmployeeSession(t, ctx, appDB, rls, teamID, ownerID), PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: siblingID,
 		IdempotencyScopeHash: privacycontract.Hash("shared-actor-sibling", siblingID.String()),
 		RequestHash:          privacycontract.Hash("shared-actor-sibling-request", siblingID.String()),

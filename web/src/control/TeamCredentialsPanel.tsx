@@ -113,7 +113,7 @@ function TeamCredentialsInventory({ api, team, embedded = false }: { api: Contro
     if (!credential) {
       return;
     }
-    if (!await confirm({ title: "Regenerate API key?", description: `Regenerate the API key for credential "${credential.name}"? The current key will stop working.`, confirmLabel: "Regenerate API key", destructive: true })) {
+    if (!await confirm({ title: `Rotate ${credential.name}?`, description: "The old secret will stop working. All browsers and apps connected with this key will need to reconnect. Its notes and permissions will stay the same.", confirmLabel: "Rotate key", destructive: true })) {
       return;
     }
     setRotatingCredentialId(credentialId);
@@ -136,7 +136,7 @@ function TeamCredentialsInventory({ api, team, embedded = false }: { api: Contro
   async function deleteCredential(credentialId: string) {
     const credential = credentials.find((item) => item.id === credentialId);
     const label = credential ? credential.name : "this credential";
-    if (!await confirm({ title: "Delete?", description: `Delete credential "${label}"?`, confirmLabel: "Delete", destructive: true })) {
+    if (!await confirm({ title: `Permanently delete ${label}?`, description: "The key and its connections will stop working now. Its own private notes will be permanently erased. The owner’s SSO notes, shared memory and other keys will remain.", confirmLabel: "Delete key and erase its notes", destructive: true })) {
       return;
     }
     setDeletingCredentialId(credentialId);
@@ -295,7 +295,7 @@ function CredentialRow({
   useUnsavedChanges(draftName !== credential.name);
   const trimmedDraft = draftName.trim();
   const unchanged = trimmedDraft === credential.name;
-  const busy = saving || updatingRole || updatingScopes || rotating || deleting;
+  const busy = credential.management === "personal" || saving || updatingRole || updatingScopes || rotating || deleting;
 
   useEffect(() => {
     setDraftName(credential.name);
@@ -304,10 +304,12 @@ function CredentialRow({
   return (
     <TableRow hidden={hidden} inert={hidden}>
       <TableCell>
+        {credential.management === "personal" && <small>Personal · owner managed</small>}
         <div className="credential-name-cell">
           <Input
             aria-label={`Credential name ${credential.name}`}
             value={draftName}
+            disabled={busy}
             onChange={(event) => setDraftName(event.target.value)}
           />
           <Button variant="ghost" size="icon"
@@ -365,7 +367,7 @@ function CredentialRow({
             type="button"
             aria-label={`Delete credential ${credential.name}`}
             title="Delete credential"
-            disabled={busy}
+            disabled={saving || updatingRole || updatingScopes || rotating || deleting}
             onClick={() => onDelete(credential.id)}
           >
             <Trash2 size={16} aria-hidden="true" />
@@ -440,7 +442,7 @@ function CredentialCreateForm({
 
   return (
     <form className="key-form" onSubmit={submit}>
-      <p className="span">Each key has its own private memory, including team-read-only keys. The calling agent chooses private or team shared for each Remember submission.</p>
+      <p className="span">Team-managed key · {team.name}. This key has its own private notes and cannot read anyone’s SSO notes. It keeps working when its creator leaves.</p>
       <FieldRow label="Credential name" htmlFor="team-credential-name">
         <Input id="team-credential-name" value={name} onChange={(event) => setName(event.target.value)} />
       </FieldRow>

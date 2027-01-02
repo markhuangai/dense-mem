@@ -48,6 +48,9 @@ type SSOEntitlementLookup struct {
 }
 
 type SSOEntitlementCheck struct {
+	// CompleteGroups is set before reducing claims or filtering suspended
+	// roles. Only that observation can prove final membership loss.
+	CompleteGroups    bool
 	Source            string
 	IdentityID        uuid.UUID
 	TeamID            uuid.UUID

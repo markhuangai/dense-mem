@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
 	"github.com/markhuangai/dense-mem/internal/crypto"
+	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/evalharness"
 	"github.com/markhuangai/dense-mem/internal/observability"
 	searchapp "github.com/markhuangai/dense-mem/internal/search"
@@ -45,24 +46,10 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 		headingStartupToFreeze(t, []string{"Orion moved east.", "Orion moved west."}, 0, 2)
 	})
 	const legacyOperationLogVersion int64 = 20261201010001
-	f := newRunnerServiceFixtureAtMigration(t, "seed")
+	// Exercise lost responses and resumption through the current MCP writer.
+	f := newRunnerServiceFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	key := "dm_seed_fixed_credential_identity_canary_782"
-	hash, err := crypto.HashKey(key)
-	require.NoError(t, err)
-	fixtureRLS := storagepostgres.NewRLS()
-	require.NoError(t, fixtureRLS.WithSystemTx(ctx, f.admin, func(tx *gorm.DB) error {
-		result := tx.Exec(`UPDATE credentials SET key_hash=?,key_prefix=?,key_suffix=?,updated_at=clock_timestamp()
-			WHERE team_id=?::uuid AND id=?::uuid AND kind='api_key'`, hash, crypto.GetKeyPrefix(key), crypto.GetKeySuffix(key), f.native.Scope.TeamID, f.native.Scope.CredentialID)
-		if result.Error != nil {
-			return result.Error
-		}
-		require.EqualValues(t, 1, result.RowsAffected)
-		return nil
-	}))
-	credential, err := testfixture.LegacyCredential(ctx, f.admin, fixtureRLS, uuid.MustParse(f.native.Scope.TeamID), uuid.MustParse(f.native.Scope.CredentialID))
-	require.NoError(t, err)
 	manifest := f.manifest
 	manifest.ImportWorkers, manifest.Dataset, manifest.RegistryHash, manifest.BaseRelease, manifest.SourceRevision = 1, "synthetic", strings.Repeat("a", 64), "v2.8.1-rc.5", strings.Repeat("b", 40)
 	manifest.SeedDir, manifest.ModelDeadline = t.TempDir(), time.Now().Add(time.Minute)
@@ -118,6 +105,33 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	_, err = evalharness.Prepare(ctx, manifest, corpus, f.native.Client, f.native)
 	require.NoError(t, err)
 	require.Equal(t, 2, f.provider.calls, "a completed checkpoint can export without Remember calls")
+	// Export the completed submissions from the historical schema, without
+	// dispatching any v3 writes to the database awaiting upgrade.
+	live := f
+	f = newRunnerServiceFixtureAtMigration(t, "seed")
+	f.native.Client.Capture = runnerSeedCapture(t)
+	key := "dm_seed_fixed_credential_identity_canary_782"
+	hash, err := crypto.HashKey(key)
+	require.NoError(t, err)
+	fixtureRLS := storagepostgres.NewRLS()
+	require.NoError(t, fixtureRLS.WithSystemTx(ctx, f.admin, func(tx *gorm.DB) error {
+		result := tx.Exec(`UPDATE credentials SET key_hash=?,key_prefix=?,key_suffix=?,updated_at=clock_timestamp()
+			WHERE team_id=?::uuid AND id=?::uuid AND kind='api_key'`, hash, crypto.GetKeyPrefix(key), crypto.GetKeySuffix(key), f.native.Scope.TeamID, f.native.Scope.CredentialID)
+		if result.Error != nil {
+			return result.Error
+		}
+		require.EqualValues(t, 1, result.RowsAffected)
+		return nil
+	}))
+	credential, err := testfixture.LegacyCredential(ctx, f.admin, fixtureRLS, uuid.MustParse(f.native.Scope.TeamID), uuid.MustParse(f.native.Scope.CredentialID))
+	require.NoError(t, err)
+	seedHistoricalRunnerCheckpoint(t, live, f, credential, corpus)
+	legacyScope := f.native.Scope
+	manifest.ResumeScope = &legacyScope
+	manifest.SeedDir, manifest.ModelDeadline = t.TempDir(), time.Now().Add(time.Minute)
+	seed, err = evalharness.Prepare(ctx, manifest, corpus, f.native.Client, f.native)
+	require.NoError(t, err)
+	require.Zero(t, f.provider.calls, "the historical checkpoint must already be complete")
 	manifest.ResumeScope = nil
 	const validationVersion = storagepostgres.PublicBaseURLCutoverVersion
 	require.Equal(t, legacyOperationLogVersion, seed.SchemaVersion)
@@ -304,6 +318,33 @@ func TestRunnerSeedLogicalRestoreMigrationAndCredentialIdentity(t *testing.T) {
 	require.NoError(t, os.WriteFile(seedPath, body, 0600))
 	_, _, _, _, err = evalharness.VerifySeed(ctx, manifest, corpus, f.native.Client, &native)
 	require.ErrorContains(t, err, "scope differs")
+}
+
+// Preserve the actual request hashes and public receipts, including the item
+// and occurrence IDs that checkpoint recovery validates against the corpus.
+func seedHistoricalRunnerCheckpoint(t *testing.T, live, legacy *runnerServiceFixture, key *domain.Credential, corpus []evalharness.CorpusItem) {
+	t.Helper()
+	rls := storagepostgres.NewRLS()
+	for _, doc := range corpus {
+		var item storagepostgres.LegacyEvidenceItem
+		var receipt, contract string
+		require.NoError(t, rls.WithSystemTx(t.Context(), live.admin, func(tx *gorm.DB) error {
+			return tx.Raw(`SELECT a.attempt_id, s.source_item_id, f.fragment_id, a.idempotency_key,
+ a.request_hash, f.source_type, f.metadata::text, a.public_result::text, a.contract_version
+ FROM remember_attempts a JOIN remember_submitted_items s ON s.team_id=a.team_id AND s.ingest_id=a.attempt_id
+ JOIN evidence_fragments f ON f.team_id=a.team_id AND f.ingest_id=a.attempt_id
+ WHERE a.team_id=? AND a.outcome='completed' AND a.idempotency_key=? AND f.content=?`,
+				live.native.Scope.TeamID, "eval:"+doc.SourceDocID, doc.Content).Row().Scan(
+				&item.Ingest, &item.Item, &item.Fragment, &item.IdempotencyKey, &item.RequestHash, &item.SourceType, &item.Metadata, &receipt, &contract)
+		}))
+		item.Seed(t, legacy.admin, key, domain.MemorySpaceTeamShared, doc.Content)
+		require.NoError(t, rls.WithSystemTx(t.Context(), legacy.admin, func(tx *gorm.DB) error {
+			return tx.Exec(`INSERT INTO remember_attempts(team_id,attempt_id,owner_profile_id,space_id,space_generation,
+ idempotency_key,request_hash,contract_version,outcome,public_result,evidence_count,document_count,completed_at)
+ VALUES(?,?,?,?,?,?,?,?,'completed',?::jsonb,1,1,now())`, key.TeamID, item.Ingest, key.OwnerID, key.TeamSharedSpaceID,
+				key.TeamSharedSpaceGeneration, item.IdempotencyKey, item.RequestHash, contract, receipt).Error
+		}))
+	}
 }
 
 type seedRoundTripper func(*http.Request) (*http.Response, error)

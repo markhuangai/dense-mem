@@ -13,21 +13,25 @@ import (
 	"github.com/google/uuid"
 
 	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
+	auditcontract "github.com/markhuangai/dense-mem/internal/audit/contract"
 	"github.com/markhuangai/dense-mem/internal/crypto"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/httperr"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
 )
 
 // CreateCredentialRequest represents a request to create a standard API credential.
 // Every standard credential belongs to one credential. Scopes are normalized into
 // canonical read/read-write sets.
 type CreateCredentialRequest struct {
-	Name            string     `json:"name"`
-	RateLimit       int        `json:"rate_limit"`
-	ExpiresAt       *time.Time `json:"expires_at"`
-	Scopes          []string   `json:"scopes"`
-	Role            string     `json:"role"`
-	OwnerIdentityID *uuid.UUID `json:"-"`
+	Name              string     `json:"name"`
+	RateLimit         int        `json:"rate_limit"`
+	ExpiresAt         *time.Time `json:"expires_at"`
+	Scopes            []string   `json:"scopes"`
+	Role              string     `json:"role"`
+	OwnerIdentityID   *uuid.UUID `json:"-"`
+	OwnerMembershipID uuid.UUID  `json:"-"`
+	ReadOwnerNotes    bool       `json:"-"`
 }
 
 const (
@@ -246,6 +250,15 @@ func (s *CredentialServiceImpl) CreateCredential(ctx context.Context, teamID uui
 	if err != nil {
 		return nil, "", err
 	}
+	class := domain.TeamCredential
+	if req.OwnerIdentityID != nil {
+		if req.OwnerMembershipID == uuid.Nil || *req.OwnerIdentityID == uuid.Nil || role == CredentialRoleManager || (len(req.Scopes) > 0 && slices.Contains(scopes, CredentialScopeWrite)) {
+			return nil, "", httperr.New(httperr.FORBIDDEN, "personal keys require a current owner and read-only team access")
+		}
+		class, role, scopes = domain.PersonalCredential, CredentialRoleMember, []string{CredentialScopeRead}
+	} else if req.ReadOwnerNotes || req.OwnerMembershipID != uuid.Nil {
+		return nil, "", httperr.New(httperr.FORBIDDEN, "team credentials cannot access SSO notes")
+	}
 	if role == "" {
 		count, err := s.repo.CountByTeam(ctx, teamID)
 		if err != nil {
@@ -280,19 +293,25 @@ func (s *CredentialServiceImpl) CreateCredential(ctx context.Context, teamID uui
 
 	// Create the credential record
 	credential := &domain.Credential{
-		TeamID:          teamID,
-		Name:            name,
-		KeyHash:         keyHash,
-		KeyPrefix:       crypto.GetKeyPrefix(rawKey),
-		KeySuffix:       crypto.GetKeySuffix(rawKey),
-		Scopes:          scopes,
-		Role:            role,
-		RateLimit:       req.RateLimit,
-		ExpiresAt:       req.ExpiresAt,
-		OwnerIdentityID: req.OwnerIdentityID,
+		TeamID:            teamID,
+		Name:              name,
+		KeyHash:           keyHash,
+		KeyPrefix:         crypto.GetKeyPrefix(rawKey),
+		KeySuffix:         crypto.GetKeySuffix(rawKey),
+		Scopes:            scopes,
+		Role:              role,
+		RateLimit:         req.RateLimit,
+		ExpiresAt:         req.ExpiresAt,
+		OwnerIdentityID:   req.OwnerIdentityID,
+		OwnerMembershipID: req.OwnerMembershipID,
+		Class:             class,
+		ReadOwnerNotes:    req.ReadOwnerNotes,
 	}
 
 	if err := s.repo.CreateCredential(ctx, credential); err != nil {
+		if errors.Is(err, accesscontract.ErrSSOEntitlementSuperseded) {
+			return nil, "", httperr.New(httperr.FORBIDDEN, "credential issuer no longer authorized")
+		}
 		if conflict := credentialCreateConflict(err, name); conflict != nil {
 			return nil, "", conflict
 		}
@@ -304,13 +323,15 @@ func (s *CredentialServiceImpl) CreateCredential(ctx context.Context, teamID uui
 
 	// Audit the creation (without the raw credential or hash)
 	afterPayload := map[string]interface{}{
-		"id":              credential.ID.String(),
-		"team_id":         credential.TeamID.String(),
-		"credential_name": credential.Name,
-		"scopes":          credential.Scopes,
-		"rate_limit":      credential.RateLimit,
-		"role":            credential.GetRole(),
-		"memory_access":   credential.MemoryCapabilities(),
+		"id":               credential.ID.String(),
+		"team_id":          credential.TeamID.String(),
+		"credential_name":  credential.Name,
+		"scopes":           credential.Scopes,
+		"rate_limit":       credential.RateLimit,
+		"role":             credential.GetRole(),
+		"memory_access":    credential.MemoryCapabilities(),
+		"management":       class,
+		"read_owner_notes": req.ReadOwnerNotes,
 	}
 	if credential.ExpiresAt != nil {
 		afterPayload["expires_at"] = credential.ExpiresAt.Format(time.RFC3339)
@@ -344,6 +365,9 @@ func (s *CredentialServiceImpl) UpdateRoleForTeam(ctx context.Context, teamID, i
 	}
 	if credential == nil {
 		return nil, httperr.New(httperr.NOT_FOUND, fmt.Sprintf("credential with id '%s' not found", id.String()))
+	}
+	if credential.Class == domain.PersonalCredential || credential.OwnerIdentityID != nil {
+		return nil, httperr.New(httperr.FORBIDDEN, "this credential cannot be changed through team administration")
 	}
 	currentRole := credential.GetRole()
 	nextScopes := append([]string(nil), credential.Scopes...)
@@ -418,6 +442,9 @@ func (s *CredentialServiceImpl) UpdateScopesForTeam(ctx context.Context, teamID,
 	if credential == nil {
 		return nil, httperr.New(httperr.NOT_FOUND, fmt.Sprintf("credential with id '%s' not found", id.String()))
 	}
+	if credential.Class == domain.PersonalCredential || credential.OwnerIdentityID != nil {
+		return nil, httperr.New(httperr.FORBIDDEN, "this credential cannot be changed through team administration")
+	}
 	if credential.GetRole() == CredentialRoleManager {
 		normalizedScopes = StandardCredentialScopes()
 	}
@@ -434,6 +461,9 @@ func (s *CredentialServiceImpl) UpdateScopesForTeam(ctx context.Context, teamID,
 	}
 
 	rows, err := s.repo.UpdateScopesForTeam(ctx, teamID, id, normalizedScopes)
+	if errors.Is(err, accesscontract.ErrSSOEntitlementSuperseded) {
+		return nil, httperr.New(httperr.CONFLICT, "access changed, reload credentials")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to update credential scopes: %w", err)
 	}
@@ -481,6 +511,9 @@ func (s *CredentialServiceImpl) UpdateNameForTeam(ctx context.Context, teamID, i
 	if credential == nil {
 		return nil, httperr.New(httperr.NOT_FOUND, fmt.Sprintf("credential with id '%s' not found", id.String()))
 	}
+	if credential.Class == domain.PersonalCredential || credential.OwnerIdentityID != nil {
+		return nil, httperr.New(httperr.FORBIDDEN, "this credential cannot be changed through team administration")
+	}
 
 	currentName := credential.Name
 	if currentName == normalizedName {
@@ -496,6 +529,9 @@ func (s *CredentialServiceImpl) UpdateNameForTeam(ctx context.Context, teamID, i
 	}
 
 	rows, err := s.repo.UpdateNameForTeam(ctx, teamID, id, normalizedName)
+	if errors.Is(err, accesscontract.ErrSSOEntitlementSuperseded) {
+		return nil, httperr.New(httperr.CONFLICT, "access changed, reload credentials")
+	}
 	if err != nil {
 		if conflict := credentialNameConflict(err, normalizedName); conflict != nil {
 			return nil, conflict
@@ -534,12 +570,29 @@ func (s *CredentialServiceImpl) UpdateNameForTeam(ctx context.Context, teamID, i
 
 // RotateForTeam rotates a credential's API credential in place.
 func (s *CredentialServiceImpl) RotateForTeam(ctx context.Context, teamID, id uuid.UUID, req CreateCredentialRequest, actorCredentialID *string, actorRole, clientIP, correlationID string) (*domain.Credential, string, error) {
+	return s.rotateCredential(ctx, teamID, id, req, actorCredentialID, actorRole, clientIP, correlationID, uuid.Nil)
+}
+
+func (s *CredentialServiceImpl) rotateCredential(ctx context.Context, teamID, id uuid.UUID, req CreateCredentialRequest, actorCredentialID *string, actorRole, clientIP, correlationID string, owner uuid.UUID) (*domain.Credential, string, error) {
 	credential, err := s.repo.GetByIDForTeam(ctx, teamID, id)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to get credential: %w", err)
 	}
 	if credential == nil {
 		return nil, "", httperr.New(httperr.NOT_FOUND, fmt.Sprintf("credential with id '%s' not found", id.String()))
+	}
+	actor, employee := requestctx.ActorFromContext(ctx)
+	rotation := accesscontract.Rotation{Revision: credential.KeyRevision}
+	if credential.Class == domain.PersonalCredential || credential.OwnerIdentityID != nil || owner != uuid.Nil {
+		if !employee || actor.AuthMethod != "sso_session" || actor.TeamID != teamID || actor.CredentialID != nil ||
+			owner == uuid.Nil || actor.IdentityID != owner || credential.OwnerIdentityID == nil || *credential.OwnerIdentityID != owner ||
+			actor.MembershipID != credential.OwnerMembershipID || credential.Class != domain.PersonalCredential {
+			return nil, "", httperr.New(httperr.FORBIDDEN, "only the personal key owner can rotate it")
+		}
+		rotation.OwnerMembershipID = actor.MembershipID
+	}
+	if actor.CredentialID != nil && *actor.CredentialID == id {
+		rotation.Revision = actor.KeyRevision
 	}
 	if credential.RevokedAt != nil {
 		return nil, "", credentialConflict("api credential is revoked and cannot rotate", "credential_revoked", "stop", "Stop the rotation and use an active credential.", false)
@@ -555,7 +608,25 @@ func (s *CredentialServiceImpl) RotateForTeam(ctx context.Context, teamID, id uu
 		return nil, "", fmt.Errorf("failed to hash credential: %w", err)
 	}
 
-	credential, err = s.repo.RotateForTeam(ctx, teamID, id, keyHash, crypto.GetKeyPrefix(rawKey), crypto.GetKeySuffix(rawKey), req.ExpiresAt)
+	writer, ok := s.auditService.(interface {
+		Prepare(context.Context, AuditLogEntry) (auditcontract.Entry, error)
+	})
+	if !ok {
+		return nil, "", httperr.New(httperr.SERVICE_UNAVAILABLE, "rotation audit unavailable")
+	}
+	team := teamID.String()
+	rotation.Audit, err = writer.Prepare(ctx, AuditLogEntry{
+		ProfileID: &team, Operation: "ROTATE_KEY", EntityType: "api_key", EntityID: id.String(),
+		ActorKeyID: actorCredentialID, ActorRole: actorRole, ClientIP: clientIP, CorrelationID: correlationID,
+		AfterPayload: map[string]any{"team_id": team, "profile_id": id.String(), "credential_name": credential.Name, "key_revision": rotation.Revision + 1},
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	credential, err = s.repo.RotateForTeam(ctx, teamID, id, keyHash, crypto.GetKeyPrefix(rawKey), crypto.GetKeySuffix(rawKey), req.ExpiresAt, rotation)
+	if errors.Is(err, accesscontract.ErrSSOEntitlementSuperseded) {
+		return nil, "", httperr.New(httperr.CONFLICT, "access changed, reload credentials")
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to rotate credential credential: %w", err)
 	}
@@ -570,26 +641,38 @@ func (s *CredentialServiceImpl) RotateForTeam(ctx context.Context, teamID, id uu
 
 	credential.KeyHash = ""
 
-	teamIDStr := teamID.String()
-	if err := s.auditService.Append(ctx, AuditLogEntry{
-		ProfileID:  &teamIDStr,
-		Operation:  "ROTATE_KEY",
-		EntityType: "api_key",
-		EntityID:   credential.ID.String(),
-		AfterPayload: map[string]interface{}{
-			"team_id":         teamID.String(),
-			"profile_id":      credential.ID.String(),
-			"credential_name": credential.Name,
-		},
-		ActorKeyID:    actorCredentialID,
-		ActorRole:     actorRole,
-		ClientIP:      clientIP,
-		CorrelationID: correlationID,
-	}); err != nil {
-		s.logAuditError(err, "ROTATE", credential.ID.String(), correlationID)
-	}
-
 	return credential, rawKey, nil
+}
+
+// SetOwnerReading changes only the right to read the employee's notes.
+// The selected membership comes from authentication, never from the form.
+func (s *CredentialServiceImpl) SetOwnerReading(ctx context.Context, team, key uuid.UUID, revision int64, enabled bool, ip, correlation string) (*domain.Credential, error) {
+	actor, ok := requestctx.ActorFromContext(ctx)
+	if !ok || actor.AuthMethod != "sso_session" || actor.TeamID != team || actor.CredentialID != nil || revision < 1 {
+		return nil, httperr.New(httperr.FORBIDDEN, "verified employee session required")
+	}
+	store, ok := s.repo.(interface {
+		SetOwnerReading(context.Context, uuid.UUID, uuid.UUID, int64, bool, auditcontract.Entry) (*domain.Credential, error)
+	})
+	writer, canAudit := s.auditService.(interface {
+		Prepare(context.Context, AuditLogEntry) (auditcontract.Entry, error)
+	})
+	if !ok || !canAudit {
+		return nil, httperr.New(httperr.SERVICE_UNAVAILABLE, "private reading settings unavailable")
+	}
+	teamID := team.String()
+	record, err := writer.Prepare(ctx, AuditLogEntry{ProfileID: &teamID, Operation: "UPDATE", EntityType: "api_key", EntityID: key.String(),
+		ActorRole: actor.Role, ClientIP: ip, CorrelationID: correlation,
+		AfterPayload: map[string]any{"read_owner_notes": enabled, "read_revision": revision + 1},
+		Metadata:     map[string]any{"issuer_membership_id": actor.MembershipID}})
+	if err != nil {
+		return nil, err
+	}
+	updated, err := store.SetOwnerReading(ctx, team, key, revision, enabled, record)
+	if errors.Is(err, accesscontract.ErrSSOEntitlementSuperseded) {
+		return nil, httperr.New(httperr.CONFLICT, "access changed, reload My credentials")
+	}
+	return updated, err
 }
 
 // ListByTeam retrieves API credentials for a team.
@@ -641,7 +724,7 @@ func (s *CredentialServiceImpl) RotateSSOOwnedCredential(ctx context.Context, te
 	if _, err := s.GetSSOOwnedCredentialByID(ctx, teamID, identityID, credentialID); err != nil {
 		return nil, "", err
 	}
-	return s.RotateForTeam(ctx, teamID, credentialID, req, actorCredentialID, actorRole, clientIP, correlationID)
+	return s.rotateCredential(ctx, teamID, credentialID, req, actorCredentialID, actorRole, clientIP, correlationID, identityID)
 }
 
 // RevokeSSOOwnedCredential verifies the SSO owner and credential ID in the
@@ -713,6 +796,9 @@ func (s *CredentialServiceImpl) DeleteForTeam(ctx context.Context, teamID, id uu
 		ClientIP:          clientIP,
 		CorrelationID:     correlationID,
 	})
+	if errors.Is(err, accesscontract.ErrSSOEntitlementSuperseded) {
+		return httperr.New(httperr.CONFLICT, "access changed, reload credentials")
+	}
 	if err != nil {
 		return fmt.Errorf("failed to delete api credential for team: %w", err)
 	}

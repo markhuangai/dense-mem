@@ -87,7 +87,7 @@ func contractToolExamples() map[string]contractToolExample {
 			NextAction: "Use known_evidence_ids to exclude seen Evidence. Use metadata_filter for literal top-level caller metadata string equalities on one visible occurrence before ranking. Report optional degradations.",
 		},
 		ToolListEvidence: {
-			WhenToUse:     "Browse current canonical Evidence in one authorized memory space.",
+			WhenToUse:     "Browse current canonical Evidence by space kind. Private pages include any employee notes the key is authorized to read.",
 			Prerequisites: "Read permission and an authenticated private or team_shared space.",
 			Request:       map[string]any{"space": "private", "page_size": 20},
 			Result:        "IDs, creation times and exact previews up to 256 Unicode code points appear in ascending UUID order with preview_truncated flags. next_cursor appears when more eligible Evidence exists.",

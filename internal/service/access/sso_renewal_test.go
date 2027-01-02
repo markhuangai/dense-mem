@@ -187,6 +187,17 @@ func TestSSOUserInfoMustMatchVerifiedIDTokenSubject(t *testing.T) {
 		case "/keys":
 			json.NewEncoder(w).Encode(map[string]any{"keys": []any{rsaJWK(&key.PublicKey, "key")}})
 		case "/userinfo":
+			switch r.Header.Get("Authorization") {
+			case "Bearer available":
+				json.NewEncoder(w).Encode(map[string]any{"sub": "person", "groups": []string{"finance"}})
+				return
+			case "Bearer empty":
+				json.NewEncoder(w).Encode(map[string]any{"sub": "person", "groups": []string{}})
+				return
+			case "Bearer unavailable":
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			json.NewEncoder(w).Encode(map[string]any{"sub": "other-person", "email": "other@example.test", "groups": []string{"writer"}})
 		default:
 			w.WriteHeader(404)
@@ -202,4 +213,16 @@ func TestSSOUserInfoMustMatchVerifiedIDTokenSubject(t *testing.T) {
 	require.NoError(t, err)
 	_, err = readOIDCClaims(ctx, upstream, &oauth2.Token{AccessToken: "userinfo-access-canary"}, verified, domain.SSOProvider{Kind: domain.SSOProviderKindGenericOIDC, IdentityClaim: "sub", GroupClaims: []string{"groups"}})
 	require.ErrorContains(t, err, "userinfo subject mismatch")
+	raw = signedOIDCToken(t, key, "key", map[string]any{"iss": issuer, "sub": "person", "aud": "browser", "exp": time.Now().Add(time.Hour).Unix(), "groups": []string{}})
+	verified, err = upstream.Verifier(&oidc.Config{ClientID: "browser"}).Verify(ctx, raw)
+	require.NoError(t, err)
+	for _, token := range []string{"available", "empty", "unavailable"} {
+		claims, err := readOIDCClaims(ctx, upstream, &oauth2.Token{AccessToken: token}, verified, domain.SSOProvider{Kind: domain.SSOProviderKindGenericOIDC, IdentityClaim: "sub", GroupClaims: []string{"groups"}})
+		require.NoError(t, err)
+		require.Equal(t, token == "empty", claims.CompleteGroups, token)
+		if token == "available" {
+			require.Equal(t, []string{"finance"}, claims.Groups)
+		}
+	}
+
 }

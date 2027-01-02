@@ -72,7 +72,7 @@ func newEquivalenceFixture(t *testing.T) *equivalenceFixture {
 	fixture.team = team.ID.String()
 	for index := 0; index < 2; index++ {
 		credential := &domain.Credential{ID: uuid.New(), TeamID: team.ID, Name: fmt.Sprintf("owner-%d", index), KeyHash: "synthetic-" + uuid.NewString(), KeyPrefix: strings.ReplaceAll(uuid.NewString(), "-", "")[:24], KeySuffix: "test", Scopes: []string{"read", "write"}}
-		require.NoError(t, testfixture.CreateLegacyCredential(context.Background(), admin, rls, credential))
+		require.NoError(t, access.NewCredentialRepository(admin, rls, nil).CreateCredential(t.Context(), credential))
 		fixture.owners = append(fixture.owners, credential.ID.String())
 		fixture.credentials = append(fixture.credentials, credential)
 	}
@@ -87,7 +87,7 @@ func (f *equivalenceFixture) actor(owner int, role string) context.Context {
 	credential := f.credentials[owner]
 	return requestctx.WithActor(context.Background(), requestctx.Actor{
 		TeamID: credential.TeamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID,
-		MembershipID: credential.MembershipID, CredentialID: &credential.ID, AuthMethod: "api_key",
+		MembershipID: credential.MembershipID, CredentialID: &credential.ID, KeyRevision: credential.KeyRevision, ReadRevision: credential.ReadRevision, AuthMethod: "api_key",
 		Role: role, Grants: credential.Scopes, AllowedSpaces: credential.MemorySpaces(),
 	})
 }

@@ -19,11 +19,11 @@ func TestV3Manifest(t *testing.T) {
 	manifest, err := fs.ReadFile(root, v3Manifest)
 	require.NoError(t, err)
 	lines := strings.SplitAfter(string(manifest), "\n")
-	require.GreaterOrEqual(t, len(lines), 10)
+	require.GreaterOrEqual(t, len(lines), 13)
 	source := func(t *testing.T, contents string) fstest.MapFS {
 		t.Helper()
 		files := fstest.MapFS{v3Manifest: {Data: []byte(contents)}}
-		for _, line := range lines[:9] {
+		for _, line := range lines[:12] {
 			_, name, ok := strings.Cut(strings.TrimSpace(line), "  ")
 			require.True(t, ok)
 			body, err := fs.ReadFile(root, name)
@@ -32,11 +32,11 @@ func TestV3Manifest(t *testing.T) {
 		}
 		return files
 	}
-	entries := strings.Join(lines[:9], "")
+	entries := strings.Join(lines[:12], "")
 	installed := source(t, entries)
 	bundle, err := readV3(installed)
 	require.NoError(t, err)
-	require.Equal(t, []int64{V3EntryVersion, V3IntegrityVersion, V3OAuthRetirementVersion, V3RecallRetirementVersion, V3AuditRetentionVersion, V3DeletionVersion, V3LocalHistoryVersion, V3GroupingVersion}, bundle.versions)
+	require.Equal(t, []int64{V3EntryVersion, V3IntegrityVersion, V3OAuthRetirementVersion, V3RecallRetirementVersion, V3AuditRetentionVersion, V3DeletionVersion, V3LocalHistoryVersion, V3GroupingVersion, V3PersonalVersion, V3CleanupVersion, V3SpaceProofVersion}, bundle.versions)
 	require.Len(t, bundle.files, 1)
 	// Only the read-only selected-image verifier may accept the exact
 	// pre-audit manifest. The serving path rejects it below.
@@ -56,11 +56,18 @@ func TestV3Manifest(t *testing.T) {
 	previous, err = parseBundle(prior, []byte(entries))
 	require.NoError(t, err)
 	require.Equal(t, bundle.versions[:7], previous.versions)
+	prior = source(t, strings.Join(lines[:9], ""))
+	previous, err = parseBundle(prior, []byte(entries))
+	require.NoError(t, err)
+	require.Equal(t, bundle.versions[:8], previous.versions)
 	require.Contains(t, bundle.entry, "CREATE TABLE public.teams")
 	require.NotContains(t, bundle.entry, "-- v3schema SHA256")
 	for name, contents := range map[string]string{
 		"truncated":                 strings.TrimSuffix(entries, "\n"),
 		"missing_audit_retention":   strings.Join(lines[:5], ""),
+		"missing_personal":          strings.Join(lines[:9], ""),
+		"missing_cleanup":           strings.Join(lines[:10], ""),
+		"missing_space_proof":       strings.Join(lines[:11], ""),
 		"missing_grouping":          strings.Join(lines[:8], ""),
 		"missing_local_history":     strings.Join(lines[:7], ""),
 		"missing_deletion":          strings.Join(lines[:6], ""),
@@ -74,7 +81,7 @@ func TestV3Manifest(t *testing.T) {
 		"traversal":                 strings.Replace(entries, "v2_9/", "../", 1),
 		"archived":                  strings.Replace(entries, "20261226010000", "20261223120001", 1),
 		"checksum":                  "x" + entries[1:],
-		"absent":                    entries + "bad  v3_0/20261231135820_next.sql\n",
+		"absent":                    entries + "bad  v3_0/20270102191703_next.sql\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := readV3(source(t, contents))
@@ -121,7 +128,7 @@ func TestV3SourceFailurePrecedesDatabaseAccess(t *testing.T) {
 	manifest, err := os.ReadFile(file)
 	require.NoError(t, err)
 	lines := strings.SplitAfter(string(manifest), "\n")
-	require.GreaterOrEqual(t, len(lines), 10)
+	require.GreaterOrEqual(t, len(lines), 13)
 	for _, tc := range []struct{ manifest, object string }{
 		{strings.Join(lines[:5], ""), "v3_migration version 20261229180059"},
 		{lines[1], "v3_retirement version 20261226010000"},
@@ -132,7 +139,10 @@ func TestV3SourceFailurePrecedesDatabaseAccess(t *testing.T) {
 		{strings.Join(lines[:6], ""), "v3_deletion version 20261230121500"},
 		{strings.Join(lines[:8], ""), "v3_grouping version 20270102155427"},
 		{strings.Join(lines[:7], ""), "v3_local_history version 20261231135819"},
-		{strings.Join(lines[:8], "") + "bad  v3_0/20261231135820_private_canary.sql\n", "v3_migration version 20261231135820"},
+		{strings.Join(lines[:9], ""), "v3_personal version 20270102191700"},
+		{strings.Join(lines[:10], ""), "v3_cleanup version 20270102191701"},
+		{strings.Join(lines[:11], ""), "v3_space_proof version 20270102191702"},
+		{strings.Join(lines[:12], "") + "bad  v3_0/20270102191703_private_canary.sql\n", "v3_migration version 20270102191703"},
 	} {
 		require.NoError(t, os.WriteFile(file, []byte(tc.manifest), 0600))
 		err := m.RunUp(t.Context())

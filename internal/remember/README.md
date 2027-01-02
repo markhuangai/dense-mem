@@ -1,5 +1,10 @@
 # Remember and search headings
 
+A personal key can save only to its own private space. It may read the
+employee's private Evidence with consent. That permission cannot select
+the employee's space for Remember, session intake, correction or replay.
+Team-managed jobs use their own private space and current shared grants.
+
 The partition exchange proposes a heading per original item. A verified title
 copies the first physical line. Generated text must use the item's vocabulary.
 Single passages, mixed subjects and uncertain cases get a skip. An invalid

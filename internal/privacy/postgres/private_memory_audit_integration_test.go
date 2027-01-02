@@ -8,6 +8,7 @@ import (
 	auditapp "github.com/markhuangai/dense-mem/internal/audit"
 	auditpostgres "github.com/markhuangai/dense-mem/internal/audit/postgres"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"testing"
 
 	"github.com/google/uuid"
@@ -44,10 +45,10 @@ func TestPrivateMemorySSOCredentialRevocationAuditFailureRollsBackDisable(t *tes
 	teamID := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "sso-delete-audit-rollback"))
 	ownerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
-	target := createOwnedCredential(t, credentialRepo, teamID, ownerID, "audit-rollback")
+	target := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "audit-rollback")
 	repo := NewPrivateMemoryRepository(appDB, rls)
 
-	_, created, err := repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
+	_, created, err := repo.DisableSSOCredential(testfixture.EmployeeSession(t, ctx, appDB, rls, teamID, ownerID), PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: target.ID,
 		IdempotencyScopeHash: privacycontract.Hash("audit-rollback", target.ID.String()),
 		RequestHash:          privacycontract.Hash("audit-rollback-request", target.ID.String()),
@@ -89,11 +90,11 @@ func TestPrivateMemorySSOCredentialRevocationAuditStoresProfileAndCredentialActo
 	ownerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
 	profileID := uuid.MustParse(createLedgerProfile(t, adminDB, rls, teamID.String(), "audit-actor-profile"))
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
-	target := createOwnedCredential(t, credentialRepo, teamID, ownerID, "audit-actors")
+	target := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "audit-actors")
 	repo := NewPrivateMemoryRepository(appDB, rls)
 	actorCredentialID := uuid.NewString()
 
-	operation, created, err := repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
+	operation, created, err := repo.DisableSSOCredential(testfixture.EmployeeSession(t, ctx, appDB, rls, teamID, ownerID), PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: target.ID,
 		IdempotencyScopeHash: privacycontract.Hash("audit-actors", target.ID.String()),
 		RequestHash:          privacycontract.Hash("audit-actors-request", target.ID.String()),

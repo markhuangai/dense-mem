@@ -7,6 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
+	"github.com/markhuangai/dense-mem/internal/audit"
+	auditpostgres "github.com/markhuangai/dense-mem/internal/audit/postgres"
 	"strings"
 	"sync"
 	"testing"
@@ -135,6 +138,26 @@ func createOAuthASTestCode(t *testing.T, ctx context.Context, repo *oauthASRepos
 	csrf := oauthASTestHash()
 	require.NoError(t, repo.SetAuthRequestCSRF(ctx, request.RequestHash, request.BrowserBindingHash, csrf, now))
 	code := newOAuthASTestCode(request, subject, now)
+	if subject.CredentialID != nil {
+		var legacy bool
+		require.NoError(t, repo.db.Raw("SELECT to_regclass('public.private_cleanup_inventory') IS NULL").Row().Scan(&legacy))
+		if legacy {
+			// This fixture builds a code under the v2 schema, before the
+			// preview column and credential binding existed.
+			require.NoError(t, repo.rls.WithSystemTx(ctx, repo.db, func(tx *gorm.DB) error {
+				if _, err := deleteOAuthAuthRequestTx(tx, request.RequestHash, request.BrowserBindingHash, csrf, now); err != nil {
+					return err
+				}
+				return tx.Exec(`INSERT INTO oauth_authorization_codes (`+oauthCodeColumns+`)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NULL,$13,ARRAY['read','write'],NULL,NULL,$14,$15)`,
+					code.CodeHash, code.ClientID, code.RedirectURI, code.CodeChallenge, code.CodeChallengeMethod,
+					subject.AuthSource, subject.TeamID, subject.IdentityID, subject.MembershipID, subject.OwnerID,
+					subject.CredentialID, subject.CredentialKeyFingerprint, code.Resource, code.ExpiresAt, now).Error
+			}))
+			return code
+		}
+		prepareTestKeyPreview(t, ctx, repo, request, csrf, code, now)
+	}
 	require.NoError(t, repo.ConsumeAuthRequestForCode(ctx, request.RequestHash, request.BrowserBindingHash, csrf, code, now))
 	return code
 }
@@ -245,6 +268,8 @@ func TestOAuthASAuthRequestBindingWithoutTeamForeignKey(t *testing.T) {
 
 	// A code that differs from the approved request rolls back and keeps the request.
 	code := newOAuthASTestCode(request, subject, now)
+	require.ErrorIs(t, repo.ConsumeAuthRequestForCode(ctx, request.RequestHash, request.BrowserBindingHash, csrf, code, now), domain.ErrOAuthRecordNotFound)
+	prepareTestKeyPreview(t, ctx, repo, request, csrf, code, now)
 	code.RedirectURI = "http://127.0.0.1:43124/other"
 	require.ErrorIs(t, repo.ConsumeAuthRequestForCode(ctx, request.RequestHash, request.BrowserBindingHash, csrf, code, now), domain.ErrOAuthRecordNotFound)
 	stillPending, err := repo.GetAuthRequest(ctx, request.RequestHash, request.BrowserBindingHash, now)
@@ -465,7 +490,61 @@ func TestOAuthASLifecycleRevocationUnderForcedRLS(t *testing.T) {
 		credential := createLedgerProfile(t, adminDB, rls, teamID, "recall-original-token")
 		checkRecallReadOAuthWithdrawal(t, adminDB, appDB, rls, teamID, credential, clientID, repo)
 	})
-	rotateGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, rotateKey))
+	t.Run("owner reading changed after preview", func(t *testing.T) {
+		team := uuid.MustParse(teamID)
+		issuer := createLedgerSSOIdentity(t, adminDB, rls, team)
+		keys := NewCredentialRepository(appDB, rls, nil)
+		key := createOwnedCredential(t, keys, team, issuer, "preview-drift")
+		subject := oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, key.ID.String())
+		now := time.Now().UTC()
+		request := newOAuthASTestRequest(clientID, oauthASTestResource, now)
+		require.NoError(t, repo.CreateAuthRequest(ctx, request))
+		csrf := oauthASTestHash()
+		require.NoError(t, repo.SetAuthRequestCSRF(ctx, request.RequestHash, request.BrowserBindingHash, csrf, now))
+		code := newOAuthASTestCode(request, subject, now)
+		prepareTestKeyPreview(t, ctx, repo, request, csrf, code, now)
+		svc := accessservice.NewCredentialService(keys, nil, audit.New(auditpostgres.NewStore(appDB, rls)), nil)
+		enabled, err := svc.SetOwnerReading(employeeTestContext(t, keys, team, issuer), team, key.ID, key.ReadRevision, true, "", "")
+		require.NoError(t, err)
+		consume := func() error {
+			return repo.ConsumeAuthRequestForCode(ctx, request.RequestHash, request.BrowserBindingHash, csrf, code, now)
+		}
+		require.ErrorIs(t, consume(), domain.ErrOAuthRecordNotFound)
+		prepareTestKeyPreview(t, ctx, repo, request, csrf, code, now)
+		require.Equal(t, enabled.ReadRevision, code.KeyPreview.ReadRevision)
+		require.True(t, code.KeyPreview.ReadOwnerNotes)
+		require.NoError(t, consume())
+	})
+	t.Run("erasure invalidates a reviewed private generation", func(t *testing.T) {
+		id := createLedgerProfile(t, adminDB, rls, teamID, "oauth-reviewed-generation")
+		subject := oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, id)
+		now := time.Now().UTC()
+		request := newOAuthASTestRequest(clientID, oauthASTestResource, now)
+		require.NoError(t, repo.CreateAuthRequest(ctx, request))
+		csrf := oauthASTestHash()
+		require.NoError(t, repo.SetAuthRequestCSRF(ctx, request.RequestHash, request.BrowserBindingHash, csrf, now))
+		code := newOAuthASTestCode(request, subject, now)
+		prepareTestKeyPreview(t, ctx, repo, request, csrf, code, now)
+		store := privacypostgres.NewStore(appDB, rls)
+		require.NoError(t, store.Prepare(ctx))
+		_, created, err := store.RequestControlErasure(ctx, code.KeyPreview.PrivateSpace, strings.Repeat("c", 64), strings.Repeat("d", 64), "consent_drift")
+		require.NoError(t, err)
+		require.True(t, created)
+		op, err := store.ClaimNext(ctx, "consent-drift", time.Minute)
+		require.NoError(t, err)
+		require.NotNil(t, op)
+		_, err = store.ExecuteClaim(ctx, op.ID, op.WorkerID, op.Fence, nil)
+		require.NoError(t, err)
+		consume := func() error {
+			return repo.ConsumeAuthRequestForCode(ctx, request.RequestHash, request.BrowserBindingHash, csrf, code, now)
+		}
+		require.ErrorIs(t, consume(), domain.ErrOAuthRecordNotFound)
+		old := code.KeyPreview.PrivateGeneration
+		prepareTestKeyPreview(t, ctx, repo, request, csrf, code, now)
+		require.Greater(t, code.KeyPreview.PrivateGeneration, old)
+		require.NoError(t, consume())
+	})
+	rotateGrant, rotatingTokens := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, rotateKey))
 	revokeGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, revokeKey))
 	retireGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, retireKey))
 	controlGrant, _ := issueOAuthASTestGrant(t, ctx, repo, clientID, oauthASTeamKeySubject(t, ctx, adminDB, rls, teamID, controlKey))
@@ -478,9 +557,33 @@ func TestOAuthASLifecycleRevocationUnderForcedRLS(t *testing.T) {
 	teams := NewTeamRepository(appDB, rls).WithOAuthGrantRevocationObserver(reported)
 
 	prefix := strings.ReplaceAll(uuid.NewString(), "-", "")[:24]
-	rotated, err := credentials.RotateForTeam(ctx, team, uuid.MustParse(rotateKey), "rotated-hash-"+prefix, prefix, prefix[:6], nil)
-	require.NoError(t, err)
-	require.NotNil(t, rotated)
+	// Queue rotation at the grant lock before a refresh using the old key.
+	race, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	rotation, refresh := make(chan error, 1), make(chan error, 1)
+	require.NoError(t, rls.WithSystemTx(race, adminDB, func(tx *gorm.DB) error {
+		var pid int64
+		if err := tx.Raw("SELECT pg_backend_pid() FROM oauth_grants WHERE id=? FOR UPDATE", rotateGrant.ID).Row().Scan(&pid); err != nil {
+			return err
+		}
+		go func() {
+			rotated, err := credentials.RotateForTeam(race, team, uuid.MustParse(rotateKey), "rotated-hash-"+prefix, prefix, prefix[:6], nil, accesscontract.Rotation{Revision: 1})
+			if err == nil && rotated == nil {
+				err = errors.New("rotation did not update the key")
+			}
+			rotation <- err
+		}()
+		blocked := waitForOAuthASBlockedBackend(t, race, adminDB, pid, rotation, "rotation")
+		now := time.Now().UTC()
+		go func() {
+			_, err := repo.RotateRefreshToken(race, rotatingTokens.RefreshToken.TokenHash, now, acceptOAuthASRefresh, newOAuthASTestIssue(uuid.Nil, now))
+			refresh <- err
+		}()
+		waitForOAuthASBlockedBackend(t, race, adminDB, blocked, refresh, "refresh behind rotation")
+		return nil
+	}))
+	require.NoError(t, <-rotation)
+	require.ErrorIs(t, <-refresh, domain.ErrOAuthGrantRevoked)
 	requireOAuthASFamilyRevoked(t, ctx, adminDB, rls, rotateGrant.ID, domain.OAuthRevokedKeyRotated)
 	reported.requireOnly(t, domain.OAuthGrantRevocation{GrantID: rotateGrant.ID, ClientID: clientID, TeamID: team, Reason: domain.OAuthRevokedKeyRotated})
 
@@ -966,7 +1069,7 @@ func testRetireLegacyGrants(t *testing.T) {
 	repo := NewOAuthASRepository(app, rls)
 	client := createOAuthASTestClient(t, ctx, repo)
 	team := createLedgerTeam(t, admin, rls, "legacy-grants")
-	subject := oauthASTeamKeySubject(t, ctx, admin, rls, team, createLedgerProfile(t, admin, rls, team, "legacy-key"))
+	subject := oauthASTeamKeySubject(t, ctx, admin, rls, team, createLegacyKey(t, admin, rls, uuid.MustParse(team), nil, "legacy-key").ID.String())
 	active, tokens := issueOAuthASTestGrant(t, ctx, repo, client, subject)
 	revoked, _ := issueOAuthASTestGrant(t, ctx, repo, client, subject)
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -1024,4 +1127,15 @@ func testRetireLegacyGrants(t *testing.T) {
 	rotated, err := repo.RotateRefreshToken(ctx, tokens.RefreshToken.TokenHash, now, acceptOAuthASRefresh, newOAuthASTestIssue(uuid.Nil, now))
 	require.NoError(t, err)
 	require.Equal(t, []string{"read"}, rotated.Scopes)
+}
+
+func prepareTestKeyPreview(t *testing.T, ctx context.Context, repo *oauthASRepository, request *domain.OAuthAuthRequest, csrf string, code *domain.OAuthAuthorizationCode, now time.Time) {
+	t.Helper()
+	key, err := NewCredentialRepository(repo.db, repo.rls, nil).GetActiveByID(ctx, *code.Subject.CredentialID)
+	require.NoError(t, err)
+	require.NotNil(t, key)
+	code.Scopes = key.Scopes
+	preview := key.Consent(uuid.New(), code.Scopes)
+	require.NoError(t, repo.SaveKeyPreview(ctx, request.RequestHash, request.BrowserBindingHash, csrf, preview, now))
+	code.KeyPreview = &preview
 }

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/markhuangai/dense-mem/internal/domain"
 	"github.com/markhuangai/dense-mem/internal/operations"
 	operationspg "github.com/markhuangai/dense-mem/internal/operations/postgres"
 	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
@@ -207,7 +208,10 @@ func TestPostgresSchemaEquivalence(t *testing.T) {
 			checkStartup(t, upgraded)
 			_, restart := s.dump(t, name, "--data-only")
 			require.Empty(t, schemaDiff(t, after, restart))
-			fixture.verify(t, upgraded, false)
+			fixture.verifyStoredData(t, upgraded, false)
+			// The archived installer produces the input to v3. Only v3 serves requests.
+			v3Startup(t, upgraded, domain.V3Upgrade)
+			fixture.verifyV3(t, upgraded)
 			require.Equal(t, snap, preservedData(t, upgraded, spans))
 		})
 	}

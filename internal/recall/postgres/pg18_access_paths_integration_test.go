@@ -69,7 +69,7 @@ func TestRecallPG18AccessPaths(t *testing.T) {
 	allowed := func(credential *domain.Credential, scope recallPlanScope) context.Context {
 		return requestctx.WithActor(t.Context(), requestctx.Actor{
 			TeamID: credential.TeamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID,
-			MembershipID: credential.MembershipID, CredentialID: &credential.ID, AuthMethod: "api_key",
+			MembershipID: credential.MembershipID, CredentialID: &credential.ID, KeyRevision: credential.KeyRevision, ReadRevision: credential.ReadRevision, AuthMethod: "api_key",
 			Grants: credential.Scopes, AllowedSpaces: []domain.MemorySpaceAccess{
 				{ID: uuid.MustParse(scope.space), Kind: domain.MemorySpaceTeamShared, Generation: scope.generation},
 				{ID: credential.MemorySpaceID, Kind: domain.MemorySpacePrivate, Generation: credential.MemorySpaceGeneration},

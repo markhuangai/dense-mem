@@ -326,32 +326,19 @@ func TestRememberPartitionPostgres(t *testing.T) {
 // 20261129020002: each submitted item is reconstructed once at commit, and
 // every adverse partition layout is still rejected.
 func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
-	admin, app, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, "partition-validation")
+	admin, _, rls, cleanup := setupRememberProcessorIntegrationDBAtMigration(t, "partition-validation")
 	t.Cleanup(cleanup)
-	model, dimensions := ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
-	service := remember.NewService(remember.Dependencies{Synchronous: remember.NewSynchronousProcessor(remember.ProcessorDependencies{
-		Ledger: knowledgepg.NewStore(app, rls), Assessor: &partitionPostgresAssessor{}, Limits: assessor.DefaultSemanticAssessmentLimits(),
-		CommitFailureStage: knowledgepg.RememberCommitFailureStage,
-		EmbeddingExecutor:  semanticwrite.NewProviderExecutor(rememberProcessorIntegrationSearchEmbedder{model: model, dimensions: dimensions}),
-	})})
+	ensureRememberProcessorIntegrationSearchContract(t, admin, rls)
 	team, credential := uuid.New(), uuid.New()
 	require.NoError(t, access.NewTeamRepository(admin, rls).Create(t.Context(), &domain.Team{ID: team, Name: "partition-once-" + team.String()}))
 	seededCredential := &domain.Credential{ID: credential, TeamID: team,
 		Name: "partition once " + credential.String(), Role: "member", KeyHash: credential.String(),
 		KeyPrefix: strings.ReplaceAll(credential.String(), "-", "")[:24], KeySuffix: "test", Scopes: []string{"read", "write"}}
 	require.NoError(t, testfixture.CreateLegacyCredential(t.Context(), admin, rls, seededCredential))
-	actorCtx := requestctx.WithActor(t.Context(), requestctx.Actor{TeamID: team, OwnerID: seededCredential.OwnerID, IdentityID: seededCredential.ActorIdentityID, MembershipID: seededCredential.MembershipID, CredentialID: &seededCredential.ID, AuthMethod: "api_key", Role: seededCredential.Role, Grants: seededCredential.Scopes, AllowedSpaces: seededCredential.MemorySpaces()})
-	actor, _ := requestctx.ActorFromContext(actorCtx)
-	base, err := service.Remember(actorCtx, remember.RememberRequest{TargetSpace: domain.MemorySpaceTeamShared, IdempotencyKey: uuid.NewString(),
-		Evidence: []remember.RememberEvidenceInput{{Content: "Partition base one.", SourceType: "manual", ForceInsert: true}}})
-	require.NoError(t, err)
-	baseOccurrence := base.Evidence[0].OccurrenceID
-	var privateSpace uuid.UUID
-	for _, allowed := range actor.AllowedSpaces {
-		if allowed.Kind == domain.MemorySpacePrivate {
-			privateSpace = allowed.ID
-		}
-	}
+	// The validator must be rolled down and up before the v3 API is available.
+	base := storagepostgres.LegacyEvidenceItem{}.Seed(t, admin, seededCredential, domain.MemorySpaceTeamShared, "Partition base one.")
+	baseOccurrence := base.Fragment
+	privateSpace := seededCredential.MemorySpaceID
 	require.NotEqual(t, uuid.Nil, privateSpace)
 
 	serial, submitted := 10000, 0
@@ -375,7 +362,7 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 			       CASE WHEN ? = 'base' THEN item.space_generation ELSE (SELECT generation FROM memory_spaces WHERE id = ?::uuid) END,
 			       ?, ?, 'sha256:synthetic', item.policy_version
 			FROM remember_submitted_items AS item WHERE item.team_id = ?::uuid AND item.ingest_id = ?::uuid LIMIT 1`,
-			item, space, privateSpace, space, privateSpace, nextSubmitted(), content, team, base.SubmissionID).Error; err != nil {
+			item, space, privateSpace, space, privateSpace, nextSubmitted(), content, team, base.Ingest).Error; err != nil {
 			return "", err
 		}
 		for _, partition := range parts {
@@ -413,7 +400,7 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 
 	t.Run("a valid 100-partition item is reconstructed once", func(t *testing.T) {
 		content, parts := contiguous(segments)
-		require.NoError(t, rls.WithSystemTx(actorCtx, admin, func(tx *gorm.DB) error {
+		require.NoError(t, rls.WithSystemTx(t.Context(), admin, func(tx *gorm.DB) error {
 			if _, err := insertItem(tx, content, false, parts); err != nil {
 				return err
 			}
@@ -459,7 +446,7 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 		{"space mismatch", "aaaabbbb", true, []part{{0, 0, 4, "aaaa"}, {1, 4, 8, "bbbb"}}, "do not reconstruct"},
 	} {
 		t.Run(adverse.name, func(t *testing.T) {
-			err := rls.WithSystemTx(actorCtx, admin, func(tx *gorm.DB) error {
+			err := rls.WithSystemTx(t.Context(), admin, func(tx *gorm.DB) error {
 				_, err := insertItem(tx, adverse.content, adverse.private, adverse.parts)
 				return err
 			})
@@ -468,7 +455,7 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 	}
 
 	t.Run("a partition appended after immediate validation is validated again", func(t *testing.T) {
-		err := rls.WithSystemTx(actorCtx, admin, func(tx *gorm.DB) error {
+		err := rls.WithSystemTx(t.Context(), admin, func(tx *gorm.DB) error {
 			item, err := insertItem(tx, "aaaabbbb", false, []part{{0, 0, 4, "aaaa"}, {1, 4, 8, "bbbb"}})
 			if err != nil {
 				return err
@@ -521,7 +508,7 @@ func TestRememberPartitionReconstructionValidatesOncePerItem(t *testing.T) {
 		// This historical schema predates heading writes. Exercise its
 		// deferred validator with the same partition fixture as above.
 		content, parts := contiguous([]string{"Partition round trip one.\n", "Partition round trip two."})
-		require.NoError(t, rls.WithSystemTx(actorCtx, admin, func(tx *gorm.DB) error {
+		require.NoError(t, rls.WithSystemTx(t.Context(), admin, func(tx *gorm.DB) error {
 			_, err := insertItem(tx, content, false, parts)
 			return err
 		}))

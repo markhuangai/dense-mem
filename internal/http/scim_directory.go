@@ -405,6 +405,7 @@ func (h directorySCIMUserResourceHandler) Replace(request *nethttp.Request, id s
 		return scim.Resource{}, err
 	}
 	user.ID = existing.ID
+	user.UpdatedAt = existing.UpdatedAt
 	stored, err := h.directory.UpsertUser(request.Context(), connectorID, user)
 	if err != nil {
 		return scim.Resource{}, directorySCIMMutationError(err)
@@ -515,6 +516,7 @@ func (h directorySCIMGroupResourceHandler) Replace(request *nethttp.Request, id 
 		return scim.Resource{}, err
 	}
 	group.ID = existing.ID
+	group.UpdatedAt = existing.UpdatedAt
 	stored, err := h.directory.UpsertGroupWithMembers(request.Context(), connectorID, group, members)
 	if err != nil {
 		return scim.Resource{}, directorySCIMMutationError(err)
@@ -777,7 +779,7 @@ func directoryPatchGroup(group domain.DirectoryGroup, operations []scim.PatchOpe
 			if !ok || operation.Op == scim.PatchOperationRemove {
 				return domain.DirectoryGroup{}, nil, scimerrors.ScimErrorInvalidPath
 			}
-			updated, replacement, err := directoryPatchGroupAttributes(group, members, scim.ResourceAttributes(attributes))
+			updated, replacement, err := directoryPatchGroupAttributes(group, members, scim.ResourceAttributes(attributes), operation.Op == scim.PatchOperationAdd)
 			if err != nil {
 				return domain.DirectoryGroup{}, nil, err
 			}
@@ -833,7 +835,7 @@ func directoryPatchGroup(group domain.DirectoryGroup, operations []scim.PatchOpe
 	return group, directoryUniqueUserIDs(members), nil
 }
 
-func directoryPatchGroupAttributes(group domain.DirectoryGroup, members []uuid.UUID, attributes scim.ResourceAttributes) (domain.DirectoryGroup, []uuid.UUID, error) {
+func directoryPatchGroupAttributes(group domain.DirectoryGroup, members []uuid.UUID, attributes scim.ResourceAttributes, add bool) (domain.DirectoryGroup, []uuid.UUID, error) {
 	if value, present := attributes["displayName"]; present {
 		displayName, ok := directorySCIMString(value)
 		if !ok || displayName == "" {
@@ -860,7 +862,11 @@ func directoryPatchGroupAttributes(group domain.DirectoryGroup, members []uuid.U
 		if err != nil {
 			return domain.DirectoryGroup{}, nil, err
 		}
-		members = replacement
+		if add {
+			members = append(members, replacement...)
+		} else {
+			members = replacement
+		}
 	}
 	return group, directoryUniqueUserIDs(members), nil
 }

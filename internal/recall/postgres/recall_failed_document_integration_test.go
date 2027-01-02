@@ -315,7 +315,7 @@ func TestRecallSearchStateIgnoresForeignPrivateFailures(t *testing.T) {
 		require.NoError(t, err)
 		return caller{team: team, credential: credential, shared: shared.ID, ctx: requestctx.WithActor(ctx, requestctx.Actor{
 			TeamID: team, IdentityID: credential.ActorIdentityID, MembershipID: credential.MembershipID, OwnerID: credential.OwnerID,
-			CredentialID: &credential.ID, AuthMethod: "api_key",
+			CredentialID: &credential.ID, KeyRevision: credential.KeyRevision, ReadRevision: credential.ReadRevision, AuthMethod: "api_key",
 			AllowedSpaces: []domain.MemorySpaceAccess{{ID: shared.ID, Kind: domain.MemorySpaceTeamShared}, {ID: credential.MemorySpaceID, Kind: domain.MemorySpacePrivate}},
 		})}
 	}

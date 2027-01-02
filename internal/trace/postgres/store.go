@@ -3,7 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
-	"github.com/google/uuid"
+
 	"github.com/markhuangai/dense-mem/internal/requestctx"
 
 	storagepostgres "github.com/markhuangai/dense-mem/internal/storage/postgres"
@@ -22,8 +22,11 @@ func (r *Store) withTeamTx(ctx context.Context, teamID string, fn func(*gorm.DB)
 	if r.rls == nil {
 		return errors.New("trace: rls helper is required")
 	}
-	if actor, ok := requestctx.ActorFromContext(ctx); ok && actor.TeamID.String() == teamID && actor.OwnerID != uuid.Nil {
-		return r.rls.WithTeamProfileReadOnlyRepeatableTx(ctx, r.db, teamID, actor.OwnerID.String(), fn)
+	if err := requestctx.RecheckDelegatedRead(ctx); err != nil {
+		return err
 	}
-	return r.rls.WithTeamReadOnlyRepeatableTx(ctx, r.db, teamID, fn)
+	if err := storagepostgres.WithEvidenceReadTx(ctx, r.rls, r.db, teamID, fn); err != nil {
+		return err
+	}
+	return requestctx.RecheckDelegatedRead(ctx)
 }

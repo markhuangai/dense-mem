@@ -31,18 +31,27 @@ func (s *inventoryService) ListEvidence(ctx context.Context, req recallcontract.
 		return nil, recallcontract.ErrInventoryAccessDenied
 	}
 	capabilities := domain.MemoryCapabilities(actor.Grants, actor.AllowedSpaces)
-	readable := capabilities.Private.Read
-	if req.Space == domain.MemorySpaceTeamShared {
-		readable = capabilities.TeamShared.Read
-	}
-	if !readable {
-		return nil, recallcontract.ErrInventoryAccessDenied
-	}
-	var selected domain.MemorySpaceAccess
-	for _, space := range actor.AllowedSpaces {
-		if space.Kind == req.Space {
-			selected = space
+	var selected, additional domain.MemorySpaceAccess
+	if req.Space == domain.MemorySpacePrivate && capabilities.Private.Read ||
+		req.Space == domain.MemorySpaceTeamShared && capabilities.TeamShared.Read {
+		for _, space := range actor.AllowedSpaces {
+			if space.Kind == req.Space {
+				selected = space
+			}
 		}
+	}
+	if extra, ok := actor.DelegatedSpace(); ok && req.Space == domain.MemorySpacePrivate {
+		if selected.ID == uuid.Nil {
+			selected = extra
+		} else {
+			additional = extra
+		}
+		if e := requestctx.RecheckDelegatedRead(ctx); e != nil {
+			return nil, e
+		}
+	}
+	if selected.ID == uuid.Nil {
+		return nil, recallcontract.ErrInventoryAccessDenied
 	}
 	defer func() {
 		attrs := []observability.LogAttr{
@@ -77,8 +86,13 @@ func (s *inventoryService) ListEvidence(ctx context.Context, req recallcontract.
 	requestctx.ReportProgress(ctx, requestctx.ProgressUpdate{Stage: "reading_evidence"})
 	pageTiming := observability.StartMCPStage(ctx, "page_read")
 	result, err = s.repository.ListEvidence(ctx, recallcontract.InventoryInput{
-		TeamID: actor.TeamID, Space: selected, Request: req,
+		TeamID: actor.TeamID, Space: selected, Additional: additional, Request: req,
 	})
+	if err == nil && req.Space == domain.MemorySpacePrivate {
+		if e := requestctx.RecheckDelegatedRead(ctx); e != nil {
+			result, err = nil, e
+		}
+	}
 	pageTiming.Finish(err)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

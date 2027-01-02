@@ -196,7 +196,7 @@ def oauth_credentials():
         headers={"X-Dense-Mem-CSRF": csrf_token},
         json={
             "name": "Python private " + str(uuid4()),
-            "scopes": ["read", "write"],
+            "scopes": ["read"],
             "rate_limit": 1000,
         },
         timeout=30,

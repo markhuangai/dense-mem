@@ -217,7 +217,7 @@ test("team and credential names update and credential key regenerates", async ({
   await expect(page.getByLabel("Credential name Research credential")).toHaveValue("Research credential");
 
   await page.getByRole("button", { name: /Regenerate API key for credential Research credential/ }).click();
-  await confirmAction(page, "Regenerate API key");
+  await confirmAction(page, "Rotate key");
   await expect(page.getByLabel("Generated API key")).toHaveValue("dm_rotated_once");
   const unfinished = page.getByLabel("Credential name Research credential", { exact: true });
   await unfinished.fill("Unfinished rename");
@@ -226,7 +226,7 @@ test("team and credential names update and credential key regenerates", async ({
   await expect(unfinished).toHaveValue("Unfinished rename");
   const reloaded = page.waitForResponse((response) => response.request().method() === "GET" && new URL(response.url()).pathname === `/control/api/teams/${team.id}/credentials`);
   await page.getByRole("button", { name: "Regenerate API key for credential Other credential", exact: true }).click();
-  await confirmAction(page, "Regenerate API key");
+  await confirmAction(page, "Rotate key");
   await reloaded;
   await expect(unfinished).toHaveValue("Unfinished rename");
 });
@@ -242,7 +242,7 @@ test("team credential list and delete flow", async ({ page }) => {
   await expect(keyRow.getByLabel("Write")).toBeChecked();
   await expect(keyRow.getByText(/May/)).toBeVisible();
   await page.getByRole("button", { name: /Delete credential default credential/ }).click();
-  await confirmAction(page, "Delete");
+  await confirmAction(page, "Delete key and erase its notes");
 
   await expect(page.getByRole("button", { name: /Delete credential default credential/ })).toBeHidden();
   await expect(page.getByText("******abc123")).toBeHidden();

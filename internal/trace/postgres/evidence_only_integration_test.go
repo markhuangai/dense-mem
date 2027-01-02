@@ -164,14 +164,18 @@ func TestEvidenceOnlyPostgresTraceBudgetsAndCanonicalProvenance(t *testing.T) {
 	t.Run("historical_alias_lifecycle", func(t *testing.T) {
 		aliases := []string{uuid.NewString(), uuid.NewString()}
 		credentials := accesspostgres.NewCredentialRepository(app, rls, nil)
-		credential, err := credentials.GetByIDForTeam(ctx, uuid.MustParse(team), uuid.MustParse(owner))
-		require.NoError(t, err)
-		require.NotNil(t, credential)
-		ownerCtx := requestctx.WithActor(ctx, requestctx.Actor{TeamID: credential.TeamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID, MembershipID: credential.MembershipID, CredentialID: &credential.ID, Grants: credential.Scopes, AllowedSpaces: credential.MemorySpaces()})
-		peerCredential, err := credentials.GetByIDForTeam(ctx, uuid.MustParse(team), uuid.MustParse(peer))
-		require.NoError(t, err)
-		require.NotNil(t, peerCredential)
-		peerCtx := requestctx.WithActor(ctx, requestctx.Actor{TeamID: peerCredential.TeamID, OwnerID: peerCredential.OwnerID, IdentityID: peerCredential.ActorIdentityID, MembershipID: peerCredential.MembershipID, CredentialID: &peerCredential.ID, Grants: peerCredential.Scopes, AllowedSpaces: peerCredential.MemorySpaces()})
+		credentialContext := func(id string) context.Context {
+			t.Helper()
+			key, err := credentials.GetByIDForTeam(ctx, uuid.MustParse(team), uuid.MustParse(id))
+			require.NoError(t, err)
+			require.NotNil(t, key)
+			return requestctx.WithActor(ctx, requestctx.Actor{
+				TeamID: key.TeamID, OwnerID: key.OwnerID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, CredentialID: &key.ID,
+				KeyRevision: key.KeyRevision, ReadRevision: key.ReadRevision, OwnerRead: key.OwnerRead,
+				AuthMethod: "api_key", Grants: key.Scopes, AllowedSpaces: key.MemorySpaces(),
+			})
+		}
+		ownerCtx, peerCtx := credentialContext(owner), credentialContext(peer)
 		require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
 			for index, alias := range aliases {
 				if err := tx.Exec(`INSERT INTO evidence_occurrences
@@ -192,7 +196,7 @@ func TestEvidenceOnlyPostgresTraceBudgetsAndCanonicalProvenance(t *testing.T) {
 			}
 			return nil
 		}))
-		_, err = store.RetractEvidence(peerCtx, knowledge.RetractEvidenceInput{TeamID: team, OwnerProfileID: peer, EvidenceIDs: []string{aliases[0]}, Reason: "Foreign owner", IdempotencyKey: "alias-peer-retraction", RequestHash: "alias-peer-retraction"})
+		_, err := store.RetractEvidence(peerCtx, knowledge.RetractEvidenceInput{TeamID: team, OwnerProfileID: peer, EvidenceIDs: []string{aliases[0]}, Reason: "Foreign owner", IdempotencyKey: "alias-peer-retraction", RequestHash: "alias-peer-retraction"})
 		require.Error(t, err)
 		retracted, err := store.RetractEvidence(ownerCtx, knowledge.RetractEvidenceInput{TeamID: team, OwnerProfileID: owner, EvidenceIDs: []string{aliases[0]}, Reason: "Historical alias retraction", IdempotencyKey: "alias-retraction", RequestHash: "alias-retraction"})
 		require.NoError(t, err)

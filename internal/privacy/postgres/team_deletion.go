@@ -24,17 +24,9 @@ func (r *Store) PurgeTeamMemoryTx(ctx context.Context, tx *gorm.DB, team uuid.UU
 	if err != nil {
 		return err
 	}
-	if err := inventoryArchiveTx(tx, team, ordered, tables); err != nil {
-		return err
-	}
-	var ambiguous bool
-	if err = tx.Exec(`CREATE TEMP TABLE retiring_spaces(team_id,space_id,owner_membership_id,generation,migration_archive) ON COMMIT DROP AS
- SELECT s.team_id,s.id,s.owner_membership_id,s.generation,s.migration_archive FROM memory_spaces s
- LEFT JOIN team_memberships m ON m.id=s.owner_membership_id AND m.team_id=s.team_id
- LEFT JOIN actor_identities a ON a.id=m.actor_identity_id
- WHERE s.team_id=$1 AND (s.kind='team_shared' OR
- (NOT s.migration_archive AND a.kind='api_client') OR
- (s.migration_archive AND NOT EXISTS(SELECT FROM archive_rows a WHERE a.destination=s.id AND a.disposition IS NOT NULL)))`, team).Error; err != nil {
+	if err = tx.Exec(`CREATE TEMP TABLE retiring_spaces ON COMMIT DROP AS
+ SELECT team_id,id AS space_id,owner_membership_id,generation,migration_archive
+ FROM memory_spaces WHERE team_id=$1`, team).Error; err != nil {
 		return err
 	}
 	rows, err := tx.Raw(`SELECT s.id,s.generation,s.lifecycle_state,s.kind,r.space_id IS NOT NULL
@@ -65,25 +57,22 @@ func (r *Store) PurgeTeamMemoryTx(ctx context.Context, tx *gorm.DB, team uuid.UU
 		return err
 	}
 	if root.ID == uuid.Nil {
-		return ErrPrivateMemoryManifest
+		// A prior Control deletion already removed the shared space. Only
+		// its immutable receipt can identify the original team root.
+		if err := tx.Raw(`SELECT space_id FROM retired_memory_spaces
+             WHERE team_id=? AND owner_membership_id IS NULL`, team).Row().Scan(&root.ID); err != nil {
+			return err
+		}
 	}
 	actual, _, err := preparePrivateMemoryPurgeRowsTx(ctx, tx, &root, nil, ordered, tables)
 	if err != nil {
 		return err
 	}
-	if err = verifyTeamPurgeOwnership(tx, team); err != nil {
-		return err
-	}
-	// Verify ownership before any durable change.
 	if err = beginDeletion(); err != nil {
 		return err
 	}
 	if err = tx.Exec(`INSERT INTO retired_memory_spaces(team_id,space_id,owner_membership_id,generation,migration_archive)
  SELECT team_id,space_id,owner_membership_id,generation,migration_archive FROM retiring_spaces`).Error; err != nil {
-		return err
-	}
-	if err = tx.Exec(`INSERT INTO retained_team_records(team_id,record_id,disposition,human_memberships)
- SELECT ?,record_id,disposition,humans FROM archive_rows WHERE disposition IS NOT NULL`, team).Error; err != nil {
 		return err
 	}
 	if err = reconcilePriorAbsences(tx, team); err != nil {
@@ -94,8 +83,7 @@ func (r *Store) PurgeTeamMemoryTx(ctx context.Context, tx *gorm.DB, team uuid.UU
 	}
 	for _, name := range ordered {
 		var left bool
-		if err = tx.Raw("SELECT EXISTS(SELECT FROM "+pq.QuoteIdentifier(name)+` r WHERE r.team_id=? AND
-       (r.space_id IS NULL OR EXISTS(SELECT FROM retired_memory_spaces s WHERE s.space_id=r.space_id)))`, team).Row().Scan(&left); err != nil {
+		if err = tx.Raw("SELECT EXISTS(SELECT FROM "+pq.QuoteIdentifier(name)+` r WHERE r.team_id=?)`, team).Row().Scan(&left); err != nil {
 			return err
 		}
 		if left {
@@ -116,60 +104,28 @@ func (r *Store) PurgeTeamMemoryTx(ctx context.Context, tx *gorm.DB, team uuid.UU
 			return err
 		}
 	}
-	if err = tx.Raw(`SELECT EXISTS(SELECT FROM memory_spaces s LEFT JOIN team_memberships m ON m.id=s.owner_membership_id
-    LEFT JOIN actor_identities a ON a.id=m.actor_identity_id WHERE s.team_id=$1 AND
-     (s.kind<>'private' OR NOT (a.kind IS NOT DISTINCT FROM 'human' OR (s.migration_archive AND s.lifecycle_state='sealed')) OR EXISTS (SELECT FROM retired_memory_spaces WHERE space_id=s.id)))`, team).Row().Scan(&ambiguous); err != nil {
+	var remaining bool
+	if err = tx.Raw("SELECT EXISTS(SELECT FROM memory_spaces WHERE team_id=?)", team).Row().Scan(&remaining); err != nil {
 		return err
 	}
-	if ambiguous {
+	if remaining {
 		return access.ErrTeamOwnership
 	}
 	return nil
 }
 
-// The table and key expressions are generated exclusively from the verified
-// manifest. An SSO-issued credential has an api_client membership of its own.
+// The inventory covers every local space of this team, including sealed
+// migration archives. Previously removed rows do not count as new purges.
 func collectTeamPurgeRows(tx *gorm.DB, team uuid.UUID, name, key string) error {
 	return tx.Exec(`INSERT INTO private_memory_purge_rows SELECT $1,`+key+`,row.space_id FROM `+pq.QuoteIdentifier(name)+` row
- JOIN memory_spaces s ON s.team_id=row.team_id AND s.id=row.space_id
- WHERE row.team_id=$2 AND (
-  EXISTS(SELECT FROM retiring_spaces r WHERE r.team_id=row.team_id AND r.space_id=row.space_id)
-  OR (s.migration_archive AND NOT EXISTS(SELECT FROM archive_rows a WHERE a.relation_name=$1
-       AND a.row_key=`+key+` AND a.destination=row.space_id AND a.disposition IS NOT NULL))
-  OR (NOT s.migration_archive AND EXISTS(SELECT FROM private_memory_migration_records m
-    JOIN deletion_writers w ON w.member=ANY(m.original_membership_ids) AND NOT w.human
-    WHERE m.team_id=row.team_id AND m.source_table=$1 AND m.destination_key=`+key+`
-    AND m.destination_space_id=row.space_id AND m.supporting_copy AND m.completed AND m.purged_at IS NULL)))
- ON CONFLICT DO NOTHING`, name, team).Error
-}
-
-// Never let dependency expansion pull a retained record or an independent
-// human note into the purge.
-func verifyTeamPurgeOwnership(tx *gorm.DB, team uuid.UUID) error {
-	var unsafe bool
-	err := tx.Raw(`SELECT EXISTS(SELECT FROM private_memory_purge_rows p
- JOIN archive_rows a ON a.relation_name=p.table_name AND a.row_key=p.row_key AND a.disposition IS NOT NULL)
- OR EXISTS(SELECT FROM private_memory_purge_rows p JOIN memory_spaces s ON s.id=p.space_id
- WHERE s.team_id=$1 AND NOT s.migration_archive AND s.kind='private'
- AND NOT EXISTS(SELECT FROM retiring_spaces r WHERE r.space_id=s.id)
- AND p.table_name IN ('knowledge_ingests','evidence_fragments','evidence_occurrences','evidence_sources',
- 'evidence_source_revisions','session_events','session_submissions','remember_submitted_items')
- AND NOT EXISTS(SELECT FROM private_memory_migration_records m WHERE m.team_id=s.team_id
- AND m.destination_space_id=s.id AND m.source_table=p.table_name AND m.destination_key=p.row_key
- AND m.supporting_copy AND m.completed AND m.purged_at IS NULL))`, team).Row().Scan(&unsafe)
-	if err != nil {
-		return err
-	}
-	if unsafe {
-		return access.ErrTeamOwnership
-	}
-	return nil
+ JOIN retiring_spaces s ON s.team_id=row.team_id AND s.space_id=row.space_id
+ WHERE row.team_id=$2 ON CONFLICT DO NOTHING`, name, team).Error
 }
 
 func scrubDeletedTeamAudit(tx *gorm.DB, team uuid.UUID) error {
 	if err := tx.Exec(`UPDATE audit_log a SET before_payload=NULL,after_payload=NULL,metadata='{"private_content_erased":true}'
- WHERE a.team_id=$1 AND (a.memory_space_id IS NULL OR EXISTS(SELECT FROM retired_memory_spaces r WHERE r.space_id=a.memory_space_id)
- OR EXISTS(SELECT FROM archive_rows r WHERE r.relation_name='audit_log' AND r.row_key=jsonb_build_array(a.id) AND r.disposition IS NULL))`, team).Error; err != nil {
+ WHERE a.team_id=$1 AND NOT EXISTS(SELECT FROM team_deletions d
+        WHERE d.team_id=a.team_id AND d.deletion_id=a.id)`, team).Error; err != nil {
 		return err
 	}
 	return tx.Exec(`UPDATE private_memory_migration_records m SET purged_at=now()

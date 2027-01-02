@@ -228,11 +228,13 @@ export function OAuthAuthorizePage({
             <div><dt>Credential</dt><dd>{preview.credential_name}</dd></div>
             <div><dt>Role</dt><dd>{roleLabel(preview.role)}</dd></div>
             <div><dt>Scopes</dt><dd>{scopesLabel(preview.scopes)}</dd></div>
-            <div><dt>Private memory</dt><dd>{preview.private_memory ? "Read/write" : "No access"}</dd></div>
-            <div><dt>Team memory</dt><dd>{teamSharedLabel(preview.team_shared_access)}</dd></div>
+            <div><dt>This key’s own notes</dt><dd>{preview.private_memory ? "Read/write" : "No access"}</dd></div>
+            <div><dt>Team memory in {preview.team_name}</dt><dd>{teamSharedLabel(preview.team_shared_access)}</dd></div>
+            {preview.personal && <div><dt>Key owner’s private {preview.team_name} notes</dt><dd>{preview.read_owner_notes ? "Read only" : "No access"}</dd></div>}
           </dl>
+          {preview.personal && <p>The owner can change this access for connected apps without reconnecting.</p>}
           <Button variant="default" className="primary-button" type="button" disabled={busy}
-            onClick={() => void run(async () => finish(await api.approveWithTeamKey(teamKey.trim())), INVALID_KEY_MESSAGE)}>
+            onClick={() => void run(async () => finish(await api.approveWithTeamKey(teamKey.trim(), preview.preview_id)), INVALID_KEY_MESSAGE, () => setPreview(null))}>
             <Check size={17} aria-hidden="true" />
             Connect
           </Button>

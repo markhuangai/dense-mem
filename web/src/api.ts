@@ -39,6 +39,7 @@ export type Team = {
 };
 
 export type Credential = {
+  management?: "personal" | "team";
   id: string;
   team_id: string;
   name: string;
@@ -412,6 +413,7 @@ export type TelemetryPricingConfigInput = {
 };
 
 type RequestOptions = {
+  headers?: Record<string, string>;
   method?: string;
   body?: unknown;
   signal?: AbortSignal;
@@ -545,8 +547,11 @@ export class ControlApi {
     return this.requestEnvelope<SSOGroupMapping>(`/sso/providers/${providerId}/mappings`, { method: "POST", body: input });
   }
 
-  deleteSSOGroupMapping(providerId: string, mappingId: string): Promise<{ status: string }> {
-    return this.requestEnvelope<{ status: string }>(`/sso/providers/${providerId}/mappings/${mappingId}`, { method: "DELETE" });
+  deleteSSOGroupMapping(providerId: string, mappingId: string, reviewed?: SSOGroupMapping): Promise<{ status: string }> {
+    return this.requestEnvelope<{ status: string }>(`/sso/providers/${providerId}/mappings/${mappingId}`, {
+      method: "DELETE",
+      headers: reviewed ? { "If-Match": `"${reviewed.team_id}/${reviewed.updated_at}"` } : undefined,
+    });
   }
 
   getDirectoryConnector(providerId: string): Promise<DirectoryConnector> {
@@ -734,6 +739,7 @@ export class ControlApi {
     return requestJson<T>(`${this.baseUrl}${path}`, {
       method: options.method ?? "GET",
       token: this.token || undefined,
+      headers: options.headers,
       body: options.body,
       signal: options.signal,
       credentials: this.token ? undefined : "include",

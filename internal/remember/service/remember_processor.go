@@ -662,6 +662,13 @@ func (p *rememberSynchronousProcessor) logRememberAuthorizationDenied(ctx contex
 	if p == nil || p.logger == nil {
 		return
 	}
+	logWriteDenial(ctx, p.logger, input, phase, err)
+}
+
+func logWriteDenial(ctx context.Context, logger observability.LogProvider, input RememberProcessRequest, phase string, err error) {
+	if logger == nil {
+		return
+	}
 	reason := "write_denied"
 	if errors.Is(err, domain.ErrMemoryOperationErased) {
 		reason = "operation_erased"
@@ -673,11 +680,16 @@ func (p *rememberSynchronousProcessor) logRememberAuthorizationDenied(ctx contex
 		observability.String("space_kind", string(input.SpaceKind)),
 		observability.String("reason", reason),
 	}
-	if contextual, ok := p.logger.(observability.ContextLogProvider); ok {
+	if actor, ok := requestctx.ActorFromContext(ctx); ok {
+		attrs = append(attrs, observability.LogAttr{Key: "key_revision", Value: actor.KeyRevision},
+			observability.LogAttr{Key: "read_revision", Value: actor.ReadRevision},
+			observability.String("capability", "write"), observability.String("next_action", "check_current_grants_and_space"))
+	}
+	if contextual, ok := logger.(observability.ContextLogProvider); ok {
 		contextual.LogContext(ctx, slog.LevelWarn, "remember_authorization_denied", attrs...)
 		return
 	}
-	p.logger.Warn("remember_authorization_denied", attrs...)
+	logger.Warn("remember_authorization_denied", attrs...)
 }
 
 func clampAssessorTurns(value int) int {

@@ -3,7 +3,14 @@
 package postgres
 
 import (
+	"github.com/markhuangai/dense-mem/internal/recall"
+	recallcontract "github.com/markhuangai/dense-mem/internal/recall/contract"
+	recallpg "github.com/markhuangai/dense-mem/internal/recall/postgres"
+
 	"context"
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
+	"github.com/markhuangai/dense-mem/internal/requestctx"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +42,24 @@ func TestCanonicalSSOOwnedCredentialCollectionAndSpaces(t *testing.T) {
 	otherTeamOwnerID := createLedgerSSOIdentity(t, adminDB, rls, otherTeamID)
 
 	repo := NewCredentialRepository(appDB, rls, privacypostgres.NewCredentialDeletionRepository(appDB, rls))
+	t.Run("team manager key may issue only its current scopes", func(t *testing.T) {
+		manager := &domain.Credential{TeamID: teamID, Name: "team manager", Role: "manager", Scopes: []string{"read", "write"},
+			KeyHash: uuid.NewString(), KeyPrefix: uuid.NewString()[:20]}
+		require.NoError(t, repo.CreateCredential(ctx, manager))
+		caller := requestctx.WithAuthenticationVerified(requestctx.WithActor(ctx, requestctx.Actor{
+			TeamID: teamID, MembershipID: manager.MembershipID, IdentityID: manager.ActorIdentityID, OwnerID: manager.OwnerID,
+			CredentialID: &manager.ID, KeyRevision: manager.KeyRevision, Role: manager.Role, AuthMethod: "api_key", Grants: manager.Scopes,
+		}))
+		issue := func(name string) error {
+			return repo.CreateCredential(caller, &domain.Credential{TeamID: teamID, Name: name, Role: "member",
+				KeyHash: uuid.NewString(), KeyPrefix: uuid.NewString()[:20], Scopes: []string{"read", "write"}})
+		}
+		require.NoError(t, issue("permitted job"))
+		require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+			return tx.Exec("DELETE FROM membership_grants WHERE membership_id=? AND grant_name='write'", manager.MembershipID).Error
+		}))
+		require.ErrorIs(t, issue("denied job"), accesscontract.ErrSSOEntitlementSuperseded)
+	})
 	profileA := createOwnedCredential(t, repo, teamID, ownerID, "profile-a")
 	profileB := createOwnedCredential(t, repo, teamID, ownerID, "profile-b")
 	credentialA := createOwnedCredential(t, repo, teamID, ownerID, "credential-a")
@@ -65,8 +90,110 @@ func TestCanonicalSSOOwnedCredentialCollectionAndSpaces(t *testing.T) {
 	}))
 	require.Equal(t, 1, privateSharedCount)
 
+	svc := accessservice.NewCredentialService(repo, nil, audit.New(auditpostgres.NewStore(appDB, rls)), nil)
+	employee := employeeTestContext(t, repo, teamID, ownerID)
+	other := employeeTestContext(t, repo, teamID, otherOwnerID)
+	_, err = svc.SetOwnerReading(other, teamID, credentialA.ID, credentialA.ReadRevision, true, "", "")
+	require.Error(t, err)
+	enabled, err := svc.SetOwnerReading(employee, teamID, credentialA.ID, credentialA.ReadRevision, true, "", "")
+	require.NoError(t, err)
+	require.Equal(t, credentialA.KeyRevision, enabled.KeyRevision)
+	require.Equal(t, credentialA.OwnerMembershipID, enabled.OwnerRead.MembershipID)
+	require.NotEqual(t, uuid.Nil, enabled.OwnerRead.Space.ID)
+	require.NotEqual(t, credentialA.MemorySpaceID, enabled.OwnerRead.Space.ID)
+	require.Equal(t, credentialA.MemorySpaces(), enabled.MemorySpaces())
+	require.ErrorIs(t, domain.AuthorizeMemoryMutation(enabled.OwnerRead.Space.ID, enabled.Scopes, enabled.MemorySpaces()), domain.ErrMemoryWriteDenied)
+	require.NoError(t, domain.AuthorizeMemoryMutation(credentialA.MemorySpaceID, enabled.Scopes, enabled.MemorySpaces()))
+	require.ErrorIs(t, domain.AuthorizeMemoryMutation(enabled.TeamSharedSpaceID, enabled.Scopes, enabled.MemorySpaces()), domain.ErrMemoryWriteDenied)
+	_, err = svc.SetOwnerReading(employee, teamID, credentialA.ID, credentialA.ReadRevision, false, "", "")
+	require.Error(t, err)
+	asReader := func(c *domain.Credential) requestctx.Actor {
+		return requestctx.Actor{TeamID: teamID, MembershipID: c.MembershipID, IdentityID: c.ActorIdentityID, OwnerID: c.OwnerID,
+			AuthMethod: "api_key", CredentialID: &c.ID, Grants: c.Scopes, AllowedSpaces: c.MemorySpaces(),
+			KeyRevision: c.KeyRevision, ReadRevision: c.ReadRevision, OwnerRead: c.OwnerRead}
+	}
+	session := requestctx.WithAuthenticationVerified(requestctx.WithActor(ctx, asReader(enabled)))
+	session = requestctx.WithRecallReadAuthority(session, func(ctx context.Context) (requestctx.Actor, error) {
+		live, err := repo.GetActiveByID(ctx, credentialA.ID)
+		if err != nil || live == nil {
+			return requestctx.Actor{}, err
+		}
+		return asReader(live), nil
+	})
+	for _, note := range []struct {
+		owner, space uuid.UUID
+		text, id     string
+	}{
+		{enabled.OwnerID, enabled.MemorySpaceID, "key", "00000000-0000-4000-8000-000000000001"},
+		{credentialB.OwnerID, credentialB.MemorySpaceID, "sibling", "00000000-0000-4000-8000-000000000002"},
+		{enabled.OwnerMembershipID, enabled.OwnerRead.Space.ID, "employee", "00000000-0000-4000-8000-000000000003"},
+	} {
+		ingest := seedPrivateMemoryIngest(t, adminDB, rls, teamID, note.owner, note.space, note.text)
+		require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
+			return tx.Exec(`INSERT INTO evidence_fragments(team_id,fragment_id,ingest_id,owner_profile_id,evidence_index,content,content_hash,space_id,space_generation)
+ VALUES(?,?,?,?,0,?,?,?,1)`, teamID, note.id, ingest, note.owner, note.text, "test-"+note.text, note.space).Error
+		}))
+	}
+	list := recall.NewInventoryService(recallpg.NewStore(appDB, rls, nil, nil), nil)
+	one := 1
+	req := recallcontract.InventoryRequest{Space: domain.MemorySpacePrivate, PageSize: &one}
+	first, err := list.ListEvidence(session, req)
+	require.NoError(t, err)
+	require.Len(t, first.Evidence, 1)
+	require.Equal(t, "key", first.Evidence[0].Preview)
+	require.NotEmpty(t, first.NextCursor)
+	req.Cursor = first.NextCursor
+	second, err := list.ListEvidence(session, req)
+	require.NoError(t, err)
+	require.Len(t, second.Evidence, 1)
+	require.Equal(t, "employee", second.Evidence[0].Preview)
+	require.Empty(t, second.NextCursor)
+	t.Run("read expansion stays on the read transaction", func(t *testing.T) {
+		pool, err := appDB.DB()
+		require.NoError(t, err)
+		previous := pool.Stats().MaxOpenConnections
+		pool.SetMaxOpenConns(1)
+		defer pool.SetMaxOpenConns(previous)
+		var backend int
+		visible := func(tx *gorm.DB, want bool) error {
+			var pid int
+			var ownerVisible bool
+			err := tx.Raw("SELECT pg_backend_pid(),dense_mem_space_allowed(?::uuid)", enabled.OwnerRead.Space.ID).Row().Scan(&pid, &ownerVisible)
+			if err != nil {
+				return err
+			}
+			if backend == 0 {
+				backend = pid
+			}
+			require.Equal(t, backend, pid)
+			require.Equal(t, want, ownerVisible)
+			return nil
+		}
+		require.NoError(t, storagepostgres.WithEvidenceReadTx(session, rls, appDB, teamID.String(), func(tx *gorm.DB) error { return visible(tx, true) }))
+		require.NoError(t, rls.WithTeamProfileTx(session, appDB, teamID.String(), enabled.OwnerID.String(), func(tx *gorm.DB) error {
+			if err := visible(tx, false); err != nil {
+				return err
+			}
+			require.ErrorIs(t, storagepostgres.AuthorizeMemoryMutationTx(session, tx, teamID.String(), enabled.OwnerID.String(), enabled.OwnerRead.Space.ID.String(), enabled.OwnerRead.Space.Generation), domain.ErrMemoryWriteDenied)
+			return nil
+		}))
+		sibling := requestctx.WithActor(ctx, asReader(credentialB))
+		require.NoError(t, storagepostgres.WithEvidenceReadTx(sibling, rls, appDB, teamID.String(), func(tx *gorm.DB) error { return visible(tx, false) }))
+	})
+	disabled, err := svc.SetOwnerReading(employee, teamID, credentialA.ID, enabled.ReadRevision, false, "", "")
+	require.NoError(t, err)
+	require.Zero(t, disabled.OwnerRead)
+	stale, err := list.ListEvidence(session, req)
+	require.ErrorIs(t, err, requestctx.ErrRecallReadDenied)
+	require.Nil(t, stale)
+	fresh, err := list.ListEvidence(requestctx.WithActor(ctx, asReader(disabled)), req)
+	require.NoError(t, err)
+	require.Empty(t, fresh.Evidence)
+	require.Equal(t, credentialA.KeyRevision, disabled.KeyRevision)
+	require.Greater(t, disabled.ReadRevision, enabled.ReadRevision)
+
 	rotatedPrefix := "dm_" + strings.ReplaceAll(credentialA.ID.String(), "-", "")[:20]
-	rotation, err := repo.RotateForTeam(ctx, teamID, credentialA.ID, "rotated-hash", rotatedPrefix, "rot8ed", nil)
+	rotation, err := repo.RotateForTeam(employeeTestContext(t, repo, teamID, ownerID), teamID, credentialA.ID, "rotated-hash", rotatedPrefix, "rot8ed", nil, accesscontract.Rotation{Revision: credentialA.KeyRevision, OwnerMembershipID: credentialA.OwnerMembershipID})
 	require.NoError(t, err)
 	require.NotNil(t, rotation)
 	require.Equal(t, credentialA.MemorySpaceID, rotation.MemorySpaceID)
@@ -120,7 +247,7 @@ func TestDeleteForTeamRetiresPromotedSSOCredentialPrivateSpace(t *testing.T) {
 
 	rows, err := credentialRepo.UpdateRoleForTeam(ctx, teamID, target.ID, "manager", []string{"read", "write"})
 	require.NoError(t, err)
-	require.Equal(t, int64(1), rows)
+	require.Zero(t, rows, "personal credentials cannot be promoted")
 
 	rows, err = credentialRepo.DeleteForTeamWithAudit(ctx, teamID, target.ID, privacycontract.CredentialDeletionAuditInput{ActorRole: "control"})
 	require.NoError(t, err)
@@ -306,6 +433,10 @@ func createLedgerSSOIdentity(t *testing.T, db *gorm.DB, rls *storagepostgres.RLS
 		`, membershipID, identityID, teamID, providerID, now, now).Error; err != nil {
 			return err
 		}
+		if err := tx.Exec(`INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,reason)
+			VALUES(?,?,?,'membership')`, teamID, membershipID, identityID).Error; err != nil {
+			return err
+		}
 		if err := tx.Exec(`INSERT INTO sso_group_mappings(provider_id,team_id,group_id,scopes) VALUES(?,?,'test-group',ARRAY['read','write'])`, providerID, teamID).Error; err != nil {
 			return err
 		}
@@ -320,8 +451,15 @@ func createLedgerSSOIdentity(t *testing.T, db *gorm.DB, rls *storagepostgres.RLS
 	return identityID
 }
 
+func employeeTestContext(t *testing.T, repo *credentialRepository, team, identity uuid.UUID) context.Context {
+	t.Helper()
+	return testfixture.EmployeeSession(t, t.Context(), repo.db, repo.rls, team, identity)
+}
+
 func createOwnedCredential(t *testing.T, repo *credentialRepository, teamID, ownerID uuid.UUID, name string) *domain.Credential {
 	t.Helper()
+	ctx := employeeTestContext(t, repo, teamID, ownerID)
+	actor, _ := requestctx.ActorFromContext(ctx)
 	id := uuid.New()
 	prefix := "dm_" + strings.ReplaceAll(id.String(), "-", "")[:20]
 	credential := &domain.Credential{
@@ -331,11 +469,11 @@ func createOwnedCredential(t *testing.T, repo *credentialRepository, teamID, own
 		KeyHash:         "hash-" + id.String(),
 		KeyPrefix:       prefix,
 		KeySuffix:       "suffix",
-		Scopes:          []string{"read", "write"},
+		Scopes:          []string{"read"},
 		RateLimit:       60,
-		OwnerIdentityID: &ownerID,
+		OwnerIdentityID: &ownerID, OwnerMembershipID: actor.MembershipID, Class: domain.PersonalCredential,
 	}
-	require.NoError(t, repo.CreateCredential(context.Background(), credential))
+	require.NoError(t, repo.CreateCredential(ctx, credential))
 	return credential
 }
 
@@ -420,18 +558,15 @@ func TestCanonicalCredentialScopesRespectMembershipGrants(t *testing.T) {
 	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
 		return tx.Exec(`UPDATE team_memberships SET maximum_grants = ARRAY['read']::text[] WHERE team_id = ? AND actor_identity_id = ?`, teamUUID, ownerID).Error
 	}))
-	updated, err = service.UpdateScopesForTeam(ctx, teamUUID, owned.ID, []string{"read"}, nil, "control", "127.0.0.1", "owned-scope-downgrade")
+	_, err = service.UpdateScopesForTeam(ctx, teamUUID, owned.ID, []string{"read", "write"}, nil, "control", "127.0.0.1", "owned-upgrade")
+	require.Error(t, err)
+	_, err = service.UpdateRoleForTeam(ctx, teamUUID, owned.ID, "manager", nil, "control", "127.0.0.1", "owned-role")
+	require.Error(t, err)
+	updated, err = repo.GetByIDForTeam(ctx, teamUUID, owned.ID)
 	require.NoError(t, err)
-	require.Equal(t, []string{"read"}, updated.Scopes)
-	updated, err = service.UpdateScopesForTeam(ctx, teamUUID, owned.ID, []string{"read", "write"}, nil, "control", "127.0.0.1", "owned-scope-upgrade")
-	require.NoError(t, err)
+	require.Equal(t, "member", updated.Role)
 	require.True(t, updated.MemoryCapabilities().Private.Write)
 	require.False(t, updated.MemoryCapabilities().TeamShared.Write)
-	updated, err = service.UpdateRoleForTeam(ctx, teamUUID, owned.ID, "manager", nil, "control", "127.0.0.1", "owned-role-promotion")
-	require.NoError(t, err)
-	require.True(t, updated.MemoryCapabilities().Private.Write)
-	require.False(t, updated.MemoryCapabilities().TeamShared.Write)
-	require.Equal(t, []string{"read", "write"}, updated.Scopes)
 	require.Equal(t, []string{"read"}, updated.EffectiveMemoryGrants)
 
 	require.NoError(t, rls.WithSystemTx(ctx, adminDB, func(tx *gorm.DB) error {
@@ -585,7 +720,7 @@ func TestCanonicalCredentialLifecycleRetainsDisabledIdentity(t *testing.T) {
 	require.Equal(t, active.TeamSharedSpaceID, listed[0].TeamSharedSpaceID)
 
 	rotatedPrefix := "dm_rotated_" + keyID.String()[:13]
-	rotation, err := repo.RotateForTeam(ctx, teamID, keyID, "rotated-hash", rotatedPrefix, "rotate", nil)
+	rotation, err := repo.RotateForTeam(ctx, teamID, keyID, "rotated-hash", rotatedPrefix, "rotate", nil, accesscontract.Rotation{Revision: 1})
 	require.NoError(t, err)
 	require.NotNil(t, rotation)
 	require.NoError(t, repo.TouchLastUsedBatch(ctx, []LastUsedUpdate{{ID: keyID, At: time.Now().UTC()}}))
@@ -601,7 +736,7 @@ func TestCanonicalCredentialLifecycleRetainsDisabledIdentity(t *testing.T) {
 	active, err = repo.GetActiveByPrefix(ctx, rotatedPrefix)
 	require.NoError(t, err)
 	require.Nil(t, active)
-	rotation, err = repo.RotateForTeam(ctx, teamID, keyID, "restored-hash", rotatedPrefix, "stored", nil)
+	rotation, err = repo.RotateForTeam(ctx, teamID, keyID, "restored-hash", rotatedPrefix, "stored", nil, accesscontract.Rotation{Revision: 1})
 	require.NoError(t, err)
 	require.Nil(t, rotation)
 
@@ -704,7 +839,7 @@ func TestCanonicalCredentialRevocationPreservesSharedActorAcrossTeams(t *testing
 	require.NoError(t, err)
 	require.NotNil(t, activeB)
 
-	rotation, err := repo.RotateForTeam(ctx, teamA, keyA, "shared-actor-hash-a-restored", "dm_"+keyA.String()[:20], "restor", nil)
+	rotation, err := repo.RotateForTeam(ctx, teamA, keyA, "shared-actor-hash-a-restored", "dm_"+keyA.String()[:20], "restor", nil, accesscontract.Rotation{Revision: 1})
 	require.NoError(t, err)
 	require.Nil(t, rotation)
 	rows, err = repo.DeleteForTeamWithAudit(ctx, teamA, keyA, privacycontract.CredentialDeletionAuditInput{ActorRole: "control"})
@@ -746,13 +881,14 @@ func (r *canonicalSSORefreshGroups) ResolveGroups(context.Context, domain.SSOPro
 	return []string{"test-group"}, nil
 }
 func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.T) {
+	t.Run("independent jobs cross cutover without an issuer check", checkIndependentJobCutover)
 	admin, app, rls, cleanup := setupLedgerWithInstaller(t, "", storagepostgres.RunV2Checkpoint)
 	defer cleanup()
 	ctx := context.Background()
 	team := uuid.MustParse(createLedgerTeam(t, admin, rls, "cache-refresh-auth"))
 	owner := createLedgerSSOIdentity(t, admin, rls, team)
 	repo := NewCredentialRepository(app, rls, nil)
-	credential := createOwnedCredential(t, repo, team, owner, "cache-refresh-key")
+	credential := createLegacyKey(t, admin, rls, team, &owner, "cache-refresh-key")
 	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
 		return tx.Exec(`UPDATE sso_providers SET groups_endpoint='https://issuer.example.test/users/{subject}/groups',client_secret_env='TEST_SERVICE',groups_scopes=ARRAY['read'] WHERE id=(SELECT provider_id FROM sso_identities WHERE id=?)`, owner).Error
 	}))
@@ -762,6 +898,8 @@ func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.
 	var revision int64
 	require.NoError(t, admin.Raw("SELECT authority_revision FROM sso_providers").Row().Scan(&revision))
 	require.NoError(t, storagepostgres.RunUp(ctx, admin))
+	// The restricted runtime role predates the new retirement table.
+	require.NoError(t, admin.Exec("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "+ledgerTestRole).Error)
 	ssoRepo := NewSSORepository(app, rls)
 	provider, err := ssoRepo.GetProvider(ctx, *credential.SSOProviderID)
 	require.NoError(t, err)
@@ -787,9 +925,9 @@ func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.
 			validated, err := validator.ValidateCredential(ctx, loaded)
 			assert.NoError(t, err, "a successful refresh must not intersect with expired-cache empty scopes")
 			if assert.NotNil(t, validated) {
-				assert.Equal(t, []string{"read", "write"}, validated.Scopes)
+				assert.Equal(t, []string{"read"}, validated.Scopes)
 				assert.True(t, validated.MemoryCapabilities().Private.Write)
-				assert.True(t, validated.MemoryCapabilities().TeamShared.Write)
+				assert.False(t, validated.MemoryCapabilities().TeamShared.Write)
 			}
 			assert.Equal(t, 1, resolver.calls)
 			cache, err := ssoRepo.GetEntitlementCache(ctx, *loaded.SSOProviderID, loaded.SSOSubject)
@@ -797,26 +935,6 @@ func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.
 			require.NotNil(t, cache)
 			assert.Equal(t, "active", cache.Status)
 			assert.True(t, cache.ExpiresAt.After(time.Now()))
-		})
-	}
-	for _, failure := range []string{"provider_unavailable", "unmapped_group"} {
-		t.Run(failure, func(t *testing.T) {
-			require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
-				return tx.Exec(`UPDATE sso_entitlement_cache SET expires_at=now()-interval '1 second' WHERE subject=?`, "subject-"+owner.String()).Error
-			}))
-			loaded, err := repo.GetActiveByPrefix(ctx, credential.KeyPrefix)
-			require.NoError(t, err)
-			require.NotNil(t, loaded)
-			resolver := &canonicalSSORefreshGroups{groups: []string{"unmapped"}}
-			want := accessservice.ErrSSOAccessDenied
-			if failure == "provider_unavailable" {
-				resolver.err = accessservice.ErrSSOGroupRefreshUnavailable
-				want = accessservice.ErrSSOEntitlementRefreshStale
-			}
-			validator := accessservice.NewSSOService(ssoRepo, accessservice.SSOConfig{GroupResolver: resolver, EntitlementCacheTTL: time.Minute})
-			validated, err := validator.ValidateCredential(ctx, loaded)
-			require.ErrorIs(t, err, want)
-			require.Nil(t, validated)
 		})
 	}
 	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
@@ -851,15 +969,175 @@ func TestCanonicalSSOCredentialRefreshPreservesAuthorizationCeilings(t *testing.
 		require.Nil(t, validated)
 	})
 	t.Run("key_revoked_after_lookup", func(t *testing.T) {
-		loaded, err := repo.GetActiveByPrefix(ctx, credential.KeyPrefix)
+		other := createOwnedCredential(t, repo, team, owner, "revoked-after-lookup")
+		loaded, err := repo.GetActiveByPrefix(ctx, other.KeyPrefix)
 		require.NoError(t, err)
 		require.NotNil(t, loaded)
 		require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
-			return tx.Exec(`UPDATE credentials SET status='revoked', revoked_at=now() WHERE id=?`, credential.ID).Error
+			return tx.Exec(`UPDATE credentials SET status='revoked', revoked_at=now() WHERE id=?`, other.ID).Error
 		}))
 		validator := accessservice.NewSSOService(ssoRepo, accessservice.SSOConfig{})
 		validated, err := validator.ValidateCredential(ctx, loaded)
 		require.ErrorIs(t, err, accessservice.ErrSSOAccessDenied)
 		require.Nil(t, validated)
 	})
+	for _, failure := range []string{"provider_unavailable", "unmapped_group"} {
+		t.Run(failure, func(t *testing.T) {
+			require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+				return tx.Exec(`UPDATE sso_entitlement_cache SET expires_at=now()-interval '1 second' WHERE subject=?`, "subject-"+owner.String()).Error
+			}))
+			loaded, err := repo.GetActiveByPrefix(ctx, credential.KeyPrefix)
+			require.NoError(t, err)
+			require.NotNil(t, loaded)
+			resolver := &canonicalSSORefreshGroups{groups: []string{"unmapped"}}
+			want := accessservice.ErrSSOAccessDenied
+			if failure == "provider_unavailable" {
+				resolver.err = accessservice.ErrSSOGroupRefreshUnavailable
+				want = accessservice.ErrSSOEntitlementRefreshStale
+			}
+			validator := accessservice.NewSSOService(ssoRepo, accessservice.SSOConfig{GroupResolver: resolver, EntitlementCacheTTL: time.Minute})
+			validated, err := validator.ValidateCredential(ctx, loaded)
+			require.ErrorIs(t, err, want)
+			require.Nil(t, validated)
+		})
+	}
+
+}
+
+// Use the old row shape when exercising upgrades. The current writer always
+// requires the new schema and must never issue a writable personal key.
+func createLegacyKey(t *testing.T, db *gorm.DB, rls *storagepostgres.RLS, team uuid.UUID, owner *uuid.UUID, name string) *domain.Credential {
+	t.Helper()
+	id := uuid.New()
+	key := &domain.Credential{ID: id, TeamID: team, KeyPrefix: "dm_" + id.String()[:19], OwnerIdentityID: owner, Name: name}
+	require.NoError(t, rls.WithSystemTx(t.Context(), db, func(tx *gorm.DB) error {
+		if err := setActiveSSOTeamMutationScope(t.Context(), tx, team.String()); err != nil {
+			return err
+		}
+		if owner != nil {
+			var provider uuid.UUID
+			if err := tx.Raw("SELECT provider_id FROM sso_identities WHERE id=?", *owner).Row().Scan(&provider); err != nil {
+				return err
+			}
+			key.SSOProviderID = &provider
+		}
+		if err := tx.Exec(`INSERT INTO actor_identities(id,team_id,kind,display_name) VALUES(?,?,'api_client',?)`, id, team, name).Error; err != nil {
+			return err
+		}
+		if err := tx.Raw(`INSERT INTO team_memberships(team_id,actor_identity_id,maximum_grants)
+             VALUES(?,?,ARRAY['read','write']) RETURNING id`, team, id).Row().Scan(&key.MembershipID); err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO membership_grants(membership_id,grant_name) VALUES($1,'read'),($1,'write')`, key.MembershipID).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`INSERT INTO credentials(id,actor_identity_id,owner_identity_id,team_id,key_hash,key_prefix,name,scopes)
+           VALUES($1,$1,$2,$3,$4,$5,$6,ARRAY['read','write'])`, id, owner, team, "test-"+id.String(), key.KeyPrefix, name).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,credential_id,reason)
+            VALUES($1,$2,$2,$2,'credential')`, team, id).Error
+	}))
+	return key
+}
+
+func checkIndependentJobCutover(t *testing.T) {
+	admin, app, rls, cleanup := setupLedgerWithInstaller(t, "", storagepostgres.RunV2Checkpoint)
+	defer cleanup()
+	ctx := t.Context()
+	team := uuid.MustParse(createLedgerTeam(t, admin, rls, "nightly-import"))
+	owner := createLedgerSSOIdentity(t, admin, rls, team)
+	writer := audit.New(auditpostgres.NewStore(admin, rls))
+	key := func(name string, rate int) *domain.Credential {
+		t.Helper()
+		k := createLegacyKey(t, admin, rls, team, &owner, name)
+		teamID := team.String()
+		require.NoError(t, writer.CredentialCreated(ctx, &teamID, k.ID.String(), map[string]any{
+			"id": k.ID.String(), "team_id": teamID, "credential_name": name, "role": "member",
+			"rate_limit": rate, "scopes": []string{"read", "write"},
+			"memory_access": domain.MemoryAccess{Private: domain.MemoryPermission{Read: true, Write: true},
+				TeamShared: domain.MemoryPermission{Read: true, Write: true}},
+		}, nil, "manager", "127.0.0.1", "shared-correlation"))
+		return k
+	}
+	job := key("nightly", 0)
+	reader := key("readonly", 0)
+	blocked := key("revoked", 0)
+	expired := key("expired", 0)
+	ambiguous := key("earlier-tab", 120)
+	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+		if err := tx.Exec("DELETE FROM membership_grants WHERE membership_id=? AND grant_name='write'", reader.MembershipID).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("UPDATE credentials SET status='revoked',revoked_at=now() WHERE id=?", blocked.ID).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("UPDATE credentials SET expires_at=now()-interval '1 minute' WHERE id=?", expired.ID).Error; err != nil {
+			return err
+		}
+		return tx.Exec("UPDATE sso_entitlement_cache SET expires_at=now()-interval '1 minute' WHERE provider_id=?", job.SSOProviderID).Error
+	}))
+	repo := NewCredentialRepository(app, rls, nil)
+	provider := &canonicalSSORefreshGroups{err: accessservice.ErrSSOGroupRefreshUnavailable}
+	validator := accessservice.NewSSOService(NewSSORepository(app, rls), accessservice.SSOConfig{GroupResolver: provider})
+	for _, step := range []string{"expired issuer cache", "missing issuer cache", "former issuer"} {
+		t.Run(step, func(t *testing.T) {
+			require.NoError(t, storagepostgres.RunUp(ctx, admin))
+			for _, k := range []*domain.Credential{job, reader} {
+				current, err := repo.GetActiveByPrefix(ctx, k.KeyPrefix)
+				require.NoError(t, err)
+				require.NotNil(t, current)
+				require.Equal(t, domain.TeamCredential, current.Class)
+				require.Nil(t, current.OwnerIdentityID)
+				require.False(t, current.ReadOwnerNotes)
+				require.Equal(t, k.MembershipID, current.MembershipID)
+				current, err = validator.ValidateCredential(ctx, current)
+				require.NoError(t, err)
+				require.Equal(t, k == job, current.MemoryCapabilities().TeamShared.Write)
+				require.True(t, current.MemoryCapabilities().Private.Write)
+				require.Zero(t, provider.calls)
+			}
+			for _, k := range []*domain.Credential{blocked, expired} {
+				inactive, err := repo.GetActiveByID(ctx, k.ID)
+				require.NoError(t, err)
+				require.Nil(t, inactive)
+			}
+			personal, err := repo.GetByIDForTeam(ctx, team, ambiguous.ID)
+			require.NoError(t, err)
+			if step == "former issuer" {
+				require.Nil(t, personal)
+				inactive, err := repo.GetActiveByPrefix(ctx, ambiguous.KeyPrefix)
+				require.NoError(t, err)
+				require.Nil(t, inactive)
+				var retired bool
+				require.NoError(t, rls.WithSystemReadOnlyRepeatableTx(ctx, admin, func(tx *gorm.DB) error {
+					return tx.Raw(`SELECT c.management_class='personal' AND c.status='disabled'
+ AND c.revoked_at IS NOT NULL AND NOT c.read_owner_notes AND c.scopes=ARRAY['read']
+ AND h.status='revoked' AND h.ended_at IS NOT NULL AND h.end_reason='verified_group_loss'
+ AND k.status='revoked' AND EXISTS(SELECT FROM private_retirement_intents i
+   WHERE i.team_id=c.team_id AND i.reason=h.end_reason AND i.membership_id=h.id AND i.credential_id IS NULL)
+ AND EXISTS(SELECT FROM private_retirement_intents i
+   WHERE i.team_id=c.team_id AND i.reason=h.end_reason AND i.membership_id=k.id AND i.credential_id=c.id)
+ FROM credentials c JOIN team_memberships h ON h.id=c.owner_membership_id AND h.team_id=c.team_id
+ JOIN team_memberships k ON k.team_id=c.team_id AND k.actor_identity_id=c.actor_identity_id
+ WHERE c.team_id=? AND c.id=? AND h.actor_identity_id=? AND k.id=?`, team, ambiguous.ID, owner, ambiguous.MembershipID).Row().Scan(&retired)
+				}))
+				require.True(t, retired)
+				return
+			}
+			require.NotNil(t, personal)
+			require.Equal(t, domain.PersonalCredential, personal.Class)
+			require.Equal(t, []string{"read"}, personal.Scopes)
+			require.False(t, personal.ReadOwnerNotes)
+			require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+				if step == "expired issuer cache" {
+					return tx.Exec("DELETE FROM sso_entitlement_cache WHERE provider_id=?", job.SSOProviderID).Error
+				}
+				if step == "missing issuer cache" {
+					return endMembershipTx(ctx, tx, team, personal.OwnerMembershipID, "verified_group_loss")
+				}
+				return nil
+			}))
+		})
+	}
 }

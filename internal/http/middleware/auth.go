@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 
+	accesscontract "github.com/markhuangai/dense-mem/internal/access/contract"
 	"github.com/markhuangai/dense-mem/internal/domain"
 	httpcontract "github.com/markhuangai/dense-mem/internal/http/contract"
 	"github.com/markhuangai/dense-mem/internal/httperr"
@@ -268,6 +269,9 @@ func AuthMiddlewareWithOptions(repo accessservice.CredentialStore, auditSvc acce
 				}
 				key = validated
 			}
+			if key.OwnerIdentityID != nil && opts.SSOEntitlementValidator == nil {
+				return httperr.New(httperr.FORBIDDEN, "credential verification required")
+			}
 			teamID = key.GetTeamID()
 			if teamID == uuid.Nil {
 				logAuthFailure(c, auditSvc, securitySvc, nil, "AUTH_INVALID", "api credential is not team bound")
@@ -495,6 +499,12 @@ func setSessionPrincipal(c *echo.Context, refresh refreshAuthenticatedActor, aut
 		return err
 	}
 	ctx := requestctx.WithAuthenticationSecrets(c.Request().Context(), secrets...)
+	if authMethod == "sso_session" && len(secrets) > 0 {
+		ctx = accesscontract.WithEmployeeSession(ctx, accessservice.HashSSOToken(secrets[0]))
+		if actor.SSOCheck != nil {
+			ctx = accesscontract.WithSSOEntitlementCheck(ctx, *actor.SSOCheck)
+		}
+	}
 	ctx = context.WithValue(ctx, principalContextKey{}, principal)
 	ctx = requestctx.WithActor(ctx, actorContext)
 	ctx = requestctx.WithAuthenticationVerified(ctx)
@@ -574,6 +584,11 @@ func principalAndActorContext(actor *domain.AuthenticatedActor, authMethod, keyP
 		Role:           actor.Membership.Role,
 		Grants:         append([]string(nil), actor.Membership.Grants...),
 		AllowedSpaces:  append([]domain.MemorySpaceAccess(nil), actorAllowedSpaces(actor)...),
+	}
+	if key := actor.Credential; key != nil {
+		actorContext.KeyRevision = key.KeyRevision
+		actorContext.ReadRevision = key.ReadRevision
+		actorContext.OwnerRead = key.OwnerRead
 	}
 	return principal, actorContext, nil
 }

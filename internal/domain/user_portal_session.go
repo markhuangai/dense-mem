@@ -12,6 +12,7 @@ import (
 type UserPortalSession struct {
 	SessionHash  string
 	CredentialID uuid.UUID
+	KeyRevision  int64
 	CSRFHash     string
 	ExpiresAt    time.Time
 	CreatedAt    time.Time

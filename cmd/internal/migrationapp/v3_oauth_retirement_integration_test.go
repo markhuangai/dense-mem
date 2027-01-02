@@ -49,19 +49,34 @@ func (s schemaCluster) verifyOAuthRetirement(t *testing.T) {
 			providers := access.NewSSORepository(db, rls)
 			provider := domain.SSOProvider{ID: uuid.New(), Name: "employee", Kind: domain.SSOProviderKindGenericOIDC, IssuerURL: "https://issuer.example.test", ClientID: "browser", IdentityClaim: "sub", Enabled: true, GroupsScopes: []string{}}
 			require.NoError(t, providers.CreateProvider(ctx, &provider))
-			mapping := domain.SSOGroupMapping{ID: uuid.New(), TeamID: team.ID, ProviderID: provider.ID, GroupID: "readers", Role: "member", Scopes: []string{"read", "feedback:read"}, Enabled: true}
-			require.NoError(t, providers.CreateMapping(ctx, &mapping))
 			user := domain.SSOIdentity{ProviderID: provider.ID, Subject: "employee", ExternalID: "employee", Active: true}
 			require.NoError(t, providers.UpsertIdentity(ctx, &user))
-			member, err := providers.UpsertTeamMembershipForMapping(ctx, user, mapping, "employee")
-			require.NoError(t, err)
-			family := uuid.New()
+			memberID, family := uuid.New(), uuid.New()
 			require.NoError(t, rls.WithSystemTx(ctx, db, func(tx *gorm.DB) error {
+				// The integrity checkpoint predates membership endings and
+				// mapping deletion records. Preserve both original scopes.
+				if err := tx.Exec(`INSERT INTO sso_group_mappings(provider_id,team_id,group_id,role,scopes,enabled,origin)
+ VALUES(?,?,'readers','member',ARRAY['read','feedback:read'],true,'manual')`, provider.ID, team.ID).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec(`INSERT INTO team_memberships(id,team_id,actor_identity_id,status,maximum_grants,
+ sso_provider_id,sso_group_id,sso_entitlement_status,sso_profile_name)
+ VALUES(?,?,?,'active',ARRAY['read','feedback:read'],?,'readers','active','employee')`, memberID, team.ID, user.ID, provider.ID).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec(`INSERT INTO membership_grants(membership_id,grant_name,source)
+ VALUES($1,'read','legacy_scope'),($1,'feedback:read','legacy_scope')`, memberID).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec(`INSERT INTO ownership_aliases(team_id,legacy_owner_id,canonical_identity_id,reason)
+ VALUES(?,?,?,'membership')`, team.ID, memberID, user.ID).Error; err != nil {
+					return err
+				}
 				if err := tx.Exec(`INSERT INTO oauth_clients(client_id,registration_kind,redirect_uris) VALUES('app','dcr',ARRAY['http://127.0.0.1/callback'])`).Error; err != nil {
 					return err
 				}
 				if err := tx.Exec(`INSERT INTO oauth_grants(id,client_id,auth_source,team_id,identity_id,membership_id,owner_id,sso_provider_id,resource,scopes,expires_at)
-                    VALUES(?,'app','sso',?,?,?,?,?,'https://memory.example.test/mcp',ARRAY['read','feedback:read'],now()+interval '1 day')`, family, team.ID, user.ID, member.ID, member.OwnerID, provider.ID).Error; err != nil {
+                    VALUES(?,'app','sso',?,?,?,?,?,'https://memory.example.test/mcp',ARRAY['read','feedback:read'],now()+interval '1 day')`, family, team.ID, user.ID, memberID, memberID, provider.ID).Error; err != nil {
 					return err
 				}
 				if err := tx.Exec(`INSERT INTO oauth_access_tokens(token_hash,grant_id,expires_at) VALUES('access',?,now()+interval '1 hour')`, family).Error; err != nil {
@@ -86,7 +101,7 @@ func (s schemaCluster) verifyOAuthRetirement(t *testing.T) {
 					if err := tx.Raw(`SELECT g.revoked_at IS NOT NULL,a.revoked_at IS NOT NULL,r.revoked_at IS NOT NULL,g.revoked_reason,
                       g.scopes=CASE WHEN ? THEN ARRAY['read'] ELSE ARRAY['read','feedback:read'] END
                       FROM oauth_grants g JOIN oauth_access_tokens a ON a.grant_id=g.id JOIN oauth_refresh_tokens r ON r.grant_id=g.id
-                      WHERE g.id=? AND g.membership_id=? AND g.owner_id=?`, retired, family, member.ID, member.OwnerID).Row().Scan(&grant, &accessToken, &refresh, &reason, &scopesMatch); err != nil {
+                      WHERE g.id=? AND g.membership_id=? AND g.owner_id=?`, retired, family, memberID, memberID).Row().Scan(&grant, &accessToken, &refresh, &reason, &scopesMatch); err != nil {
 						return err
 					}
 					require.True(t, scopesMatch)
@@ -133,7 +148,8 @@ func (s schemaCluster) verifyOAuthRetirement(t *testing.T) {
 			memberships, err := providers.ListTeamMembershipsForIdentity(ctx, user.ID)
 			require.NoError(t, err)
 			require.Len(t, memberships, 1)
-			require.Equal(t, member.ID, memberships[0].Membership.ID)
+			require.Equal(t, memberID, memberships[0].Membership.ID)
+			require.Equal(t, memberID, memberships[0].Membership.OwnerID)
 			require.Equal(t, []string{"read"}, memberships[0].Membership.Grants)
 			loaded, err := providers.GetIdentityByProviderSubject(ctx, provider.ID, user.Subject)
 			require.NoError(t, err)

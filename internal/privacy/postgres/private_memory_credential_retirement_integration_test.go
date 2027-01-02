@@ -6,6 +6,8 @@ import (
 	"context"
 	accesspostgres "github.com/markhuangai/dense-mem/internal/access/postgres"
 	privacycontract "github.com/markhuangai/dense-mem/internal/privacy/contract"
+	storage "github.com/markhuangai/dense-mem/internal/storage/postgres"
+	"github.com/markhuangai/dense-mem/internal/storage/postgres/testfixture"
 	"testing"
 	"time"
 
@@ -18,17 +20,19 @@ import (
 )
 
 func TestPrivateMemoryCredentialRetirementUpgradesActiveErasure(t *testing.T) {
+	t.Run("departure after claim does not starve another team", checkDepartureDuringErase)
 	adminDB, appDB, rls, cleanup := setupLedgerRepositoryDB(t)
 	defer cleanup()
 
 	ctx := context.Background()
 	teamID := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "private-erasure-active-retirement"))
 	ownerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
+	employee := testfixture.EmployeeSession(t, ctx, appDB, rls, teamID, ownerID)
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
 	repo := NewPrivateMemoryRepository(appDB, rls)
 	require.NoError(t, repo.Prepare(ctx))
 
-	queuedTarget := createOwnedCredential(t, credentialRepo, teamID, ownerID, "active-queued")
+	queuedTarget := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "active-queued")
 	seedPrivateMemoryIngest(t, adminDB, rls, teamID, queuedTarget.ID, queuedTarget.MemorySpaceID, "active queued private content")
 	queuedErase, created, err := repo.RequestCredentialErasure(ctx, PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: queuedTarget.ID, CredentialID: queuedTarget.ID,
@@ -40,7 +44,7 @@ func TestPrivateMemoryCredentialRetirementUpgradesActiveErasure(t *testing.T) {
 	require.True(t, created)
 	require.Equal(t, domain.PrivateMemoryErasureQueued, queuedErase.Status)
 
-	queuedRetirement, created, err := repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
+	queuedRetirement, created, err := repo.DisableSSOCredential(employee, PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: queuedTarget.ID,
 		IdempotencyScopeHash: privacycontract.Hash("active-queued-retirement", queuedTarget.ID.String()),
 		RequestHash:          privacycontract.Hash("active-queued-retirement-request", queuedTarget.ID.String()),
@@ -56,7 +60,7 @@ func TestPrivateMemoryCredentialRetirementUpgradesActiveErasure(t *testing.T) {
 	require.Equal(t, queuedErase.WorkerID, queuedRetirement.WorkerID)
 	require.Equal(t, queuedErase.LeaseUntil, queuedRetirement.LeaseUntil)
 	require.True(t, queuedRetirement.RetireSpace)
-	queuedRetirementReplay, replayCreated, err := repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
+	queuedRetirementReplay, replayCreated, err := repo.DisableSSOCredential(employee, PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: queuedTarget.ID,
 		IdempotencyScopeHash: privacycontract.Hash("active-queued-retirement", queuedTarget.ID.String()),
 		RequestHash:          privacycontract.Hash("active-queued-retirement-request", queuedTarget.ID.String()),
@@ -88,7 +92,7 @@ func TestPrivateMemoryCredentialRetirementUpgradesActiveErasure(t *testing.T) {
 	require.NoError(t, adminDB.Raw(`SELECT lifecycle_state FROM memory_spaces WHERE id = ?`, queuedTarget.MemorySpaceID).Row().Scan(&lifecycle))
 	require.Equal(t, domain.MemorySpaceRetired, lifecycle)
 
-	processingTarget := createOwnedCredential(t, credentialRepo, teamID, ownerID, "active-processing")
+	processingTarget := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "active-processing")
 	seedPrivateMemoryIngest(t, adminDB, rls, teamID, processingTarget.ID, processingTarget.MemorySpaceID, "active processing private content")
 	processingErase, created, err := repo.RequestCredentialErasure(ctx, PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: processingTarget.ID, CredentialID: processingTarget.ID,
@@ -103,7 +107,7 @@ func TestPrivateMemoryCredentialRetirementUpgradesActiveErasure(t *testing.T) {
 	require.NotNil(t, processingClaim)
 	require.Equal(t, processingErase.ID, processingClaim.ID)
 
-	processingRetirement, created, err := repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
+	processingRetirement, created, err := repo.DisableSSOCredential(employee, PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: processingTarget.ID,
 		IdempotencyScopeHash: privacycontract.Hash("active-processing-retirement", processingTarget.ID.String()),
 		RequestHash:          privacycontract.Hash("active-processing-retirement-request", processingTarget.ID.String()),
@@ -120,7 +124,7 @@ func TestPrivateMemoryCredentialRetirementUpgradesActiveErasure(t *testing.T) {
 	require.Equal(t, processingClaim.LeaseUntil, processingRetirement.LeaseUntil)
 	require.Equal(t, processingClaim.AttemptCount, processingRetirement.AttemptCount)
 	require.True(t, processingRetirement.RetireSpace)
-	processingRetirementReplay, replayCreated, err := repo.DisableSSOCredential(ctx, PrivateMemoryErasureRequest{
+	processingRetirementReplay, replayCreated, err := repo.DisableSSOCredential(employee, PrivateMemoryErasureRequest{
 		TeamID: teamID, OwnerID: ownerID, CredentialID: processingTarget.ID,
 		IdempotencyScopeHash: privacycontract.Hash("active-processing-retirement", processingTarget.ID.String()),
 		RequestHash:          privacycontract.Hash("active-processing-retirement-request", processingTarget.ID.String()),
@@ -145,10 +149,11 @@ func TestPrivateMemorySSOCredentialDeleteRetiresOnlyCredentialPrivateSpace(t *te
 	ctx := context.Background()
 	teamID := uuid.MustParse(createLedgerTeam(t, adminDB, rls, "sso-credential-private-erasure"))
 	ownerID := createLedgerSSOIdentity(t, adminDB, rls, teamID)
+	employee := testfixture.EmployeeSession(t, ctx, appDB, rls, teamID, ownerID)
 	credentialRepo := accesspostgres.NewCredentialRepository(appDB, rls, nil)
-	target := createOwnedCredential(t, credentialRepo, teamID, ownerID, "isolated")
-	profile := createOwnedCredential(t, credentialRepo, teamID, ownerID, "profile")
-	shared := createOwnedCredential(t, credentialRepo, teamID, ownerID, "shared")
+	target := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "isolated")
+	profile := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "profile")
+	shared := createOwnedCredential(t, appDB, rls, credentialRepo, teamID, ownerID, "shared")
 	sharedSpaceID, err := credentialRepo.GetTeamSharedSpaceID(ctx, teamID)
 	require.NoError(t, err)
 
@@ -164,7 +169,7 @@ func TestPrivateMemorySSOCredentialDeleteRetiresOnlyCredentialPrivateSpace(t *te
 		RequestHash:          privacycontract.Hash("delete", target.ID.String()),
 		ReasonCode:           "credential_deleted",
 	}
-	operation, created, err := repo.DisableSSOCredential(ctx, request)
+	operation, created, err := repo.DisableSSOCredential(employee, request)
 	require.NoError(t, err)
 	require.True(t, created)
 	require.Equal(t, domain.PrivateMemoryErasureQueued, operation.Status)
@@ -209,7 +214,7 @@ func TestPrivateMemorySSOCredentialDeleteRetiresOnlyCredentialPrivateSpace(t *te
 		}
 	}()
 
-	replayCtx, cancelReplay := context.WithTimeout(ctx, 2*time.Second)
+	replayCtx, cancelReplay := context.WithTimeout(employee, 2*time.Second)
 	defer cancelReplay()
 	replay, created, err := repo.DisableSSOCredential(replayCtx, request)
 	require.NoError(t, err)
@@ -282,7 +287,7 @@ func TestPrivateMemorySSOCredentialDeleteRetiresOnlyCredentialPrivateSpace(t *te
 			RequestHash:          privacycontract.Hash("delete", credentialID.String()),
 			ReasonCode:           "credential_deleted",
 		}
-		deletedOperation, wasCreated, err := repo.DisableSSOCredential(ctx, deleteRequest)
+		deletedOperation, wasCreated, err := repo.DisableSSOCredential(employee, deleteRequest)
 		require.NoError(t, err)
 		require.True(t, wasCreated)
 		require.Equal(t, domain.PrivateMemoryErasureQueued, deletedOperation.Status)
@@ -305,4 +310,91 @@ func TestPrivateMemorySSOCredentialDeleteRetiresOnlyCredentialPrivateSpace(t *te
 		require.True(t, sharedExists)
 		return nil
 	}))
+}
+
+func checkDepartureDuringErase(t *testing.T) {
+	admin, app, rls, cleanup := setupLedgerRepositoryDB(t)
+	defer cleanup()
+	ctx := t.Context()
+	team := uuid.MustParse(createLedgerTeam(t, admin, rls, "departing"))
+	human := createLedgerSSOIdentity(t, admin, rls, team)
+	var space, mapping, provider uuid.UUID
+	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT s.id,g.id,g.provider_id FROM memory_spaces s JOIN team_memberships m ON m.id=s.owner_membership_id
+ JOIN sso_group_mappings g ON g.provider_id=m.sso_provider_id AND g.team_id=m.team_id
+ WHERE m.team_id=? AND m.actor_identity_id=? AND NOT s.migration_archive`, team, human).Row().Scan(&space, &mapping, &provider)
+	}))
+	access := accesspostgres.NewSSORepository(app, rls)
+	identity, err := access.GetIdentity(ctx, human)
+	require.NoError(t, err)
+	grant := domain.SSOGroupMapping{ProviderID: provider, TeamID: team, GroupID: "test-group", Role: "member", Scopes: []string{"read", "write"}, Enabled: true}
+	original, err := access.UpsertTeamMembershipForMapping(ctx, *identity, grant, "employee")
+	require.NoError(t, err)
+	oldNote := seedPrivateMemoryIngest(t, admin, rls, team, original.OwnerID, space, "prior tenure")
+	shared, err := accesspostgres.NewCredentialRepository(app, rls, nil).GetTeamSharedSpaceID(ctx, team)
+	require.NoError(t, err)
+	sharedNote := seedPrivateMemoryIngest(t, admin, rls, team, original.OwnerID, shared, "shared history")
+	other := uuid.MustParse(createLedgerTeam(t, admin, rls, "surviving"))
+	sibling := createLedgerSSOIdentity(t, admin, rls, other)
+	key := createOwnedCredential(t, app, rls, accesspostgres.NewCredentialRepository(app, rls, nil), other, sibling, "active")
+	store := NewPrivateMemoryRepository(app, rls)
+	require.NoError(t, store.Prepare(ctx))
+	enqueue := func(space uuid.UUID) uuid.UUID {
+		op, created, err := store.RequestControlErasure(ctx, space, privacycontract.Hash("scope", space.String()), privacycontract.Hash("erase", space.String()), "owner_request")
+		require.NoError(t, err)
+		require.True(t, created)
+		return op.ID
+	}
+	first := enqueue(space)
+	op, err := store.ClaimNext(ctx, "worker", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	require.Equal(t, first, op.ID)
+	unaffected := enqueue(key.MemorySpaceID)
+	require.NoError(t, accesspostgres.NewSSORepository(app, rls).DeleteMapping(ctx, provider, mapping))
+	// Return before the old worker finishes. The new writer must never inherit
+	// the pending target, even when startup checks run with both memberships.
+	require.NoError(t, access.CreateMapping(ctx, &grant))
+	fresh, err := access.UpsertTeamMembershipForMapping(ctx, *identity, grant, "returning employee")
+	require.NoError(t, err)
+	require.NotEqual(t, original.ID, fresh.ID)
+	require.NotEqual(t, original.OwnerID, fresh.OwnerID)
+	returned, err := access.GetTeamMembershipByOwnerID(ctx, fresh.OwnerID)
+	require.NoError(t, err)
+	require.NotNil(t, returned)
+	freshSpace := returned.Membership.MemorySpaceID
+	require.NotEqual(t, space, freshSpace)
+	freshNote := seedPrivateMemoryIngest(t, admin, rls, team, fresh.OwnerID, freshSpace, "new tenure")
+	pool, err := admin.DB()
+	require.NoError(t, err)
+	startup := func() {
+		require.NoError(t, storage.ValidateStartupMigrationState(ctx, pool, storage.MigrationsDir()))
+	}
+	startup()
+	store = NewPrivateMemoryRepository(app, rls)
+	require.NoError(t, store.Prepare(ctx))
+	_, err = store.ExecuteClaim(ctx, op.ID, op.WorkerID, op.Fence, nil)
+	require.NoError(t, err)
+	require.NoError(t, rls.WithSystemTx(ctx, admin, func(tx *gorm.DB) error {
+		var state string
+		require.NoError(t, tx.Raw("SELECT lifecycle_state FROM memory_spaces WHERE id=?", space).Row().Scan(&state))
+		var survived bool
+		require.NoError(t, tx.Raw(`SELECT NOT EXISTS(SELECT FROM knowledge_ingests WHERE ingest_id=?)
+ AND EXISTS(SELECT FROM knowledge_ingests WHERE ingest_id=? AND owner_profile_id=? AND space_id=?)
+ AND EXISTS(SELECT FROM knowledge_ingests WHERE ingest_id=? AND owner_profile_id=? AND space_id=?)
+ AND NOT EXISTS(SELECT FROM private_retirement_intents WHERE team_id=?)`, oldNote, freshNote, fresh.OwnerID, freshSpace, sharedNote, original.OwnerID, shared, team).Row().Scan(&survived))
+		require.True(t, survived)
+		require.Equal(t, "retired", state)
+		return nil
+	}))
+	startup()
+	restarted := NewPrivateMemoryRepository(app, rls)
+	require.NoError(t, restarted.Prepare(ctx))
+	next, err := restarted.ClaimNext(ctx, "replacement", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, next)
+	require.Equal(t, unaffected, next.ID)
+	_, err = restarted.ExecuteClaim(ctx, next.ID, next.WorkerID, next.Fence, nil)
+	require.NoError(t, err)
+
 }

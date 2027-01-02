@@ -164,9 +164,7 @@ func (s *OnboardingService) User(ctx context.Context) (UserOnboarding, error) {
 	switch actor.AuthMethod {
 	case "sso_session":
 		result.Viewer = "sso"
-		// SSO proves sign-in, not which credential screen owns administration.
-		// Managers use team administration; eligible members use My credentials.
-		result.CanManagePersonal = actor.Role == CredentialRoleMember
+		result.CanManagePersonal = hasCredentialScope(actor.Grants, CredentialScopeRead)
 	case "api_key", "credential_session":
 		result.Viewer = "key"
 		result.CanRotateKey = actor.CredentialID != nil && hasCredentialScope(actor.Grants, CredentialScopeWrite)
@@ -178,7 +176,7 @@ func (s *OnboardingService) User(ctx context.Context) (UserOnboarding, error) {
 		action := "Ask your private Control operator which credential actions your current role allows."
 		switch {
 		case result.CanManageTeam:
-			action = "Use team administration to manage ordinary member credentials."
+			action = "Use My credentials for personal keys and Team for project or contractor keys."
 		case result.CanManagePersonal:
 			action = "Use My credentials to manage your personal credentials."
 		}

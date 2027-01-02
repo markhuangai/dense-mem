@@ -35,7 +35,7 @@ func sessionIntakeFixture(t *testing.T, admin, app *gorm.DB, rls *storage.RLS, t
 	credential, err := testfixture.LegacyCredential(context.Background(), app, rls, uuid.MustParse(team), uuid.MustParse(owner))
 	require.NoError(t, err)
 	require.NotNil(t, credential)
-	ctx := requestctx.WithActor(context.Background(), requestctx.Actor{TeamID: credential.TeamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID, MembershipID: credential.MembershipID, CredentialID: &credential.ID, Grants: credential.Scopes, AllowedSpaces: credential.MemorySpaces()})
+	ctx := requestctx.WithActor(context.Background(), requestctx.Actor{TeamID: credential.TeamID, OwnerID: credential.OwnerID, IdentityID: credential.ActorIdentityID, MembershipID: credential.MembershipID, CredentialID: &credential.ID, KeyRevision: 1, ReadRevision: 1, Grants: credential.Scopes, AllowedSpaces: credential.MemorySpaces()})
 	req := session.Request{IdempotencyKey: "original-key", Framework: "generic", AppName: "notes", UserID: "external-user", SessionID: "external-session", Events: []session.Event{{EventID: "one", Text: "  Ari uses Go. café 🧭\n"}}}
 	windows, err := sessionservice.BuildWindows(req, "o200k_base")
 	require.NoError(t, err)
@@ -216,17 +216,23 @@ func TestSessionProfilePrivateOwnerAliasesAndIsolation(t *testing.T) {
 		return actorScope{ctx: ctx, scope: scope, identity: identity}
 	}
 	a, b, c := newOAuth(team, false), newOAuth(team, true), newOAuth(foreignTeam, true)
-	key := createOwnedCredential(t, accesspostgres.NewCredentialRepository(app, rls, nil), uuid.MustParse(team), a.identity, "profile-session-key")
+	key := createOwnedCredential(t, app, rls, accesspostgres.NewCredentialRepository(app, rls, nil), uuid.MustParse(team), a.identity, "profile-session-key")
 	require.NotEqual(t, a.identity, key.OwnerID)
 	keyCtx := requestctx.WithActor(context.Background(), requestctx.Actor{
 		TeamID: key.TeamID, IdentityID: key.ActorIdentityID, MembershipID: key.MembershipID, OwnerID: key.OwnerID,
-		CredentialID: &key.ID, AuthMethod: "api_key", Grants: key.Scopes,
+		CredentialID: &key.ID, KeyRevision: key.KeyRevision, ReadRevision: key.ReadRevision, AuthMethod: "api_key", Grants: key.Scopes,
 		AllowedSpaces: []domain.MemorySpaceAccess{{ID: key.MemorySpaceID, Kind: domain.MemorySpacePrivate, Generation: key.MemorySpaceGeneration}},
 	})
 	keyScope, err := sessionservice.PrivateScope(keyCtx)
 	require.NoError(t, err)
 	require.NotEqual(t, a.scope.SpaceID, keyScope.SpaceID)
 	require.NotEqual(t, a.scope.OwnerProfileID, keyScope.OwnerProfileID)
+	sibling := createOwnedCredential(t, app, rls, accesspostgres.NewCredentialRepository(app, rls, nil), uuid.MustParse(team), a.identity, "second-session-key")
+	siblingCtx := requestctx.WithActor(t.Context(), requestctx.Actor{TeamID: sibling.TeamID, IdentityID: sibling.ActorIdentityID, MembershipID: sibling.MembershipID, OwnerID: sibling.OwnerID,
+		CredentialID: &sibling.ID, KeyRevision: sibling.KeyRevision, ReadRevision: sibling.ReadRevision, AuthMethod: "api_key", Grants: sibling.Scopes, AllowedSpaces: sibling.MemorySpaces()})
+	siblingScope, err := sessionservice.PrivateScope(siblingCtx)
+	require.NoError(t, err)
+	require.NotEqual(t, keyScope.SpaceID, siblingScope.SpaceID)
 	store := newSessionFixtureStore(app, rls)
 	api := sessionservice.NewService(sessionservice.Dependencies{
 		Enabled: true, Repository: store, Tokenizer: "o200k_base",
@@ -236,10 +242,11 @@ func TestSessionProfilePrivateOwnerAliasesAndIsolation(t *testing.T) {
 	req := session.Request{IdempotencyKey: "alias-replay", Framework: "generic", AppName: "notes", UserID: "same-external-user", SessionID: "same-session", Events: []session.Event{{EventID: "one", Text: "Thanks. Let's continue."}}}
 	ids := map[string]bool{}
 	keys := map[string]string{}
-	for _, actor := range []actorScope{a, b, c, {ctx: keyCtx, scope: keyScope}} {
+	for _, actor := range []actorScope{a, b, c, {ctx: keyCtx, scope: keyScope}, {ctx: siblingCtx, scope: siblingScope}} {
 		actorRequest := req
-		actorRequest.IdempotencyKey = uuid.NewString()
-		actorRequest.SessionID = uuid.NewString()
+		// Reuse identical client identifiers across the employee and both keys.
+		actorRequest.IdempotencyKey = "same-submit"
+		actorRequest.SessionID = "same-event-stream"
 		keys[actor.scope.OwnerProfileID] = actorRequest.IdempotencyKey
 		result, err := api.Ingest(actor.ctx, actorRequest)
 		require.NoError(t, err)

@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { structuredLogRecords, reconstructDiagnosticBody } from "../assessment_diagnostics.mjs";
 import { callTool, remember } from "./rpc.mjs";
-import { verifyDelayedHopAccess } from "./hop_access.mjs";
+import { verifyDelayedHopAccess, verifyDelayedOwnerWithdrawal } from "./hop_access.mjs";
 
 const clue = "Zerophine";
 const question = "Which office oversees the Orchardhop pilot?";
@@ -221,6 +221,7 @@ export async function verifyHopProductionRoute({base,control,ordinaryControl,ord
       const inspect = correlation => privateRows(childID,phaseStart,secrets).filter(r=>r.correlation_id===correlation);
       await verifyRerankedPolicyPair({
         control, controlToken, fixtureURL, inspect, args, initial, parent, descendant, excluded, clue,
+        verifyScoreWithdrawal: barrier => verifyDelayedOwnerWithdrawal({base,control,controlToken,teamID,teamName,imageVersion,args,...barrier}),
         read: extra => read(base,{...args,...extra}), assessments: state,
         toggleHop: value => setAndVerifyRecall(control,ordinaryControl,controlToken,value),
         proveFailure: correlation => assert(inspect(correlation).some(r=>r.level==="WARN" && r.msg==="decision.validation.regenerate"),
@@ -246,11 +247,11 @@ export async function verifyHopProductionRoute({base,control,ordinaryControl,ord
       });
     }
     const after=await verifyDelayedHopAccess({base,control,controlToken,apiKey:owner,teamID,teamName,imageVersion,args,parentEvidenceID:parent,descendantEvidenceID:descendant,clue,
-      arm:round=>config("delay",round),release,wait:async round=>{
+      arm:round=>config("delay",round),release,wait:async (round,employeeID)=>{
         const until=Date.now()+30000;
         while(Date.now()<until){
           const pending=(await state()).held;
-          if(pending.some(event=>event.route===route && event.round===round && event.ids.includes(round===1?parent:descendant))) return;
+          if(pending.some(event=>event.route===route && event.round===round && event.ids.includes(employeeID ?? (round===1?parent:descendant)))) return;
           await sleep(75);
         }
         assert.fail("expected exact parent or recovered descendant did not enter the held upstream exchange");

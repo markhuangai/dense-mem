@@ -215,7 +215,7 @@ async function assertCredentialEntitlementRefresh() {
   const created = await publicJSON("/ui/api/sso/credentials", {
     method: "POST",
     headers: { Cookie: `dense_mem_sso_session=${session}; dense_mem_sso_csrf=${csrf}`, "X-Dense-Mem-CSRF": csrf },
-    body: { name: `${runID} Refresh`, scopes: ["read", "write"], rate_limit: 600 },
+    body: { name: `${runID} Refresh`, scopes: ["read"], rate_limit: 600 },
   });
   assert(created.status === 201, `SSO-owned credential creation returned HTTP ${created.status}`);
   const key = created.payload.data?.api_key;
@@ -244,7 +244,7 @@ async function assertCredentialEntitlementRefresh() {
   expire();
   const portal = await publicJSON("/ui/api/session", { headers: { Cookie: cookie } });
   assert(portal.status === 200, "first portal request after SSO cache expiry was denied");
-  assert(portal.payload.data?.credential?.memory_access?.team_shared?.write === true, "refreshed write entitlement was missing");
+  assert(portal.payload.data?.credential?.memory_access?.team_shared?.write === false, "personal key gained shared write during refresh");
   const refreshed = await mockJSON("/fixture/stats", { profile: "generic" });
   assert(refreshed.group_requests === before.group_requests + 2, "API and portal requests did not each refresh the expired cache");
   const limit = postgresCommand(`BEGIN; SELECT set_config('app.tx_mode', 'system', true);
@@ -253,11 +253,32 @@ async function assertCredentialEntitlementRefresh() {
   expire();
   const limited = await publicJSON("/ui/api/session", { headers: { Cookie: cookie } });
   assert(limited.status === 200, "read-only owner lost private credential access after refresh");
-  const deniedRevoke = await publicJSON(`/ui/api/sso/credentials/${created.payload.data.credential.id}`, {
-    method: "DELETE",
-    headers: { Cookie: `dense_mem_sso_session=${session}; dense_mem_sso_csrf=${csrf}`, "X-Dense-Mem-CSRF": csrf },
+  const headers = { Cookie: `dense_mem_sso_session=${session}; dense_mem_sso_csrf=${csrf}`, "X-Dense-Mem-CSRF": csrf };
+  const disposable = await publicJSON("/ui/api/sso/credentials", {
+    method: "POST", headers, body: { name: `${runID} disposable`, scopes: ["read"], rate_limit: 30 },
   });
-  assert(deniedRevoke.status === 403, "read-only membership must not revoke a personal key");
+  assert(disposable.status === 201, "read-only member could not create a personal key");
+  issuedTokens.push(disposable.payload.data.api_key);
+  const removed = await publicJSON(`/ui/api/sso/credentials/${disposable.payload.data.credential.id}`, {
+    method: "DELETE", headers: { ...headers, "Idempotency-Key": randomUUID() }, body: { acknowledge_irreversible: true },
+  });
+  assert(removed.status === 202, "read-only member could not retire their own key");
+  await expectMCPError(disposable.payload.data.api_key, "/mcp", 401, "AUTH_INVALID", "retired personal key");
+  const personal = created.payload.data.credential;
+  let revision = personal.read_revision;
+  for (const enabled of [true, false]) {
+    const result = await publicJSON(`/ui/api/sso/credentials/${personal.id}/private-memory`, {
+      method: "PATCH", headers, body: { expected_team_id: seedTeamID, read_owner_notes: enabled, read_revision: revision },
+    });
+    assert(result.status === 200 && result.payload.data?.read_revision === revision + 1, "private read setting did not advance");
+    const live = await publicJSON("/ui/api/session", { headers: { Cookie: cookie } });
+    assert(live.status === 200 && live.payload.data.credential.read_owner_notes === enabled, "existing browser did not track owner consent");
+    const stale = await publicJSON(`/ui/api/sso/credentials/${personal.id}/private-memory`, {
+      method: "PATCH", headers, body: { expected_team_id: seedTeamID, read_owner_notes: !enabled, read_revision: revision },
+    });
+    assert(stale.status === 409, "a stale tab overwrote consent");
+    revision++;
+  }
   const access = limited.payload.data?.credential?.memory_access;
   assert(access?.private?.write === true && access?.team_shared?.write === false, "SSO refresh bypassed the owner grant ceiling");
   const shared = await mcpRPC(key, "/mcp", "tools/call", { name: "remember", arguments: {
@@ -267,10 +288,8 @@ async function assertCredentialEntitlementRefresh() {
   await setMockState("generic", { groups_outage: true });
   expire();
   await expectMCPError(key, "/mcp", 403, "FORBIDDEN", "SSO refresh provider outage");
-  await setMockState("generic", { groups_outage: false, groups: ["unmapped"] });
-  expire();
-  await expectMCPError(key, "/mcp", 403, "FORBIDDEN", "SSO refresh unmapped group");
-  await setMockState("generic", { groups: ["generic-team"] });
+  // Exercise terminal group removal separately in assertBackgroundGroupRemoval.
+  await setMockState("generic", { groups_outage: false, groups: ["generic-team","generic-team-b"] });
   expire();
   assertMCPTools(await mcpTools(key, "/mcp"), { present: ["remember", "recall_memory"] });
   await assertCredentialSessionLifecycle(key, created.payload.data?.credential?.id, cookie);
@@ -380,6 +399,7 @@ async function assertBuiltinAuthorizationServer() {
     c: await createOAuthKey(thirdTeam.id, "OAuth C", ["read", "write"]),
   };
   const portalTeam = await ssoPortalTeam();
+  await assertPersonalConsentRevision(client, portalTeam);
   const connections = {
     a: await connectDuringProviderListOutage(client, keys.a),
     // RFC 8252 section 7.3: the loopback port may differ from the registered one.
@@ -405,7 +425,8 @@ async function assertBuiltinAuthorizationServer() {
   await assertExpiryAndClientRevocation(client, keys.a);
   await assertKeyRotation(client, connections, keys.c);
   const grants = await assertConnectedApps(connections, keys);
-  await assertSSOEntitlementRevocation(client, connections);
+  await assertSSOMappingPause(client, connections);
+  await assertSSOEntitlementRevocation(client);
   await assertOperatorControls(connections.a, grants.a, keys.a);
   await assertNativeSSORenewal(client);
   await assertInteractiveCapAndRefreshExpiry(client);
@@ -445,6 +466,7 @@ async function assertNativeSSORenewal(client) {
     assert(mapping.status===201,"native role mapping failed");
   }
   await setMockState("native",{login_subject:"native-a",roles:{"native-a":["native-reader","native-writer"],"native-b":["native-reader"]},groups_outage:false});
+  const login = async () => {
   const start=await httpRaw(`/ui/api/sso/start/${provider.id}`);
   assert(start.status===302,"native login did not start");
   const authURL=new URL(start.headers.get("location"));assert(authURL.origin===new URL(oauthInternalURL).origin && authURL.pathname==="/authorize","native login used wrong authority");
@@ -457,6 +479,9 @@ async function assertNativeSSORenewal(client) {
   const csrf=cookies.find(value=>value.startsWith("dense_mem_sso_csrf="))?.split("=")[1];
   assert(session&&csrf,"native login did not create an employee session");issuedTokens.push(session,csrf);
   const cookie=cookies.join("; ");
+    return { session, csrf, cookie };
+  };
+  let { session, csrf, cookie } = await login();
   const expiry=postgresCommand(`SELECT extract(epoch FROM (expires_at-checked_at))::int FROM sso_entitlement_cache WHERE provider_id=${sqlLiteral(provider.id)}::uuid AND subject='native-a'`);
   assert(expiry.status===0 && Number(expiry.stdout.trim())===300,"first native cache used browser TTL");
   const connect=async(team)=>{
@@ -511,11 +536,60 @@ async function assertNativeSSORenewal(client) {
   await setMockState("native",{malformed:false,roles:{"native-a":["native-writer"],"native-b":["native-reader"]}});expire();
   await expectOAuthDenied(first.access,first.path,403,"FORBIDDEN","removed native team","sso_entitlement_lost");
   await assertOAuthMCP(second,"surviving native team");
+  const nativeMembership = () => {
+    const result = postgresCommand(`BEGIN; SET LOCAL app.tx_mode='system';
+      SELECT m.id FROM team_memberships m JOIN sso_identities i ON i.id=m.actor_identity_id
+      WHERE m.team_id=${sqlLiteral(secondTeam.id)} AND i.provider_id=${sqlLiteral(provider.id)}
+        AND i.subject='native-a' AND m.ended_at IS NULL; COMMIT;`);
+    assert(result.status === 0, "native membership query failed");
+    return result.stdout.split(/\r?\n/).filter(line => /^[0-9a-f-]{36}$/.test(line)).join(",");
+  };
+  const original = nativeMembership();
+  assert(/^[0-9a-f-]{36}$/.test(original), "missing original native membership");
+  await setMockState("native", { assignment_inactive: true }); expire();
+  const suspended = await refreshRequest(client, second.refresh);
+  assert(suspended.status === 400 && suspended.payload.error === "invalid_grant", "inactive assignment retained access");
+  assert(nativeMembership() === original, "inactive assignment ended the membership");
+  await setMockState("native", { assignment_inactive: false }); expire();
+  ({ session, csrf, cookie } = await login());
+  second = await connect(secondTeam.id);
+  assert(nativeMembership() === original, "reactivation replaced the membership");
+  const contribution = oauthRememberInput("prior native tenure", "team_shared");
+  const saved = await mcpRPC(second.access, second.path, "tools/call", { name: "remember", arguments: contribution });
+  const evidenceID = saved.payload.result?.structuredContent?.evidence?.find(item => item.disposition === "stored")?.evidence_id;
+  assertUUID(evidenceID, "prior shared contribution");
+  const reader = await createOAuthKey(secondTeam.id, "independent shared reader", ["read"]);
+  const verifyShared = async () => {
+    const recalled = await mcpRPC(reader.apiKey, "/mcp", "tools/call", {
+      name: "recall_memory", arguments: { query: contribution.evidence[0].content, limit: 20 },
+    });
+    assert(recalled.payload.result?.structuredContent?.results?.some(item => item.evidence_id === evidenceID),
+      "independent reader lost the former employee's shared contribution");
+    const trace = await mcpRPC(reader.apiKey, "/mcp", "tools/call", {
+      name: "trace_memory", arguments: { evidence_id: evidenceID, include_evidence_content: true },
+    });
+    const evidence = trace.payload.result?.structuredContent?.evidence;
+    assert(evidence?.evidence_id === evidenceID && evidence.content === contribution.evidence[0].content,
+      "former contribution was missing or changed in Trace");
+  };
   await setMockState("native",{roles:{"native-a":[]}});expire();
   const denied=await refreshRequest(client,second.refresh);assert(denied.status===400 && denied.payload.error==="invalid_grant","empty native roles retained access");
+  assert(nativeMembership() === "", "complete absence did not end membership");
   await setMockState("native",{roles:{"native-a":["native-reader","native-writer"]},user_active:false});expire();
   const inactive=await refreshRequest(client,second.refresh);assert(inactive.status===400 && inactive.payload.error==="invalid_grant","inactive native user retained access");
   await setMockState("native",{user_active:true});expire();
+  await verifyShared();
+  const former = await refreshRequest(client,second.refresh);
+  assert(former.status === 400 && former.payload.error === "invalid_grant", "return restored a retired grant");
+  ({ session, csrf, cookie } = await login());
+  second = await connect(secondTeam.id);
+  await assertOAuthMCP(second, "fresh grant after rejoin");
+  const retraction = await mcpRPC(second.access, second.path, "tools/call", {
+    name: "retract_evidence", arguments: { evidence_ids: [evidenceID], reason: "prior tenure", idempotency_key: randomUUID() },
+  });
+  assert(retraction.payload.result?.isError === true && retraction.payload.result.structuredContent?.reason_code === "reference_not_found",
+    "returning employee could change a previous tenure's shared contribution");
+  await verifyShared();
   const oldRefresh=second.refresh;second={...second,...issuedTokenPair(await refreshRequest(client,oldRefresh),"native final rotation")};
   const beforeReplay=await mockJSON("/fixture/stats",{profile:"native"});
   const replay=await refreshRequest(client,oldRefresh);assert(replay.status===400 && replay.payload.error==="invalid_grant","native refresh replay was accepted");
@@ -621,14 +695,7 @@ async function assertBackgroundGroupRemoval(client) {
       UPDATE sso_entitlement_cache SET expires_at=now()-interval '1 second' WHERE provider_id=${sqlLiteral(providers.generic.id)}::uuid AND subject=${sqlLiteral(identities.generic.subject)}; COMMIT;`);
     assert(result.status === 0, "could not expire group lookup cache");
   };
-  const connect = async (teamID) => {
-    const flow = await startConsent(client, `${mcpPublicBaseURL}/mcp`);
-    flow.cookie = flow.cookie.replace(ssoSessionToken, session);
-    const approved = await consentRequest("POST", flow, "/approve", { method: "sso", team_id: teamID }, { "X-Dense-Mem-CSRF": ssoCSRFToken });
-    assert(approved.status === 200, "group-refresh SSO approval failed");
-    const tokens = issuedTokenPair(await exchangeCode(client, flow, authorizationCode(flow, approved.payload.data.redirect_url)), "group-refresh connection");
-    return { ...tokens, path: "/mcp" };
-  };
+  const connect = (teamID) => connectFixtureSSO(client, teamID, session, ssoCSRFToken);
   await setMockState("generic", { groups: ["generic-team", "generic-team-b"], groups_outage: false });
   expire();
   const first = await connect(seedTeamID);
@@ -642,7 +709,9 @@ async function assertBackgroundGroupRemoval(client) {
     expectOAuthLog(firstDenied, "mcp_oauth_auth", "sso_entitlement_lost", "removed team identity", "WARN", firstFields);
     const deniedRefresh = await refreshRequest(client, first.refresh);
     assertOAuthError(deniedRefresh, 400, "invalid_grant", "removed team refresh");
-    expectOAuthLog(deniedRefresh, "oauth_token_refresh", "sso_entitlement_lost", "removed team refresh", "WARN", firstFields);
+    // The preceding bearer check discovered the loss and revoked this family.
+    expectOAuthLog(deniedRefresh, "oauth_token_refresh", "grant_revoked", "removed team refresh", "WARN",
+      { ...firstFields, revocation_reason: "underlying_auth_revoked" });
     await assertOAuthMCP(second, "other team after group refresh");
     const secondRefreshed = await refreshRequest(client, second.refresh);
     second = { ...second, ...issuedTokenPair(secondRefreshed, "other team refresh") };
@@ -828,6 +897,30 @@ async function assertAuthorizeRejections(client) {
   expectOAuthLog(malformed, "oauth_authorize_init", "malformed_query", "malformed resource escape");
 }
 
+async function assertPersonalConsentRevision(client, teamID) {
+  const headers = { Cookie: ssoCookies(), "X-Dense-Mem-CSRF": ssoCSRFToken };
+  const created = await publicJSON("/ui/api/sso/credentials", {
+    method: "POST", headers, body: { name: `${runID} Consent`, rate_limit: 120, read_owner_notes: false },
+  });
+  assert(created.status === 201, "could not issue a personal consent key");
+  const { credential, api_key: apiKey } = created.payload.data;
+  issuedTokens.push(apiKey);
+  const flow = await startConsent(client, aliasResource("personal-preview"));
+  const preview = await consentRequest("POST", flow, "/preview-key", { team_key: apiKey });
+  const initial = preview.payload.data;
+  assert(preview.status === 200 && initial.preview_id && !initial.read_owner_notes, "expected an isolated preview");
+  const updated = await publicJSON(`/ui/api/sso/credentials/${credential.id}/private-memory`, {
+    method: "PATCH", headers, body: { expected_team_id: teamID, read_owner_notes: true, read_revision: credential.read_revision },
+  });
+  assert(updated.status === 200, "could not update personal consent");
+  const stale = await consentRequest("POST", flow, "/approve", { method: "team_key", team_key: apiKey, preview_id: initial.preview_id });
+  assert(stale.status === 400 && !stale.payload.data?.redirect_url && !stale.headers.get("location"), "stale consent issued a code");
+  const redirect = await approveWithTeamKey(flow, teamKeyApproval({ apiKey, name: credential.name, sharedAccess: "read", ownerReading: true }, teamID));
+  const pair = issuedTokenPair(await exchangeCode(client, flow, authorizationCode(flow, redirect)), "reviewed personal consent");
+  const rotated = issuedTokenPair(await refreshRequest(client, pair.refresh), "reviewed personal refresh");
+  await httpRaw("/oauth/revoke", { method: "POST", form: { token: rotated.refresh, client_id: client.client_id } });
+}
+
 async function assertConsentRejections(client, keyA) {
   const unknown = await startConsent(client, `${mcpPublicBaseURL}/mcp`);
   const denied = await consentRequest("POST", unknown, "/deny");
@@ -1007,20 +1100,71 @@ async function assertConnectedApps(connections, keys) {
   return { a: grantA, ssoA: grantSSO };
 }
 
-async function assertSSOEntitlementRevocation(client, { b, ssoA }) {
-  // Deleting the mapping retires it; the membership stays listed but its entitlement no longer validates.
-  await controlJSON(`/sso/providers/${providers.entra.id}/mappings/${entraTeamAMapping.id}`, { method: "DELETE" });
+async function assertSSOMappingPause(client, { b, ssoA }) {
+  const enable = (enabled) => controlJSON(`/sso/providers/${providers.entra.id}/mappings/${entraTeamAMapping.id}`, {
+    method: "PATCH",
+    body: { team_id: seedTeamID, group_id: "oauth-team-a", group_name: "oauth-team-a", scopes: ["read", "write"], role: "member", enabled },
+  });
+  await enable(false);
   try {
-    await expectOAuthDenied(ssoA.access, ssoA.path, 403, "FORBIDDEN", "SSO grant after entitlement loss", "sso_entitlement_lost");
+    await expectOAuthDenied(ssoA.access, ssoA.path, 403, "FORBIDDEN", "SSO grant during pause", "sso_entitlement_lost");
     const refresh = await refreshRequest(client, ssoA.refresh);
-    assertOAuthError(refresh, 400, "invalid_grant", "SSO refresh after entitlement loss");
-    expectOAuthLog(refresh, "oauth_token_refresh", "sso_entitlement_lost", "SSO refresh after entitlement loss");
-    await assertOAuthMCP(b, "team-b after Team A entitlement loss");
+    assertOAuthError(refresh, 400, "invalid_grant", "SSO refresh during pause");
+    expectOAuthLog(refresh, "oauth_token_refresh", "sso_entitlement_lost", "SSO refresh during pause");
+    await assertOAuthMCP(b, "team-b during Team A pause");
   } finally {
-    await controlJSON(`/sso/providers/${providers.entra.id}/mappings/${entraTeamAMapping.id}`, {
-      method: "PATCH",
-      body: { team_id: seedTeamID, group_id: "oauth-team-a", group_name: "oauth-team-a", scopes: ["read", "write"], role: "member", enabled: true },
-    });
+    await enable(true);
+  }
+  await assertOAuthMCP(ssoA, "restored SSO mapping");
+}
+
+async function connectFixtureSSO(client, teamID, session, csrf) {
+  const cookie = `dense_mem_sso_session=${session}; dense_mem_sso_csrf=${csrf}`;
+  const flow = await startConsent(client, `${mcpPublicBaseURL}/mcp`, loopbackRedirect(47613), cookie);
+  const approved = await consentRequest("POST", flow, "/approve", { method: "sso", team_id: teamID }, { "X-Dense-Mem-CSRF": csrf });
+  assert(approved.status === 200, "fixture SSO approval failed");
+  const tokens = issuedTokenPair(await exchangeCode(client, flow, authorizationCode(flow, approved.payload.data.redirect_url)), "fixture SSO connection");
+  return { ...tokens, path: "/mcp" };
+}
+
+async function assertSSOEntitlementRevocation(client) {
+  // The browser scenarios still need the original employee's two memberships.
+  const provider = providers.entra.id;
+  const group = "oauth-departure";
+  const map = () => createMapping(provider, thirdTeam.id, group, ["read"]);
+  const remove = (mapping) => controlJSON(`/sso/providers/${provider}/mappings/${mapping.id}`, { method: "DELETE" });
+  const mapping = await map();
+  const identity = identityFixture(provider, "departing-user", true);
+  const leaving = membershipFixture(identity, thirdTeam.id, ["read"], group, "active");
+  const staying = membershipFixture(identity, secondTeam.id, ["read", "write"], "oauth-team-b", "active");
+  const session = randomSecret(), csrf = randomSecret();
+  issuedTokens.push(session, csrf);
+  seedOAuthPrincipals([identity], [leaving, staying], leaving, { session, csrf });
+  const departed = await connectFixtureSSO(client, thirdTeam.id, session, csrf);
+  const sibling = await connectFixtureSSO(client, secondTeam.id, session, csrf);
+  await assertOAuthMCP(departed, "before final mapping deletion");
+  await remove(mapping);
+  assertGrantFamilyRevoked(departed.access, "underlying_auth_revoked");
+  const fields = { team_id: thirdTeam.id, grant_id: connectionGrantID(departed), revocation_reason: "underlying_auth_revoked" };
+  const denied = await expectOAuthDenied(departed.access, departed.path, 401, "AUTH_INVALID", "deleted SSO mapping", "grant_revoked");
+  expectOAuthLog(denied, "mcp_oauth_auth", "grant_revoked", "deleted mapping identity", "WARN", fields);
+  const refresh = await refreshRequest(client, departed.refresh);
+  assertOAuthError(refresh, 400, "invalid_grant", "SSO refresh after deletion");
+  expectOAuthLog(refresh, "oauth_token_refresh", "grant_revoked", "SSO refresh after deletion", "WARN", fields);
+  const ended = postgresCommand(`SELECT count(*) FROM team_memberships WHERE id=${sqlLiteral(leaving.id)}::uuid
+    AND ended_at IS NOT NULL AND end_reason='mapping_deleted'`);
+  assert(ended.status === 0 && ended.stdout.trim() === "1", "last mapping deletion did not end membership");
+  const portal = await httpRaw("/ui/api/session", { headers: { Cookie: `dense_mem_sso_session=${session}; dense_mem_sso_csrf=${csrf}` } });
+  assert(portal.status === 401, "departed employee retained the selected team session");
+  await assertOAuthMCP(sibling, "same employee in another team after deletion");
+  const restored = await map();
+  try {
+    await expectOAuthDenied(departed.access, departed.path, 401, "AUTH_INVALID", "recreated mapping", "grant_revoked");
+    assertOAuthError(await refreshRequest(client, departed.refresh), 400, "invalid_grant", "SSO refresh after recreation");
+  } finally {
+    await remove(restored);
+    const revoked = await httpRaw("/oauth/revoke", { method: "POST", form: { token: sibling.refresh, client_id: client.client_id } });
+    assert(revoked.status === 200, "sibling grant cleanup failed");
   }
 }
 
@@ -1097,7 +1241,9 @@ async function approveWithTeamKey(flow, { key, teamID }) {
   const data = preview.payload.data;
   assert(preview.status === 200 && data?.team_id === teamID && data.credential_name === key.name && data.private_memory === true, `team key preview returned HTTP ${preview.status}`);
   assert(data.team_shared_access === key.sharedAccess && data.scopes?.includes("read") && !preview.text.includes(key.apiKey), "team key preview misdescribed access or reflected the key");
-  const approved = await consentRequest("POST", flow, "/approve", { method: "team_key", team_key: key.apiKey });
+  assert(data.preview_id, "missing consent preview");
+  if (key.ownerReading) assert(data.read_owner_notes === true, "fresh preview omitted employee reading");
+  const approved = await consentRequest("POST", flow, "/approve", { method: "team_key", team_key: key.apiKey, preview_id: data.preview_id });
   assert(approved.status === 200 && typeof approved.payload.data?.redirect_url === "string", `team key approval returned HTTP ${approved.status}`);
   expectOAuthLog(approved, "oauth_consent_approve", null, "team key approval", "INFO", { team_id: teamID });
   return approved.payload.data.redirect_url;

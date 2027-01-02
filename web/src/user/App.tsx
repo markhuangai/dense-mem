@@ -29,6 +29,7 @@ import {
 import { PanelErrorBoundary, FieldRow, AuthShell, LoadingState, PortalShell, CreatedCredentialNotice, SectionHeading } from "../ui/components";
 import { DenseMemMark } from "../ui/motion";
 import { SearchPanel } from "./SearchPanel";
+import { PersonalCleanup } from "./PersonalCleanup";
 import { OnboardingConnection } from "./OnboardingConnection";
 import { MemoryAccessSummary, memoryPermissionLabel } from "../credentialPermissions";
 import { credentialExpiryInput } from "../credentialExpiry";
@@ -50,7 +51,7 @@ const THEME_STORAGE_KEY = "denseMem.userTheme";
 type Theme = ThemeName;
 type AuthMode = "none" | "api_key" | "api_key_session" | "sso";
 type UserTab = "search" | "team" | "credential" | "connected-apps";
-type CredentialPermission = "read" | "read_write";
+
 
 function sessionAuthMode(session: UserSession, token: string): AuthMode {
   if (!session.credential) {
@@ -70,7 +71,7 @@ function canShowMyCredential(session: UserSession | null): boolean {
   if (session.credential) {
     return true;
   }
-  return !canManageTeam(session) && session.membership.grants.includes("read");
+  return session.membership.grants.includes("read");
 }
 
 export function UserPortalApp() {
@@ -103,6 +104,8 @@ function UserAuth() {
   const [draftToken, setDraftToken] = useState(token);
   const [authMode, setAuthMode] = useState<AuthMode>(() => token ? "api_key" : "none");
   const [initialSession, setInitialSession] = useState<UserSession | null>(null);
+  const [replacement, setReplacement] = useState("");
+  const replacementInput = useRef<HTMLInputElement>(null);
   const [rememberSession, setRememberSession] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [ssoProviders, setSSOProviders] = useState<SSOProvider[]>([]);
@@ -173,6 +176,9 @@ function UserAuth() {
   }, [signedOut, probeVersion, settledProbe]);
 
   const expireSession = useCallback(() => {
+    setToken("");
+    setDraftToken("");
+    if (!portalBasePath()) sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     setInitialSession(null);
     setAuthMode("none");
     setAuthError("Session expired. Sign in again.");
@@ -183,6 +189,7 @@ function UserAuth() {
     if (signingIn) {
       return;
     }
+    setReplacement("");
     const nextToken = draftToken.trim();
     if (!nextToken) {
       setAuthError("API key is required.");
@@ -249,6 +256,10 @@ function UserAuth() {
         onSubmit={submitToken}
         actions={themeMenu}
       >
+        {replacement && <>
+          <p>All browsers using this key have been signed out. Copy the new key now and sign in again.</p>
+          <CreatedCredentialNotice inputRef={replacementInput} apiKey={replacement} onDismiss={() => setReplacement("")} />
+        </>}
         <Label htmlFor="user-api-key">API key</Label>
         <Input
           id="user-api-key"
@@ -307,9 +318,15 @@ function UserAuth() {
       authMode={authMode}
       initialSession={initialSession}
       theme={theme}
-      onTokenChange={(nextToken) => {
-        setToken(nextToken);
-        setAuthMode(nextToken ? "api_key" : "none");
+      onSelfRotation={(key) => {
+        if (!portalBasePath()) sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+        setInitialSession(null);
+        setRememberSession(false);
+        setSettledProbe(probeVersion);
+        setDraftToken("");
+        setToken("");
+        setAuthMode("none");
+        setReplacement(key);
       }}
       onAuthModeChange={setAuthMode}
       onSessionExpired={expireSession}
@@ -328,7 +345,7 @@ function UserPortal({
   authMode,
   initialSession,
   theme,
-  onTokenChange,
+  onSelfRotation,
   onAuthModeChange,
   onSessionExpired,
   themeMenu,
@@ -338,7 +355,7 @@ function UserPortal({
   authMode: AuthMode;
   initialSession: UserSession | null;
   theme: Theme;
-  onTokenChange: (token: string) => void;
+  onSelfRotation: (token: string) => void;
   onAuthModeChange: (mode: AuthMode) => void;
   onSessionExpired: () => void;
   themeMenu: ReactNode;
@@ -483,19 +500,12 @@ function UserPortal({
           )}
           {activeTab === "credential" && session && (
             <CredentialPanel
+              key={session.team.id}
               api={api}
               session={session}
-              onRotated={(rotated) => {
-                if (authMode === "api_key") {
-                  onTokenChange(rotated.api_key);
-                }
-                setSession((current) => current ? {
-                  ...current,
-                  credential: rotated.credential,
-                } : current);
-              }}
+              onRotated={(rotated) => onSelfRotation(rotated.api_key)}
               onSSOCredentialsChanged={(credentials) => {
-                setSession((current) => current ? {
+                setSession((current) => current?.team.id === session.team.id ? {
                   ...current,
                   personal_credentials: credentials,
                 } : current);
@@ -544,7 +554,7 @@ function CredentialPanel({
   const createButton = useRef<HTMLButtonElement>(null);
   const [createdAPIKey, setCreatedAPIKey] = useState("");
   const [name, setName] = useState("");
-  const [permission, setPermission] = useState<CredentialPermission>(() => (session.membership.grants.includes("write") ? "read_write" : "read"));
+  const [reading, setReading] = useState("");
   const [rateLimit, setRateLimit] = useState("120");
   const [expiresAt, setExpiresAt] = useState("");
   const [selectedCredentialID, setSelectedCredentialID] = useState<string | null>(null);
@@ -556,20 +566,33 @@ function CredentialPanel({
   const selectedPersonalCredential = personalCredentials.find((credential) => credential.id === selectedCredentialID) ?? personalCredentials[0] ?? null;
   const personalCredential = isSSO ? selectedPersonalCredential : session.credential;
   const maxScopes = session.membership.grants;
-  const canCreateWrite = maxScopes.includes("write");
-  const canRotate = Boolean(personalCredential?.scopes.includes("write") && maxScopes.includes("write"));
-  // The revoke route requires the write grant (user_portal_routes.go).
-  const canRevoke = Boolean(personalCredential) && maxScopes.includes("write");
-  const clearDirty = useUnsavedChanges(isSSO && Boolean(name || expiresAt || rateLimit !== "120" || permission !== (canCreateWrite ? "read_write" : "read")));
+  const canRotate = isSSO ? maxScopes.includes("read") : Boolean(personalCredential?.scopes.includes("write") && maxScopes.includes("write"));
+  const canRevoke = Boolean(personalCredential) && maxScopes.includes("read");
+  const clearDirty = useUnsavedChanges(isSSO && Boolean(name || expiresAt || rateLimit !== "120" || reading));
+  const warning = `Anyone with this key, including apps and browsers already connected, can search and list your private ${session.team.name} notes and view their history. Your key stays the same. They cannot change those notes. Configured models may process search results. If you've shared this key, rotate it first.`;
 
-  useEffect(() => {
-    if (!canCreateWrite) {
-      setPermission("read");
+  async function changeReading(key: UserCredential) {
+    const enable = !key.read_owner_notes;
+    if (!await confirm({
+      title: enable ? `Allow ${key.name} to read my ${session.team.name} notes?` : `Stop access to my ${session.team.name} notes?`,
+      description: enable ? warning : "This takes effect for everyone using this key. It keeps its own notes. Anything already read or copied cannot be recalled.",
+      confirmLabel: enable ? "Allow reading my notes" : "Stop access",
+    })) return;
+    setBusy(true);
+    setError("");
+    try {
+      const changed = await api.changeOwnerReading(key, enable);
+      onSSOCredentialsChanged(personalCredentials.map((item) => item.id === changed.id ? changed : item));
+    } catch (err) {
+      setError(readError(err));
+    } finally {
+      setBusy(false);
     }
-  }, [canCreateWrite]);
+  }
 
   async function createSSOCredential(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!reading || busy) return;
     const trimmedName = name.trim();
     const parsedRateLimit = Number.parseInt(rateLimit, 10);
     if (!Number.isFinite(parsedRateLimit) || parsedRateLimit <= 0) {
@@ -581,7 +604,10 @@ function CredentialPanel({
     try {
       const created = await api.createSSOCredential({
         name: trimmedName,
-        scopes: permission === "read_write" && canCreateWrite ? ["read", "write"] : ["read"],
+        scopes: ["read"],
+        expected_team_id: session.team.id,
+        expected_membership_id: session.membership.membership_id,
+        read_owner_notes: reading === "yes",
         rate_limit: parsedRateLimit,
         expires_at: credentialExpiryInput(expiresAt),
       });
@@ -593,7 +619,7 @@ function CredentialPanel({
       setName("");
       setExpiresAt("");
       setRateLimit("120");
-      setPermission(canCreateWrite ? "read_write" : "read");
+      setReading("");
       clearDirty();
     } catch (err) {
       setError(readError(err));
@@ -603,7 +629,7 @@ function CredentialPanel({
   }
 
   async function rotate() {
-    if (!await confirm({ title: "Regenerate API key?", description: "The current key will stop working. Copy the replacement key before closing it.", confirmLabel: "Regenerate key", destructive: true })) {
+    if (!await confirm({ title: `Rotate ${personalCredential?.name}?`, description: "The old secret will stop working. All browsers and apps connected with this key will need to reconnect. Its notes and permissions will stay the same.", confirmLabel: "Rotate key", destructive: true })) {
       return;
     }
     setBusy(true);
@@ -626,7 +652,7 @@ function CredentialPanel({
   }
 
   async function revoke() {
-    if (!personalCredential || !await confirm({ title: "Revoke API key?", description: "Revoke " + personalCredential.name + "? This key will stop working immediately. This also queues permanent erasure of only this key’s private memory.", confirmLabel: "Revoke key and erase memory", destructive: true })) {
+    if (!personalCredential || !await confirm({ title: `Permanently delete ${personalCredential.name}?`, description: "The key and its connections will stop working now. Its own private notes will be permanently erased. The owner’s SSO notes, shared memory and other keys will remain.", confirmLabel: "Delete key and erase its notes", destructive: true })) {
       return;
     }
     setBusy(true);
@@ -648,7 +674,7 @@ function CredentialPanel({
     <section className="surface">
       <SectionHeading page title="My credentials" meta={memoryPermissionLabel((personalCredential?.memory_access ?? session.memory_access).team_shared, true)} />
       <MemoryAccessSummary access={session.memory_access} />
-      <p>Each API key has separate private memory. Your SSO session uses its own private space. Choose private or team shared in each Remember request.</p>
+      <p>Private saves always go to the key’s own notes. A personal key can read team memory and can never write to your SSO notes.</p>
       {createdAPIKey && <CreatedCredentialNotice inputRef={generatedKey} apiKey={createdAPIKey} onDismiss={() => setCreatedAPIKey("")} />}
       {error && <div className="banner error" role="alert">{error}</div>}
       {isSSO && personalCredentials.length > 0 && (
@@ -684,15 +710,21 @@ function CredentialPanel({
             <div><dt>Last used</dt><dd>{personalCredential.last_used_at ? formatDate(personalCredential.last_used_at) : "Never"}</dd></div>
             <div><dt>Expires</dt><dd>{personalCredential.expires_at ? formatDate(personalCredential.expires_at) : "Never"}</dd></div>
           </dl>
+          {isSSO && <div className="button-row">
+            <span>My private {session.team.name} notes · {personalCredential.read_owner_notes ? "Read only" : "No access"}</span>
+            <Button variant="outline" type="button" disabled={busy || !personalCredential.read_revision} onClick={() => void changeReading(personalCredential)}>
+              {personalCredential.read_owner_notes ? "Stop access" : "Allow reading my notes"}
+            </Button>
+          </div>}
           <div className="button-row">
             <Button variant="default" className="primary-button" type="button" disabled={!canRotate || busy} onClick={() => void rotate()}>
               <RefreshCw size={16} aria-hidden="true" />
-              Regenerate key
+              Rotate key
             </Button>
             {isSSO && (
               <Button variant="outline" className="ghost-button" type="button" disabled={!canRevoke || busy} onClick={() => void revoke()}>
                 <Trash2 size={16} aria-hidden="true" />
-                Revoke key
+                Permanently delete
               </Button>
             )}
           </div>
@@ -703,40 +735,38 @@ function CredentialPanel({
         <ResponsiveInspector compact open={creating} restoreFocus={() => (generatedKey.current ?? createButton.current)?.focus()} title={`Create API key · ${session.team.name}`} onOpenChange={(open) => {
           if (!open && !busy) void transition(() => {
             setName(""); setExpiresAt(""); setRateLimit("120");
-            setPermission(canCreateWrite ? "read_write" : "read");
+            setReading("");
             setCreating(false);
           });
         }}>
-        <p>This key has a separate private space from your SSO account.</p>
+        <p>Personal key · {session.team.name}. This key can read team memory and write only to its own private notes. It stops working if you leave {session.team.name}.</p>
         {error && <p role="alert">{error}</p>}
         <form className={`key-form${personalCredential ? " credential-create-form" : ""}`} onSubmit={createSSOCredential}>
           {personalCredential && <h3>Create another API key</h3>}
           <FieldRow label="Credential name" htmlFor="sso-personal-credential-name">
             <Input id="sso-personal-credential-name" value={name} onChange={(event) => setName(event.target.value)} />
           </FieldRow>
-          <FieldRow label="Permission" htmlFor="sso-personal-credential-permission">
-            <NativeSelect
-              id="sso-personal-credential-permission"
-              value={permission}
-              disabled={!canCreateWrite}
-              onChange={(event) => setPermission(event.target.value as CredentialPermission)}
-            >
-              {canCreateWrite && <NativeSelectOption value="read_write">Team read/write</NativeSelectOption>}
-              <NativeSelectOption value="read">Team-read-only</NativeSelectOption>
+          <FieldRow label={`May this key read your private ${session.team.name} notes?`} htmlFor="sso-personal-credential-permission">
+            <NativeSelect id="sso-personal-credential-permission" required value={reading} onChange={(event) => setReading(event.target.value)}>
+              <NativeSelectOption value="" disabled>Choose access</NativeSelectOption>
+              <NativeSelectOption value="no">No, only its own private notes</NativeSelectOption>
+              <NativeSelectOption value="yes">Yes, also read my {session.team.name} notes</NativeSelectOption>
             </NativeSelect>
           </FieldRow>
+          {reading === "yes" && <p className="span">{warning}</p>}
           <FieldRow label="Rate limit" htmlFor="sso-personal-credential-rate-limit">
             <Input id="sso-personal-credential-rate-limit" inputMode="numeric" value={rateLimit} onChange={(event) => setRateLimit(event.target.value)} />
           </FieldRow>
           <FieldRow label="Expires (UTC, optional)" htmlFor="sso-personal-credential-expires">
             <Input id="sso-personal-credential-expires" type="datetime-local" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} />
           </FieldRow>
-          <Button variant="default" className="primary-button span" type="submit" disabled={busy || !session.membership.grants.includes("read")}>
+          <Button variant="default" className="primary-button span" type="submit" disabled={busy || !reading || !session.membership.grants.includes("read")}>
             <KeyRound size={16} aria-hidden="true" />
             Create API key
           </Button>
         </form>
         </ResponsiveInspector>
+        <PersonalCleanup api={api} credentials={personalCredentials} />
       </>}
     </section>
   );

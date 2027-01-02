@@ -335,7 +335,7 @@ func TestTeamKeyRevocationRecovery(t *testing.T) {
 	previous, _ := issueOAuthASTestGrant(t, ctx, oauth, client, subject)
 	hash, prefix := oauthASTestHash(), "dm_"+oauthASTestHash()[:20]
 	rotation := testfixture.RetriedResult(t, db, func(d *gorm.DB) (*domain.Credential, error) {
-		return credentials(d).RotateForTeam(ctx, team.ID, key.ID, hash, prefix, "rotate", nil)
+		return credentials(d).RotateForTeam(ctx, team.ID, key.ID, hash, prefix, "rotate", nil, access.Rotation{Revision: changed.KeyRevision})
 	})
 	require.Equal(t, active.OwnerID, rotation.OwnerID)
 	require.Nil(t, rotation.LastUsedAt)

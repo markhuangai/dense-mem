@@ -12,7 +12,17 @@ export type UserTeam = {
   updated_at: string;
 };
 
+export type CleanupItem = {
+  credential_id: string;
+  operation_id?: string;
+  status: string;
+  can_retry: boolean;
+};
+
 export type UserCredential = {
+  management?: "personal" | "team";
+  read_owner_notes?: boolean;
+  read_revision?: number;
   id: string;
   team_id: string;
   name: string;
@@ -42,6 +52,7 @@ export type UserTeamOption = {
 };
 
 export type UserMembership = {
+  membership_id?: string;
   team_id: string;
   name: string;
   grants: string[];
@@ -77,6 +88,8 @@ export type UpdateTeamInput = {
 };
 
 export type CreateCredentialInput = {
+  expected_membership_id?: string;
+  expected_team_id?: string;
   name: string;
   scopes?: string[];
   rate_limit: number;
@@ -165,6 +178,9 @@ export type OAuthConsentRequest = {
 };
 
 export type OAuthKeyPreview = {
+  personal?: boolean;
+  read_owner_notes?: boolean;
+  preview_id: string;
   team_id: string;
   team_name: string;
   credential_name: string;
@@ -238,8 +254,8 @@ export class OAuthConsentApi {
     return (await this.request<Envelope<OAuthKeyPreview>>("/preview-key", "POST", { team_key: teamKey })).data;
   }
 
-  async approveWithTeamKey(teamKey: string): Promise<OAuthRedirect> {
-    return (await this.request<Envelope<OAuthRedirect>>("/approve", "POST", { method: "team_key", team_key: teamKey })).data;
+  async approveWithTeamKey(teamKey: string, previewId: string): Promise<OAuthRedirect> {
+    return (await this.request<Envelope<OAuthRedirect>>("/approve", "POST", { method: "team_key", team_key: teamKey, preview_id: previewId })).data;
   }
 
   async approveWithSSO(teamId: string): Promise<OAuthRedirect> {
@@ -360,8 +376,16 @@ export class UserApi {
     return payload.data;
   }
 
-  async createSSOCredential(input: CreateCredentialInput): Promise<CreatedCredential> {
+  async createSSOCredential(input: CreateCredentialInput & { expected_team_id?: string; read_owner_notes?: boolean }): Promise<CreatedCredential> {
     const payload = await this.request<Envelope<CreatedCredential>>("/ui/api/sso/credentials", { method: "POST", body: input });
+    return payload.data;
+  }
+
+  async changeOwnerReading(key: UserCredential, enabled: boolean): Promise<UserCredential> {
+    const payload = await this.request<Envelope<UserCredential>>(`/ui/api/sso/credentials/${key.id}/private-memory`, {
+      method: "PATCH",
+      body: { expected_team_id: key.team_id, read_revision: key.read_revision, read_owner_notes: enabled },
+    });
     return payload.data;
   }
 
@@ -380,6 +404,23 @@ export class UserApi {
     });
     this.pendingCredentialRevocations.delete(credentialId);
     return payload.data;
+  }
+
+  async personalCleanup(offset: number, signal: AbortSignal): Promise<CleanupItem[]> {
+    return (await this.request<Envelope<CleanupItem[]>>(`/ui/api/private-memory/erasures?limit=20&offset=${offset}`, { signal, cache: "no-store" })).data;
+  }
+
+  async cleanupStatus(id: string): Promise<string> {
+    return (await this.request<Envelope<{ status: string }>>(`/ui/api/private-memory/erasures/${encodeURIComponent(id)}`, { cache: "no-store" })).data.status;
+  }
+
+  async retryCleanup(id: string): Promise<void> {
+    const key = this.pendingCredentialRevocations.get(id) ?? newIdempotencyKey("personal-retry");
+    this.pendingCredentialRevocations.set(id, key);
+    await this.request(`/ui/api/private-memory/erasures/${encodeURIComponent(id)}/retry`, {
+      method: "POST", body: { acknowledge_irreversible: true }, headers: { "Idempotency-Key": key },
+    });
+    this.pendingCredentialRevocations.delete(id);
   }
 
   async oauthGrants(): Promise<OAuthGrant[]> {

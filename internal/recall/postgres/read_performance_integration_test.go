@@ -274,7 +274,7 @@ func TestRecallReadPerformanceMetricsCountMultiSpaceStagesOnce(t *testing.T) {
 	actor := requestctx.Actor{
 		TeamID: credential.TeamID, IdentityID: credential.ActorIdentityID,
 		MembershipID: credential.MembershipID, OwnerID: credential.OwnerID,
-		CredentialID: &credential.ID, AuthMethod: "api_key",
+		CredentialID: &credential.ID, KeyRevision: credential.KeyRevision, ReadRevision: credential.ReadRevision, AuthMethod: "api_key",
 		AllowedSpaces: []domain.MemorySpaceAccess{
 			{ID: sharedSpace.ID, Kind: domain.MemorySpaceTeamShared},
 			{ID: credential.MemorySpaceID, Kind: domain.MemorySpacePrivate},

@@ -402,7 +402,7 @@ describe("coverage contracts", () => {
     await user.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(api.createSSOGroupMapping).toHaveBeenCalled());
     await user.click(screen.getByRole("button", { name: "Delete group mapping" }));
-    await waitFor(() => expect(api.deleteSSOGroupMapping).toHaveBeenCalledWith(provider.id, mapping.id));
+    await waitFor(() => expect(api.deleteSSOGroupMapping).toHaveBeenCalledWith(provider.id, mapping.id, mapping));
     await user.click(screen.getByRole("tab", { name: "Providers" }));
     await user.click(screen.getByRole("button", { name: "Refresh SSO providers" }));
     await user.click(screen.getByRole("button", { name: "Delete Smoke OIDC" }));

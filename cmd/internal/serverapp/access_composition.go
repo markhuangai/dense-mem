@@ -82,10 +82,14 @@ func buildAccessApplication(deps accessApplicationDependencies) accessApplicatio
 	rootLogger := rootSlogLogger(deps.Logger)
 	teamService := accessservice.NewTeamServiceWithLogger(deps.TeamRepo, deps.Audit, deps.StatePurger, rootLogger)
 	credentialService := accessservice.NewCredentialServiceWithLogger(deps.CredentialRepo, teamService, deps.Audit, deps.SessionInvalidator, rootLogger)
+	directory := accessservice.NewDirectoryIdentityService(deps.DirectoryIdentityRepo, accessservice.DirectoryIdentityConfig{
+		CredentialVerifier: credentialVerifier,
+	})
 	ssoService := accessservice.NewSSOService(deps.SSORepo, accessservice.SSOConfig{
 		RuntimeConfig:      deps.RuntimeConfig,
 		UserPortalBasePath: deps.UserPortalBasePath,
 		Logger:             deps.Logger,
+		Directory:          directory,
 		RoleReader:         zitadel.NewReader(nil, deps.Logger),
 	})
 	var oauthAS *accessservice.OAuthASService
@@ -111,9 +115,7 @@ func buildAccessApplication(deps accessApplicationDependencies) accessApplicatio
 		CredentialService:    credentialService,
 		SSOService:           ssoService,
 		PortalSessionService: accessservice.NewUserPortalSessionService(deps.PortalSessionRepo, deps.ActiveCredentialRepo, nil),
-		DirectoryIdentity: accessservice.NewDirectoryIdentityService(deps.DirectoryIdentityRepo, accessservice.DirectoryIdentityConfig{
-			CredentialVerifier: credentialVerifier,
-		}),
+		DirectoryIdentity:    directory,
 		ControlIdentity: accessservice.NewControlIdentityService(deps.ControlIdentityRepo, deps.SSORepo, accessservice.ControlIdentityConfig{
 			RuntimeConfig: deps.RuntimeConfig,
 		}),

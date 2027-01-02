@@ -78,6 +78,7 @@ type SSOConfig struct {
 	HTTPClient          *http.Client
 	HTTPTimeout         time.Duration
 	GroupResolver       SSOGroupResolver
+	Directory           *DirectoryIdentityService
 	RoleReader          SSORoleReader
 	RuntimeConfig       SSORuntimeConfigProvider
 	Logger              observability.LogProvider
@@ -91,6 +92,7 @@ type SSOService struct {
 	runtimeConfigSource SSORuntimeConfigProvider
 	httpClient          *http.Client
 	groupResolver       SSOGroupResolver
+	directory           *DirectoryIdentityService
 	roleReader          SSORoleReader
 	logger              observability.LogProvider
 	now                 func() time.Time
@@ -136,6 +138,7 @@ func NewSSOService(repo SSOStore, cfg SSOConfig) *SSOService {
 		runtimeConfigSource: cfg.RuntimeConfig,
 		httpClient:          httpClient,
 		groupResolver:       cfg.GroupResolver,
+		directory:           cfg.Directory,
 		roleReader:          cfg.RoleReader,
 		logger:              cfg.Logger,
 		now:                 now,
@@ -271,6 +274,9 @@ func (s *SSOService) CreateMapping(ctx context.Context, mapping domain.SSOGroupM
 		s.debugSSOMappingFailure("sso create mapping query failed", err, &mapping)
 		return nil, err
 	}
+	if err := s.reconcileMapping(ctx, mapping.ProviderID); err != nil {
+		return nil, err
+	}
 	mappings, err := s.repo.ListMappings(ctx, mapping.ProviderID)
 	if err != nil {
 		s.debugSSOMappingFailure("sso create mapping reload failed", err, &mapping)
@@ -296,6 +302,9 @@ func (s *SSOService) UpdateMapping(ctx context.Context, mapping domain.SSOGroupM
 	}
 	if err := s.repo.UpdateMapping(ctx, &mapping); err != nil {
 		s.debugSSOMappingFailure("sso update mapping query failed", err, &mapping)
+		return nil, err
+	}
+	if err := s.reconcileMapping(ctx, mapping.ProviderID); err != nil {
 		return nil, err
 	}
 	mappings, err := s.repo.ListMappings(ctx, mapping.ProviderID)
@@ -325,6 +334,25 @@ func (s *SSOService) DeleteMapping(ctx context.Context, providerID, mappingID uu
 	if err := s.repo.DeleteMapping(ctx, providerID, mappingID); err != nil {
 		s.debugSSOFailure("sso delete mapping query failed", err, ssoUUIDLogAttr("provider_id", providerID), ssoUUIDLogAttr("mapping_id", mappingID))
 		return err
+	}
+	return s.reconcileMapping(ctx, providerID)
+}
+
+// The edit has committed. The durable pending check also covers interruption
+// between this point and applying the new directory revision.
+func (s *SSOService) reconcileMapping(ctx context.Context, providerID uuid.UUID) error {
+	if s.directory == nil {
+		return nil
+	}
+	connector, err := s.directory.GetConnectorForProvider(ctx, providerID)
+	if errors.Is(err, ErrDirectoryResourceNotFound) {
+		return nil
+	}
+	if err == nil && connector.Status == domain.DirectoryConnectorActive {
+		err = s.directory.reconcile(ctx, connector.ID)
+	}
+	if err != nil {
+		return fmt.Errorf("mapping saved, directory reconciliation pending: %w", err)
 	}
 	return nil
 }
@@ -510,7 +538,8 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 		source = "directory"
 	} else {
 		source = ssoEntitlementSourceClaims
-		if len(claims.Groups) == 0 || ssoBackgroundGroupRefreshConfigured(*provider) {
+		check.CompleteGroups = claims.CompleteGroups
+		if (len(claims.Groups) == 0 && (!claims.CompleteGroups || provider.GroupsEndpoint != "")) || ssoBackgroundGroupRefreshConfigured(*provider) {
 			source = ssoEntitlementSourceEndpoint
 			if provider.EntitlementLookup != nil && provider.EntitlementLookup.Mode != "" {
 				source = provider.EntitlementLookup.Mode
@@ -520,7 +549,7 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 			if ssoBackgroundGroupRefreshConfigured(*provider) {
 				lookupToken = ""
 			}
-			claims.Groups, err = s.resolveGroups(providerCtx, runtime, *provider, claims.Subject, lookupToken)
+			claims.Groups, check.CompleteGroups, err = s.groupSnapshot(providerCtx, runtime, *provider, claims.Subject, lookupToken)
 			if err != nil {
 				s.debugSSOLoginFailure("sso login group resolution failed", err, *provider, claims)
 				var lookup *accesscontract.SSOLookupError
@@ -539,6 +568,7 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 			s.debugSSOLoginClaims("sso login groups resolved from endpoint", *provider, claims)
 		}
 
+		ctx = accesscontract.WithSSOEntitlementCheck(ctx, check)
 		mappings, err := s.repo.ListMappingsForGroups(ctx, provider.ID, claims.Groups)
 		if err != nil {
 			s.debugSSOLoginFailure("sso login mapping lookup failed", err, *provider, claims)
@@ -609,7 +639,7 @@ func (s *SSOService) CompleteLogin(ctx context.Context, stateToken, code, callba
 			membership, err := s.repo.UpsertTeamMembershipForMapping(ctx, *identity, entitlement, name)
 			if err != nil {
 				s.debugSSOLoginFailure("sso login team membership upsert failed", err, *provider, claims, ssoUUIDLogAttr("team_id", entitlement.TeamID), ssoHashLogAttr("group_id", entitlement.GroupID), observability.String("role", entitlement.Role))
-				if errors.Is(err, accesscontract.ErrTeamInactive) || errors.Is(err, accesscontract.ErrMembershipRevoked) {
+				if errors.Is(err, accesscontract.ErrMembershipEndedAfterCheck) || errors.Is(err, accesscontract.ErrTeamInactive) || errors.Is(err, accesscontract.ErrMembershipRevoked) {
 					continue
 				}
 				return nil, err
@@ -1098,6 +1128,20 @@ func normalizeSSORuntimeConfig(cfg SSORuntimeConfig) SSORuntimeConfig {
 		cfg.HTTPTimeout = DefaultSSOHTTPTimeout
 	}
 	return cfg
+}
+
+func (s *SSOService) groupSnapshot(ctx context.Context, runtime SSORuntimeConfig, provider domain.SSOProvider, subject, accessToken string) ([]string, bool, error) {
+	if provider.EntitlementLookup != nil && provider.EntitlementLookup.Mode != "" {
+		if reader, ok := s.roleReader.(interface {
+			ResolveGroupSnapshot(context.Context, domain.SSOProvider, string) ([]string, bool, error)
+		}); ok {
+			return reader.ResolveGroupSnapshot(ctx, provider, subject)
+		}
+		groups, err := s.resolveGroups(ctx, runtime, provider, subject, accessToken)
+		return groups, false, err
+	}
+	groups, err := s.resolveGroups(ctx, runtime, provider, subject, accessToken)
+	return groups, err == nil, err
 }
 
 func (s *SSOService) resolveGroups(ctx context.Context, runtime SSORuntimeConfig, provider domain.SSOProvider, subject, accessToken string) ([]string, error) {
