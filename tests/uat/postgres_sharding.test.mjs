@@ -691,12 +691,12 @@ test("one exact package/root join preserves the full registry and all five Postg
   const joined=scheduler.joinInventory(inventory,profiles);
   const policyGroups=Object.groupBy(profiles,r=>r.profile);
   const selected=Object.fromEntries(Object.entries(policyGroups).map(([name,list])=>[name,list.length]));
-  assert.deepEqual(selected,{ordinary:39,evidence_only:22,audit:18,session:37,parallel:5});
+  assert.deepEqual(selected,{ordinary:39,evidence_only:22,audit:18,session:38,parallel:5});
   const cases=new Set(inventory.map(key));
   const registered=profiles.filter(r=>cases.has(key(r))).length;
-  assert.equal(registered,97);
+  assert.equal(registered,98);
   assert.equal(policyGroups.ordinary.filter(r=>cases.has(key(r))).length,21);
-  assert.equal(inventory.length,432);
+  assert.equal(inventory.length,433);
   assert.equal(inventory.flatMap(r=>r.subs).length,104);
   assert.deepEqual(joined.filter(r=>!r.coverageOnly).map(({profile,...row})=>row),inventory);
   const signature=r=>r.profile+":"+key(r);

@@ -310,3 +310,123 @@ func TestIndependentEquivalenceDecision(t *testing.T) {
 		})
 	}
 }
+
+type groupRefreshRepository struct {
+	directCacheRepository
+	records []contract.RecordView
+}
+
+func (r *groupRefreshRepository) ReadEquivalence(ctx context.Context, team string, sources []contract.SourceHandle) (contract.OrganizationContext, error) {
+	current, err := r.directCacheRepository.ReadEquivalence(ctx, team, sources)
+	current.Records = r.records
+	return current, err
+}
+
+func TestRefreshPublishedGroupsFencesConcurrentChanges(t *testing.T) {
+	repo := &groupRefreshRepository{}
+	repo.space, repo.owner = uuid.NewString(), uuid.NewString()
+	service := NewService(repo, nil)
+	claim := contract.MaintenanceClaim{ID: uuid.NewString(), TeamID: uuid.NewString()}
+	seed := contract.SourceHandle{Kind: contract.EvidenceSource, Version: 1, ID: uuid.NewString()}
+	peer := contract.SourceHandle{Kind: contract.EvidenceSource, Version: 1, ID: uuid.NewString()}
+	members := []contract.SourceHandle{seed, peer}
+	settings, err := (&groupDecisionFixture{}).DecisionRuntimeConfig(t.Context())
+	require.NoError(t, err)
+	item, err := prepareDecisionEquivalence(t.Context(), service, claim, contract.EquivalenceNeighborhood{Seed: seed, Sources: members}, settings)
+	require.NoError(t, err)
+	original := item.receipt.ContextHash
+	refresh := func(published map[string]int64) error {
+		return refreshPublishedGroups(t.Context(), service, claim.TeamID, &item, published)
+	}
+	require.NoError(t, refresh(nil))
+	id := uuid.NewString()
+	repo.records = []contract.RecordView{{Record: contract.Record{ID: id, Kind: contract.EvidenceGroup, Version: 1, Group: &contract.Group{Members: members}}, Current: true}}
+	item.response.Equivalence = []assessment.Equivalence{{Ref: "p0", Relation: "distinct"}}
+	require.ErrorIs(t, refresh(nil), contract.ErrSourceStale)
+	published := map[string]int64{id: 1}
+	require.ErrorIs(t, refresh(published), contract.ErrSourceStale, "same batch still requires agreement")
+	require.Equal(t, original, item.receipt.ContextHash)
+	item.response.Equivalence[0].Relation = "equivalent"
+	require.NoError(t, refresh(published))
+	require.NotEqual(t, original, item.receipt.ContextHash)
+	require.Equal(t, []contract.RevisionRef{{ID: id, Version: 1}}, item.receipt.Dependencies)
+	repo.records = nil
+	require.ErrorIs(t, refresh(nil), contract.ErrSourceStale, "unexplained group removal")
+	repo.owner = uuid.NewString()
+	require.ErrorIs(t, refresh(published), contract.ErrSourceStale, "changed source fingerprint")
+}
+
+// A and C both matched B in separate neighborhoods. Only the missing A-C
+// comparison should be sent in the verification pass.
+type bridgeDecisions struct {
+	questions []int
+	verify    float64
+}
+
+func (d *bridgeDecisions) Decide(_ context.Context, request modelprovider.DecisionRequest) (modelprovider.DecisionResult, error) {
+	probability := 1.0
+	if len(d.questions) > 0 {
+		probability = d.verify
+	}
+	answers := map[string]modelprovider.DecisionAnswer{}
+	for _, group := range request.Groups {
+		for _, q := range group.Questions {
+			answers[q.Name] = modelprovider.DecisionAnswer{Type: q.Type, Probability: &probability}
+		}
+	}
+	d.questions = append(d.questions, len(answers))
+	return modelprovider.DecisionResult{Answers: answers}, nil
+}
+
+func TestScreenEquivalenceVerifiesSplitNeighborhoods(t *testing.T) {
+	settings, err := (&groupDecisionFixture{}).DecisionRuntimeConfig(t.Context())
+	require.NoError(t, err)
+	claim := contract.MaintenanceClaim{ID: uuid.NewString(), TeamID: uuid.NewString()}
+	source := func() contract.SourceHandle {
+		return contract.SourceHandle{Kind: contract.EvidenceSource, ID: uuid.NewString(), Version: 1}
+	}
+	a, b, c := source(), source(), source()
+	for _, tc := range []struct {
+		name   string
+		verify float64
+		stale  bool
+	}{
+		{"complete triangle", 1, false}, {"contradiction", 0, false}, {"ownership changed", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &directCacheRepository{space: uuid.NewString(), owner: uuid.NewString()}
+			organizer := NewService(repo, nil)
+			var items []preparedEquivalence
+			for _, seed := range []contract.SourceHandle{a, c} {
+				item, err := prepareDecisionEquivalence(t.Context(), organizer, claim, contract.EquivalenceNeighborhood{Seed: seed, Sources: []contract.SourceHandle{seed, b}}, settings)
+				require.NoError(t, err)
+				items = append(items, item)
+			}
+			if tc.stale {
+				repo.owner = uuid.NewString()
+			}
+			provider := &bridgeDecisions{verify: tc.verify}
+			service := NewMaintenanceService(MaintenanceDependencies{Decisions: provider})
+			failures := service.screenEquivalence(t.Context(), organizer, claim, items, settings, nil, true)
+			if tc.stale {
+				require.Equal(t, []int{2}, provider.questions)
+			} else {
+				require.Equal(t, []int{2, 1}, provider.questions)
+			}
+			for i, err := range failures {
+				switch {
+				case tc.stale:
+					require.ErrorIs(t, err, contract.ErrSourceStale)
+				case tc.verify == 0:
+					require.Error(t, err)
+				default:
+					require.NoError(t, err)
+					require.Len(t, items[i].response.Equivalence, 3)
+					for _, answer := range items[i].response.Equivalence {
+						require.Equal(t, "equivalent", answer.Relation)
+					}
+				}
+			}
+		})
+	}
+}

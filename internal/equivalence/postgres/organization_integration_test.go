@@ -51,6 +51,25 @@ func TestEquivalenceAtomicReplayAndIsolation(t *testing.T) {
 	require.Equal(t, result.AssessmentID, replay.AssessmentID)
 	require.Equal(t, int32(1), calls.Load())
 	require.Equal(t, 2, receiptCount(t, f))
+
+	// Both receipts must point at the same publication, including on a versioned read.
+	group := groups.Records[0]
+	history, err := f.store.History(t.Context(), f.team, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	require.Equal(t, result.Publication.ID, history[0].ID)
+	require.Equal(t, []contract.RevisionRef{{ID: group.ID, Version: group.Version}}, history[0].Records)
+	for _, version := range []int64{0, group.Version} {
+		view, err := f.store.GetRecord(t.Context(), f.team, group.ID, version)
+		require.NoError(t, err)
+		require.Equal(t, group, view)
+	}
+	_, err = f.store.GetRecord(t.Context(), f.team, group.ID, group.Version+1)
+	require.ErrorIs(t, err, contract.ErrNotFound)
+	later, err := f.store.History(t.Context(), f.team, history[0].Revision, 10)
+	require.NoError(t, err)
+	require.Empty(t, later)
+
 	input.Sources = input.Sources[:1]
 	_, err = service.Organize(context.Background(), f.team, input)
 	require.ErrorIs(t, err, contract.ErrConflict)
@@ -58,6 +77,10 @@ func TestEquivalenceAtomicReplayAndIsolation(t *testing.T) {
 	require.ErrorIs(t, err, contract.ErrUnauthorized)
 	other := &domain.Team{Name: "organization-c-" + uuid.NewString()}
 	require.NoError(t, access.NewTeamRepository(f.admin, f.rls).Create(context.Background(), other))
+	_, err = f.store.GetRecord(t.Context(), other.ID.String(), group.ID, 0)
+	require.ErrorIs(t, err, contract.ErrNotFound)
+	_, err = f.store.History(f.actor(1, "member"), other.ID.String(), 0, 10)
+	require.ErrorIs(t, err, contract.ErrUnauthorized)
 	var count int
 	require.NoError(t, f.rls.WithTeamTx(context.Background(), f.app, other.ID.String(), func(tx *gorm.DB) error {
 		return tx.Raw(`SELECT count(*) FROM evidence_equivalence_outcomes WHERE team_id=?::uuid`, f.team).Row().Scan(&count)
@@ -66,6 +89,37 @@ func TestEquivalenceAtomicReplayAndIsolation(t *testing.T) {
 	_, err = service.Organize(context.Background(), other.ID.String(), contract.OrganizationInput{OperationKey: "equivalence:foreign-source", Sources: []contract.SourceHandle{a}})
 	require.NoError(t, err)
 	require.Equal(t, int32(1), calls.Load())
+
+	// Retiring the group requires a current catalog revision and preserves the original read.
+	retired := group.Record
+	retired.Retired = true
+	change := contract.Publication{OperationKey: "retire", Reason: "withdraw comparison", ExpectedRevision: groups.Revision,
+		Changes: []contract.Change{{ExpectedVersion: group.Version, Record: retired}}}
+	_, err = f.store.PublishAutomatic(f.actor(1, "member"), f.team, change)
+	require.ErrorIs(t, err, contract.ErrUnauthorized)
+	published, err := f.store.PublishAutomatic(t.Context(), f.team, change)
+	require.NoError(t, err)
+	require.Equal(t, groups.Revision+1, published.Revision)
+	repeated, err := f.store.PublishAutomatic(t.Context(), f.team, change)
+	require.NoError(t, err)
+	require.True(t, repeated.Existing)
+	require.Equal(t, published.ID, repeated.ID)
+	change.Reason = "different request"
+	_, err = f.store.PublishAutomatic(t.Context(), f.team, change)
+	require.ErrorIs(t, err, contract.ErrConflict)
+	change.OperationKey = "stale"
+	_, err = f.store.PublishAutomatic(t.Context(), f.team, change)
+	require.ErrorIs(t, err, contract.ErrConflict)
+	var rejection *contract.PublicationRejection
+	require.ErrorAs(t, err, &rejection)
+	require.Equal(t, "catalog_revision", rejection.Reason)
+	current, err := f.store.GetRecord(t.Context(), f.team, group.ID, 0)
+	require.NoError(t, err)
+	require.Equal(t, "retired", current.StaleReason)
+	previous, err := f.store.GetRecord(t.Context(), f.team, group.ID, group.Version)
+	require.NoError(t, err)
+	require.Equal(t, group.Record, previous.Record)
+	require.Equal(t, "historical_revision", previous.StaleReason)
 	require.Equal(t, before, f.canonicalSnapshot(t))
 	require.Error(t, f.admin.Exec(`UPDATE evidence_equivalence_outcomes SET body='{}'::jsonb WHERE team_id=?::uuid`, f.team).Error)
 	require.Error(t, f.admin.Exec(`DELETE FROM evidence_equivalence_outcomes WHERE team_id=?::uuid`, f.team).Error)
