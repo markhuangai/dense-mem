@@ -388,6 +388,11 @@ four workers and Decisions off. Change only `enable_topics` between runs.
 Compare the same question IDs for exact match, F1 and changes in
 `answer_sha256` (the question ID, newline and answer text hashed together).
 
+This pilot trusts the frozen image. The runner loads the scoring map and
+canonical Evidence once, keeps maintenance paused and selects Topic reads.
+Reported seed digests come from the export. The pilot skips seed rescans
+before and after scoring. Ordinary runs keep their verification steps.
+
 The full corpus has 13,628 direct assignments, 181 uncategorized outcomes
 and one failed assignment. Maintenance stays paused with 11,578 Topics
 awaiting consolidation. This snapshot cannot qualify for seed promotion.

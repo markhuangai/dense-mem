@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/markhuangai/dense-mem/internal/modelprovider"
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
 	"github.com/stretchr/testify/require"
 )
 
@@ -55,8 +54,15 @@ func TestHotpotPilotAdmission(t *testing.T) {
 		t.Setenv("EVAL_TOPICS_ENABLED", map[string]string{"off": "false", "enabled": "true"}[arm])
 		require.NoError(t, read(m))
 		r := NewReport(m, 9811, 100)
+		seed := SeedMetadata{CanonicalHash: strings.Repeat("c", 64)}
+		r.bindPilotProvenance(m, seed)
+		require.Equal(t, m.ExpectedHeadings, r.Headings)
+		require.Equal(t, seed.CanonicalHash, r.Identity.CanonicalHash)
 		require.Equal(t, 100, r.ExpectedAnswers)
 		require.Contains(t, strings.Join(r.Limitations, " "), "one failed assignment")
+		require.Contains(t, strings.Join(r.Limitations, " "), "Trusted pilot image")
+		require.Equal(t, pin.Binding.Proof, *r.PreparedTopics)
+		require.False(t, r.ModelVerified)
 		for _, change := range []func(*Manifest){
 			func(v *Manifest) { v.PreparedTopics = nil }, func(v *Manifest) { v.PreparedTopics.Digest = head },
 			func(v *Manifest) { v.PreparedTopics.Failed = 0 }, func(v *Manifest) { v.PreparedTopics.PendingConsolidation++ },
@@ -78,26 +84,22 @@ func TestHotpotPilotAdmission(t *testing.T) {
 
 const seedPrefixForPilotTest = "ghcr.io/markhuangai/dense-mem-eval-postgres@sha256:"
 
-func TestHotpotPilotOnlyAllowsRecordedUnfinishedWork(t *testing.T) {
-	s := topic.MaintenanceStatus{Paused: true, DiscoveryComplete: true,
-		Counts: topic.MaintenanceCounts{Eligible: 13810, Organized: 13628, Uncategorized: 181, Failed: 1},
-		Work:   topic.WorkCounts{PendingSeeds: 11578}, Equivalence: topic.EquivalenceCounts{Completed: 13810}}
-	for _, s.Enabled = range []bool{false, true} {
-		require.True(t, hotpotPilot.matchesStatus(s))
-		require.False(t, settled(s))
-		for _, mutate := range []func(*topic.MaintenanceStatus){
-			func(s *topic.MaintenanceStatus) { s.Counts.Failed++ }, func(s *topic.MaintenanceStatus) { s.Counts.Ambiguous++ },
-			func(s *topic.MaintenanceStatus) { s.Counts.Pending++ }, func(s *topic.MaintenanceStatus) { s.Work.PendingSeeds-- },
-			func(s *topic.MaintenanceStatus) { s.Work.MissingVectors++ }, func(s *topic.MaintenanceStatus) { s.Work.Delayed++ },
-			func(s *topic.MaintenanceStatus) { s.ActiveWork++ }, func(s *topic.MaintenanceStatus) { s.Usage.UnreconciledAttempts++ },
-			func(s *topic.MaintenanceStatus) { s.Communities.Failed++ }, func(s *topic.MaintenanceStatus) { s.Equivalence.Pending++ },
-			func(s *topic.MaintenanceStatus) { s.DiscoveryComplete = false }, func(s *topic.MaintenanceStatus) { s.Paused = false },
-		} {
-			bad := s
-			mutate(&bad)
-			require.False(t, hotpotPilot.matchesStatus(bad))
-		}
-	}
+func TestPilotDoesNotRelaxPublicSeedVerification(t *testing.T) {
+	proof := hotpotPilot.Binding.Proof
+	// Even if an incomplete pilot receipt is relabeled as an ordinary proof,
+	// the public check must reject each exception independently.
+	proof.Version = 1
+	proof.Eligible = proof.Assigned + proof.Uncategorized
+	proof.PendingConsolidation = 0
+	require.False(t, proof.valid())
+	proof.Failed = 0
+	proof.PendingConsolidation = 1
+	require.False(t, proof.valid())
+	proof.PendingConsolidation = 0
+	require.True(t, proof.valid())
+
+	ordinary := NewReport(Manifest{ScoringSet: scoringQuick}, 9811, 100)
+	require.NotContains(t, strings.Join(ordinary.Limitations, " "), "Trusted pilot image")
 }
 
 func TestHotpotPilotAnswerEquality(t *testing.T) {

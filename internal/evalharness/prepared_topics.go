@@ -50,13 +50,7 @@ func (n *Native) measureTopics(ctx context.Context, m Manifest, o NativeObservat
 	}
 	// Validate the settled data independently of the current scheduler window.
 	s.Enabled = true
-	pilot := m.SeedImage == hotpotPilot.Seed
-	if pilot {
-		if !hotpotPilot.accepts(m) || !hotpotPilot.matchesStatus(s) {
-			return p, errors.New("HotpotQA pilot work changed")
-		}
-		p.Version, p.Failed, p.PendingConsolidation = hotpotPilot.Binding.Proof.Version, s.Counts.Failed, s.Work.PendingSeeds
-	} else if !settled(s) {
+	if !settled(s) {
 		return p, errors.New("incomplete prepared Topic coverage")
 	}
 	o.TopicMaintenance.Enabled = false
@@ -99,11 +93,7 @@ func (n *Native) measureTopics(ctx context.Context, m Manifest, o NativeObservat
 	if policy != "" && p.Policy != policy {
 		return p, errors.New("historical Topic policy differs from the preparation receipt")
 	}
-	verified := p.valid()
-	if pilot {
-		verified = p == hotpotPilot.Binding.Proof
-	}
-	if !valid || !verified || p.Eligible != s.Counts.Eligible || p.Assigned != s.Counts.Organized || p.Uncategorized != s.Counts.Uncategorized {
+	if !valid || !p.valid() || p.Eligible != s.Counts.Eligible || p.Assigned != s.Counts.Organized || p.Uncategorized != s.Counts.Uncategorized {
 		return p, fmt.Errorf("invalid Topic coverage or ledger: eligible=%d assigned=%d uncategorized=%d", p.Eligible, p.Assigned, p.Uncategorized)
 	}
 	return p, nil

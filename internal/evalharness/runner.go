@@ -43,6 +43,10 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	if manifest.Condition != scoringCondition && !(manifest.PreparedTopics != nil && manifest.Condition == topicEnabled) {
 		return report, errors.New("scoring requires a valid prepared Topic selection")
 	}
+	pilot := manifest.SeedImage == hotpotPilot.Seed
+	if pilot && !hotpotPilot.accepts(manifest) {
+		return report, errors.New("invalid HotpotQA pilot manifest")
+	}
 	manifest.AnswerWorkers = manifest.effectiveAnswerWorkers()
 	if manifest.AnswerWorkers < defaultAnswerWorkers || manifest.AnswerWorkers > maxAnswerWorkers {
 		return report, errors.New("answer_workers must be 4..10")
@@ -55,6 +59,9 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		report.Timings = map[string]float64{}
 	}
 	stage, timing, phaseStarted := "seed verification", "seed_verification", time.Now()
+	if pilot {
+		stage, timing = "loading trusted scoring inputs", "pilot_input_load"
+	}
 	work, stop := context.WithDeadline(ctx, manifest.ModelDeadline)
 	defer stop()
 	var scoringStarted time.Time
@@ -232,7 +239,26 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	if err := client.Capture.emit(work, stage, "started", manifest); err != nil {
 		return report, err
 	}
-	seed, mapping, canonical, initial, err := VerifySeed(work, manifest, corpus, client, native)
+	var seed SeedMetadata
+	var mapping KnowledgeMapping
+	var err error
+	seedEvent := "seed_verified"
+	if pilot {
+		seedEvent = "trusted_pilot_loaded"
+		seed, mapping, canonical, err = native.loadPilotInputs(work, manifest.SeedDir)
+		// The startup session keeps the heading and search locks for this job.
+		if err == nil {
+			report.bindPilotProvenance(manifest, seed)
+		}
+	} else {
+		var initial NativeObservation
+		seed, mapping, canonical, initial, err = VerifySeed(work, manifest, corpus, client, native)
+		if err == nil {
+			report.Identity.CanonicalHash = initial.CanonicalHash
+			initial.ProviderAttempts = nil
+			report.NativeMeasurements = append(report.NativeMeasurements, initial)
+		}
+	}
 	if err != nil {
 		return report, err
 	}
@@ -240,12 +266,9 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	report.Identity.SeedImage = manifest.SeedImage
 	report.Identity.SeedRelease = seed.BaseRelease
 	report.Identity.SeedPreparationWorkers = seed.ImportWorkers
-	if err = client.Capture.EmitContext(work, "seed_verified", map[string]any{"seed_image": manifest.SeedImage, "corpus_rows": len(mapping.BySourceDocID), "canonical_evidence": len(canonical), "scope": native.Scope}); err != nil {
+	if err = client.Capture.EmitContext(work, seedEvent, map[string]any{"seed_image": manifest.SeedImage, "corpus_rows": len(mapping.BySourceDocID), "canonical_evidence": len(canonical), "scope": native.Scope}); err != nil {
 		return report, err
 	}
-	report.Identity.CanonicalHash = initial.CanonicalHash
-	initial.ProviderAttempts = nil
-	report.NativeMeasurements = append(report.NativeMeasurements, initial)
 	pausedAndDrained = true
 	if manifest.Phase == "answers" {
 		if manifest.Mode == "live" && manifest.DecisionProvider == "configured" {
@@ -264,7 +287,7 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			}
 		}
 	}
-	if manifest.HeadingPolicy != "" {
+	if manifest.HeadingPolicy != "" && !pilot {
 		advance("frozen heading verification", "heading_verification")
 		frozen, report.Headings, err = native.verifyHeadings(work, manifest)
 		if err != nil {
@@ -278,7 +301,12 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 		}
 		report.Limitations = append(report.Limitations, "Frozen seed headings are shared across readers. Historical preparation costs are excluded.")
 	}
-	if manifest.PreparedTopics != nil {
+	if pilot {
+		advance("selecting Topic reads", "topic_selection")
+		if err = native.selectPilotTopics(work, manifest.Condition == topicEnabled); err != nil {
+			return report, err
+		}
+	} else if manifest.PreparedTopics != nil {
 		advance("prepared Topic verification", "topic_verification")
 		if err = native.configureTopics(work, manifest, manifest.Condition == topicEnabled); err != nil {
 			return report, err
@@ -324,14 +352,18 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 			return report, err
 		}
 	}
-	final, err := native.verifyScoringSeed(work, manifest, corpus)
-	if err == nil && manifest.Mode == "live" && manifest.Phase == "answers" {
+	if !pilot {
+		final, err := native.verifyScoringSeed(work, manifest, corpus)
+		if err != nil {
+			return report, err
+		}
+		final.ProviderAttempts = nil
+		report.NativeMeasurements = append(report.NativeMeasurements, final)
+	}
+	if manifest.Mode == "live" && manifest.Phase == "answers" {
 		if current := native.serverSettings(work); current.verifySelection(manifest) != nil || *current.RecallReranking != *report.ServerSettings.RecallReranking {
 			return report, errors.New("recall settings changed during scoring")
 		}
-	}
-	if err != nil {
-		return report, err
 	}
 	if err := work.Err(); err != nil {
 		return report, err
@@ -339,8 +371,6 @@ func Run(ctx context.Context, manifest Manifest, corpus []CorpusItem, questions 
 	if !time.Now().Before(manifest.ModelDeadline) {
 		return report, context.DeadlineExceeded
 	}
-	final.ProviderAttempts = nil
-	report.NativeMeasurements = append(report.NativeMeasurements, final)
 	report.ModelVerified = true
 	return report, nil
 }

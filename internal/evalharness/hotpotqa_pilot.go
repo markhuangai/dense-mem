@@ -1,11 +1,15 @@
 package evalharness
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"os"
+	"strconv"
 
-	topic "github.com/markhuangai/dense-mem/internal/topics/contract"
+	"github.com/markhuangai/dense-mem/internal/domain"
 )
 
 // One experimental snapshot, shared with the manual dispatch and pinning code.
@@ -49,14 +53,55 @@ func (pin pilotPin) accepts(m Manifest) bool {
 		os.Getenv("EVAL_SEED_VERSION") == pin.Tag && os.Getenv("EVAL_SEED_IMAGE") == pin.Seed
 }
 
-// Check the real paused status without marking the outstanding work complete.
-// The same ledger digest is recomputed before and after scoring.
-func (pin pilotPin) matchesStatus(s topic.MaintenanceStatus) bool {
-	p := pin.Binding.Proof
-	return s.Paused && s.ConfigurationError == "" && s.DiscoveryComplete && !s.CoverageComplete &&
-		s.Counts == (topic.MaintenanceCounts{Eligible: p.Eligible, Organized: p.Assigned, Uncategorized: p.Uncategorized, Failed: p.Failed}) &&
-		s.Work == (topic.WorkCounts{PendingSeeds: p.PendingConsolidation}) &&
-		s.Equivalence == (topic.EquivalenceCounts{Completed: p.Eligible}) &&
-		s.Communities.Failed == 0 && s.Communities.Pending == 0 &&
-		s.ActiveWork == 0 && s.Usage.UnreconciledAttempts == 0
+// The pilot trusts the immutable export. Load only the inputs used to score
+// answers, without reconstructing historical provider work or seed proofs.
+func (n *Native) loadPilotInputs(ctx context.Context, dir string) (SeedMetadata, KnowledgeMapping, map[string]CanonicalEvidence, error) {
+	seed, mapping, err := ReadSeed(dir)
+	if err != nil {
+		return seed, mapping, nil, err
+	}
+	if err = n.ResolveScope(ctx); err != nil {
+		return seed, mapping, nil, err
+	}
+	if n.Scope != seed.Scope {
+		return seed, mapping, nil, errors.New("HotpotQA scoring scope mismatch")
+	}
+	if _, err = n.Client.ensureContract(ctx); err != nil {
+		return seed, mapping, nil, err
+	}
+	tx, err := n.systemTx(ctx)
+	if err != nil {
+		return seed, mapping, nil, err
+	}
+	defer tx.Rollback()
+	canonical, err := n.scoringEvidence(ctx, tx)
+	return seed, mapping, canonical, err
+}
+
+func (r *Report) bindPilotProvenance(m Manifest, seed SeedMetadata) {
+	r.Headings = m.ExpectedHeadings
+	r.Identity.CanonicalHash = seed.CanonicalHash
+}
+
+// The startup guard already paused this isolated database. Reading the two
+// runtime flags avoids asking the maintenance API to count the entire backlog.
+func (n *Native) selectPilotTopics(ctx context.Context, enabled bool) error {
+	items := []map[string]string{{"key": domain.AppConfigTopicMaintenanceEnabled, "value": strconv.FormatBool(enabled)}}
+	if err := n.Control(ctx, http.MethodPatch, "/config/topic-maintenance", map[string]any{"items": items}, nil); err != nil {
+		return err
+	}
+	tx, err := n.systemTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var paused, selected bool
+	if err = tx.QueryRowContext(ctx, `SELECT paused, (SELECT value::boolean FROM app_config WHERE key=$1)
+ FROM topic_maintenance_state WHERE singleton`, domain.AppConfigTopicMaintenanceEnabled).Scan(&paused, &selected); err != nil {
+		return err
+	}
+	if !paused || selected != enabled {
+		return errors.New("unexpected HotpotQA pilot Topic settings")
+	}
+	return nil
 }

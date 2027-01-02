@@ -444,7 +444,8 @@ func NewReport(manifest Manifest, corpusCount, questionCount int) Report {
 	case scoringQuick:
 		report.Limitations[0] = "Quick sample only. Compare runs with matching fixed 100-question rosters per dataset."
 		if manifest.SeedImage == hotpotPilot.Seed {
-			report.Limitations = append(report.Limitations, "Experimental HotpotQA snapshot with one failed assignment and 11,578 deferred consolidation seeds. Topics also controls equivalence grouping.")
+			report.Limitations = append(report.Limitations, "Experimental HotpotQA snapshot with one failed assignment and 11,578 deferred consolidation seeds. Topics also controls equivalence grouping.",
+				"Trusted pilot image. Canonical, heading and Topic digests come from the pinned export. Scoring skips database verification of seed contents.")
 		}
 	}
 	if phase == "answers" {

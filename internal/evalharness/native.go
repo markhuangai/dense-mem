@@ -463,27 +463,36 @@ AND a.outcome='completed' ORDER BY a.idempotency_key`, n.Scope.TeamID, n.Scope.O
 	if err = rows.Err(); err != nil {
 		return mapping, nil, err
 	}
-	canonical := map[string]CanonicalEvidence{}
-	rows, err = tx.QueryContext(ctx, `SELECT fragment_id::text,content,metadata->>'source_doc_id' FROM evidence_fragments WHERE team_id=$1::uuid AND space_id=$2::uuid AND space_generation=$3`, n.Scope.TeamID, n.Scope.SpaceID, n.Scope.Generation)
+	canonical, err := n.scoringEvidence(ctx, tx)
 	if err != nil {
 		return mapping, nil, err
+	}
+	for _, evidence := range canonical {
+		item, ok := wanted[evidence.SourceID]
+		if !ok || !strings.Contains(item.Content, evidence.Content) {
+			return mapping, nil, errors.New("canonical Evidence has no exact published source")
+		}
+	}
+	return mapping, canonical, ValidateMappings(completed, mapping, canonical)
+}
+
+// When a fragment occurs in several documents, the stored canonical source
+// determines retrieval credit. Partition order cannot reconstruct that choice.
+func (n *Native) scoringEvidence(ctx context.Context, tx *sql.Tx) (map[string]CanonicalEvidence, error) {
+	canonical := map[string]CanonicalEvidence{}
+	rows, err := tx.QueryContext(ctx, `SELECT fragment_id::text,content,metadata->>'source_doc_id' FROM evidence_fragments WHERE team_id=$1::uuid AND space_id=$2::uuid AND space_generation=$3`, n.Scope.TeamID, n.Scope.SpaceID, n.Scope.Generation)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, content, source string
 		if err = rows.Scan(&id, &content, &source); err != nil {
-			return mapping, nil, err
-		}
-		item, ok := wanted[source]
-		if !ok || !strings.Contains(item.Content, content) {
-			return mapping, nil, errors.New("canonical Evidence has no exact published source")
+			return nil, err
 		}
 		canonical[id] = CanonicalEvidence{SourceID: source, Content: content}
 	}
-	if err = rows.Err(); err != nil {
-		return mapping, nil, err
-	}
-	return mapping, canonical, ValidateMappings(completed, mapping, canonical)
+	return canonical, rows.Err()
 }
 
 // Older production images may not expose all of these settings. Missing or
