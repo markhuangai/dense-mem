@@ -6,7 +6,7 @@ workflow: evidence
 slug: atlas
 area: assistants
 title: "The life of a memory"
-summary: "Follow a note from the MCP remember() call through exact partitioning, atomic PostgreSQL commit, background Topic organization, hybrid Recall, and provenance Trace."
+summary: "Follow a note from the MCP remember() call through exact partitioning, atomic PostgreSQL commit, optional Evidence equivalence, hybrid Recall, and provenance Trace."
 relatedFlow:
   slug: rehearsal
   label: "Where’s band practice?"
@@ -20,7 +20,7 @@ guideRefs:
   - { title: "Request Lifecycle & Security", slug: request-lifecycle-and-security }
   - { title: "Memory Write Pipeline", slug: write-pipeline }
   - { title: "Data Model & Storage", slug: data-model-and-storage }
-  - { title: "Topics & Organization", slug: topics-and-organization }
+  - { title: "Evidence equivalence", slug: recall-ranking, anchor: evidence-equivalence }
   - { title: "Recall Ranking", slug: recall-ranking }
   - { title: "Technical Reference", slug: technical-reference, anchor: trace_memory }
 
@@ -30,7 +30,7 @@ sourceRefs:
   - "internal/knowledge/postgres/evidence_duplicate.go:50"
   - "internal/assessor/assessor.go:185"
   - "internal/knowledge/postgres/remember_commit.go:46"
-  - "internal/topics/maintenance.go:192"
+  - "internal/equivalence/equivalence_maintenance.go:28"
   - "internal/recall/retrieval.go:241"
   - "internal/trace/service.go:33"
 
@@ -131,14 +131,6 @@ nodes:
     zoneId: organize
     column: 5
     row: 2
-  - id: choose-topic
-    label: "Topic Assignment"
-    sublabel: "Direct topics"
-    detail: "Assigns Snapshot retention & Support hours from catalog shortlist"
-    role: processor
-    zoneId: organize
-    column: 5
-    row: 3
   - id: compare-meaning
     label: "Equivalence Check"
     sublabel: "Pairwise meaning"
@@ -147,14 +139,6 @@ nodes:
     zoneId: organize
     column: 4
     row: 3
-  - id: publish-memberships
-    label: "Topic Catalog"
-    sublabel: "Revision-fenced"
-    detail: "Publishes direct memberships under Operations community parent"
-    role: store
-    zoneId: organize
-    column: 4
-    row: 2
   - id: ask-a-question
     label: "MCP · recall_memory()"
     sublabel: "Allowed spaces"
@@ -180,17 +164,17 @@ nodes:
     column: 2
     row: 2
   - id: return-evidence
-    label: "Hydrate & Hint"
+    label: "Return Evidence"
     sublabel: "Eligibility check"
-    detail: "Re-verifies visibility & lifecycle; returns E1 + related topic hint"
+    detail: "Re-verifies visibility & lifecycle; returns E1"
     role: output
     zoneId: recall
     column: 3
     row: 2
-  - id: follow-topic
-    label: "Topic Follow-Up"
+  - id: ask-about-exceptions
+    label: "Follow-up query"
     sublabel: "known_evidence_ids"
-    detail: "Direct-membership filter excluding E1 uncovers exception E3"
+    detail: "Query excluding E1 uncovers exception E3"
     role: processor
     zoneId: recall
     column: 3
@@ -234,16 +218,13 @@ edges:
   - { id: commit-evidence--pg-search, from: commit-evidence, to: pg-search, style: branch, label: "search + receipt" }
   - { id: pg-canonical--discover-shared-evidence, from: pg-canonical, to: discover-shared-evidence, label: "shared gen" }
   - { id: pg-search--find-candidates, from: pg-search, to: find-candidates, style: trace, label: "index read" }
-  - { id: discover-shared-evidence--choose-topic, from: discover-shared-evidence, to: choose-topic, label: "E1, E2, E3" }
-  - { id: choose-topic--compare-meaning, from: choose-topic, to: compare-meaning, label: "shortlist" }
-  - { id: compare-meaning--publish-memberships, from: compare-meaning, to: publish-memberships, label: "distinct pair" }
-  - { id: publish-memberships--return-evidence, from: publish-memberships, to: return-evidence, style: branch, label: "topic hint" }
-  - { id: publish-memberships--follow-topic, from: publish-memberships, to: follow-topic, style: branch, label: "direct members" }
+  - { id: discover-shared-evidence--compare-meaning, from: discover-shared-evidence, to: compare-meaning, label: "eligible pairs" }
+  - { id: compare-meaning--return-evidence, from: compare-meaning, to: return-evidence, style: branch, label: "eligible groups" }
   - { id: ask-a-question--find-candidates, from: ask-a-question, to: find-candidates, label: "recall_memory()" }
   - { id: find-candidates--combine-ranks, from: find-candidates, to: combine-ranks, label: "text + vector" }
   - { id: combine-ranks--return-evidence, from: combine-ranks, to: return-evidence, label: "RRF rank" }
-  - { id: return-evidence--follow-topic, from: return-evidence, to: follow-topic, label: "hint + known E1" }
-  - { id: follow-topic--trace-source, from: follow-topic, to: trace-source, label: "E3 exception" }
+  - { id: return-evidence--ask-about-exceptions, from: return-evidence, to: ask-about-exceptions, label: "known E1" }
+  - { id: ask-about-exceptions--trace-source, from: ask-about-exceptions, to: trace-source, label: "E3 exception" }
   - { id: trace-source--provenance-span, from: trace-source, to: provenance-span, label: "trace_memory()" }
   - { id: provenance-span--answer-with-evidence, from: provenance-span, to: answer-with-evidence, label: "verified span" }
   - { id: provenance-span--send-the-note, from: provenance-span, to: send-the-note, style: trace, label: "source lineage" }
@@ -280,24 +261,24 @@ zones:
       - { title: "Data Model & Storage", slug: data-model-and-storage }
       - { title: "PostgreSQL Cluster-Safe Schema", slug: postgresql-cluster-safe-schema }
   - id: organize
-    title: "Background Topic Organization"
-    subtitle: "Async shared-space topic assignment, equivalence & revision-fenced catalog"
+    title: "Evidence equivalence"
+    subtitle: "Compare eligible shared passages without changing the originals"
     role: processor
-    nodeIds: [discover-shared-evidence, choose-topic, compare-meaning, publish-memberships]
-    stepIds: [discover-shared-evidence, choose-topic, compare-meaning, publish-memberships]
-    relatedFlowSlugs: [rehearsal-topic, portal-topics]
+    nodeIds: [discover-shared-evidence, compare-meaning]
+    stepIds: [discover-shared-evidence, compare-meaning]
+    relatedFlowSlugs: [rehearsal-equivalence]
     guideRefs:
-      - { title: "Topics & Organization", slug: topics-and-organization }
+      - { title: "Evidence equivalence", slug: recall-ranking, anchor: evidence-equivalence }
   - id: recall
     title: "Hybrid Recall & Provenance Trace"
-    subtitle: "Parallel full-text + pgvector RRF, topic follow-up & exact span verification"
+    subtitle: "Parallel full-text + pgvector RRF, follow-up query & exact span verification"
     role: output
     nodeIds:
       - ask-a-question
       - find-candidates
       - combine-ranks
       - return-evidence
-      - follow-topic
+      - ask-about-exceptions
       - trace-source
       - provenance-span
       - answer-with-evidence
@@ -306,7 +287,7 @@ zones:
       - find-candidates
       - combine-ranks
       - return-evidence
-      - follow-topic
+      - ask-about-exceptions
       - trace-source
       - answer-with-evidence
     relatedFlowSlugs: [how-search-works, rehearsal]
@@ -392,7 +373,7 @@ steps:
 
   - id: split-by-meaning
     title: "Split the note by meaning"
-    narrative: "{{ site.data.examples.atlas.topics.retention.name }} and desk hours make sense independently. The server enumerates allowed cut points, the partitioning model picks the boundary, and the server slices the original text itself."
+    narrative: "Snapshot retention and desk hours make sense independently. The server enumerates allowed cut points, the partitioning model picks the boundary, and the server slices the original text itself."
     mechanics: "Span A includes the newline at the end of line 1 (Unicode code points [0, 43), exclusive end). Span A and Span B reconstruct the exact submitted text."
     badges: ["span A: [0, 43)", "slices: 2", "exact UTF-8"]
     activeNodes: [check-admission, split-by-meaning]
@@ -474,7 +455,7 @@ steps:
         use: "Server validates all required decisions and allowlisted IDs before preparing search vectors."
 
   - id: commit-evidence
-    title: "Commit Evidence, memberships, and search data"
+    title: "Commit Evidence and search data"
     narrative: "Dense-Mem prepares search embeddings outside the transaction, then executes one fenced PostgreSQL transaction saving canonical Evidence, occurrences, search documents, vectors, and the terminal replay receipt."
     mechanics: "A becomes E1 and B becomes E2. Once committed, Recall finds both immediately and retries return the saved receipt; any failure rolls back completely with zero visible rows."
     badges: ["ACID commit", "E1 + E2 live", "receipt saved"]
@@ -545,8 +526,8 @@ steps:
 
   - id: discover-shared-evidence
     title: "Pick up eligible shared Evidence"
-    narrative: "A periodic maintenance worker revisits eligible Evidence in the current shared generation to keep Topics and equivalence groups up to date while private memory remains isolated."
-    mechanics: "The worker processes bounded pages and records progress. Ordinary Recall never blocks waiting for background organization."
+    narrative: "When enabled, a periodic maintenance worker revisits eligible Evidence in the current shared generation to keep equivalence groups up to date while private memory remains isolated."
+    mechanics: "The worker processes bounded pages and records progress. Ordinary Recall never blocks waiting for equivalence processing."
     badges: ["async worker", "team_shared only"]
     activeNodes: [pg-canonical, discover-shared-evidence]
     activeEdges: [pg-canonical--discover-shared-evidence]
@@ -563,84 +544,37 @@ steps:
         from: pg-canonical
         to: discover-shared-evidence
         value: "team_shared"
-        use: "Background organization processes only eligible shared Evidence; private memory stays isolated."
-
-  - id: choose-topic
-    title: "Assign Topics to each passage"
-    narrative: "For each passage, the assignment assessor receives exact text and a shortlist of existing Topics including {{ site.data.examples.atlas.topics.retention.name }} and {{ site.data.examples.atlas.topics.hours.name }}."
-    mechanics: "Direct assignments link E1 and E3 to Snapshot retention and E2 to Support hours without rewriting canonical Evidence."
-    badges:
-      - "topic: {{ site.data.examples.atlas.topics.retention.name }}"
-      - "topic: {{ site.data.examples.atlas.topics.hours.name }}"
-    activeNodes: [discover-shared-evidence, choose-topic]
-    activeEdges: [discover-shared-evidence--choose-topic]
-    packets:
-      - id: p-topic
-        label: "{{ site.data.examples.atlas.topics.retention.name }} · {{ site.data.examples.atlas.topics.hours.name }}"
-        role: processor
-        at: { edgeId: discover-shared-evidence--choose-topic, progress: 0.55 }
-        fieldIds: [f-topic-id]
-    fields:
-      - id: f-topic-id
-        path: "topic.id"
-        type: UUID
-        from: choose-topic
-        to: compare-meaning
-        value: "{{ site.data.examples.atlas.topics.retention.id }}"
-        use: "Matches E1 and E3 to {{ site.data.examples.atlas.topics.retention.name }}, and E2 to {{ site.data.examples.atlas.topics.hours.name }}."
+        use: "The worker processes only eligible shared Evidence; private memory stays isolated."
 
   - id: compare-meaning
     title: "Check whether meanings are equivalent"
-    narrative: "The worker assesses Evidence equivalence separately from Topic membership. E1 states routine snapshot duration while E3 states what suspends expiry, so both stay distinct."
+    narrative: "The worker assesses Evidence equivalence. E1 states routine snapshot duration while E3 states what suspends expiry, so both stay distinct."
     mechanics: "When two passages truly carry the same meaning in compatible contexts, an equivalence group lets Recall collapse duplicates while retaining alternate IDs."
     badges: ["pair: E1 vs E3", "result: distinct"]
-    activeNodes: [choose-topic, compare-meaning]
-    activeEdges: [choose-topic--compare-meaning]
+    activeNodes: [discover-shared-evidence, compare-meaning]
+    activeEdges: [discover-shared-evidence--compare-meaning]
     packets:
       - id: p-equiv
         label: "E1 ≠ E3 (distinct)"
         role: gate
-        at: { edgeId: choose-topic--compare-meaning, progress: 0.55 }
+        at: { edgeId: discover-shared-evidence--compare-meaning, progress: 0.55 }
         fieldIds: [f-equiv]
     fields:
       - id: f-equiv
         path: "equivalence.decision"
         type: enum
-        from: choose-topic
+        from: discover-shared-evidence
         to: compare-meaning
         value: "distinct"
         use: "E1 gives ordinary duration while E3 states the legal-hold exception; both remain independent."
 
-  - id: publish-memberships
-    title: "Publish the direct memberships"
-    narrative: "Dense-Mem rechecks source and Topic revisions before publishing. {{ site.data.examples.atlas.topics.retention.name }} now points directly to E1 and E3, and {{ site.data.examples.atlas.topics.hours.name }} points to E2 under {{ site.data.examples.atlas.topics.operations.name }}."
-    mechanics: "Operations is a catalog parent for browsing only; explicit Topic filters always match direct memberships."
-    badges: ["parent: {{ site.data.examples.atlas.topics.operations.name }}", "members: E1, E3"]
-    activeNodes: [compare-meaning, publish-memberships]
-    activeEdges: [compare-meaning--publish-memberships]
-    packets:
-      - id: p-pub
-        label: "direct memberships"
-        role: store
-        at: { edgeId: compare-meaning--publish-memberships, progress: 0.55 }
-        fieldIds: [f-pub]
-    fields:
-      - id: f-pub
-        path: "topics.snapshot_retention.members"
-        type: "UUID[]"
-        from: compare-meaning
-        to: publish-memberships
-        value: '["{{ site.data.examples.atlas.evidence.E1.id }}","{{ site.data.examples.atlas.evidence.E3.id }}"]'
-        use: "Revision-fenced publication under {{ site.data.examples.atlas.topics.operations.name }} → {{ site.data.examples.atlas.topics.retention.name }}."
-
   - id: ask-a-question
     title: "Turn a question into a recall request"
-    narrative: "A teammate asks how long Atlas keeps routine backups. The assistant calls recall_memory with “{{ site.data.examples.atlas.subject.query }}”, asking for 1 Evidence result plus up to 2 related-topic hints."
+    narrative: "A teammate asks how long Atlas keeps routine backups. The assistant calls recall_memory with “{{ site.data.examples.atlas.subject.query }}”, asking for 1 Evidence result."
     mechanics: "Recall resolves the caller's authorized private and shared spaces and embeds the query once across branches."
     badges:
       - "query: {{ site.data.examples.atlas.subject.query }}"
       - "limit: {{ site.data.examples.atlas.recall.limit }}"
-      - "topic_limit: {{ site.data.examples.atlas.recall.topic_limit }}"
     activeNodes: [ask-a-question]
     activeEdges: []
     packets:
@@ -665,7 +599,7 @@ steps:
         from: ask-a-question
         to: find-candidates
         value: "{{ site.data.examples.atlas.recall.limit }}"
-        use: "First pass asks for the single strongest Evidence passage plus up to two topic hints."
+        use: "First pass asks for the single strongest Evidence passage."
         contractAnchor: recall_memory
         contractLabel: "recall_memory · limit"
 
@@ -723,76 +657,67 @@ steps:
         use: "Strict text and vector hits have weight 1. Relaxed text gets ⅛ when this space has a usable vector hit and 1 otherwise."
 
   - id: return-evidence
-    title: "Return the passage and a topic hint"
-    narrative: "Recall hydrates canonical records, re-verifies visibility and lifecycle, and returns E1's exact passage alongside a related_topics hint showing Snapshot retention has 2 eligible direct members."
-    mechanics: "The topic hint tells the caller there is 1 more unseen direct member in Snapshot retention without bloating the initial limit."
-    badges: ["returned: E1", "hint: {{ site.data.examples.atlas.topics.retention.name }}"]
-    activeNodes: [combine-ranks, publish-memberships, return-evidence]
-    activeEdges: [combine-ranks--return-evidence, publish-memberships--return-evidence]
+    title: "Return the passage"
+    narrative: "Recall loads E1 and verifies visibility and lifecycle before returning the exact passage."
+    mechanics: "A current equivalence group can supply alternate Evidence IDs."
+    badges: ["returned: E1"]
+    activeNodes: [combine-ranks, compare-meaning, return-evidence]
+    activeEdges: [combine-ranks--return-evidence, compare-meaning--return-evidence]
     packets:
       - id: p-hydrate
-        label: "E1 + related_topics"
+        label: "E1"
         role: output
         at: { edgeId: combine-ranks--return-evidence, progress: 0.55 }
-        fieldIds: [f-returned-id, f-hint]
+        fieldIds: [f-returned-id]
     fields:
       - id: f-returned-id
         path: "results[0].evidence_id"
         type: UUID
         from: return-evidence
-        to: follow-topic
+        to: ask-about-exceptions
         value: "{{ site.data.examples.atlas.evidence.E1.id }}"
         use: "Hydrated after rechecking visibility and lifecycle; carries exact passage text."
         contractAnchor: recall_memory
         contractLabel: "recall_memory · evidence_id"
-      - id: f-hint
-        path: "related_topics[0].id"
-        type: UUID
-        from: publish-memberships
-        to: return-evidence
-        value: "{{ site.data.examples.atlas.topics.retention.id }}"
-        use: "Signals that {{ site.data.examples.atlas.topics.retention.name }} has 2 eligible direct members (1 still unseen)."
-        contractAnchor: recall_memory
-        contractLabel: "recall_memory · related_topics"
 
-  - id: follow-topic
-    title: "Follow the topic to the exception"
-    narrative: "The assistant follows {{ site.data.examples.atlas.topics.retention.name }} in a second recall_memory call with known_evidence_ids = [E1], surfacing the remaining direct member E3 (the legal-hold exception)."
-    mechanics: "Direct-membership filtering never silently broadens into general search; missing or inaccessible topics return topic_unavailable."
-    badges: ["exclude: [E1]", "discovered: E3"]
-    activeNodes: [return-evidence, publish-memberships, follow-topic]
-    activeEdges: [return-evidence--follow-topic, publish-memberships--follow-topic]
+  - id: ask-about-exceptions
+    title: "Ask about exceptions"
+    narrative: "The assistant searches for legal holds on snapshots and excludes E1. The second query finds E3."
+    mechanics: "Each call requires a query and checks current access again."
+    badges: ["query: Do legal holds suspend snapshot expiry?", "exclude: [E1]", "discovered: E3"]
+    activeNodes: [return-evidence, ask-about-exceptions]
+    activeEdges: [return-evidence--ask-about-exceptions]
     packets:
       - id: p-follow
-        label: "filter topic → E3"
+        label: "query → E3"
         role: processor
-        at: { edgeId: return-evidence--follow-topic, progress: 0.55 }
+        at: { edgeId: return-evidence--ask-about-exceptions, progress: 0.55 }
         fieldIds: [f-known, f-exception]
     fields:
       - id: f-known
         path: "known_evidence_ids"
         type: "UUID[]"
         from: return-evidence
-        to: follow-topic
+        to: ask-about-exceptions
         value: '["{{ site.data.examples.atlas.evidence.E1.id }}"]'
-        use: "Excludes already-seen E1 so the direct-membership topic filter surfaces remaining members."
+        use: "Exclude E1 from this search."
         contractAnchor: recall_memory
         contractLabel: "recall_memory · known_evidence_ids"
       - id: f-exception
         path: "results[0].context"
         type: string
-        from: follow-topic
+        from: ask-about-exceptions
         to: trace-source
         value: "{{ site.data.examples.atlas.subject.exception }}"
-        use: "Uncovers the legal-hold exception directly assigned to {{ site.data.examples.atlas.topics.retention.name }}."
+        use: "Returns the passage that describes the legal-hold exception."
 
   - id: trace-source
     title: "Trace E1 back to the original line"
     narrative: "The assistant passes E1's ID to trace_memory. Its occurrence points straight back to the operations handoff item, UTF-8 SHA-256 hash, and exclusive character offsets [0, 43)."
     mechanics: "Trace enforces authorization on every lookup and exposes exact partition lineage, lifecycle history, and bounds."
     badges: ["tool: trace_memory", "span: [0, 43)"]
-    activeNodes: [follow-topic, trace-source, provenance-span, send-the-note]
-    activeEdges: [follow-topic--trace-source, trace-source--provenance-span, provenance-span--send-the-note]
+    activeNodes: [ask-about-exceptions, trace-source, provenance-span, send-the-note]
+    activeEdges: [ask-about-exceptions--trace-source, trace-source--provenance-span, provenance-span--send-the-note]
     packets:
       - id: p-trace
         label: "trace_memory(E1)"
@@ -1109,68 +1034,42 @@ explorer:
             - {kind: guide, slug: ann-hnsw-and-halfvec}
             - {kind: flow, slug: storage}
             - {kind: source, ref: 'internal/knowledge/postgres/remember_commit.go:82'}
-    - id: topics
+    - id: equivalence
       zoneId: organize
-      name: Topics
-      title: An exception comes into view.
-      summary: A background worker groups the new rule with an earlier note about legal holds. Search is already available
-        while the worker runs.
+      name: Equivalence
+      title: Do these notes mean the same thing?
+      summary: The optional worker compares two shared notes while search remains available.
       heading: Organize in the background
-      detail: A worker checks eligible shared passages, assigns topics and compares meanings. The rule and its exception are
-        related, but the system preserves both.
+      detail: The retention period and the exception answer different questions. Both remain available.
       focus: compare-meaning
       exampleTitle: Snapshot retention
-      exampleField: f-exception
+      exampleField: f-equiv
       readingRefs:
-        - {kind: flow, slug: rehearsal-topic}
-        - {kind: guide, slug: topics-and-organization}
-        - {kind: guide, slug: topics-and-organization, anchor: discover-and-follow-a-topic, label: How direct membership works}
-        - {kind: flow, slug: portal-topics}
-        - {kind: guide, slug: operations-runbook, anchor: topic-maintenance, label: Background topic maintenance}
+        - {kind: flow, slug: rehearsal-equivalence}
+        - {kind: guide, slug: recall-ranking, anchor: evidence-equivalence}
+        - {kind: guide, slug: operations-runbook, anchor: evidence-equivalence}
       components:
         - id: discover-shared-evidence
           stepId: discover-shared-evidence
           label: Worker
           summary: A periodic worker revisits eligible shared passages. Private notes stay outside this process.
           readingRefs:
-            - {kind: flow, slug: rehearsal-topic}
-            - {kind: guide, slug: topics-and-organization, anchor: organization-boundary, label: 'Which evidence qualifies?'}
+            - {kind: flow, slug: rehearsal-equivalence}
             - {kind: guide, slug: evidence-model-and-lifecycle, anchor: visibility-and-ownership, label: Visibility and ownership}
-            - {kind: source, ref: 'internal/topics/maintenance.go:192'}
-        - id: choose-topic
-          stepId: choose-topic
-          label: Assign topics
-          summary: The worker links related passages to a topic. The handoff keeps its original wording.
-          readingRefs:
-            - {kind: guide, slug: topics-and-organization}
-            - {kind: flow, slug: portal-topics}
-            - {kind: guide, slug: configuration, anchor: topic-maintenance, label: Topic maintenance settings}
-            - {kind: source, ref: 'internal/topics/maintenance.go:192'}
         - id: compare-meaning
           stepId: compare-meaning
           label: Compare facts
           summary: A legal hold can suspend expiry without changing the normal retention period. Both passages need to remain
             available.
           readingRefs:
-            - {kind: guide, slug: recall-ranking, anchor: topics-and-equivalence, label: Topics and equivalence}
+            - {kind: guide, slug: recall-ranking, anchor: evidence-equivalence, label: Evidence equivalence}
             - {kind: guide, slug: conflicts-and-corrections, anchor: evidence-conflicts, label: Conflicting evidence}
             - {kind: flow, slug: control-conflicts}
-            - {kind: source, ref: 'internal/topics/maintenance.go:192'}
-        - id: publish-memberships
-          stepId: publish-memberships
-          label: Topic catalog
-          summary: The worker checks revisions before publishing. The Snapshot retention topic now has two direct members.
-          readingRefs:
-            - {kind: guide, slug: topics-and-organization, anchor: enablement-and-freshness, label: When memberships update}
-            - {kind: guide, slug: operations-runbook, anchor: topic-maintenance, label: Topic maintenance}
-            - {kind: flow, slug: manage-topics}
-            - {kind: source, ref: 'internal/topics/maintenance.go:192'}
     - id: recall
       zoneId: recall
       name: Recall
       title: How long do we keep backups?
-      summary: The assistant searches for “routine snapshots.” Matching words and meaning both point to the 30-day rule. A
-        topic hint leads to the exception.
+      summary: The assistant searches for “routine snapshots.” Matching words and meaning both point to the 30-day rule.
       heading: From question to evidence
       detail: The assistant asks for one passage. Recall combines two search results, checks access and returns the best passage.
         A follow-up retrieves the exception.
@@ -1187,7 +1086,7 @@ explorer:
         - id: ask-a-question
           stepId: ask-a-question
           label: Question
-          summary: The assistant requests one result plus up to two topic hints. Recall restricts the search to spaces the
+          summary: The assistant requests one result. Recall restricts the search to spaces the
             caller can read.
           readingRefs:
             - {kind: guide, slug: using-dense-mem, anchor: retrieve-and-follow-up, label: Retrieval and follow-ups}
@@ -1221,23 +1120,18 @@ explorer:
         - id: return-evidence
           stepId: return-evidence
           label: Top result
-          summary: Recall checks that the passage is still available to the caller and returns its exact words with a topic
-            hint.
+          summary: Recall rechecks access and returns the exact words.
           readingRefs:
             - {kind: guide, slug: recall-ranking, anchor: eligibility, label: 'Which results qualify?'}
             - {kind: guide, slug: recall-ranking, anchor: trace-and-feedback, label: Trace a result}
             - {kind: tool, name: recall_memory}
             - {kind: source, ref: 'internal/recall/retrieval.go:109'}
-        - id: follow-topic
-          stepId: follow-topic
-          label: Follow topic
-          summary: The assistant follows the topic in a second call and excludes E1, the passage it already saw. E3 is the
-            remaining direct member.
+        - id: ask-about-exceptions
+          stepId: ask-about-exceptions
+          label: Ask about exceptions
+          summary: The assistant searches for legal holds and excludes the passage it already saw.
           readingRefs:
-            - {kind: guide, slug: topics-and-organization, anchor: discover-and-follow-a-topic, label: Discover and follow
-                a topic}
-            - {kind: guide, slug: recall-ranking, anchor: topics-and-equivalence, label: Topics and equivalence}
-            - {kind: flow, slug: portal-topics}
+            - {kind: guide, slug: technical-reference, anchor: recall_memory}
             - {kind: tool, name: recall_memory}
     - id: trace
       zoneId: recall

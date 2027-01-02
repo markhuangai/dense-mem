@@ -16,7 +16,6 @@ Use the user portal for your team workspace and the separate private control por
 flowchart LR
   User["User or team manager"] --> UI["Main listener /ui"]
   UI --> Recall["Search memory"]
-  UI --> Topics["Manager Topics workspace"]
   UI --> Access["Connect, credentials and permitted team management"]
   Operator["Private operator"] --> Control["Separate control portal"]
   Control --> Admin["Teams, credentials, settings and security"]
@@ -74,7 +73,7 @@ Employee SSO, Control SSO, typed Decisions, and installing a particular client a
 | Scopes | Read/write grants; shared writes still require current write permission. |
 | `memory_access` | Effective private/shared read/write capability shown by the portals. |
 
-The following rules apply to installations that have completed the private access upgrade (`20261230194715`). Check the deployed version before relying on these controls.
+The following rules apply to installations that have completed the private access upgrade (`20270102191702`). Check the deployed version before relying on these controls.
 
 | Where you create a key | Team memory | Private notes | When its creator leaves |
 |---|---|---|---|
@@ -104,7 +103,7 @@ These instructions describe [source revision `0904d84`](https://github.com/markh
 
 ## Move An Existing Team
 
-Deployments containing team transfer expose **Teams → Import from another host** on the private Control Portal. B checks compatibility and offers only the teams A has authorized for preview. Select a team explicitly and review its contents, permissions, settings and required setup before confirming. The [transfer procedure]({{ '/Operations-Runbook/#transfer-a-team-between-installations' | relative_url }}) covers the separate source pause, rebuild consent, handoff and interrupted-transfer recovery.
+In builds containing [PR #1240](https://github.com/markhuangai/dense-mem/pull/1240), Control no longer offers **Import from another host**. If the team was already active here, open **All teams** and select it as usual. See the [upgrade outcomes]({{ '/Operations-Runbook/#interrupted-transfer' | relative_url }}) for paused originals and incomplete imports.
 
 ## SSO-Owned Credentials
 
@@ -148,10 +147,10 @@ The list contains only your grants: those approved with the API credential you s
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear"}}}%%
 flowchart TB
-  Owner["Authorized owner request<br/>Retained key + irreversible acknowledgement"] --> Queue["202: durable erasure operation"]
-  Queue --> Seal["Seal/fence exact private target"]
-  Seal --> Purge["Purge covered data and verify"]
-  Purge --> Done["Completed operation status"]
+  Owner["Owner confirms permanent erasure<br/>and supplies an idempotency key"] --> Seal["Seal the private space and queue the operation"]
+  Seal --> Queue["202 Accepted"]
+  Queue --> Purge["Worker purges and verifies local data"]
+  Purge --> Done["Status is completed on this installation"]
 ```
 
 | Route | Target |
@@ -164,13 +163,20 @@ flowchart TB
 
 Erasure and SSO-owned credential deletion require a retained `Idempotency-Key` and exactly `{"acknowledge_irreversible":true}`. Poll the returned owner-visible erasure operation until its terminal status; this is separate from synchronous Remember/session processing.
 
-Deleting a credential disables that credential and retires its own private space. It does not erase the issuing user's separate space or team-shared memory. Expiry alone does not erase history. Retention, migration-copy lineage, and transfer copy holds are handled by the privacy owner; see [Operations Runbook]({{ '/Operations-Runbook/#private-memory-erasure' | relative_url }}).
+Deleting a credential disables that credential and retires its own private space. It does not erase the issuing user's separate space or team-shared memory. Expiry alone does not erase history. A completed erasure covers this installation only. See [operator recovery]({{ '/Operations-Runbook/#private-memory-erasure' | relative_url }}) for a failed request.
 
 ## Deleting a team
 
-With migration `20261230194715`, a Control administrator opens **Team settings**, chooses **Delete** and confirms **Delete team**. Cancel leaves the team unchanged. A team manager cannot delete a team.
+After the private memory upgrade (`20270102191702`), a Control administrator
+opens **Team settings**, chooses **Delete** and confirms **Delete team**.
+Cancel leaves the team unchanged. Team managers receive `403` from
+`DELETE /ui/api/team`.
 
-Deleting Finance permanently erases all local Finance memory, including shared notes, Topics, API keys, employee private notes and sealed migration copies. Maya keeps her account and her notes in other teams. Reusing the team name creates a different team. See the [operator procedure]({{ '/Operations-Runbook/#local-team-deletion' | relative_url }}).
+Deleting Finance permanently erases all local Finance memory, including shared
+notes, equivalence groups, API keys, employee private notes and sealed migration
+copies. Maya keeps her account and notes in other teams. Reusing the team name
+creates a different team. See the
+[operator procedure]({{ '/Operations-Runbook/#local-team-deletion' | relative_url }}).
 
 ## Control Workspace
 
@@ -182,6 +188,5 @@ Deleting Finance permanently erases all local Finance memory, including shared n
 | Inspect Evidence conflicts | [Conflicts And Corrections]({{ '/Conflicts-And-Corrections/#operator-inspection-and-decision' | relative_url }}) |
 | Inspect last-hour team activity, dependency checks, logs and protected captures, or find historical charts in Grafana | [Telemetry]({{ '/Telemetry/#observation-surfaces' | relative_url }}) |
 | Review or revoke MCP OAuth connections | [Operations Runbook]({{ '/Operations-Runbook/#mcp-oauth-connections' | relative_url }}) |
-| Organize shared Evidence | [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}) |
 
 The control portal also manages teams, security settings/bans, retention, and administrative audit access. It has no factual graph explorer, Dream workspace, or mutable RRF policy editor.

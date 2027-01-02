@@ -506,32 +506,11 @@
         {
           "path": "query",
           "type": "string",
-          "required": false,
-          "purpose": "Natural-language query; optional with topic_ids.",
+          "required": true,
+          "purpose": "Natural-language query.",
           "constraints": {
+            "minLength": 1,
             "maxLength": 512
-          }
-        },
-        {
-          "path": "topic_ids",
-          "type": "array",
-          "required": false,
-          "purpose": "",
-          "constraints": {
-            "minItems": 1,
-            "maxItems": 10,
-            "uniqueItems": true
-          }
-        },
-        {
-          "path": "topic_limit",
-          "type": "integer",
-          "required": false,
-          "purpose": "",
-          "constraints": {
-            "default": 3,
-            "minimum": 0,
-            "maximum": 10
           }
         }
       ],
@@ -735,8 +714,7 @@
           "purpose": "",
           "constraints": {
             "enum": [
-              "evidence",
-              "topics"
+              "evidence"
             ],
             "minLength": 1
           }
@@ -770,64 +748,6 @@
           "type": "string",
           "required": true,
           "purpose": "Recall event ID.",
-          "constraints": {
-            "minLength": 1,
-            "maxLength": 128
-          }
-        },
-        {
-          "path": "related_topics",
-          "type": "array",
-          "required": true,
-          "purpose": "",
-          "constraints": {
-            "maxItems": 10
-          }
-        },
-        {
-          "path": "related_topics[].description",
-          "type": "string",
-          "required": true,
-          "purpose": "Current topic description.",
-          "constraints": {
-            "minLength": 1,
-            "maxLength": 1000
-          }
-        },
-        {
-          "path": "related_topics[].eligible_evidence_count",
-          "type": "integer",
-          "required": true,
-          "purpose": "",
-          "constraints": {
-            "minimum": 0
-          }
-        },
-        {
-          "path": "related_topics[].name",
-          "type": "string",
-          "required": true,
-          "purpose": "Current topic name.",
-          "constraints": {
-            "minLength": 1,
-            "maxLength": 128
-          }
-        },
-        {
-          "path": "related_topics[].rank",
-          "type": "integer",
-          "required": true,
-          "purpose": "",
-          "constraints": {
-            "minimum": 1,
-            "maximum": 10
-          }
-        },
-        {
-          "path": "related_topics[].topic_id",
-          "type": "uuid",
-          "required": true,
-          "purpose": "Direct Evidence topic identity.",
           "constraints": {
             "minLength": 1,
             "maxLength": 128
@@ -920,13 +840,6 @@
             ],
             "minLength": 1
           }
-        },
-        {
-          "path": "topics_truncated",
-          "type": "boolean",
-          "required": true,
-          "purpose": "",
-          "constraints": {}
         }
       ]
     },

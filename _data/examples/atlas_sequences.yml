@@ -85,7 +85,7 @@ database_commit:
           sample_label: Inspect selected row fields for E1
         - title: Publish search state and the receipt
           stage: Commit visible to readers
-          note: The transaction also writes the decisions, direct Topic memberships, search documents, required vectors, and replay receipt. After commit, Recall can find E1 and E2. The worker handles Community placement.
+          note: The transaction also writes the decisions, search documents, required vectors, and replay receipt. After commit, Recall can find E1 and E2.
           rows:
             - name: Search document
               value: searchDocument
@@ -111,78 +111,6 @@ database_commit:
               text: Absent
         - title: Return the failed outcome
           note: A separate failure record may explain the attempt. The caller follows the returned recovery policy and retains the original key and request for a retry where allowed.
-
-ai_topic_assignment:
-  title: Watch how the AI assigns Topics
-  intro: These fictional exchanges show the structured generation path for one Evidence passage.
-  variants:
-    - label: Reuse an existing Topic
-      frames:
-        - title: Send a bounded shortlist
-          stage: Dense-Mem → model
-          note: Up to 20 current candidate Topics arrive with the exact passage.
-          rows:
-            - name: Candidate Topic
-              value: hoursTopic
-            - name: Candidate Topic
-              value: retentionTopic
-          sample: topicReuseRequest
-        - title: Select a supplied Topic
-          stage: Model → Dense-Mem
-          note: The response selects a Topic ID and quotes the exact text that grounds the choice.
-          sample: topicReuseResponse
-        - title: Validate and publish direct membership
-          stage: Server policy and publication
-          note: Dense-Mem verifies the Topic ID and source quote, then rechecks current eligibility and revisions before committing.
-          rows:
-            - name: E3
-              value: retentionTopic
-              text: Existing retention Topic
-    - label: Propose a missing topic
-      frames:
-        - title: Send eligible Evidence and candidates
-          stage: Dense-Mem → model
-          note: The same passage also addresses legal holds. The existing shortlist has no Topic for that meaning.
-          sample: topicNewRequest
-        - title: Match one Topic and propose another
-          stage: Model → Dense-Mem
-          note: This alternative keeps the existing match and proposes a distinct Topic. Each result includes an exact supporting quote.
-          sample: topicNewResponse
-        - title: Recheck and publish both memberships
-          stage: Server policy and publication
-          note: Dense-Mem checks the new name against current Topics and aliases. The valid result commits with Evidence, search state, and the replay receipt.
-          rows:
-            - name: Existing Topic
-              value: retentionTopic
-            - name: Proposed Topic
-              text: Legal holds
-
-database_topic_memberships:
-  title: Inspect a direct membership
-  intro: Follow the published membership from the Topic to its source.
-  variants:
-    - label: Current publication
-      frames:
-        - title: Recheck source and Topic revisions
-          note: Publication verifies the current shared space, exact Evidence identity, and relevant Topic revisions.
-          rows:
-            - name: Source
-              value: evidenceOne
-              text: E1
-            - name: Version
-              text: "1"
-        - title: Publish the direct membership
-          note: A versioned membership records the Evidence source and its Topic. A broader Topic supports catalog navigation.
-          sample: organizationAssignment
-          sample_label: Inspect selected membership fields
-        - title: Read current direct membership
-          note: Recall checks authorization, lifecycle, and current dependencies before returning members.
-          rows:
-            - name: Selected Topic
-              value: retentionTopic
-              text: Retention Topic
-            - name: Eligible direct Evidence
-              text: E1 and E3
 
 ai_query_vector:
   title: Inspect the query embedding
@@ -228,16 +156,6 @@ database_read:
           note: Dense-Mem loads the original Evidence text for the ranked candidate and checks eligibility again. The selected result uses the Evidence ID and the shared space label.
           sample: recallResult
           sample_label: Inspect selected result fields
-        - title: Look up the direct topic hint
-          stage: Current topic membership
-          note: The topic read follows current assignments and counts eligible direct Evidence. The hint gives the caller a topic ID to use in a new request.
-          rows:
-            - name: Hint
-              value: retentionTopic
-              text: Retention topic
-            - name: Eligible Evidence
-              value: retentionCount
-              text: Two passages
 
 database_trace:
   title: Follow the database provenance links

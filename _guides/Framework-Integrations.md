@@ -98,7 +98,7 @@ request: RememberRequest = {
 result = await client.remember(request)
 ```
 
-Inspect Evidence dispositions, processing/search state, errors, and warnings. Trace takes an `evidence_id`; recall preserves server order, equivalent IDs, Evidence conflicts, topic hints, and degradations. The full protocol and lifecycle rules live in [Technical Reference]({{ '/Technical-Reference/' | relative_url }}) and [Memory Write Pipeline]({{ '/Write-Pipeline/' | relative_url }}).
+Inspect Evidence dispositions, processing/search state, errors, and warnings. Trace takes an `evidence_id`; recall preserves server order, equivalent IDs, Evidence conflicts, and degradations. The full protocol and lifecycle rules live in [Technical Reference]({{ '/Technical-Reference/' | relative_url }}) and [Memory Write Pipeline]({{ '/Write-Pipeline/' | relative_url }}).
 
 ### Per-Call Progress
 
@@ -237,9 +237,9 @@ See the [sync and async retrieval examples](https://github.com/markhuangai/dense
 | --- | --- |
 | Authentication | Exactly one static token or async token_provider; no credential cache or token refresh. |
 | `k` | Integer 1–50, default 10. |
-| `recall_options` | `topic_ids`, `topic_limit`, `known_at`, `known_evidence_ids`, and `metadata_filter` (on a supporting adapter/server revision; see [metadata equality]({{ '/Technical-Reference/#metadata-equality' | relative_url }})). Query/limit/team/space and invocation-time overrides are rejected. |
+| `recall_options` | `known_at`, `known_evidence_ids`, and `metadata_filter` (on a supporting adapter/server revision; see [metadata equality]({{ '/Technical-Reference/#metadata-equality' | relative_url }})). Query/limit/team/space and invocation-time overrides are rejected. |
 | Documents | One per returned Evidence item in server order; ID is `evidence_id`, content is the exact server-bounded context. |
-| `metadata["densemem"]` | Evidence/equivalent IDs, space kind, recall ID, related Topics, topic truncation, conflicts, search states, degradations, and suggested actions. Query-wide context does not imply per-document support. |
+| `metadata["densemem"]` | Evidence/equivalent IDs, space kind, recall ID, conflicts, search states, degradations, and suggested actions. Query-wide context does not imply per-document support. |
 | Optional degradation | Available documents plus content-free `DenseMemRecallWarning`; its `result` retains the complete response, including empty results. |
 
 Before the #1200 upgrade, remove `valid_at` even when set to `None`. The updated LangChain retriever rejects that option at construction. The core Python client surfaces server rejection as `DenseMemProtocolError`.

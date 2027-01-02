@@ -18,7 +18,6 @@ flowchart TB
   Kind -->|"Owned source has a replacement"| Replace["Remember replacement Evidence"]
   Kind -->|"Owned source is withdrawn"| Retract["Retract Evidence"]
   Kind -->|"Sources disagree"| Inspect["Inspect Evidence conflict and trace"]
-  Kind -->|"Topic organization is wrong"| Organize["Manager Topic workflow"]
   Inspect --> New["Submit genuine new Evidence if available"]
   Inspect --> Admin["Authorized operator: resolve or dismiss"]
 ```
@@ -47,7 +46,7 @@ Use `retract_evidence` with owned Evidence IDs, a reason, and a retained operati
 
 A personal key can correct its own private contributions. Even if Maya lets the key read her private Finance notes, she must correct her own notes through her employee session. A returning member receives a new writer identity and cannot edit shared work from an earlier membership.
 
-Physical private erasure is a separate operation with generation fencing and transfer copy checks. See [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}).
+Physical erasure is separate. It blocks stale writes and removes the covered private data on this installation. See [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}).
 
 ## Evidence Conflicts
 

@@ -42,18 +42,15 @@ Move reports using the retired `GET /control/api/telemetry` to the monitoring sy
 | Remember | `densemem_remember_acknowledgements_total`, `densemem_remember_acknowledgement_duration_seconds`. |
 | Recall | `densemem_recall_requests_total`, `densemem_recall_duration_seconds`, `densemem_recall_results`. |
 | Assessment | `densemem_assessor_requests_total`, `densemem_assessor_duration_seconds`, `densemem_assessor_tokens_total`, `densemem_assessor_validation_failures_total`, `densemem_assessor_validation_field_failures_total`. |
-| Topic maintenance | `densemem_topic_maintenance_batches_total` by `stage` and `outcome` (`ok`, `failed`, `interrupted`), `densemem_topic_maintenance_slow_lock_wait_seconds` by `lock`. |
 | Usage/cost | `densemem_ai_operation_tokens_total`, `densemem_ai_operation_cost_usd_total`, `densemem_ai_operation_items_total`, `densemem_ai_operation_unpriced_total`. |
 
-The [collectors](https://github.com/markhuangai/dense-mem/tree/main/internal/observability) define the labels. The [dashboard queries](https://github.com/markhuangai/dense-mem/blob/main/examples/grafana/generate_dashboards.mjs) define the scope and prerequisites for each panel. Queries, source text, operational credentials, result IDs, and comments do not belong in metric labels. System-only assessor and Topic maintenance series have no team/profile labels.
+The [collectors](https://github.com/markhuangai/dense-mem/tree/main/internal/observability) define the labels. The [dashboard queries](https://github.com/markhuangai/dense-mem/blob/main/examples/grafana/generate_dashboards.mjs) define the scope and prerequisites for each panel. Queries, source text, operational credentials, result IDs, and comments do not belong in metric labels. System-only assessor series have no team/profile labels.
 
-The embedding request and duration families count every attempted chunk or retry, including capacity waits, for Remember, session intake, search reconciliation, Recall, and Topic embedding backfill. The error family counts terminal failures and deadlines. Provider-attempt usage tracks dispatched HTTP calls separately.
+The embedding request and duration families count every attempted chunk or retry, including capacity waits, for Remember, session intake, search reconciliation, and Recall. The error family counts terminal failures and deadlines. Provider-attempt usage tracks dispatched HTTP calls separately.
 
 On the optional multi-hop path, `densemem_operation_provider_tokens_total` counts [Decision-reported assessment tokens](https://github.com/markhuangai/dense-mem/blob/main/internal/observability/prometheus_metrics.go#L329-L347) once. The [OTLP metrics export](https://github.com/markhuangai/dense-mem/blob/main/internal/observability/otlp_metrics.go#L23-L33) preserves the operation label `recall_evidence_assessment` separately from `recall_reranking`.
 
 The embedding and operation-log behavior described here is introduced by [application revision 422d9567](https://github.com/markhuangai/dense-mem/commit/422d956707fc32569a7c9c71bf7d454baf9b1b68) and takes effect when a build containing that revision is deployed.
-
-A Topic maintenance batch stopped because maintenance was paused, disabled, outside its window, or shutting down counts as `interrupted`, not `failed`. Lock waits enter the histogram from one second, the same threshold as the `topic maintenance lock wait` event.
 
 ### Investigate MCP latency
 
@@ -74,7 +71,7 @@ Correlation searches use an indexed exact lookup. If pending operation logs cann
 
 One process logger supplies structured console output and the PostgreSQL operation-log sink. The sink is required for readiness; gaps and recovery remain visible. Startup/pre-attachment output is console-only and is not claimed as persisted history.
 
-With operation-log maintenance enabled by the deployed build, routine PostgreSQL queries and routine MCP lifecycle and progress events go to the console at DEBUG. Query errors, slow-query summaries, and progress delivery warnings continue to reach the database at eligible levels. Protected Topic failure chunks and manifests remain available at DEBUG on the private console during a database logging gap.
+With operation-log maintenance enabled by the deployed build, routine PostgreSQL queries and routine MCP lifecycle and progress events go to the console at DEBUG. Query errors, slow-query summaries, and progress delivery warnings continue to reach the database at eligible levels.
 
 PostgreSQL checks the size of operation-log partitions, including indexes and TOAST, every minute or 50 committed batches. Maintenance drops expired UTC days, prunes rows at the rolling cutoff, and reclaims the oldest completed days if storage exceeds the threshold. A burst can cross the threshold between checks. The measurement excludes WAL and temporary migration storage. If pruning cannot bring usage below the threshold, database logging pauses while console logs continue. The Logs panel reports the gap. Readiness continues to verify that a probe insert can run and roll back.
 
@@ -101,8 +98,6 @@ flowchart TB
 Admitted exact fields/text can remain in bounded protected diagnostics. Initial security rejection is content-free. Configured operational credentials and authentication material are protected in supported serialized forms; field names or secret-like user phrases alone do not trigger masking. Public errors, audit, metrics, and exports retain separate exposure contracts.
 
 Remember body captures expire after seven days. Erasure can remove them sooner. The local team deletion upgrade retires private legal holds, so workers can purge previously protected expired captures as soon as they restart. Unavailable, expired, or truncated captures are incomplete evidence. A captured response write does not prove caller delivery. Operation-log retention is configured separately in [Configuration]({{ '/Configuration/#telemetry-and-logging' | relative_url }}).
-
-Topic maintenance diagnostics join trusted team/actor, correlation, operation, run, batch, assessment, and provider-exchange identities. Complete protected DEBUG chunks are stdout-only and independent of optional telemetry. Preserve the full operation window and validate manifest hashes and chunk counts; missing required chunks cannot establish a diagnosis. Successful publication observations occur after transaction/audit success. Rejected assessment receipts can include bounded server-owned validation identifiers; absence does not imply success.
 
 ### Remember Progress Diagnostics
 
@@ -182,11 +177,8 @@ These events arrive with release v2.9.2; see [implementation status]({{ '/Docume
 | `operational_ledger_collection_failed` / `_recovered` | Console WARN / INFO on a change; a result, failure or success, answers scrapes for 15 seconds | `error`, `cached_until` |
 | `private_memory_erasure_table_purged`, `_hold_check`, `_lease_renewed` | Console and operation log INFO; content-free | `operation_id`, `attempt`, `fence`, `table`, `phase`, `rows`, `elapsed_ms`, `destination_count` |
 | `private_memory_erasure_lock_timeout`, `_renewal_failed`, `_claim_lost` | Console and operation log WARN | the fields above plus `error_code` |
-| `topic maintenance lock wait` | INFO from 1 second, WARN from 10 seconds | `lock` (`state`, `run`, `team`, `catalog`, `batch_fence`), `phase`, `wait_ms`, `run_id`, `batch_id`, `team_id`, `stage` |
-| `topic maintenance preparation` | INFO, one per turn | adds `admission` (`admitted`, `run_unavailable`, `team_locked`, `no_work`, `stale`) and `stage` |
-| `topic maintenance tick` | INFO, one per scheduler pass, also when no turn is claimed | `turns`, `admitted`, `blocked`, `duration_ms` |
 
-Sink health events never queue back into the failing sink, so read them from the server console. Reconstruct a Topic failure payload from its `topic_failure_payload` records: consecutive chunks are packed into records of at most 16 KiB, so join the bodies in `index` order up to `count` and compare the result with the unchanged `sha256` and `original_bytes`.
+Sink health events never queue back into the failing sink, so read them from the server console.
 
 A Recall failure caused by a cancelled request context is not persisted as an ERROR row; the operation-log service rejects the already-cancelled record and counts an `admission_canceled` gap. A PostgreSQL failure such as a SQLSTATE error is persisted as ERROR `postgres query`.
 
@@ -236,7 +228,7 @@ docker compose -f compose.yaml logs --no-color --no-log-prefix server |
     'fromjson? | select(.migration_execution_id == $run)'
 ~~~
 
-Set `MIGRATION_EXECUTION_ID` to the observed execution ID. WARN-level filtering hides INFO progress. Wait observations do not authorize terminating blockers. Follow [Operations Runbook]({{ '/Operations-Runbook/#evidence-only-cutover' | relative_url }}) for cutover, recovery, and subsequent organization rebuilding.
+Set `MIGRATION_EXECUTION_ID` to the observed execution ID. WARN-level filtering hides INFO progress. Wait observations do not authorize terminating blockers. Follow [Operations Runbook]({{ '/Operations-Runbook/#evidence-only-cutover' | relative_url }}) for cutover, recovery,.
 
 ## Dashboard States
 

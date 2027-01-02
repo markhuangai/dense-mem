@@ -346,7 +346,7 @@ dense-mem · remember
   Final result: saved Evidence or actionable error
 ~~~
 
-The final line comes from the tool result. The sequence is abbreviated: a current server also reports partitioning, validation, Topic assignment, and provider waits or retries, and every other tool reports its own stages. A progress message alone never establishes success or a reason to resubmit.
+The final line comes from the tool result. The sequence is abbreviated: a current server also reports partitioning, validation, and provider waits or retries, and every other tool reports its own stages. A progress message alone never establishes success or a reason to resubmit.
 
 | Client tested on 2026-11-12 | Observed CLI display | Verification limit |
 | --- | --- | --- |

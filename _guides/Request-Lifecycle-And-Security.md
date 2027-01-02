@@ -16,7 +16,6 @@ Authentication fixes an immutable team, identity, membership, permanent owner al
 | MCP on the main listener | API-key or configured OAuth bearer; intentional public HTTPS. |
 | User portal | Direct API-key bearer, optional API-key portal session, or configured SSO browser session. |
 | Control listener | Separate control token/administrative SSO; private or dedicated administrative ingress. |
-| Team transfer on the main listener | Pinned peer proof for a locally authorized transfer, with recipient encryption and phase-specific authority. Requires a deployment containing the feature. |
 | Metrics | Private authenticated scrape endpoint. |
 | Health/readiness | Bounded probes under deployment ingress policy. |
 
@@ -138,7 +137,7 @@ flowchart TB
 | Remember shared | Explicit shared target and current write permission. |
 | Supersede/retract | Target ownership as well as destination permission. |
 | Trace | Read authorization for the Evidence target and exposed provenance. |
-| Topic assignment | Eligible shared sources in the current space generation. |
+| Evidence equivalence | Eligible shared sources in the current space generation. |
 
 Each API key saves private notes under its own membership. On builds with the personal key upgrade, the owner can grant read-only access to their SSO notes in the selected team. The consent preview shows this additional permission. Review again if the key or its access changes before approval. Existing grants follow later changes to this permission. A manager role alone grants no access to another employee's private notes. See [personal keys]({{ '/Portals-And-API-Keys/#sso-owned-credentials' | relative_url }}).
 
@@ -148,7 +147,7 @@ Payloads cannot provide actual team/owner/space IDs as authorization. A denied s
 
 Normal storage work uses explicit transactions with transaction-local team/profile RLS context. System and migration modes are separate audited entrypoints, not request-selectable options.
 
-Scope full-text, vector, source, and topic-membership reads before IDs leave the adapter. Reauthorize during hydration and mutation. Use bound SQL values. Redis key namespacing prevents collisions; it is not an authorization boundary. See [PostgreSQL Cluster-Safe Schema]({{ '/PostgreSQL-Cluster-Safe-Schema/' | relative_url }}).
+Scope full-text, vector, and source reads before IDs leave the adapter. Reauthorize during hydration and mutation. Use bound SQL values. Redis key namespacing prevents collisions; it is not an authorization boundary. See [PostgreSQL Cluster-Safe Schema]({{ '/PostgreSQL-Cluster-Safe-Schema/' | relative_url }}).
 
 ## Write-Time Security
 
@@ -196,18 +195,14 @@ Envelope-token decoding preserves large integer values exactly. The token stays 
 
 ## Team Transfer Authority
 
-The operator authenticates independently on each private Control Portal. Transfer decisions require a current cookie session and CSRF protection. The dedicated peer route accepts only the registered peer's bounded signed messages. Each approval binds its purpose, source and destination, selected team and current scope. Preview authority permits summaries only. A current, explicitly confirmed review is required before job creation, and A separately approves the pause and final handoff.
-
-Local session references, control-token verification tags and private signing keys stay on their host. Transfer payloads, encrypted credential verifiers, proofs and pairing requests stay outside operator logs and public diagnostic exports. Server checkpoints and authenticated receipts govern resume and handoff. Browser progress cannot change authority.
-
-Retained source, staging and supporting copies remain subject to the original writer's privacy lineage. [Transfer recovery and privacy]({{ '/Operations-Runbook/#privacy-after-transfer' | relative_url }}) describes the operator dependency on both installations.
+After the [offline upgrade]({{ '/Operations-Runbook/#transfer-a-team-between-installations' | relative_url }}), each installation authorizes access locally. An approval on another host cannot grant access or authorize erasure here.
 
 ## Private Erasure Boundary
 
-Erasure seals the authorized private target, advances/fences its generation, checks applicable transfer copy holds, and purges the catalog-complete scope. Old receipts and unfinished jobs cannot recreate erased content. Unaffected spaces remain separate. [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}) owns the request/status workflow; [Operations Runbook]({{ '/Operations-Runbook/#private-memory-erasure' | relative_url }}) owns operator recovery.
+Erasure seals the authorized private space and advances its generation to block stale writes. The worker removes and verifies the covered data on this installation. Old receipts and unfinished jobs cannot recreate erased content. Unaffected spaces remain separate. [Portals And API Keys]({{ '/Portals-And-API-Keys/#private-memory-erasure' | relative_url }}) owns the request/status workflow; [Operations Runbook]({{ '/Operations-Runbook/#private-memory-erasure' | relative_url }}) owns operator recovery.
 
 ## Historical provider use
 
 On heading-capable builds, Memory housekeeping automatically sends eligible older multi-part originals, including private notes, to the configured Remember model for a subject check. Even a document with a first-line title needs this check. The service records a title, generated subject or skip and reuses valid decisions during repair. Retries can incur additional charges. Session excerpts keep their own intake path.
 
-Heading links follow the original space and erasure rules. An ordinary transfer rebuild approval does not authorize sending the full original to another model. Check destination compatibility and consent before expecting contextual search there.
+Heading links follow the original space and erasure rules. The upgrade preserves published headings and vectors for reads. When an inherited original lacks local permission for provider processing, housekeeping skips it even if no heading decision was recorded. Rebuilding search does not grant that permission.

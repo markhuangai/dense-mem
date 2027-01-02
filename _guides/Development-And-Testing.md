@@ -22,7 +22,7 @@ The scenarios below are **proposed and unregistered**. They have no passing evid
 
 1. Review formatting, static security, OpenTofu validation and a private plan for identity, public exposure, retention and encryption. Check that state, output, user data, release history, diagnostics and manifests contain no operational credentials. Compare costs and quotas against the approved budget. Provision only within the authorized scope.
 2. Onboard through private Control. Exercise Dense-Mem OAuth and API-key authentication with multiple replicas. Use authenticated tool discovery, Remember, session submission and status where enabled, Recall and Trace. Verify original Evidence and owner provenance. Deny cross-team reads and mutations. Verify real model, vector and migration compatibility.
-3. Check source addresses, spoofed forwarding headers, protected metrics with valid and invalid tokens, and denial of Control administration with the scrape token. From outside, require failure for Control, metrics, probes, SCIM and transfer on every public listener. On 80 allow only a current challenge, deny application paths and stale challenges, then renew and verify the served certificate.
+3. Check source addresses, spoofed forwarding headers, protected metrics with valid and invalid tokens, and denial of Control administration with the scrape token. From outside, verify that every public listener blocks Control, metrics, probes, SCIM and any path outside the allowlist. On 80 allow only a current challenge, deny application paths and stale challenges, then renew and verify the served certificate.
 4. Exercise connection loss, Redis interruption, database failover and pod and node replacement during in-flight requests and streams. With one of two pods unavailable, verify the remaining pod stays in routing. Simulate loss of capacity during drain and a refused eviction separately. Verify immediate restoration of the healthy pod to both Services and the gateway. For a successful replacement, verify withdrawal before eviction and continuous service from other healthy replicas. Require terminal success or replay the unchanged request and key after an unknown outcome. Confirm exactly one publication. Stop on ambiguous drain or local-process overlap.
 5. Exercise previous-to-current **offline** version change, interrupted migration and resume, verified isolated restore and compatible rollback before new writes. Reconcile history, receipts, RLS and search. After writes resume, demonstrate forward recovery.
 6. With telemetry off and DEBUG enabled beforehand, trigger an admitted provider failure in isolation. Collect protected console output from every affected pod before renewal. From logs alone, follow trusted team, profile, request, operation, model, settings, attempts, timings and terminal failure to the cause and corrective action. Group each request and response by attempt, join zero-based chunks in order, check count and SHA-256 of the complete protected bytes. Flag missing indices, interrupted, unavailable, truncated or mismatched captures. Check configured operational and request credentials including serialized forms, exact admitted noncredential text and content-free initial security rejection. Keep raw logs private. See [diagnostic capture](https://github.com/markhuangai/dense-mem/blob/main/internal/observability/diagnostic_capture.go).
@@ -70,7 +70,6 @@ Register every Go test enabled only by the integration tag under `scripts/e2e-db
 ```bash
 scripts/e2e.sh synchronous_write_primitives
 scripts/e2e.sh session_ingest
-scripts/e2e.sh ontology_management
 ```
 
 The [scenario registry](https://github.com/markhuangai/dense-mem/blob/main/scripts/e2e-scenarios.json) owns selections. Remote proof must name source SHA, image digest, selected tests and scenarios, and run URL. A passing run proves its exact source, not later worktree edits.
@@ -129,7 +128,7 @@ CI job or merge gate.
 | --- | --- |
 | Remember | Retired/unknown fields, security rejection, invalid complete assessment, provider/embedding failure, unchanged replay, changed-key payload conflict, and bounded request-isolated progress before the terminal response. |
 | Session intake | Changed event, exact Unicode/whitespace offsets, prior-context exclusion, explicit empty extraction, and private erasure fences. |
-| Recall/topics | Private/team isolation, unavailable or stale topics, direct membership without descendant expansion, and visible optional degradation. |
+| Recall | Private/team isolation, equivalent passages, exclusions, and visible optional degradation. |
 | Lifecycle/conflicts | Different owners, stale versions/revisions, exact conflict positions, and rollback preserving source history. |
 | Trace | Unauthorized targets, bounded history/content, canonical hashes, and explicit omissions. |
 
@@ -146,7 +145,7 @@ Isolation-sensitive cross-profile behavior needs real A/B/C actors, including di
 | Repository checks | Exercise image/source/digest policy, `authorize` rejection/resolution rules, `HasPending` PostgreSQL integration coverage, and real PostgreSQL migration preservation. Live host-helper installation and execution require their own evidence; merged source changes take effect on the staging host only after the host scripts and updated `pgvector-stage` Compose layout are deployed there. |
 | Evidence-only cutover | Cover reset counts, retained Evidence, holds, unexpected dependencies, rollback, saved controls/accounting, enabled/paused rebuild, private/generation isolation, and skipping an already-applied migration. |
 
-Record exact source, image digest, scenario selections, and outcome. A successful rehearsal does not establish a running application or completed background organization rebuild.
+Record exact source, image digest, scenario selections, and outcome. A successful rehearsal does not establish a running application.
 
 ## Python Package And Frameworks
 
@@ -250,32 +249,44 @@ workflow**. Select `main` for the workflow and enter the branch or full commit
 SHA in `source_ref`. This route requires repository-admin permission and works
 before a pull request exists.
 
-Enter registered scenario names in `scenarios`, separated by commas, or `all`
-for the entire scenario registry. Leave it blank for PostgreSQL-only testing.
-Development is optional. For `postgres_shards`, enter `all`, a capability such
-as `topics`, or an exact precheck ID such as `transfer/TestTeamTransferImportedAccessDenials`.
-Choose names from the [case registry](https://github.com/markhuangai/dense-mem/tree/main/scripts/e2e-db-cases).
-Combine disjoint selections with commas. Numbered selections are retired.
-Leave PostgreSQL blank for E2E-only testing. Select at least one group. The scenario
-named `full` runs Evidence lifecycle, telemetry, and portal coverage; `all` runs
-every registered scenario. Available names live in
-[scenario registry](https://github.com/markhuangai/dense-mem/blob/main/scripts/e2e-scenarios.json).
+Development is optional. Use the form from `main` to check availability.
+The grouped selection described here applies once the trusted workflow shows
+`integration`. Selecting a feature branch in `source_ref` does not upgrade
+the workflow. The previous shard input has no alias after cutover. Update
+scripts to use `integration` and bring older test branches up to date with
+`main`. Integration requests require a fully classified case registry.
 
-```bash
-gh workflow run development-e2e.yml --ref main \
-  -f source_ref=issue/my-change \
-  -f scenarios=synchronous_write_primitives,mcp_oauth \
-  -f postgres_shards=all
-```
+Use `scenarios` for [production-image scenarios](https://github.com/markhuangai/dense-mem/blob/main/scripts/e2e-scenarios.json)
+and `integration` for Go integration tests with disposable services. Supply
+either input or both. Scenario-only requests do not require classification.
+Use `all` by itself in either input to run that entire group. The scenario
+`full` runs Evidence lifecycle, telemetry and portal coverage.
 
-The workflow resolves one commit, builds one native production image in the
-dedicated `dense-mem-e2e` GHCR package, and gives every selected job the same
-image digest and source SHA. CI chooses the job count and targets 22 minutes including setup.
-Execution stops after 27 minutes to leave cleanup time within each 30-minute
-job. Inspect the failed Go event and `database_batch_progress` for the exact
-case ID. For example, use `-f postgres_shards=transfer/TestTeamTransferImportedAccessDenials`
-on a fresh dispatch to rerun just that case. The Actions
-summary records the exact SHA, digest, selections, and results. Inspect the
+| Integration selection | What runs |
+| --- | --- |
+| `purpose:load` | Measurements and load across areas |
+| `area:redis,area:memory/functional` | Redis coordination and functional memory writes and sessions |
+| `postgres/TestFixtureCloneIsolation` | One test including its required children |
+
+See the [area and purpose codes](https://github.com/markhuangai/dense-mem/blob/main/architecture/capability-contracts.md#database-case-registry)
+and [registered test IDs](https://github.com/markhuangai/dense-mem/tree/main/scripts/e2e-db-cases).
+Separate disjoint selections with commas. Repeated or overlapping cases,
+numbered parts and empty groups are rejected before the image build.
+
+The workflow resolves one commit and builds one native production image in
+the dedicated `dense-mem-e2e` GHCR package. Production scenarios use the
+candidate digest. Integration jobs run the selected source in a pinned Go
+image. Each job names its area and purpose. A suffix such as `1/2` identifies
+a part when the group needs multiple jobs. The scheduler targets 22 minutes
+including setup and runs up to seven integration jobs at once. Execution stops
+at 27 minutes to leave cleanup time within each 30-minute job.
+
+The summary records the SHA, digest, selections and verified group results.
+Follow the job link for a failing group. For a Go assertion, use the root
+ID in `postgres_failure` even when a child failed. For example, request
+`-f integration=migration/TestV3Installer` on a fresh
+dispatch. If the deadline expired, check the last stage and
+`database_batch_progress` before attributing a failure to a test. Inspect the
 matching **Clean development E2E images** run as well: it removes eligible owned
 images after completion, including failures and cancellations. GitHub prevents
 deleting a package's final version, so cleanup retains that verified completed

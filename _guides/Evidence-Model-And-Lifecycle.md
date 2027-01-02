@@ -19,7 +19,7 @@ flowchart TB
   Occurrence --> Revision["Source revision"]
   Evidence --> History["Decisions + lifecycle"]
   Evidence --> Search["Search projection"]
-  Evidence -. "Shared sources" .-> Topics["Derived Topics"]
+  Evidence -. "Eligible shared sources" .-> Groups["Equivalent passages"]
   Occurrence --> Provenance["Trace"]
   Revision --> Provenance
   History --> Provenance
@@ -32,7 +32,7 @@ flowchart TB
 | Source revision | An owner-scoped source identity and its opaque revision token. |
 | Decision | The validated assessment or lifecycle action and its provenance. |
 | Search document | Rebuildable retrieval state tied to source and embedding generations. |
-| Topic / membership / equivalence | Derived organization; see [Topics And Organization]({{ '/Topics-And-Organization/' | relative_url }}). |
+| Evidence equivalence | Optional grouping during [Recall]({{ '/Recall-Ranking/#evidence-equivalence' | relative_url }}). |
 
 Factual Relationships, Entities, typed Values, predicates, support edges, and Dream have no current memory path.
 
@@ -65,7 +65,7 @@ This diagram shows eligibility effects, not a public processing-state enum. Ordi
 | Source revision advancement | Submit a consistent source identity/revision and, when advancing it, the exact expected previous revision. |
 | Retraction | Use `retract_evidence` with owned Evidence IDs and a reason. |
 | Conflict resolution | Appends a conflict decision; it does not rewrite source text. |
-| Physical private erasure | Seals/fences the private space and removes its covered data, subject to transfer copy safeguards. |
+| Physical private erasure | Seals the private space, removes covered local data and verifies the purge. |
 
 Direct supersession and previous-source-revision input cannot be combined on the same Evidence item. See [Conflicts And Corrections]({{ '/Conflicts-And-Corrections/' | relative_url }}) for the supported procedures.
 
@@ -91,4 +91,4 @@ Authorization rules live in [Request Lifecycle And Security]({{ '/Request-Lifecy
 
 If a policy took effect Friday and someone first recorded it Monday, a Friday cutoff excludes that note. Dense-Mem does not infer effective dates from text. A cutoff between source revisions can miss both versions ([#1060](https://github.com/markhuangai/dense-mem/issues/1060)). Use Trace with an authorized Evidence ID to inspect retained history.
 
-Topic metadata remains current during temporal Evidence reads. Trace budgets can omit or truncate content/history explicitly; an incomplete trace is not a complete ledger.
+Trace budgets can omit or truncate content/history explicitly; an incomplete trace is not a complete ledger.
