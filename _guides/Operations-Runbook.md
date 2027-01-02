@@ -56,7 +56,7 @@ Before the public URL migration, verify a restore-tested backup and inspect both
 
 **Check the target image before stopping any services.** These steps cover
 the [v3 installer](https://github.com/markhuangai/dense-mem/pull/1178)
-with `20261231135819_retire_team_transfer.sql` in its
+with `20270102155427_separate_evidence_groups.sql` in its
 `migrations/postgres/v3.sha256` manifest. If that entry is missing, use
 the migration guide shipped with the target release. Older installers can
 require both hosts to resolve outstanding transfers and erasures first.
@@ -285,7 +285,17 @@ Use the private Control API for these checks. Retain the same `operation_key` wh
 
 ### Offline upgrade for Evidence equivalence
 
-Use the [offline entry procedure](#v3-database-entry) for an image containing this forward migration. It supports the completed v2.9.9 checkpoint and compatible RC histories including v2.9.10-rc.18. A fresh installation reaches the same final schema. Live upgrades and mixed versions are unsupported.
+Check for `20270102155427_separate_evidence_groups.sql` in the target image’s
+manifest. Follow the [offline entry procedure](#v3-database-entry). A completed
+v2.9.9 installation can go directly to V3. A verified v2.9.10-rc.18 database
+already has the preceding migrations and applies only the remaining steps.
+A fresh installation reaches the same final schema. Keep writers offline
+and never mix server versions during the transition.
+
+This migration permanently deletes the former catalog, its definitions,
+memberships, hierarchy, drafts and associated work. The installer validates
+shared-space links and rebuilds the space lookup index. Allow downtime for
+exclusive locks, index construction and cleanup of large work histories.
 
 Before stopping the old image, record the enabled and paused states, Decision routing and existing group records. Keep ingress closed and every writer stopped while the installer runs. Verify that the settings and groups survived, then compare canonical Evidence, provenance, author permissions, Recall and Trace after a cold restart. New installations default to grouping off. Restore the tested backup only before reopening writes. Repair forward afterward.
 
